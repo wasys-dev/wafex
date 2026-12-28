@@ -1121,6 +1121,19 @@ void TestRepeatableCrossExecReuse() {
   assert(Cache.InvalidateByPageRange(StoreK.BasePC & ~4095ULL, 4096ULL) == 1U);
   assert(Cache.Size() == 0U);
   assert(Cache.LookupReusableDirect(QV, R, true) == nullptr && R == ReuseRejectReason::CacheMiss);
+
+  // Page2Bytes well-formedness guards on ColdFrontendReuseKeyView.
+  ColdFrontendReuseKeyView BadNoP2 = QV;
+  BadNoP2.HasPage2 = false; BadNoP2.Page2BytesSize = 4U; BadNoP2.Page2BytesPtr = kCode;
+  assert(!ColdFrontendReuseCache::IsKeyViewWellFormed(BadNoP2));
+  ColdFrontendReuseKeyView BadP2Mismatch = QV;
+  BadP2Mismatch.HasPage2 = true; BadP2Mismatch.Page2Base = 0x701000ULL;
+  BadP2Mismatch.Page2Size = 8U; BadP2Mismatch.Page2BytesSize = 4U; BadP2Mismatch.Page2BytesPtr = kCode;
+  assert(!ColdFrontendReuseCache::IsKeyViewWellFormed(BadP2Mismatch));
+  ColdFrontendReuseKeyView BadP2Null = BadP2Mismatch;
+  BadP2Null.Page2BytesSize = 8U; BadP2Null.Page2BytesPtr = nullptr;
+  assert(!ColdFrontendReuseCache::IsKeyViewWellFormed(BadP2Null));
+
   std::cout << "[PASS] Z3 W425 RepeatableReuseCache: hits=8 size_kept=1 tamper_reject=1 epoch_reject=1 inval_miss=1\n";
 }
 

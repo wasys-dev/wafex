@@ -2509,6 +2509,237 @@ int main() {
     std::fflush(stdout);
   }
 
+  // Step 20: Exact-mode MultiBlockJIT repeatable cross-exec reuse (4x) across:
+  //   (a) Multi-block loop / cmp+jcc diamond (BlockCount >= 3)
+  //   (b) Multi-block call rel32 + live continuation (DirectCallSite round-trip;
+  //       still strictly rejected by 32->64 BudgetProof!)
+  //   (c) Cross-page (HasPage2=true) 2-page region (Page2 byte tamper -> BytesMismatch,
+  //       Page2 InvalidateByPageRange -> CacheMiss, anti-masquerade -> MultiblockMismatch).
+  std::printf("[STEP] 20 exact MultiBlockJIT repeatable 4x reuse (loop/call/HasPage2)\n");
+  std::fflush(stdout);
+  {
+    void* RawPage20 = mmap(nullptr, 8192u, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(RawPage20 != MAP_FAILED);
+    auto* Page20 = static_cast<uint8_t*>(RawPage20);
+    const uint64_t Base20 = reinterpret_cast<uintptr_t>(Page20);
+    std::memset(Page20, 0xCC, 8192u);
+    LocalSysH SysH20; SysH20.Base = Base20; SysH20.Size = 8192ULL;
+
+    FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+    ImportsMbTail.EnableMultiblock = true;
+    ImportsMbTail.InlineExternalTLB = true;
+    ImportsMbTail.HoistFastMemHelpers = true;
+    ImportsMbTail.MemoryLoad = 1U;
+    ImportsMbTail.MemoryStore = 2U;
+    ImportsMbTail.ResolveTailTarget = 100U;
+    ImportsMbTail.TailBlockType = 1U;
+
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    auto MbCtx20 = FEXCore::Context::Context::CreateNewContext(HF);
+    MbCtx20->SetSignalDelegator(&SigDel);
+    MbCtx20->SetSyscallHandler(&SysH20);
+    CHECK(MbCtx20->InitCore());
+    auto* MbImpl20 = static_cast<FEXCore::Context::ContextImpl*>(MbCtx20.get());
+    auto* MbThr20 = MbCtx20->CreateThread();
+    CHECK(MbThr20 && MbThr20->PassManager && MbThr20->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*MbThr20->PassManager);
+    {
+      auto* TF = MbThr20->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    auto MakeExactMbKey = [&](uint64_t EntryPC, uint64_t BasePC,
+                              const uint8_t* P1, size_t P1Len) {
+      ColdFrontendReuseKeyView K {};
+      K.GuestArch = KeyA.GuestArch;
+      K.EntryPC = EntryPC;
+      K.BasePC = BasePC;
+      K.RegionCodeSize = static_cast<uint32_t>(P1Len);
+      K.DecodedBytes = static_cast<uint32_t>(P1Len);
+      K.GuestBytesPtr = P1;
+      K.GuestBytesSize = P1Len;
+      K.MaxInstructions = 64U;
+      K.BudgetContextSafe = true;
+      K.BudgetMemoryPages = 16ULL;
+      K.EnableMultiblock = true;
+      K.MultiblockClosed = false;
+      K.EnableTailChaining = true;
+      K.HoistFastMemHelpers = true;
+      K.InlineExternalTLB = true;
+      K.RegionKind = FrontendRegionKind::MultiBlockJIT;
+      K.CodePageEpoch = 42ULL;
+      K.PageAuthFlags = 0x5ULL;
+      K.SessionId = 777ULL;
+      return K;
+    };
+
+    auto Run4xExactProof = [&](ColdProbeFallbackReuseSession& Sess,
+                               const ColdFrontendReuseKeyView& K,
+                               const ColdFrontendSnapshotMeta& M,
+                               const FEXCore::IR::IRListView& FreshIR,
+                               uint64_t EntryPC,
+                               size_t ExpectedCallInsns,
+                               uint64_t ExpectedCallTarget) {
+      const auto FreshW = FEXCore::CPU::CompileWasm64IR(
+          FreshIR, EntryPC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+      CHECK(Sess.RecordExactFrontendView(K, FreshIR, M));
+      ColdFrontendSnapshotMeta OutM {};
+      ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+      const CapturedIRListSnapshot* SnapPtr = Sess.LookupReusableSnapshotView(K, OutM, RR, false);
+      CHECK(SnapPtr != nullptr && RR == ReuseRejectReason::None);
+      CHECK(SnapPtr->CompactStorage != nullptr && SnapPtr->Data == nullptr && SnapPtr->ListData == nullptr);
+      std::vector<uint8_t> RefD(SnapPtr->DataPtr(), SnapPtr->DataPtr() + SnapPtr->DataSize);
+      std::vector<uint8_t> RefL(SnapPtr->ListPtr(), SnapPtr->ListPtr() + SnapPtr->ListSize);
+      std::vector<uint8_t> RefP1(SnapPtr->GuestBytesPtr(), SnapPtr->GuestBytesPtr() + SnapPtr->GuestBytesSize);
+      std::vector<uint8_t> RefP2;
+      if (SnapPtr->Page2BytesSize > 0U) {
+        RefP2.assign(SnapPtr->Page2BytesPtr(), SnapPtr->Page2BytesPtr() + SnapPtr->Page2BytesSize);
+      }
+      for (int Exec = 0; Exec < 4; ++Exec) {
+        std::optional<FEXCore::IR::IRListView> View;
+        CHECK(Sess.TryReuseExactRepeatableView(K, View, OutM, RR));
+        CHECK(View.has_value() && RR == ReuseRejectReason::None);
+        CHECK(OutM.CallSiteInsns == ExpectedCallInsns && OutM.CallSiteTarget == ExpectedCallTarget);
+        const auto W = FEXCore::CPU::CompileWasm64IR(
+            *View, EntryPC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+        CHECK(BytesEqual(W.FunctionBody, FreshW.FunctionBody));
+        CHECK(std::memcmp(SnapPtr->DataPtr(), RefD.data(), RefD.size()) == 0);
+        CHECK(std::memcmp(SnapPtr->ListPtr(), RefL.data(), RefL.size()) == 0);
+        CHECK(std::memcmp(SnapPtr->GuestBytesPtr(), RefP1.data(), RefP1.size()) == 0);
+        if (!RefP2.empty()) {
+          CHECK(std::memcmp(SnapPtr->Page2BytesPtr(), RefP2.data(), RefP2.size()) == 0);
+        }
+      }
+    };
+
+    // 20a. Multi-block loop / cmp+jcc diamond (BlockCount >= 3).
+    static constexpr uint8_t MbLoop[] = {
+      0x31, 0xC0,             // 0x00: xor eax, eax
+      0x48, 0x85, 0xFF,       // 0x02: test rdi, rdi
+      0x74, 0x08,             // 0x05: je +0x08 -> 0x0F (exit)
+      0x48, 0x01, 0xF8,       // 0x07: loop: add rax, rdi
+      0x48, 0xFF, 0xCF,       // 0x0A: dec rdi
+      0x75, 0xF8,             // 0x0D: jne -8 -> 0x07 (loop)
+      0xC3,                   // 0x0F: exit: ret
+    };
+    const uint64_t LoopPC = Base20 + 0x100u;
+    std::memcpy(Page20 + 0x100u, MbLoop, sizeof(MbLoop));
+    MbThr20->CurrentFrame->State.rip = LoopPC;
+    MbThr20->FrontendDecoder->SetupDecodeInstructionsAtEntry(MbThr20, LoopPC, 64u);
+    auto GenLoop = MbImpl20->GenerateIR(MbThr20, LoopPC, false, 64u);
+    CHECK(GenLoop.IRView && GenLoop.IRView->PostRA() && GenLoop.TotalInstructions > 0U);
+    CHECK(GenLoop.IRView->GetHeader()->BlockCount >= 3U);
+
+    ColdProbeFallbackReuseSession MbSess(8U);
+    auto KLoop = MakeExactMbKey(LoopPC, LoopPC, Page20 + 0x100u, sizeof(MbLoop));
+    ColdFrontendSnapshotMeta MLoop {};
+    MLoop.DecodedInstructions = static_cast<uint32_t>(GenLoop.TotalInstructions);
+    MLoop.DecodedBytes = sizeof(MbLoop);
+    MLoop.ExactExceptionBoundaryPC = LoopPC + sizeof(MbLoop);
+    MLoop.PageAuthFlags = 0x5ULL; MLoop.CodePageEpoch = 42ULL; MLoop.SessionId = 777ULL;
+    Run4xExactProof(MbSess, KLoop, MLoop, *GenLoop.IRView, LoopPC, 0U, 0ULL);
+
+    // Anti-masquerade: MultiBlockJIT MUST reject SingleBlockColdProbe/SingleBlockJIT queries.
+    {
+      auto QProbe = KLoop; QProbe.RegionKind = FrontendRegionKind::SingleBlockColdProbe; QProbe.EnableMultiblock = false;
+      std::optional<FEXCore::IR::IRListView> V; ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::None;
+      CHECK(!MbSess.TryReuseExactRepeatableView(QProbe, V, OM, RR) && RR == ReuseRejectReason::MultiblockMismatch);
+      auto QSb = KLoop; QSb.RegionKind = FrontendRegionKind::SingleBlockJIT; QSb.EnableMultiblock = false;
+      CHECK(!MbSess.TryReuseExactRepeatableView(QSb, V, OM, RR) && RR == ReuseRejectReason::MultiblockMismatch);
+    }
+
+    // 20b. Multi-block call rel32 + live continuation (DirectCallSite round-trip; BudgetProof still rejects!).
+    const uint64_t CallPC = Base20 + 0x200u;
+    const uint64_t CalleePC = Base20 + 0x260u;
+    const uint8_t Stub[] = {0xB8, 0x07, 0x00, 0x00, 0x00, 0xC3};
+    std::memcpy(Page20 + 0x260u, Stub, sizeof(Stub));
+    const int32_t CallDisp = static_cast<int32_t>(static_cast<int64_t>(CalleePC - (CallPC + 5ULL + 5ULL)));
+    const uint8_t CallBody[] = {
+      0xBF, 0x01, 0x00, 0x00, 0x00, // mov edi, 1
+      0xE8, 0x00, 0x00, 0x00, 0x00, // call CalleePC
+      0xB8, 0x2A, 0x00, 0x00, 0x00, // mov eax, 42
+      0xC3,                         // ret
+    };
+    std::memcpy(Page20 + 0x200u, CallBody, sizeof(CallBody));
+    std::memcpy(Page20 + 0x206u, &CallDisp, 4);
+    MbThr20->CurrentFrame->State.rip = CallPC;
+    MbThr20->FrontendDecoder->SetupDecodeInstructionsAtEntry(MbThr20, CallPC, 64u);
+    auto GenCall = MbImpl20->GenerateIR(MbThr20, CallPC, false, 64u);
+    CHECK(GenCall.IRView && GenCall.IRView->PostRA() && GenCall.TotalInstructions > 0U);
+    CHECK(!CapturedIRListSnapshot::IsTerminalExitForBudgetProof(*GenCall.IRView));
+    auto KCall = MakeExactMbKey(CallPC, CallPC, Page20 + 0x200u, sizeof(CallBody));
+    ColdFrontendSnapshotMeta MCall {};
+    MCall.DecodedInstructions = static_cast<uint32_t>(GenCall.TotalInstructions);
+    MCall.DecodedBytes = sizeof(CallBody);
+    MCall.ExactExceptionBoundaryPC = CallPC + sizeof(CallBody);
+    MCall.PageAuthFlags = 0x5ULL; MCall.CodePageEpoch = 42ULL; MCall.SessionId = 777ULL;
+    MCall.CallSiteInsns = 2U; MCall.CallSiteBytes = 10U; MCall.CallSiteTarget = CalleePC;
+    Run4xExactProof(MbSess, KCall, MCall, *GenCall.IRView, CallPC, 2U, CalleePC);
+
+    // 20c. Cross-page (HasPage2=true) 2-page multi-block region.
+    // Page 1 at 0xFF4: test edi, edi; je 0x1020; mov eax, 1; ret
+    // Page 2 at 0x1020: mov eax, 7; ret
+    const uint64_t P1Entry = Base20 + 0xFF4u;
+    const uint64_t P2Base = Base20 + 0x1000u;
+    const uint64_t P2Target = Base20 + 0x1020u;
+    const uint8_t P1Code[] = {
+      0x85, 0xFF,       // test edi, edi (0xFF4)
+      0x74, 0x28,       // je +0x28 -> 0xFF8 + 0x28 = 0x1020 (0xFF6)
+      0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1 (0xFF8)
+      0xC3,             // ret (0xFFD)
+    };
+    const uint8_t P2Code[] = {0xB8, 0x07, 0x00, 0x00, 0x00, 0xC3};
+    std::memcpy(Page20 + 0xFF4u, P1Code, sizeof(P1Code));
+    std::memcpy(Page20 + 0x1020u, P2Code, sizeof(P2Code));
+    CHECK(P2Target == P2Base + 0x20u);
+    MbThr20->CurrentFrame->State.rip = P1Entry;
+    MbThr20->FrontendDecoder->SetupDecodeInstructionsAtEntry(MbThr20, P1Entry, 64u);
+    auto GenP2 = MbImpl20->GenerateIR(MbThr20, P1Entry, false, 64u);
+    CHECK(GenP2.IRView && GenP2.IRView->PostRA() && GenP2.TotalInstructions > 0U);
+    const auto* P2Info = MbThr20->FrontendDecoder->GetDecodedBlockInfo();
+    CHECK(P2Info && P2Info->CodePages.size() == 2U);
+
+    auto KP2 = MakeExactMbKey(P1Entry, P1Entry, Page20 + 0xFF4u, sizeof(P1Code));
+    KP2.HasPage2 = true;
+    KP2.Page2Base = P2Base;
+    KP2.Page2Size = 0x26U;
+    KP2.Page2BytesPtr = Page20 + 0x1000u;
+    KP2.Page2BytesSize = 0x26U;
+    ColdFrontendSnapshotMeta MP2 {};
+    MP2.DecodedInstructions = static_cast<uint32_t>(GenP2.TotalInstructions);
+    MP2.DecodedBytes = sizeof(P1Code);
+    MP2.ExactExceptionBoundaryPC = P1Entry + sizeof(P1Code);
+    MP2.PageAuthFlags = 0x5ULL; MP2.CodePageEpoch = 42ULL; MP2.SessionId = 777ULL;
+    Run4xExactProof(MbSess, KP2, MP2, *GenP2.IRView, P1Entry, 0U, 0ULL);
+
+    // Tamper 1 byte on Page2 -> immediate BytesMismatch!
+    std::vector<uint8_t> BadP2(Page20 + 0x1000u, Page20 + 0x1000u + 0x26U);
+    BadP2[0x21U] ^= 0x01U;
+    auto QBadP2 = KP2; QBadP2.Page2BytesPtr = BadP2.data();
+    std::optional<FEXCore::IR::IRListView> EmptyV; ColdFrontendSnapshotMeta OutM2 {}; ReuseRejectReason RR2 = ReuseRejectReason::None;
+    CHECK(!MbSess.TryReuseExactRepeatableView(QBadP2, EmptyV, OutM2, RR2));
+    CHECK(RR2 == ReuseRejectReason::BytesMismatch && !EmptyV.has_value());
+
+    // InvalidateByPageRange on Page2Base removes the cross-page entry!
+    CHECK(MbSess.HasEntryOnPage(P2Base));
+    CHECK(MbSess.InvalidateByPageRange(P2Base, 4096ULL) == 1U);
+    CHECK(!MbSess.TryReuseExactRepeatableView(KP2, EmptyV, OutM2, RR2));
+    CHECK(RR2 == ReuseRejectReason::CacheMiss);
+
+    std::printf("[PASS] Z3 W426 MultiBlockExactRepeatable4x: loop_blk=%u callsite_rt=1 call_bp_reject=1 page2_4x=1 page2_tamper_reject=1 page2_inval=1 anti_masquerade=1\n",
+                GenLoop.IRView->GetHeader()->BlockCount);
+    std::fflush(stdout);
+
+    MbCtx20->DestroyThread(MbThr20);
+    MbCtx20.reset();
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    munmap(RawPage20, 8192u);
+  }
+
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
               FreshWasmA.FunctionBody.size(), FreshWasmB.FunctionBody.size(), TakenArt.Payload.size());
 

@@ -10,10 +10,14 @@ ColdFrontendReuseCache::ColdFrontendReuseCache(size_t MaxEntries) noexcept
     : MaxEntries_(MaxEntries) {}
 
 bool ColdFrontendReuseCache::IsKeyViewWellFormed(const ColdFrontendReuseKeyView& Key) noexcept {
-  if (!Key.HasPage2 && (Key.Page2Base != 0ULL || Key.Page2Size != 0U)) {
+  if (!Key.HasPage2 && (Key.Page2Base != 0ULL || Key.Page2Size != 0U || Key.Page2BytesSize != 0U)) {
     return false;
   }
   if (Key.HasPage2 && Key.Page2Size == 0U) {
+    return false;
+  }
+  if (Key.HasPage2 && Key.Page2BytesSize != 0U &&
+      (Key.Page2BytesPtr == nullptr || Key.Page2BytesSize != static_cast<size_t>(Key.Page2Size))) {
     return false;
   }
   if (Key.GuestBytesSize != static_cast<size_t>(Key.RegionCodeSize)) {

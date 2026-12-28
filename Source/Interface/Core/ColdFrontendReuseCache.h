@@ -91,6 +91,9 @@ struct ColdFrontendReuseKeyView {
 
   const uint8_t* GuestBytesPtr {nullptr};
   size_t GuestBytesSize {0};
+  // Optional second-page guest bytes for exact-mode HasPage2 validation.
+  const uint8_t* Page2BytesPtr {nullptr};
+  size_t Page2BytesSize {0};
 
   uint32_t MaxInstructions {0};
   bool BudgetContextSafe {false};

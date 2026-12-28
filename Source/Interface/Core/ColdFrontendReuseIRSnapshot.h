@@ -30,6 +30,11 @@ struct ColdFrontendSnapshotMeta {
   // Nonzero (32) only when decoder proved a complete closed 32-insn probe
   // with a terminal exit (Return or indirect dynamic jump).
   uint32_t ProducerMaxInstructions {0};
+  // Optional DirectCallSite metadata preserved across exact MultiBlockJIT hits
+  // (all 0 when absent; avoids re-scanning Thread->FrontendDecoder).
+  uint32_t CallSiteInsns {0};
+  uint32_t CallSiteBytes {0};
+  uint64_t CallSiteTarget {0};
 };
 
 // Deep-copy, arena-independent snapshot of a FEXCore::IR::IRListView.
@@ -59,10 +64,12 @@ struct CapturedIRListSnapshot {
   size_t ListSize {0};
   size_t ListCapacity {0};
   // Optional single contiguous 16-byte-aligned slot buffer holding
-  // [GuestBytes | pad16 | IRData | pad16 | IRList] (1 allocation instead of 3).
+  // [Page1GuestBytes | Page2GuestBytes | pad16 | IRData | pad16 | IRList]
+  // (1 allocation instead of 3-4).
   AlignedBuffer CompactStorage {};
   size_t CompactCapacity {0};
   size_t GuestBytesSize {0};
+  size_t Page2BytesSize {0};
   size_t DataOffset {0};
   size_t ListOffset {0};
 
@@ -74,6 +81,10 @@ struct CapturedIRListSnapshot {
   }
   [[nodiscard]] const uint8_t* GuestBytesPtr() const noexcept {
     return CompactStorage ? CompactStorage.get() : nullptr;
+  }
+  [[nodiscard]] const uint8_t* Page2BytesPtr() const noexcept {
+    return (CompactStorage && Page2BytesSize > 0U)
+        ? (CompactStorage.get() + GuestBytesSize) : nullptr;
   }
 
   bool WasPostRA {false};
@@ -88,6 +99,9 @@ struct CapturedIRListSnapshot {
   uint32_t VerifiedMarkerCount {0};
   bool MultiblockClosed {false};
   uint32_t ProducerMaxInstructions {0};
+  uint32_t CallSiteInsns {0};
+  uint32_t CallSiteBytes {0};
+  uint64_t CallSiteTarget {0};
 
   [[nodiscard]] bool IsValid() const noexcept;
 
@@ -114,12 +128,21 @@ struct CapturedIRListSnapshot {
                                                   CapturedIRListSnapshot& OutSnapshot);
 
   // Single-allocation compact capture into OutSnapshot.CompactStorage:
-  // [GuestBytes | pad16 | IRData | pad16 | IRList] (reuses capacity on recycle).
+  // [Page1GuestBytes | Page2GuestBytes | pad16 | IRData | pad16 | IRList]
+  // (reuses capacity on recycle).
   [[nodiscard]] static bool CaptureIRListViewCompactInto(const FEXCore::IR::IRListView& IRView,
                                                          const ColdFrontendSnapshotMeta& Meta,
                                                          const uint8_t* GuestBytesPtr,
                                                          size_t GuestBytesLen,
                                                          CapturedIRListSnapshot& OutSnapshot);
+  [[nodiscard]] static bool CaptureIRListViewCompactWithPage2Into(
+      const FEXCore::IR::IRListView& IRView,
+      const ColdFrontendSnapshotMeta& Meta,
+      const uint8_t* Page1BytesPtr,
+      size_t Page1BytesLen,
+      const uint8_t* Page2BytesPtr,
+      size_t Page2BytesLen,
+      CapturedIRListSnapshot& OutSnapshot);
 
   // Convenience helpers bridging directly to ColdFrontendArtifact.
   [[nodiscard]] static bool CaptureToArtifact(const FEXCore::IR::IRListView& IRView,
@@ -191,6 +214,13 @@ public:
   bool RecordDeclinedColdProbeView(const ColdFrontendReuseKeyView& Key,
                                    const FEXCore::IR::IRListView& IRView,
                                    const ColdFrontendSnapshotMeta& Meta);
+
+  // Exact-mode repeatable storage (supports MultiBlockJIT with loops, jcc,
+  // call rel32, and HasPage2=true with full Page2 byte validation & DirectCallSite
+  // metadata). Strictly isolates MultiBlockJIT from SingleBlockColdProbe/JIT.
+  bool RecordExactFrontendView(const ColdFrontendReuseKeyView& Key,
+                               const FEXCore::IR::IRListView& IRView,
+                               const ColdFrontendSnapshotMeta& Meta);
 
   // Consumer: one-shot exact-match lookup & IR restore for SingleBlockJIT fallback.
   // Rejects EnableMultiblock==true / MultiBlockJIT with MultiblockMismatch.
@@ -285,6 +315,7 @@ private:
     uint32_t Next {kInvalidSlotIdx};
     bool Active {false};
     uint64_t BytesHash {0};
+    uint64_t Page2BytesHash {0};
     DirectSlot Data {};
   };
 

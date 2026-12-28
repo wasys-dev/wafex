@@ -119,6 +119,18 @@ bool CapturedIRListSnapshot::CaptureIRListViewCompactInto(const FEXCore::IR::IRL
                                                           const uint8_t* InGuestBytesPtr,
                                                           size_t InGuestBytesLen,
                                                           CapturedIRListSnapshot& OutSnapshot) {
+  return CaptureIRListViewCompactWithPage2Into(
+      IRView, Meta, InGuestBytesPtr, InGuestBytesLen, nullptr, 0U, OutSnapshot);
+}
+
+bool CapturedIRListSnapshot::CaptureIRListViewCompactWithPage2Into(
+    const FEXCore::IR::IRListView& IRView,
+    const ColdFrontendSnapshotMeta& Meta,
+    const uint8_t* Page1BytesPtr,
+    size_t Page1BytesLen,
+    const uint8_t* Page2BytesPtr,
+    size_t Page2BytesLen,
+    CapturedIRListSnapshot& OutSnapshot) {
   const uintptr_t SrcData = IRView.GetData();
   const size_t SrcDataSize = IRView.GetDataSize();
   const uintptr_t SrcList = IRView.GetListData();
@@ -127,7 +139,8 @@ bool CapturedIRListSnapshot::CaptureIRListViewCompactInto(const FEXCore::IR::IRL
   if (!ValidateBufferGeometry(SrcData, SrcDataSize, SrcList, SrcListSize)) {
     return false;
   }
-  if (InGuestBytesLen > 0U && InGuestBytesPtr == nullptr) {
+  if ((Page1BytesLen > 0U && Page1BytesPtr == nullptr) ||
+      (Page2BytesLen > 0U && Page2BytesPtr == nullptr)) {
     return false;
   }
   const bool WasPostRA = IRView.PostRA();
@@ -137,10 +150,11 @@ bool CapturedIRListSnapshot::CaptureIRListViewCompactInto(const FEXCore::IR::IRL
        Meta.DecodedInstructions == 0U || Meta.DecodedInstructions >= Meta.ProducerMaxInstructions)) {
     return false;
   }
-  if (InGuestBytesLen > kMaxDataBytes) {
+  if (Page1BytesLen > kMaxDataBytes || Page2BytesLen > kMaxDataBytes) {
     return false;
   }
-  const size_t DataOff = AlignUp16(InGuestBytesLen);
+  const size_t TotalGuest = Page1BytesLen + Page2BytesLen;
+  const size_t DataOff = AlignUp16(TotalGuest);
   const size_t ListOff = DataOff + AlignUp16(SrcDataSize);
   const size_t TotalNeeded = ListOff + SrcListSize;
   if (TotalNeeded < ListOff ||
@@ -148,8 +162,11 @@ bool CapturedIRListSnapshot::CaptureIRListViewCompactInto(const FEXCore::IR::IRL
     return false;
   }
   uint8_t* Base = OutSnapshot.CompactStorage.get();
-  if (InGuestBytesLen > 0U) {
-    std::memcpy(Base, InGuestBytesPtr, InGuestBytesLen);
+  if (Page1BytesLen > 0U) {
+    std::memcpy(Base, Page1BytesPtr, Page1BytesLen);
+  }
+  if (Page2BytesLen > 0U) {
+    std::memcpy(Base + Page1BytesLen, Page2BytesPtr, Page2BytesLen);
   }
   std::memcpy(Base + DataOff, reinterpret_cast<const void*>(SrcData), SrcDataSize);
   std::memcpy(Base + ListOff, reinterpret_cast<const void*>(SrcList), SrcListSize);
@@ -157,7 +174,8 @@ bool CapturedIRListSnapshot::CaptureIRListViewCompactInto(const FEXCore::IR::IRL
   OutSnapshot.DataCapacity = 0;
   OutSnapshot.ListData.reset();
   OutSnapshot.ListCapacity = 0;
-  OutSnapshot.GuestBytesSize = InGuestBytesLen;
+  OutSnapshot.GuestBytesSize = Page1BytesLen;
+  OutSnapshot.Page2BytesSize = Page2BytesLen;
   OutSnapshot.DataOffset = DataOff;
   OutSnapshot.ListOffset = ListOff;
   OutSnapshot.DataSize = SrcDataSize;
@@ -174,6 +192,9 @@ bool CapturedIRListSnapshot::CaptureIRListViewCompactInto(const FEXCore::IR::IRL
   OutSnapshot.VerifiedMarkerCount = Meta.VerifiedMarkerCount;
   OutSnapshot.MultiblockClosed = Meta.MultiblockClosed;
   OutSnapshot.ProducerMaxInstructions = Meta.ProducerMaxInstructions;
+  OutSnapshot.CallSiteInsns = Meta.CallSiteInsns;
+  OutSnapshot.CallSiteBytes = Meta.CallSiteBytes;
+  OutSnapshot.CallSiteTarget = Meta.CallSiteTarget;
   return true;
 }
 
@@ -708,10 +729,12 @@ void ColdProbeFallbackReuseSession::ClearAndRecycleNoRebuild(uint32_t Idx) noexc
   N.Active = false;
   --ActiveCount_;
   N.BytesHash = 0ULL;
+  N.Page2BytesHash = 0ULL;
   auto& D = N.Data;
   D.Key.GuestBytes.clear();
   D.MetaView = {};
   D.Snapshot.GuestBytesSize = 0;
+  D.Snapshot.Page2BytesSize = 0;
   D.Snapshot.DataOffset = 0;
   D.Snapshot.ListOffset = 0;
   D.Snapshot.DataSize = 0;
@@ -719,6 +742,9 @@ void ColdProbeFallbackReuseSession::ClearAndRecycleNoRebuild(uint32_t Idx) noexc
   D.Snapshot.WasPostRA = false;
   D.Snapshot.MultiblockClosed = false;
   D.Snapshot.ProducerMaxInstructions = 0;
+  D.Snapshot.CallSiteInsns = 0;
+  D.Snapshot.CallSiteBytes = 0;
+  D.Snapshot.CallSiteTarget = 0;
   N.Next = FreeHead_;
   FreeHead_ = Idx;
 }
@@ -764,9 +790,21 @@ uint32_t ColdProbeFallbackReuseSession::FindBestCandidate(const ColdFrontendReus
                                                              : D.Key.GuestBytes.data();
       const size_t StoredLen = D.Snapshot.CompactStorage ? D.Snapshot.GuestBytesSize
                                                          : D.Key.GuestBytes.size();
-      const ReuseRejectReason Reason = ColdFrontendReuseCache::ValidateMatchViewWithBytes(
+      ReuseRejectReason Reason = ColdFrontendReuseCache::ValidateMatchViewWithBytes(
           D.Key, StoredBytes, StoredLen, Query, AllowCommonFrontend, &D.MetaView,
           Slots_[Idx].BytesHash);
+      if (Reason == ReuseRejectReason::None && D.Key.HasPage2 &&
+          (D.Snapshot.Page2BytesSize > 0U || Query.Page2BytesSize > 0U)) {
+        const uint8_t* StoredP2 = D.Snapshot.Page2BytesPtr();
+        if (D.Snapshot.Page2BytesSize != Query.Page2BytesSize ||
+            StoredP2 == nullptr || Query.Page2BytesPtr == nullptr ||
+            (Slots_[Idx].Page2BytesHash != 0ULL &&
+             Slots_[Idx].Page2BytesHash !=
+                 ColdFrontendReuseCache::HashGuestBytes64(Query.Page2BytesPtr, Query.Page2BytesSize)) ||
+            std::memcmp(StoredP2, Query.Page2BytesPtr, Query.Page2BytesSize) != 0) {
+          Reason = ReuseRejectReason::BytesMismatch;
+        }
+      }
       if (Reason == ReuseRejectReason::None) {
         OutReason = ReuseRejectReason::None;
         return Idx;
@@ -821,35 +859,21 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
   return RecordDeclinedColdProbeView(MakeKeyView(Key), IRView, Meta);
 }
 
-bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbeView(
+bool ColdProbeFallbackReuseSession::RecordExactFrontendView(
     const ColdFrontendReuseKeyView& Key,
     const FEXCore::IR::IRListView& IRView,
     const ColdFrontendSnapshotMeta& Meta) {
+  // Enforce strict role/multiblock consistency and mandatory Page2 bytes on HasPage2.
   if (MaxEntries_ == 0U ||
-      Key.RegionKind != FrontendRegionKind::SingleBlockColdProbe ||
-      Key.EnableMultiblock) {
+      (Key.RegionKind == FrontendRegionKind::MultiBlockJIT && !Key.EnableMultiblock) ||
+      (Key.RegionKind != FrontendRegionKind::MultiBlockJIT && Key.EnableMultiblock)) {
     ++SessionStats_.ProducerRejects;
     return false;
   }
-  // Reject ineligible non-BudgetProof probes on cheap scalar flags FIRST
-  // (~3 instructions, ZERO IR walks, ZERO hashes, ZERO copies, ZERO evictions).
-  if (StoreOnlyBudgetProofEligible_ &&
-      !(Key.MultiblockClosed &&
-        !Key.HasPage2 &&
-        !Key.Compat32 &&
-        !Key.TrapFlagOrSingleStep &&
-        Key.MaxInstructions == 32U &&
-        Key.EntryPC == Key.BasePC &&
-        Key.RegionCodeSize > 0U &&
-        Key.RegionCodeSize <= 4096ULL - (Key.EntryPC & 4095ULL) &&
-        Key.RegionCodeSize <= std::numeric_limits<uint64_t>::max() - Key.EntryPC &&
-        Key.DecodedBytes == Key.RegionCodeSize &&
-        Meta.ProducerMaxInstructions == 32U &&
-        Key.BudgetContextSafe &&
-        !Meta.HasTrailingPartialInsn &&
-        Meta.DecodedInstructions > 0U &&
-        Meta.DecodedInstructions < 32U)) {
-    ++SessionStats_.ProducerSkippedIneligible;
+  if (Key.HasPage2 &&
+      (Key.Page2Size == 0U || Key.Page2BytesPtr == nullptr ||
+       Key.Page2BytesSize != static_cast<size_t>(Key.Page2Size))) {
+    ++SessionStats_.ProducerRejects;
     return false;
   }
   if (!ColdFrontendReuseCache::IsKeyViewWellFormed(Key) ||
@@ -859,7 +883,9 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbeView(
       Meta.DecodedBytes != Key.DecodedBytes ||
       Meta.MultiblockClosed != Key.MultiblockClosed ||
       (Meta.ProducerMaxInstructions != 0U &&
-       (Meta.ProducerMaxInstructions != Key.MaxInstructions ||
+       (Key.RegionKind != FrontendRegionKind::SingleBlockColdProbe ||
+        Key.EnableMultiblock ||
+        Meta.ProducerMaxInstructions != Key.MaxInstructions ||
         !Key.BudgetContextSafe ||
         !CapturedIRListSnapshot::ClassifyClosedBlockForReuse(
              IRView, Key.BasePC, Key.RegionCodeSize, Key.HasPage2)
@@ -868,8 +894,6 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbeView(
     return false;
   }
 
-  // O(1) lookup of an existing matching slot via flat open-addressed index,
-  // or recycle a free/LRU flat slot with ZERO node/alloc churn.
   uint32_t Target = kInvalidSlotIdx;
   bool ReplacingExisting = false;
   uint64_t OldEntryPC = Key.EntryPC;
@@ -922,10 +946,9 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbeView(
   }
 
   auto& Dst = Slots_[Target].Data;
-  // Compact single contiguous 16-byte-aligned allocation holding
-  // [GuestBytes | pad16 | IRData | pad16 | IRList] (1 buffer instead of 3!).
-  if (!CapturedIRListSnapshot::CaptureIRListViewCompactInto(
-          IRView, Meta, Key.GuestBytesPtr, Key.GuestBytesSize, Dst.Snapshot)) {
+  if (!CapturedIRListSnapshot::CaptureIRListViewCompactWithPage2Into(
+          IRView, Meta, Key.GuestBytesPtr, Key.GuestBytesSize,
+          Key.Page2BytesPtr, Key.Page2BytesSize, Dst.Snapshot)) {
     if (ReplacingExisting) {
       ClearAndRecycle(Target, OldEntryPC);
     } else {
@@ -941,7 +964,6 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbeView(
        Dst.Key.HasPage2 != Key.HasPage2 ||
        Dst.Key.Page2Base != Key.Page2Base ||
        Dst.Key.Page2Size != Key.Page2Size);
-  // Keep Dst.Key.GuestBytes empty (bytes live contiguously inside Dst.Snapshot.CompactStorage).
   Dst.Key.GuestArch = Key.GuestArch;
   Dst.Key.EntryPC = Key.EntryPC;
   Dst.Key.BasePC = Key.BasePC;
@@ -970,6 +992,9 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbeView(
   Dst.Key.PageAuthFlags = Key.PageAuthFlags;
   Dst.Key.SessionId = Key.SessionId;
   Slots_[Target].BytesHash = ColdFrontendReuseCache::HashGuestBytes64(Key.GuestBytesPtr, Key.GuestBytesSize);
+  Slots_[Target].Page2BytesHash = (Key.Page2BytesSize > 0U)
+      ? ColdFrontendReuseCache::HashGuestBytes64(Key.Page2BytesPtr, Key.Page2BytesSize)
+      : 0ULL;
 
   Dst.MetaView.DecodedInstructions = Dst.Snapshot.DecodedInstructions;
   Dst.MetaView.DecodedBytes = Dst.Snapshot.DecodedBytes;
@@ -992,6 +1017,40 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbeView(
   }
   ++SessionStats_.ProducerStores;
   return true;
+}
+
+bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbeView(
+    const ColdFrontendReuseKeyView& Key,
+    const FEXCore::IR::IRListView& IRView,
+    const ColdFrontendSnapshotMeta& Meta) {
+  if (MaxEntries_ == 0U ||
+      Key.RegionKind != FrontendRegionKind::SingleBlockColdProbe ||
+      Key.EnableMultiblock) {
+    ++SessionStats_.ProducerRejects;
+    return false;
+  }
+  // Reject ineligible non-BudgetProof probes on cheap scalar flags FIRST
+  // (~3 instructions, ZERO IR walks, ZERO hashes, ZERO copies, ZERO evictions).
+  if (StoreOnlyBudgetProofEligible_ &&
+      !(Key.MultiblockClosed &&
+        !Key.HasPage2 &&
+        !Key.Compat32 &&
+        !Key.TrapFlagOrSingleStep &&
+        Key.MaxInstructions == 32U &&
+        Key.EntryPC == Key.BasePC &&
+        Key.RegionCodeSize > 0U &&
+        Key.RegionCodeSize <= 4096ULL - (Key.EntryPC & 4095ULL) &&
+        Key.RegionCodeSize <= std::numeric_limits<uint64_t>::max() - Key.EntryPC &&
+        Key.DecodedBytes == Key.RegionCodeSize &&
+        Meta.ProducerMaxInstructions == 32U &&
+        Key.BudgetContextSafe &&
+        !Meta.HasTrailingPartialInsn &&
+        Meta.DecodedInstructions > 0U &&
+        Meta.DecodedInstructions < 32U)) {
+    ++SessionStats_.ProducerSkippedIneligible;
+    return false;
+  }
+  return RecordExactFrontendView(Key, IRView, Meta);
 }
 
 bool ColdProbeFallbackReuseSession::TryConsumeImpl(
@@ -1043,6 +1102,9 @@ bool ColdProbeFallbackReuseSession::TryConsumeImpl(
   OutMeta.VerifiedMarkerCount = S.VerifiedMarkerCount;
   OutMeta.MultiblockClosed = S.MultiblockClosed;
   OutMeta.ProducerMaxInstructions = S.ProducerMaxInstructions;
+  OutMeta.CallSiteInsns = S.CallSiteInsns;
+  OutMeta.CallSiteBytes = S.CallSiteBytes;
+  OutMeta.CallSiteTarget = S.CallSiteTarget;
 
   // Swap caller's OutSnapshot with the slot so repeated consumers recycle
   // aligned Data/ListData buffers with zero malloc/free churn.
@@ -1136,6 +1198,9 @@ const CapturedIRListSnapshot* ColdProbeFallbackReuseSession::LookupReusableSnaps
   OutMeta.VerifiedMarkerCount = S.VerifiedMarkerCount;
   OutMeta.MultiblockClosed = S.MultiblockClosed;
   OutMeta.ProducerMaxInstructions = S.ProducerMaxInstructions;
+  OutMeta.CallSiteInsns = S.CallSiteInsns;
+  OutMeta.CallSiteBytes = S.CallSiteBytes;
+  OutMeta.CallSiteTarget = S.CallSiteTarget;
   OutReason = ReuseRejectReason::None;
   ++CacheStats_.Hits;
   ++SessionStats_.ConsumerHits;
