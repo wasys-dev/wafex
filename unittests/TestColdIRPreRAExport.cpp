@@ -4916,7 +4916,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                  1024u, false, false, false},
                 {"python3",
                  {"/usr/bin/python3", "/usr/bin/python3.12", "/usr/bin/python3.11", nullptr},
-                 400u, false, true, true},
+                 600u, false, true, true},
                 {"libz3.so.4",
                  {"/usr/lib/x86_64-linux-gnu/libz3.so.4", "/lib/x86_64-linux-gnu/libz3.so.4", nullptr, nullptr},
                  400u, false, true, true},
@@ -8610,6 +8610,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           PyPre, PyTotal, Z3Pre, Z3Total, TarPre, TarTotal, GrepPre, GrepTotal,
                           AppTopNonX87.empty() ? "none" : AppTopNonX87.c_str());
               std::printf("[AUDIT-W510-APP-ALL] %s\n", AppTopAll.empty() ? "none" : AppTopAll.c_str());
+              CHECK(DiffExecFuncs >= 1100u);
               std::printf("[PASS] H3 W510 TwelveBin4100PythonZ3Audit: total_funcs=%u pre_exported=%u pre_pct=%.1f post_exported=%u python3_pre=%u/%u libz3_pre=%u/%u sidecar_accepted=%u/%u diff_exec_funcs=%u diff_exec_runs=%u prera_only_exec_funcs=%u closed_gaps=0 mismatches=%u\n",
                           TotalFuncs, TotalPreOk, PrePct, TotalPostOk,
                           PyPre, PyTotal, Z3Pre, Z3Total,
