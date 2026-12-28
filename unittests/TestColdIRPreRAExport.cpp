@@ -212,6 +212,12 @@ void RunCir3(const Wafex::ColdIR::ColdIR2BExportResult& Exp,
   OutGpr = OutS.Gpr;
 }
 
+size_t gAuditCalls = 0u;
+size_t gAuditPreRecs = 0u;
+size_t gAuditPostRecs = 0u;
+size_t gAuditPreBytes = 0u;
+size_t gAuditPostBytes = 0u;
+
 void AssertPreRAPostRADiffMatch(const char* Name,
                                 const Wafex::ColdIR::ColdIR2BExportResult& PreExp,
                                 const Wafex::ColdIR::ColdIR2BExportResult& PostExp,
@@ -236,6 +242,11 @@ void AssertPreRAPostRADiffMatch(const char* Name,
     std::fflush(stderr);
     std::exit(1);
   }
+  ++gAuditCalls;
+  gAuditPreRecs += PreExp.RecordCount;
+  gAuditPostRecs += PostExp.RecordCount;
+  gAuditPreBytes += PreExp.Cir3Bytes.size();
+  gAuditPostBytes += PostExp.Cir3Bytes.size();
   WafexColdIRMemOps PreOps {PreMem, TestMemRead, TestMemProbeWrite, TestMemWrite};
   WafexColdIRMemOps PostOps {PostMem, TestMemRead, TestMemProbeWrite, TestMemWrite};
   ExecState OutPostState {};
@@ -797,7 +808,48 @@ void TestSyntheticGuardsAndSeparation() {
     CHECK(!Res.Success && Res.RejectReason == "condjump_non_nzcv");
   }
 
-  std::printf("[PASS] TestColdIRPreRAExport synthetic guards & SSA separation (12 cases)\n");
+  // 13. Anti-clobber alias guard: LoadContext(RAX) overwritten by StoreContext(RAX) before
+  // StoreContext(RBX, oldRAX) MUST copy into a temp slot (NOT direct-alias arch slot 0).
+  {
+    SynthPreRAIR B;
+    FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
+    auto* CB = MakeBase(B, HdrW, CBW, BeginW);
+    FEXCore::IR::IROp_LoadContext* Ld = nullptr;
+    auto LdW = B.AppendOp(FEXCore::IR::IROps::OP_LOADCONTEXT, FEXCore::IR::OpSize::i64Bit, &Ld);
+    Ld->Class = FEXCore::IR::RegClass::GPR; Ld->Offset = static_cast<uint32_t>(kGprBase + 0u * 8u);
+    B.LinkNext(BeginW, LdW);
+    FEXCore::IR::IROp_InlineConstant* C2 = nullptr;
+    auto C2W = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &C2);
+    C2->Constant = 0x2222;
+    B.LinkNext(LdW, C2W);
+    FEXCore::IR::IROp_StoreContext* StA = nullptr;
+    auto StAW = B.AppendOp(FEXCore::IR::IROps::OP_STORECONTEXT, FEXCore::IR::OpSize::i64Bit, &StA);
+    StA->Class = FEXCore::IR::RegClass::GPR; StA->Offset = static_cast<uint32_t>(kGprBase + 0u * 8u);
+    StA->Value = C2W;
+    B.LinkNext(C2W, StAW);
+    FEXCore::IR::IROp_StoreContext* StB = nullptr;
+    auto StBW = B.AppendOp(FEXCore::IR::IROps::OP_STORECONTEXT, FEXCore::IR::OpSize::i64Bit, &StB);
+    StB->Class = FEXCore::IR::RegClass::GPR; StB->Offset = static_cast<uint32_t>(kGprBase + 3u * 8u);
+    StB->Value = LdW;
+    B.LinkNext(StAW, StBW);
+    FEXCore::IR::IROp_InlineConstant* TC = nullptr;
+    auto TCW = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &TC);
+    TC->Constant = static_cast<int64_t>(kTarget);
+    B.LinkNext(StBW, TCW);
+    MakeExit(B, CBW, CB, TCW, TCW);
+    auto View = B.MakeView(HdrW, CBW, 1u, /*PostRA=*/false);
+    Wafex::ColdIR::ColdIR2BExportInput In;
+    In.EntryRIP = kEntry; In.ExpectedGuestInsns = 2u;
+    const auto Res = Wafex::ColdIR::ExportPreRAToCIR3(View, In);
+    CHECK(Res.Success);
+    std::array<uint64_t, 16> InGpr{}, OutGpr{};
+    InGpr[0] = 0x1111ULL;
+    InGpr[3] = 0x9999ULL;
+    ExecCir3(Res, kEntry, InGpr, OutGpr);
+    CHECK(OutGpr[0] == 0x2222ULL && OutGpr[3] == 0x1111ULL);
+  }
+
+  std::printf("[PASS] TestColdIRPreRAExport synthetic guards & SSA separation (13 cases)\n");
   std::fflush(stdout);
 }
 
@@ -2368,6 +2420,9 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   munmap(CP2, 4096u);
   munmap(DP1, 4096u);
   munmap(DP2, 4096u);
+  const double Ratio = gAuditPostRecs ? (100.0 * static_cast<double>(gAuditPreRecs) / static_cast<double>(gAuditPostRecs)) : 0.0;
+  std::printf("[AUDIT] PreRA vs PostRA (%zu calls): pre_recs=%zu post_recs=%zu (ratio=%.1f%%) pre_bytes=%zu post_bytes=%zu\n",
+              gAuditCalls, gAuditPreRecs, gAuditPostRecs, Ratio, gAuditPreBytes, gAuditPostBytes);
   std::printf("[PASS] TestColdIRPreRAExport real-FEX Pre-RA vs Post-RA diff oracle (70 groups)\n");
   std::fflush(stdout);
 }

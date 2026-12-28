@@ -276,6 +276,12 @@ inline constexpr FEXCore::IR::IROps kPreRASupportedOps[] = {
   FEXCore::IR::IROps::OP_VECTORIMM,
   FEXCore::IR::IROps::OP_WASMVPMULHRSW,
   FEXCore::IR::IROps::OP_WASMVHORIZONTALSATWORD,
+  FEXCore::IR::IROps::OP_VSQXTN,
+  FEXCore::IR::IROps::OP_VBROADCASTFROMMEM,
+  FEXCore::IR::IROps::OP_WASMVBROADCASTFROMMEM,
+  FEXCore::IR::IROps::OP_VSADDLP,
+  FEXCore::IR::IROps::OP_VSADALP,
+  FEXCore::IR::IROps::OP_VUADALP,
   FEXCore::IR::IROps::OP_VUSHRNI,
   FEXCore::IR::IROps::OP_VRSHRN,
   FEXCore::IR::IROps::OP_VUSHRNI2,
@@ -670,12 +676,37 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   // Stack-only liveness for dead GPR/Vec temp recycling inside LowerPreRAToCIR3Impl
   // (ExportPreRAToCIR3 fast decline stays zero-init-free and zero-alloc).
   uint16_t LastUseOpIdx[kMaxFastSSA]{};
+  uint16_t FirstGprWriteOpIdx[kGuestGPRCount];
+  uint16_t FirstVecWriteOpIdx[kGuestXmmCount];
+  for (uint32_t r = 0u; r < kGuestGPRCount; ++r) FirstGprWriteOpIdx[r] = 0xffffu;
+  for (uint32_t v = 0u; v < kGuestXmmCount; ++v) FirstVecWriteOpIdx[v] = 0xffffu;
   {
     uint16_t ScanIdx = 0u;
     for (auto [CN, IROp] : IR.GetCode(Blocks[0].Node)) {
-      (void)CN;
       ++ScanIdx;
       if (!IROp) break;
+      if (IROp->Op == FEXCore::IR::IROps::OP_STOREREGISTER) {
+        const FEXCore::IR::PhysicalRegister DPR(CN);
+        if (DPR.AsRegClass() == FEXCore::IR::RegClass::FPRFixed && DPR.Reg < kGuestXmmCount) {
+          if (FirstVecWriteOpIdx[DPR.Reg] == 0xffffu) FirstVecWriteOpIdx[DPR.Reg] = ScanIdx;
+        } else if (DPR.AsRegClass() == FEXCore::IR::RegClass::GPRFixed && DPR.Reg < kGuestGPRCount) {
+          if (FirstGprWriteOpIdx[DPR.Reg] == 0xffffu) FirstGprWriteOpIdx[DPR.Reg] = ScanIdx;
+        }
+      } else if (IROp->Op == FEXCore::IR::IROps::OP_STORECONTEXT) {
+        const auto* Sc = IR.GetOp<FEXCore::IR::IROp_StoreContext>(CN);
+        if (Sc->Class == FEXCore::IR::RegClass::FPR) {
+          if (const auto Xi = GuestXmmFromCtxOffset(static_cast<uint64_t>(Sc->Offset))) {
+            if (FirstVecWriteOpIdx[*Xi] == 0xffffu) FirstVecWriteOpIdx[*Xi] = ScanIdx;
+          }
+        } else if (Sc->Class == FEXCore::IR::RegClass::GPR) {
+          if (const auto Gi = GuestGprFromCtxOffset(static_cast<uint64_t>(Sc->Offset))) {
+            if (FirstGprWriteOpIdx[*Gi] == 0xffffu) FirstGprWriteOpIdx[*Gi] = ScanIdx;
+          }
+        }
+      } else if (IROp->Op == FEXCore::IR::IROps::OP_PUSH || IROp->Op == FEXCore::IR::IROps::OP_POP ||
+                 IROp->Op == FEXCore::IR::IROps::OP_RMWHANDLE) {
+        if (FirstGprWriteOpIdx[kGuestRspSlot] == 0xffffu) FirstGprWriteOpIdx[kGuestRspSlot] = ScanIdx;
+      }
       const uint8_t NumArgs = FEXCore::IR::GetArgs(IROp->Op);
       for (uint8_t A = 0u; A < NumArgs; ++A) {
         const auto& Arg = IROp->Args[A];
@@ -731,7 +762,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
     const auto Id = NodeIdOf(Value);
     if (!Id || !HasSlot(*Id)) return std::nullopt;
     const uint8_t Slot = SsaToSlot[*Id];
-    return IsTempSlot(Slot) ? std::optional<uint8_t>{Slot} : std::nullopt;
+    return (Slot <= kCir3MaxTempSlot) ? std::optional<uint8_t>{Slot} : std::nullopt;
   };
   uint8_t FreeVecTempMask = 0xffu; // slots 16..23
   auto HasVecSlot = [&](uint32_t Id) noexcept -> bool {
@@ -754,7 +785,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
     const auto Id = NodeIdOf(Value);
     if (!Id || !HasVecSlot(*Id)) return std::nullopt;
     const uint8_t Slot = VecToSlot[*Id];
-    return (Slot >= kCir3VecTempBase && Slot < kCir3VecSlots) ? std::optional<uint8_t>{Slot} : std::nullopt;
+    return (Slot < kCir3VecSlots) ? std::optional<uint8_t>{Slot} : std::nullopt;
   };
   auto LookupEpOffset = [&](FEXCore::IR::OrderedNodeWrapper Value) noexcept -> std::optional<uint64_t> {
     if (const auto C = TryResolveConst(IR, Value, Input.EntryRIP)) {
@@ -1047,6 +1078,98 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   uint64_t TakenRIP = 0u;
   std::optional<uint64_t> PendingStoreRip;
 
+  uint16_t GprWrittenBeforeMask = 0u;
+  uint16_t VecWrittenBeforeMask = 0u;
+  auto CanAliasGprRead = [&](uint32_t Id, uint8_t Reg, uint8_t W) noexcept -> bool {
+    return W == 8u && Reg < kGuestGPRCount && Reg != kGuestRspSlot && Id < kMaxFastSSA &&
+           ((GprWrittenBeforeMask & (1u << Reg)) == 0u) &&
+           LastUseOpIdx[Id] > 0u && LastUseOpIdx[Id] < FirstGprWriteOpIdx[Reg];
+  };
+  auto CanAliasVecRead = [&](uint32_t Id, uint8_t Xmm) noexcept -> bool {
+    return Xmm < kGuestXmmCount && Id < kMaxFastSSA &&
+           ((VecWrittenBeforeMask & (1u << Xmm)) == 0u) &&
+           LastUseOpIdx[Id] > 0u && LastUseOpIdx[Id] < FirstVecWriteOpIdx[Xmm];
+  };
+  auto IsFusableGprProducer = [](Cir3Op Op) noexcept -> bool {
+    switch (Op) {
+    case Cir3Op::Const: case Cir3Op::Copy: case Cir3Op::Add: case Cir3Op::Sub:
+    case Cir3Op::And: case Cir3Op::Or: case Cir3Op::Xor: case Cir3Op::Shl:
+    case Cir3Op::Shr: case Cir3Op::Sar: case Cir3Op::Not: case Cir3Op::Load:
+    case Cir3Op::LoadScaled: case Cir3Op::LoadTls: case Cir3Op::Select:
+    case Cir3Op::Ctz: case Cir3Op::Clz: case Cir3Op::Bfe: case Cir3Op::Bfi:
+    case Cir3Op::Mul: case Cir3Op::Ror: case Cir3Op::Rev: case Cir3Op::SelectCc:
+    case Cir3Op::AdcSbb: case Cir3Op::Mulh: case Cir3Op::BitCount:
+    case Cir3Op::LoadCtxField: case Cir3Op::Extr: case Cir3Op::Bswap:
+    case Cir3Op::VecToGpr: case Cir3Op::VecExtractElem: case Cir3Op::VecPmovmskb:
+    case Cir3Op::Crc32:
+      return true;
+    default:
+      return false;
+    }
+  };
+  auto IsFusableVecProducer = [](const Cir3Record& R) noexcept -> bool {
+    const Cir3Op Op = static_cast<Cir3Op>(R.Op);
+    if (Op == Cir3Op::VecAluExt && (R.FlagsMode == 90u || R.FlagsMode == 91u)) return false;
+    switch (Op) {
+    case Cir3Op::VecLoad: case Cir3Op::VecMov: case Cir3Op::VecXor: case Cir3Op::VecAnd:
+    case Cir3Op::VecOr: case Cir3Op::VecFromGpr: case Cir3Op::VecZipLo: case Cir3Op::VecZipHi:
+    case Cir3Op::VecInsertElem: case Cir3Op::VecCmpEqB: case Cir3Op::VecAddI:
+    case Cir3Op::VecSubI: case Cir3Op::VecAluExt: case Cir3Op::VecShiftI:
+    case Cir3Op::VecExtr: case Cir3Op::VecBsl: case Cir3Op::VecElem:
+      return true;
+    default:
+      return false;
+    }
+  };
+  auto TryFuseVecStore = [&](uint8_t ArchDst, FEXCore::IR::OrderedNodeWrapper Val) noexcept -> bool {
+    const auto Src = ResolveVecSlot(Val);
+    if (!Src) return false;
+    if (*Src == ArchDst) return true;
+    const auto SrcId = NodeIdOf(Val);
+    if (SrcId && *SrcId < kMaxFastSSA && LastUseOpIdx[*SrcId] == CurOpIdx &&
+        *Src >= kCir3VecTempBase && Records.Count > 0u) {
+      Cir3Record& Prev = Records.Data[Records.Count - 1u];
+      if (Prev.Dst == *Src && IsFusableVecProducer(Prev)) {
+        if (static_cast<Cir3Op>(Prev.Op) == Cir3Op::VecMov && Prev.Src == ArchDst) {
+          --Records.Count;
+        } else {
+          Prev.Dst = ArchDst;
+        }
+        return true;
+      }
+    }
+    return false;
+  };
+  auto TryFuseGprStore = [&](uint8_t ArchDst, uint8_t W, FEXCore::IR::OrderedNodeWrapper Val) noexcept -> bool {
+    const auto Src = ResolveSsaSlot(Val);
+    if (!Src) return false;
+    if (*Src == ArchDst && W == 8u) {
+      if (ArchDst == kGuestRspSlot) InvalidateStackTracking();
+      return true;
+    }
+    const auto SrcId = NodeIdOf(Val);
+    if (ArchDst != kGuestRspSlot && SrcId && *SrcId < kMaxFastSSA &&
+        LastUseOpIdx[*SrcId] == CurOpIdx && IsTempSlot(*Src) &&
+        GprSlotRefCount[*Src] == 1u && GprSlotPinned[*Src] == 0u &&
+        ((RspDerivedSlotMask & (1ULL << *Src)) == 0ULL) &&
+        ((RspCopySlotMask & (1ULL << *Src)) == 0ULL) &&
+        Records.Count > 0u) {
+      Cir3Record& Prev = Records.Data[Records.Count - 1u];
+      const Cir3Op PrevOp = static_cast<Cir3Op>(Prev.Op);
+      if (Prev.Dst == *Src && Prev.Width == W && IsFusableGprProducer(PrevOp)) {
+        if (PrevOp == Cir3Op::Copy && Prev.Src == ArchDst && W == 8u) {
+          --Records.Count;
+        } else {
+          Prev.Dst = ArchDst;
+          if (LastFlagDstSlot && *LastFlagDstSlot == *Src) {
+            LastFlagDstSlot = ArchDst;
+          }
+        }
+        return true;
+      }
+    }
+    return false;
+  };
   uint16_t CurOpIdx = 0u;
   for (auto [CN, IROp] : IR.GetCode(Blocks[0].Node)) {
     ++CurOpIdx;
@@ -1076,13 +1199,20 @@ ColdIR2BExportResult ExportPreRAToCIR3(
 
     case FEXCore::IR::IROps::OP_LOADREGISTER: {
       const auto* Load = IR.GetOp<FEXCore::IR::IROp_LoadRegister>(CN);
+      const uint32_t Id = IR.GetID(CN).Value;
       if (Load->Class == FEXCore::IR::RegClass::FPR) {
         if (IROp->Size != FEXCore::IR::OpSize::i128Bit || Load->Reg >= kGuestXmmCount) {
           return Reject(Input.EntryRIP, "unsupported_loadreg", "LoadRegister");
         }
+        const uint8_t Xmm = static_cast<uint8_t>(Load->Reg);
+        if (CanAliasVecRead(Id, Xmm)) {
+          VecSlotValid[Id >> 6] |= (1ULL << (Id & 63u));
+          VecToSlot[Id] = Xmm;
+          break;
+        }
         const auto Dst = AllocVecTemp(CN);
         if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", "LoadRegister");
-        if (const char* E = Emit(Cir3Op::VecMov, 16u, *Dst, static_cast<uint8_t>(Load->Reg), 0u, 0u, 0u); E) {
+        if (const char* E = Emit(Cir3Op::VecMov, 16u, *Dst, Xmm, 0u, 0u, 0u); E) {
           return Reject(Input.EntryRIP, E, "LoadRegister");
         }
         break;
@@ -1091,12 +1221,17 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (!W || Load->Class != FEXCore::IR::RegClass::GPR || Load->Reg >= kGuestGPRCount) {
         return Reject(Input.EntryRIP, "unsupported_loadreg", "LoadRegister");
       }
+      const uint8_t Reg = static_cast<uint8_t>(Load->Reg);
+      if (CanAliasGprRead(Id, Reg, *W)) {
+        SetSlot(Id, Reg);
+        break;
+      }
       const auto Dst = AllocSsaTemp(CN);
       if (!Dst) return Reject(Input.EntryRIP, "temp_slot_overflow", "LoadRegister");
-      if (const char* E = Emit(Cir3Op::Copy, *W, *Dst, static_cast<uint8_t>(Load->Reg), 0u, 0u, 0u); E) {
+      if (const char* E = Emit(Cir3Op::Copy, *W, *Dst, Reg, 0u, 0u, 0u); E) {
         return Reject(Input.EntryRIP, E, "LoadRegister");
       }
-      if (Load->Reg == kGuestRspSlot && *W == 8u) {
+      if (Reg == kGuestRspSlot && *W == 8u) {
         MarkRspDerived(CN, *Dst);
       }
       break;
@@ -1107,6 +1242,12 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (P->Class == FEXCore::IR::RegClass::FPR && IROp->Size == FEXCore::IR::OpSize::i128Bit) {
         const auto XmmIdx = GuestXmmFromCtxOffset(static_cast<uint64_t>(P->Offset));
         if (!XmmIdx) return Reject(Input.EntryRIP, "unsupported_loadctx", "LoadContext");
+        const uint32_t Id = IR.GetID(CN).Value;
+        if (CanAliasVecRead(Id, *XmmIdx)) {
+          VecSlotValid[Id >> 6] |= (1ULL << (Id & 63u));
+          VecToSlot[Id] = *XmmIdx;
+          break;
+        }
         const auto Dst = AllocVecTemp(CN);
         if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", "LoadContext");
         if (const char* E = Emit(Cir3Op::VecMov, 16u, *Dst, *XmmIdx, 0u, 0u, 0u); E) {
@@ -1133,6 +1274,11 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (!W || P->Class != FEXCore::IR::RegClass::GPR || !GprIdx) {
         return Reject(Input.EntryRIP, "unsupported_loadctx", "LoadContext");
       }
+      const uint32_t Id = IR.GetID(CN).Value;
+      if (CanAliasGprRead(Id, *GprIdx, *W)) {
+        SetSlot(Id, *GprIdx);
+        break;
+      }
       const auto Dst = AllocSsaTemp(CN);
       if (!Dst) return Reject(Input.EntryRIP, "temp_slot_overflow", "LoadContext");
       if (const char* E = Emit(Cir3Op::Copy, *W, *Dst, *GprIdx, 0u, 0u, 0u); E) {
@@ -1151,10 +1297,14 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         if (IROp->Size != FEXCore::IR::OpSize::i128Bit || DPR.Reg >= kGuestXmmCount) {
           return Reject(Input.EntryRIP, "unsupported_storereg", "StoreRegister");
         }
+        const uint8_t ArchDst = static_cast<uint8_t>(DPR.Reg);
+        VecWrittenBeforeMask |= static_cast<uint16_t>(1u << ArchDst);
         const auto Src = ResolveVecSlot(St->Value);
         if (!Src) return Reject(Input.EntryRIP, "undef_vec_operand", "StoreRegister");
-        if (const char* E = Emit(Cir3Op::VecMov, 16u, static_cast<uint8_t>(DPR.Reg), *Src, 0u, 0u, 0u); E) {
-          return Reject(Input.EntryRIP, E, "StoreRegister");
+        if (!TryFuseVecStore(ArchDst, St->Value)) {
+          if (const char* E = Emit(Cir3Op::VecMov, 16u, ArchDst, *Src, 0u, 0u, 0u); E) {
+            return Reject(Input.EntryRIP, E, "StoreRegister");
+          }
         }
         break;
       }
@@ -1163,6 +1313,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         return Reject(Input.EntryRIP, "unsupported_storereg", "StoreRegister");
       }
       const uint8_t ArchDst = static_cast<uint8_t>(DPR.Reg);
+      GprWrittenBeforeMask |= static_cast<uint16_t>(1u << ArchDst);
       if (const auto C = TryResolveConst(IR, St->Value, Input.EntryRIP)) {
         if (const char* E = Emit(Cir3Op::Const, *W, ArchDst, 0u, 0u, kCir3FlagImmMode, C->Value & WidthMask(*W)); E) {
           return Reject(Input.EntryRIP, E, "StoreRegister");
@@ -1171,6 +1322,9 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       } else {
         const auto Src = ResolveSsaSlot(St->Value);
         if (!Src) return Reject(Input.EntryRIP, "undef_ssa_operand", "StoreRegister");
+        if (TryFuseGprStore(ArchDst, *W, St->Value)) {
+          break;
+        }
         if (const char* E = Emit(Cir3Op::Copy, *W, ArchDst, *Src, 0u, 0u, 0u); E) {
           return Reject(Input.EntryRIP, E, "StoreRegister");
         }
@@ -1209,10 +1363,13 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (P->Class == FEXCore::IR::RegClass::FPR && IROp->Size == FEXCore::IR::OpSize::i128Bit) {
         const auto XmmIdx = GuestXmmFromCtxOffset(static_cast<uint64_t>(P->Offset));
         if (!XmmIdx) return Reject(Input.EntryRIP, "unsupported_ir_op", "StoreContext");
+        VecWrittenBeforeMask |= static_cast<uint16_t>(1u << *XmmIdx);
         const auto Src = ResolveVecSlot(P->Value);
         if (!Src) return Reject(Input.EntryRIP, "undef_vec_operand", "StoreContext");
-        if (const char* E = Emit(Cir3Op::VecMov, 16u, *XmmIdx, *Src, 0u, 0u, 0u); E) {
-          return Reject(Input.EntryRIP, E, "StoreContext");
+        if (!TryFuseVecStore(*XmmIdx, P->Value)) {
+          if (const char* E = Emit(Cir3Op::VecMov, 16u, *XmmIdx, *Src, 0u, 0u, 0u); E) {
+            return Reject(Input.EntryRIP, E, "StoreContext");
+          }
         }
         break;
       }
@@ -1232,6 +1389,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (!W || P->Class != FEXCore::IR::RegClass::GPR || !GprIdx) {
         return Reject(Input.EntryRIP, "unsupported_ir_op", "StoreContext");
       }
+      GprWrittenBeforeMask |= static_cast<uint16_t>(1u << *GprIdx);
       if (const auto C = TryResolveConst(IR, P->Value, Input.EntryRIP)) {
         if (const char* E = Emit(Cir3Op::Const, *W, *GprIdx, 0u, 0u, kCir3FlagImmMode, C->Value & WidthMask(*W)); E) {
           return Reject(Input.EntryRIP, E, "StoreContext");
@@ -1240,6 +1398,9 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       } else {
         const auto Src = ResolveSsaSlot(P->Value);
         if (!Src) return Reject(Input.EntryRIP, "undef_ssa_operand", "StoreContext");
+        if (TryFuseGprStore(*GprIdx, *W, P->Value)) {
+          break;
+        }
         if (const char* E = Emit(Cir3Op::Copy, *W, *GprIdx, *Src, 0u, 0u, 0u); E) {
           return Reject(Input.EntryRIP, E, "StoreContext");
         }
@@ -4436,6 +4597,80 @@ ColdIR2BExportResult ExportPreRAToCIR3(
           if (const char* E = Emit(Cir3Op::VecAluExt, 8u, *Dst, 0u, 0u, 91u, Hi); E) {
             return Reject(Input.EntryRIP, E, "LoadNamedVectorIndexedConstant");
           }
+        }
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_VSQXTN: {
+      const auto EW = VecMemSizeToWidth(IROp->ElementSize);
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || !EW || *EW > 2u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_narrow", "VSQXTN");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VSQXTN>(CN);
+      const auto Src = ResolveVecSlot(V->Vector);
+      if (!Src) return Reject(Input.EntryRIP, "undef_vec_operand", "VSQXTN");
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", "VSQXTN");
+      if (const char* E = Emit(Cir3Op::VecAluExt, *EW, *Dst, *Src, 0u, 59u, 0u); E) {
+        return Reject(Input.EntryRIP, E, "VSQXTN");
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_VBROADCASTFROMMEM:
+    case FEXCore::IR::IROps::OP_WASMVBROADCASTFROMMEM: {
+      const auto EW = VecMemSizeToWidth(IROp->ElementSize);
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || !EW) {
+        return Reject(Input.EntryRIP, "unsupported_vec_broadcast", "VBroadcastFromMem");
+      }
+      const auto Addr = (IROp->Op == FEXCore::IR::IROps::OP_VBROADCASTFROMMEM)
+                      ? IR.GetOp<FEXCore::IR::IROp_VBroadcastFromMem>(CN)->Address
+                      : IR.GetOp<FEXCore::IR::IROp_WasmVBroadcastFromMem>(CN)->Address;
+      const auto Base = ResolveSsaSlot(Addr);
+      if (!Base) return Reject(Input.EntryRIP, "unsupported_vec_broadcast", "VBroadcastFromMem");
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", "VBroadcastFromMem");
+      if (const char* E = Emit(Cir3Op::VecLoad, *EW, *Dst, *Base, 0u, 0u, 0u); E) {
+        return Reject(Input.EntryRIP, E, "VBroadcastFromMem");
+      }
+      if (*EW < 16u) {
+        if (const char* E = Emit(Cir3Op::VecElem, *EW, *Dst, *Dst, 0u, 0u, 0u); E) {
+          return Reject(Input.EntryRIP, E, "VBroadcastFromMem");
+        }
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_VSADDLP:
+    case FEXCore::IR::IROps::OP_VSADALP:
+    case FEXCore::IR::IROps::OP_VUADALP: {
+      const auto EW = VecMemSizeToWidth(IROp->ElementSize);
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || !EW || *EW < 2u || *EW == 16u ||
+          (IROp->Op == FEXCore::IR::IROps::OP_VUADALP && *EW != 8u)) {
+        return Reject(Input.EntryRIP, "unsupported_vec_pairwise_long", "VPairwiseLong");
+      }
+      if (IROp->Op == FEXCore::IR::IROps::OP_VSADDLP) {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VSAddLP>(CN);
+        const auto Src = ResolveVecSlot(V->Vector);
+        if (!Src) return Reject(Input.EntryRIP, "undef_vec_operand", "VSAddLP");
+        const auto Dst = AllocVecTemp(CN);
+        if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", "VSAddLP");
+        if (const char* E = Emit(Cir3Op::VecAluExt, *EW, *Dst, *Src, 0u, 50u, 0u); E) {
+          return Reject(Input.EntryRIP, E, "VSAddLP");
+        }
+      } else {
+        const bool IsU = (IROp->Op == FEXCore::IR::IROps::OP_VUADALP);
+        const auto Vec = IsU ? IR.GetOp<FEXCore::IR::IROp_VUAdALP>(CN)->Vector : IR.GetOp<FEXCore::IR::IROp_VSAdALP>(CN)->Vector;
+        const auto Acc = IsU ? IR.GetOp<FEXCore::IR::IROp_VUAdALP>(CN)->Acc : IR.GetOp<FEXCore::IR::IROp_VSAdALP>(CN)->Acc;
+        const auto Src1 = ResolveVecSlot(Vec);
+        const auto Src2 = ResolveVecSlot(Acc);
+        const char* OpName = IsU ? "VUAdALP" : "VSAdALP";
+        if (!Src1 || !Src2) return Reject(Input.EntryRIP, "undef_vec_operand", OpName);
+        const auto Dst = AllocVecTemp(CN);
+        if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", OpName);
+        if (const char* E = Emit(Cir3Op::VecAluExt, *EW, *Dst, *Src1, *Src2, IsU ? 52u : 51u, 0u); E) {
+          return Reject(Input.EntryRIP, E, OpName);
         }
       }
       break;
