@@ -862,7 +862,7 @@ template<bool AllowMultiBlock>
   SmallNodeMap<RspDeltaInfo, kFastMapCap> RspAdd8Map;
   auto& NodeSignExt = St.NodeSignExt;
   auto& NodeBaseGpr = St.NodeBaseGpr;
-  SignExtInfo GprSignExt[kGuestGPRCount]{};
+  SignExtInfo GprSignExt[kGuestGPRCount];
   uint16_t GprSignExtMask = 0u;
   auto InvalGprSignExt = [&](uint8_t Reg) noexcept {
     if (Reg >= kGuestGPRCount) return;
@@ -6735,11 +6735,11 @@ template<bool AllowMultiBlock>
   // (also records reverse temp->arch alias on Copy(8, ArchDst, TempSrc) so dead temp coalesces).
   if constexpr (!AllowMultiBlock) if (AnyCopyOrVecMov && Records.Count > 1u) {
     uint64_t GprAliasValid = 0ULL;
-    uint8_t GprAliasOf[64u]{};
+    uint8_t GprAliasOf[64u];
     uint64_t GprAlias32Valid = 0ULL;
-    uint8_t GprAlias32Of[64u]{};
+    uint8_t GprAlias32Of[64u];
     uint32_t VecAliasValid = 0u;
-    uint8_t VecAliasOf[kCir3VecSlots]{};
+    uint8_t VecAliasOf[kCir3VecSlots];
     auto ResolveGpr = [&](uint8_t Slot) noexcept -> uint8_t {
       return (Slot < 64u && (GprAliasValid & (1ULL << Slot)) != 0ULL) ? GprAliasOf[Slot] : Slot;
     };
@@ -6796,6 +6796,10 @@ template<bool AllowMultiBlock>
     for (size_t i = 0u; i < Records.Count; ++i) {
       Cir3Record& R = Records.Data[i];
       const Cir3Op Op = static_cast<Cir3Op>(R.Op);
+      if ((GprAliasValid | GprAlias32Valid | static_cast<uint64_t>(VecAliasValid)) == 0ULL &&
+          Op != Cir3Op::Copy && Op != Cir3Op::VecMov) {
+        continue;
+      }
       const uint8_t OrigSrc = R.Src;
       // 1) Rewrite READ operands to canonical alias.
       if (Op == Cir3Op::VecAluExt && (R.FlagsMode == 90u || R.FlagsMode == 91u)) {
