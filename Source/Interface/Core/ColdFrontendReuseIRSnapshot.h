@@ -133,7 +133,7 @@ public:
   // Producer: record a declined SingleBlockColdProbe IRListView for immediate
   // compatible SingleBlockJIT fallback. Strictly rejects non-SingleBlockColdProbe
   // keys, EnableMultiblock==true, metadata drift, or malformed/oversized IR.
-  bool RecordDeclinedColdProbe(const ColdFrontendReuseKey& Key,
+  bool RecordDeclinedColdProbe(ColdFrontendReuseKey Key,
                                const FEXCore::IR::IRListView& IRView,
                                const ColdFrontendSnapshotMeta& Meta);
 
