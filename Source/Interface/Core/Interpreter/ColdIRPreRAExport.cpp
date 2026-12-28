@@ -1498,7 +1498,7 @@ template<bool AllowMultiBlock>
     } else if (Op == Cir3Op::DivRem) {
       if ((FlagsMode & 0x80u) != 0u) {
         if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_div_width";
-        if ((FlagsMode & 0x20u) != 0u || Reserved > kCir3MaxTempSlot) return "slot_oob";
+        if (Reserved > kCir3MaxTempSlot) return "slot_oob";
       } else {
         if (Width != 4u && Width != 8u) return "invalid_div_width";
         if (Reserved != 0u) return "invalid_div_reserved";

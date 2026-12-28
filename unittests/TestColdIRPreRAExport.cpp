@@ -8696,21 +8696,30 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   : static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(TReg1 - TReg0).count()) /
                     static_cast<double>(AllBlobs511.size());
 
-              // Measure hit_ns & miss_ns at populated 256-cap table using synthetic unique guest PCs.
+              // Measure hit_ns & miss_ns at populated 256-cap table using real ELF64 blobs with unique PFNs.
               WafexCirSidecarInit(Sc511, &Auth511, /*enabled=*/1u, /*promote_threshold=*/16u);
               constexpr uint32_t kFill511 = 256u;
-              const uint32_t NFill511 = std::min<uint32_t>(kFill511, static_cast<uint32_t>(AllBlobs511.size()));
-              for (uint32_t i = 0u; i < NFill511; ++i) {
-                const uint64_t Pc = 0x60000000ULL + (static_cast<uint64_t>(i) << 12);
-                CHECK(RegOne511(AllBlobs511[i], Pc) == 1);
+              std::vector<const W511Blob*> Bench256;
+              Bench256.reserve(kFill511);
+              for (const auto& B : AllBlobs511) {
+                if (Bench256.size() >= kFill511) break;
+                const uint64_t Pfn = B.EntryPC >> 12;
+                bool Dup = false;
+                for (const W511Blob* Prev : Bench256) {
+                  if ((Prev->EntryPC >> 12) == Pfn || Prev->EntryPC == B.EntryPC) { Dup = true; break; }
+                }
+                if (Dup) continue;
+                CHECK(RegOne511(B) == 1);
+                Bench256.push_back(&B);
               }
+              const uint32_t NFill511 = static_cast<uint32_t>(Bench256.size());
+              CHECK(NFill511 > 0u);
               volatile uint32_t LkSink511 = 0u;
               constexpr uint32_t kLkRounds511 = 200u;
               const auto THit0 = std::chrono::steady_clock::now();
               for (uint32_t r = 0u; r < kLkRounds511; ++r) {
                 for (uint32_t i = 0u; i < NFill511; ++i) {
-                  const uint64_t Pc = 0x60000000ULL + (static_cast<uint64_t>(i) << 12);
-                  LkSink511 = LkSink511 + wafex_cir_pc_hash_find(Sc511, 1u, Pc);
+                  LkSink511 = LkSink511 + wafex_cir_pc_hash_find(Sc511, 1u, Bench256[i]->EntryPC);
                 }
               }
               const auto THit1 = std::chrono::steady_clock::now();
@@ -8734,13 +8743,11 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               uint32_t StaleSidecarHits = 0u;
               const auto TInv0 = std::chrono::steady_clock::now();
               for (uint32_t i = 0u; i < NFill511; ++i) {
-                const uint64_t Pc = 0x60000000ULL + (static_cast<uint64_t>(i) << 12);
-                (void)WafexCirSidecarInvalidatePfn(Sc511, Pc >> 12);
+                (void)WafexCirSidecarInvalidatePfn(Sc511, Bench256[i]->EntryPC >> 12);
               }
               const auto TInv1 = std::chrono::steady_clock::now();
               for (uint32_t i = 0u; i < NFill511; ++i) {
-                const uint64_t Pc = 0x60000000ULL + (static_cast<uint64_t>(i) << 12);
-                if (wafex_cir_pc_hash_find(Sc511, 1u, Pc) != WAFEX_CIR_SIDECAR_SLOT_NONE) {
+                if (wafex_cir_pc_hash_find(Sc511, 1u, Bench256[i]->EntryPC) != WAFEX_CIR_SIDECAR_SLOT_NONE) {
                   ++StaleSidecarHits;
                 }
               }
