@@ -110,6 +110,7 @@ struct Wasm64IRCompileResult {
   fextl::vector<uint64_t> ExtraCodePages;
   uint32_t PrivateGlobalCount = 0;
   std::optional<int64_t> RelocatableGuestPCOffset {};
+  uint32_t LinkedPCObservation = 0;
 };
 
 struct WasmImportTracker {
@@ -257,6 +258,7 @@ struct WasmSystemImports {
   // Set only after proving a single block. run(state) must receive its entry RIP.
   bool RelocatableGuestPC = false;
   bool RequestRelocatableGuestPC = false;
+  bool ObserveLinkedGuestPC = false;
 
   std::optional<uint32_t> FindDirectModuleTarget(uint64_t GuestRIP) const {
     for (const auto& Target : DirectModuleTargets) {

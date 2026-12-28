@@ -23,7 +23,9 @@ static bool need_page;
 // Experimental single-block linked JIT base parameterization; no change to
 // the request/result layout or to default compilations.
 static constexpr uint32_t kRelocatableLinkedPC = 0x02000000u;
+static constexpr uint32_t kObserveLinkedPC = 0x04000000u;
 static int64_t last_linked_pc_offset;
+static uint32_t last_linked_pc_observation;
 static bool branch_page_allowed;
 static bool need_branch_page;
 static uint64_t requested_branch_page;
@@ -305,8 +307,13 @@ extern "C" __attribute__((export_name("WafexGetLinkedPCOffsetV1"))) int64_t get_
   return last_linked_pc_offset;
 }
 
+extern "C" __attribute__((export_name("WafexGetLinkedPCObservationV1"))) uint32_t get_linked_pc_observation() {
+  return last_linked_pc_observation;
+}
+
 extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_request(uint32_t marker_mode) {
   last_linked_pc_offset = 0;
+  last_linked_pc_observation = 0;
   using Frame = FEXCore::Core::CpuStateFrame;
   static_assert(sizeof(Frame) == SnapshotFrameSize && offsetof(Frame, State.rip) == SnapshotRip &&
                 offsetof(Frame, State.gregs) == SnapshotGpr && offsetof(Frame, State.xmm) == SnapshotXmm &&
@@ -350,6 +357,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
       WAFEX_SNAPSHOT_FLAG_SKIP_OPERATIONS |
       WAFEX_SNAPSHOT_FLAG_BRANCH_PAGE |
       kRelocatableLinkedPC |
+      kObserveLinkedPC |
       (WAFEX_SNAPSHOT_ISA_MASK << WAFEX_SNAPSHOT_ISA_SHIFT);
   if ((r.dispatch & ~allowed_mask) != 0) return 2;
   const uint32_t isa = WafexSnapshotUnpackIsa(r.dispatch);
@@ -362,6 +370,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   const bool compat32 = (r.dispatch & WAFEX_SNAPSHOT_FLAG_COMPAT32) != 0;
   const bool want_branch_page = (r.dispatch & WAFEX_SNAPSHOT_FLAG_BRANCH_PAGE) != 0;
   const bool want_relocatable_pc = (r.dispatch & kRelocatableLinkedPC) != 0;
+  const bool observe_linked_pc = (r.dispatch & kObserveLinkedPC) != 0;
   report_markers = true;
   report_operations = (r.dispatch & WAFEX_SNAPSHOT_FLAG_SKIP_OPERATIONS) == 0;
   const unsigned mode = WafexSnapshotUnpackDispatchMode(r.dispatch);
@@ -374,6 +383,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   if (hoist_fastmem && mode != 2) return 2;
   // Inline FastMem TLB (0x2000) requires HoistFastMem (0x0400).
   if (inline_tlb && !hoist_fastmem) return 2;
+  if (observe_linked_pc && (want_relocatable_pc || mode != 2 || isa != WafexGuestIsaX86_64 || compat32)) return 2;
   if (want_relocatable_pc && (mode != 2 || isa != WafexGuestIsaX86_64 || tail_chaining ||
       multiblock || inline_tlb || hoist_fastmem || compat32 || want_branch_page ||
       elide_straightline_budget)) return 2;
@@ -421,7 +431,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
       : Wafex::GuestIR::WasmAddressMode::Mem64Table64;
   const auto out = compiler->CompileRegion(guest_arch, r.bytes, r.length, r.pc,
                                           r.pc, r.count, false, r.pages, tail_chaining, {}, addr_mode, hoist_fastmem, elide_straightline_budget, multiblock, inline_tlb, compat32,
-                                          want_relocatable_pc);
+                                          want_relocatable_pc, observe_linked_pc);
   code = nullptr;
   size = 0;
   page2_staged = false;
@@ -470,6 +480,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   if (want_relocatable_pc && out.RelocatableGuestPCOffset) {
     last_linked_pc_offset = *out.RelocatableGuestPCOffset;
   }
+  if (observe_linked_pc) last_linked_pc_observation = out.LinkedPCObservation;
   send_result(out.WasmModuleBytes.data(), out.WasmModuleBytes.size(), out.DecodedInstructions,
               t.PostBlockCount, t.PostTotalOps, reads);
   return 0;

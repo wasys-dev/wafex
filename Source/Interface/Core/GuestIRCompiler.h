@@ -55,6 +55,7 @@ struct GuestIRCompileResult {
   IRPassTelemetry Telemetry {};
   // Present only when the emitted module accepts State.rip as its entry base.
   std::optional<int64_t> RelocatableGuestPCOffset {};
+  uint32_t LinkedPCObservation {0};
 };
 
 struct GuestRegionSpec {
@@ -112,7 +113,8 @@ public:
       bool EnableMultiblock = false,
       bool InlineExternalTLB = false,
       bool Compat32 = false,
-      bool RequestRelocatableGuestPC = false);
+      bool RequestRelocatableGuestPC = false,
+      bool ObserveLinkedGuestPC = false);
 
   GuestBatchCompileResult CompileBatchRegions(
       FEXCore::GuestArch Arch,

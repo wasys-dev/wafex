@@ -785,17 +785,23 @@ struct GuestIRCompiler::Impl {
       }
 #endif
       std::optional<int64_t> RelocOffset;
-      if (Imports.RequestRelocatableGuestPC && !EnableMultiblock && !Compat32 && OutDecodedBytes &&
+      FEXCore::CPU::LinkedPCProofStatus ProofStatus = FEXCore::CPU::LinkedPCProofStatus::NotChecked;
+      const bool CanEmitRelocatable = Imports.RequestRelocatableGuestPC && !EnableMultiblock && !Compat32 &&
           !Imports.ResolveTailTarget && !Imports.DirectFunctionBaseIndex &&
           Imports.DirectModuleTargets.empty() && Imports.DirectModuleReturnTargets.empty() &&
-          Imports.DirectModuleIndirectTargets.empty()) {
-        RelocOffset = FEXCore::CPU::ProveLinkedGuestPC(*Generated.IRView, Region.EntryPC,
-                                                       *OutDecodedBytes, OutDecodedInsns);
-        BlockImports.RelocatableGuestPC = RelocOffset.has_value();
+          Imports.DirectModuleIndirectTargets.empty();
+      if ((CanEmitRelocatable || Imports.ObserveLinkedGuestPC) && OutDecodedBytes) {
+        const auto Proof = FEXCore::CPU::ProveLinkedGuestPC(*Generated.IRView, Region.EntryPC,
+            *OutDecodedBytes, OutDecodedInsns, &ProofStatus);
+        if (CanEmitRelocatable) {
+          RelocOffset = Proof;
+          BlockImports.RelocatableGuestPC = RelocOffset.has_value();
+        }
       }
       OutCompilation = FEXCore::CPU::CompileWasm64IR(
           *Generated.IRView, Region.EntryPC, false, std::nullopt, BlockImports, FEXCore::IR::OpSize::i64Bit);
       OutCompilation.RelocatableGuestPCOffset = RelocOffset;
+      OutCompilation.LinkedPCObservation = static_cast<uint32_t>(ProofStatus);
       return true;
     }
 
@@ -1037,7 +1043,8 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     bool EnableMultiblock,
     bool InlineExternalTLB,
     bool Compat32,
-    bool RequestRelocatableGuestPC) {
+    bool RequestRelocatableGuestPC,
+    bool ObserveLinkedGuestPC) {
   GuestIRCompileResult Result;
   Result.Arch = Arch;
   Result.EntryPC = EntryPC;
@@ -1055,7 +1062,8 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   // Optional cross-execve persistent block cache (enabled via WAFEX_PERSISTENT_BLOCK_CACHE_DIR).
   // Key covers every input determining the emitted self-contained Wasm64 bytes.
   auto& BlockCache = FEXCore::CPU::PersistentBlockCache::Default();
-  const bool CacheActive = !RequestRelocatableGuestPC && BlockCache.Enabled() && Code != nullptr && CodeSize > 0;
+  const bool CacheActive = !RequestRelocatableGuestPC && !ObserveLinkedGuestPC &&
+      BlockCache.Enabled() && Code != nullptr && CodeSize > 0;
   uint64_t CacheKeyHi = 0;
   uint64_t CacheKeyLo = 0;
   if (CacheActive) {
@@ -1149,8 +1157,12 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   Imports.RequestRelocatableGuestPC = RequestRelocatableGuestPC && memory_snapshot() &&
       dispatch_snapshot() && Arch == FEXCore::GuestArch::X86_64 &&
       !EnableTailChaining && !EnableMultiblock && !Compat32 && LiveSpecGPRs.empty();
+  // Observation never changes code generation or the existing dispatch options.
+  Imports.ObserveLinkedGuestPC = ObserveLinkedGuestPC && memory_snapshot() &&
+      dispatch_snapshot() && Arch == FEXCore::GuestArch::X86_64 && !Compat32;
 #else
   (void)RequestRelocatableGuestPC;
+  (void)ObserveLinkedGuestPC;
 #endif
   Imports.DirectFlatGuestMemory = true;
   Imports.UseMem32Table32 = UseMem32;
@@ -1566,6 +1578,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       ? Builder.Finalize()
       : Builder.FinalizeWithGlobals(PrivateGlobals);
   Result.RelocatableGuestPCOffset = Compilation.RelocatableGuestPCOffset;
+  Result.LinkedPCObservation = Compilation.LinkedPCObservation;
   Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
   if (CacheActive) {
     (void)BlockCache.Store(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(Arch), Result.WasmModuleBytes);

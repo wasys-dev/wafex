@@ -78,7 +78,7 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
   let markers, markerCountTotal=0, markerCallbacks=0, markerBatchExpected=false, markerBatchReceived=false,
     accessPositions, rmw, previousAccess;
   let pc, input, count, pages, wantTailChain=false, wantMem32=mem32Table32, wantHoistFastMem=hoistFastMem,
-    wantElideBudget=elideStraightlineBudgetCheck, wantMultiblock=multiblock, wantInlineTlb=inlineTlb, wantCompat32=compat32, wantBranchPage=branchPage, wantRelocatablePC=false, busy=false, closed=false, requests=0;
+    wantElideBudget=elideStraightlineBudgetCheck, wantMultiblock=multiblock, wantInlineTlb=inlineTlb, wantCompat32=compat32, wantBranchPage=branchPage, wantRelocatablePC=false, wantObserveLinkedPC=false, busy=false, closed=false, requests=0;
   const operations = new Set();
   assert(typeof compilerMem32 === 'boolean');
   const memory = compilerMem32
@@ -195,7 +195,7 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
         put(a,pc);
         const mode = (hasMemory?2:+dispatch) | (wantTailChain?0x100:0) | (wantMem32?0x200:0) |
           (wantHoistFastMem?0x400:0) | (wantElideBudget?0x800:0) | (wantMultiblock?0x1000:0) | (wantInlineTlb?0x2000:0) | (wantCompat32?0x4000:0) |
-          (!trackOperations?0x8000:0) | (wantBranchPage?0x01000000:0) | (wantRelocatablePC?0x02000000:0);
+          (!trackOperations?0x8000:0) | (wantBranchPage?0x01000000:0) | (wantRelocatablePC?0x02000000:0) | (wantObserveLinkedPC?0x04000000:0);
         [count,pages,input.length,mode].forEach((v,i)=>view().setUint32(a+8+4*i,v,true));
         bytes(a+24,input.length).set(input);
       },
@@ -221,7 +221,7 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
   const api = {
     compile(address, snapshot, limit, memoryPages, {tailChaining=false, mem32Table32: callMem32=mem32Table32,
       hoistFastMem: callHoist=hoistFastMem, elideStraightlineBudgetCheck: callElideBudget=elideStraightlineBudgetCheck,
-      multiblock: callMultiblock=multiblock, inlineTlb: callInlineTlb=inlineTlb, compat32: callCompat32=compat32, branchPage: callBranchPage=branchPage, relocatablePC=false}={}) {
+      multiblock: callMultiblock=multiblock, inlineTlb: callInlineTlb=inlineTlb, compat32: callCompat32=compat32, branchPage: callBranchPage=branchPage, relocatablePC=false, observeLinkedPC=false}={}) {
       assert(!closed && !busy);
       assert(typeof tailChaining === 'boolean');
       assert(typeof callMem32 === 'boolean');
@@ -232,6 +232,10 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       assert(typeof callCompat32 === 'boolean');
       assert(typeof callBranchPage === 'boolean');
       assert(typeof relocatablePC === 'boolean');
+      assert(typeof observeLinkedPC === 'boolean');
+      assert(!observeLinkedPC || (hasMemory && dispatch && !callCompat32 && !relocatablePC &&
+        typeof e.WafexGetLinkedPCObservationV1 === 'function'),
+        'observeLinkedPC requires the x86-64 linked compiler with V1 observation support');
       assert(!relocatablePC || (hasMemory && dispatch && !tailChaining && !callMultiblock &&
         !callCompat32 && !callBranchPage && !callHoist && !callInlineTlb && !callElideBudget &&
         typeof e.WafexGetLinkedPCOffsetV1 === 'function'),
@@ -254,7 +258,7 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       assert(Number.isSafeInteger(limit) && limit > 0 && limit <= 256);
       assert(Number.isSafeInteger(memoryPages) && memoryPages > 0 && memoryPages <= 262144);
       pc=address; input=snapshot; count=limit; pages=memoryPages; wantTailChain=tailChaining;
-      wantMem32=callMem32; wantHoistFastMem=callHoist; wantElideBudget=callElideBudget; wantMultiblock=callMultiblock; wantInlineTlb=callInlineTlb; wantCompat32=callCompat32; wantBranchPage=callBranchPage; wantRelocatablePC=relocatablePC;
+      wantMem32=callMem32; wantHoistFastMem=callHoist; wantElideBudget=callElideBudget; wantMultiblock=callMultiblock; wantInlineTlb=callInlineTlb; wantCompat32=callCompat32; wantBranchPage=callBranchPage; wantRelocatablePC=relocatablePC; wantObserveLinkedPC=observeLinkedPC;
       operations.clear();
       markers=captureMarkers?[]:undefined;
       markerCountTotal=0;
@@ -343,6 +347,13 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
             entryPC:address, exitOffset, memoryPages, mem32Table32:callMem32,
           });
         }
+        if (observeLinkedPC) {
+          const status = e.WafexGetLinkedPCObservationV1();
+          const names = ['notChecked','proven','invalidExtent','notSingleBlock','unsupportedIR','unsafeExit'];
+          assert(Number.isInteger(status) && status >= 0 && status < names.length);
+          // Structural proof only: this does not enable code generation or authorize reuse.
+          output.linkedPCObservation = names[status];
+        }
         return output;
       } catch (err) {
         if (inWasm || err instanceof WebAssembly.RuntimeError) {
@@ -354,6 +365,7 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
         wantTailChain=false;
         wantBranchPage=false;
         wantRelocatablePC=false;
+        wantObserveLinkedPC=false;
         input=result=undefined;
         markerBatchExpected=false;
         markerBatchReceived=false;

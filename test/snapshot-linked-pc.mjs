@@ -8,8 +8,9 @@ import {createSnapshotCompiler} from '../runtime/snapshot-compiler.mjs';
 import {instantiateMemoryBlock} from '../runtime/snapshot-block.mjs';
 import {canReuseLinkedGuestPC} from '../runtime/linked-guest-pc.mjs';
 
-const compiler = createSnapshotCompiler(new WebAssembly.Module(readFileSync(process.argv[2])),
-  {dispatch:true, memoryProvider:'external', externalProfile:'general'});
+const compilerOptions = {dispatch:true, memoryProvider:'external', externalProfile:'general', sharedMemory:true};
+const compiler = createSnapshotCompiler(new WebAssembly.Module(readFileSync(process.argv[2])), compilerOptions);
+const reference = createSnapshotCompiler(new WebAssembly.Module(readFileSync(process.argv[3])), compilerOptions);
 const a = 0x400100n, b = 0x123450100n;
 const opts = {memoryPages:1, mem32Table32:false};
 const execute = (block, pc, budget) => {
@@ -36,7 +37,9 @@ try {
     assert.equal(second.relocatablePC?.exitOffset, offset, hex);
     assert.deepEqual(first.block, second.block, 'independent PC compilations must be identical: '+hex);
     assert(canReuseLinkedGuestPC(first.relocatablePC, bytes, b, Buffer.from(bytes), opts));
-    const ordinary = compiler.compile(b, bytes, count, 1);
+    const ordinary = reference.compile(b, bytes, count, 1);
+    assert.deepEqual(compiler.compile(b, bytes, count, 1).block, ordinary.block,
+      'ordinary JIT differs from fixed main compiler: '+hex);
     for (const budget of [0, 1, 32]) {
       assert.deepEqual(execute(first.block, b, budget), execute(ordinary.block, b, budget),
         'rebased execution differs: '+hex+' budget='+budget);
@@ -49,6 +52,19 @@ try {
     assert(!canReuseLinkedGuestPC(first.relocatablePC, bytes, b, bytes, {...opts, memoryPages:2}));
     assert(!canReuseLinkedGuestPC(first.relocatablePC, bytes, b, bytes, {...opts, mem32Table32:true}));
   }
+  // Observation must preserve the exact ordinary output, including when the
+  // production-style multiblock, fast-memory and tail options are enabled.
+  const mov = Buffer.from('4889d8', 'hex');
+  for (const flags of [{}, {multiblock:true, hoistFastMem:true, tailChaining:true}]) {
+    const ordinary = reference.compile(a, mov, 1, 1, flags);
+    assert.deepEqual(compiler.compile(a, mov, 1, 1, flags).block, ordinary.block);
+    const observed = compiler.compile(a, mov, 1, 1, {...flags, observeLinkedPC:true});
+    assert.deepEqual(observed.block, ordinary.block);
+    assert(['proven','invalidExtent','notSingleBlock','unsupportedIR','unsafeExit']
+      .includes(observed.linkedPCObservation));
+    if (!flags.multiblock) assert.equal(observed.linkedPCObservation, 'proven');
+    assert.equal(observed.relocatablePC, undefined);
+  }
   // RIP as data, a memory load, an immediate, indirect exit and a call must
   // retain the ordinary module, without a relocation proof.
   for (const [hex, count] of [
@@ -57,11 +73,15 @@ try {
   ]) {
     const bytes = Buffer.from(hex, 'hex');
     const requested = compiler.compile(a, bytes, count, 1, {relocatablePC:true});
-    const ordinary = compiler.compile(a, bytes, count, 1);
+    const ordinary = reference.compile(a, bytes, count, 1);
     assert.equal(requested.relocatablePC, null, hex);
     assert.deepEqual(requested.block, ordinary.block, 'fallback changed: '+hex);
+    const observed = compiler.compile(a, bytes, count, 1, {observeLinkedPC:true});
+    assert.notEqual(observed.linkedPCObservation, 'proven', hex);
+    assert.deepEqual(observed.block, ordinary.block, 'observation changed: '+hex);
   }
   console.log('SNAPSHOT_LINKED_PC_OK');
 } finally {
   compiler.close();
+  reference.close();
 }
