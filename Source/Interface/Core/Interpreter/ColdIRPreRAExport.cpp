@@ -1451,6 +1451,12 @@ template<bool AllowMultiBlock>
         if (!IsFusableVecProducer(R)) return false;
         if (static_cast<Cir3Op>(R.Op) == Cir3Op::VecMov && R.Src == ArchDst) {
           if (Idx == Records.Count) { --Records.Count; } else { R.Dst = ArchDst; }
+        } else if (static_cast<Cir3Op>(R.Op) == Cir3Op::VecXor && R.Src == *Src && R.Src2 == *Src) {
+          // Self-zeroing VecXor(dst, dst, dst): rewrite both sources with Dst so we
+          // never leave a dangling read of an uninitialized temp slot.
+          R.Dst = ArchDst;
+          R.Src = ArchDst;
+          R.Src2 = ArchDst;
         } else {
           R.Dst = ArchDst;
         }
@@ -6881,6 +6887,10 @@ template<bool AllowMultiBlock>
           const Cir3Op POp = static_cast<Cir3Op>(P.Op);
           if (RecWritesVecSlot(P, TSrc)) {
             if (IsFusableVecProducer(P)) {
+              if (POp == Cir3Op::VecXor && P.Src == TSrc && P.Src2 == TSrc) {
+                P.Src = Dst;
+                P.Src2 = Dst;
+              }
               P.Dst = Dst;
               Dropped3[j] = 1u;
             }
@@ -7154,6 +7164,10 @@ template<bool AllowMultiBlock>
           Op == Cir3Op::VecZipHi || Op == Cir3Op::VecAddI || Op == Cir3Op::VecSubI ||
           Op == Cir3Op::VecAluExt || Op == Cir3Op::VecShiftI || Op == Cir3Op::VecExtr ||
           Op == Cir3Op::VecElem) {
+        if (Op == Cir3Op::VecXor && R.Dst == R.Src && R.Src == R.Src2) {
+          DefV(R.Dst);
+          continue;
+        }
         UseV(R.Src);
         const bool UnaryVecExt = (Op == Cir3Op::VecAluExt) &&
             (R.FlagsMode == 5u || R.FlagsMode == 9u || R.FlagsMode == 10u ||
@@ -7472,6 +7486,8 @@ template<bool AllowMultiBlock>
                     (R.FlagsMode == 90u || R.FlagsMode == 6u || R.FlagsMode == 69u)) ||
                    Op == Cir3Op::VecLoad || Op == Cir3Op::VecFromGpr) {
           // no Vec source operands
+        } else if (Op == Cir3Op::VecXor && R.Dst == R.Src && R.Src == R.Src2) {
+          // Pure self-zeroing idiom: no upward Vec temp read.
         } else if (Op == Cir3Op::VecMov || Op == Cir3Op::VecXor || Op == Cir3Op::VecAnd ||
                    Op == Cir3Op::VecOr || Op == Cir3Op::VecCmpEqB || Op == Cir3Op::VecZipLo ||
                    Op == Cir3Op::VecZipHi || Op == Cir3Op::VecAddI || Op == Cir3Op::VecSubI ||

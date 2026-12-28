@@ -149,7 +149,6 @@ struct PreRACaptureState {
   bool Active {false};
   bool Invoked {false};
   bool SawPostRA {true};
-  uint64_t DumpEntryPC {0u};
   uint32_t BenchIters {0u};
   uint64_t BenchNs {0u};
   Wafex::ColdIR::ColdIR2BExportInput Input {};
@@ -173,36 +172,6 @@ public:
       State_->BenchNs = static_cast<uint64_t>(
           std::chrono::duration_cast<std::chrono::nanoseconds>(T1 - T0).count());
     } else {
-      if (State_->DumpEntryPC != 0u && State_->Input.EntryRIP == State_->DumpEntryPC) {
-        std::printf("[DUMP-IR] postRA=%d\n", View.PostRA() ? 1 : 0);
-        size_t Bi = 0u;
-        for (auto [BN, BHeader] : View.GetBlocks()) {
-          (void)BHeader;
-          std::printf("  B%zu id=%u\n", Bi++, View.GetID(BN).Value);
-          for (auto [CN, Op] : View.GetCode(BN)) {
-            if (!Op) break;
-            const std::string_view OpN = FEXCore::IR::GetName(Op->Op);
-            std::printf("    %%%u %.*s sz=%u numArgs=%u", View.GetID(CN).Value,
-                        static_cast<int>(OpN.size()), OpN.data(), static_cast<unsigned>(Op->Size),
-                        static_cast<unsigned>(FEXCore::IR::GetArgs(Op->Op)));
-            for (uint8_t a = 0; a < FEXCore::IR::GetArgs(Op->Op); ++a) {
-              if (!Op->Args[a].IsInvalid() && !Op->Args[a].IsImmediate())
-                std::printf(" %%%u", Op->Args[a].ID().Value);
-              else if (Op->Args[a].IsImmediate())
-                std::printf(" imm");
-            }
-            if (Op->Op == FEXCore::IR::IROps::OP_STORECONTEXT) {
-              const auto* Sc = View.GetOp<FEXCore::IR::IROp_StoreContext>(CN);
-              std::printf(" [cls=%u off=%u]", static_cast<unsigned>(Sc->Class), static_cast<unsigned>(Sc->Offset));
-            } else if (Op->Op == FEXCore::IR::IROps::OP_LOADCONTEXT) {
-              const auto* Lc = View.GetOp<FEXCore::IR::IROp_LoadContext>(CN);
-              std::printf(" [cls=%u off=%u]", static_cast<unsigned>(Lc->Class), static_cast<unsigned>(Lc->Offset));
-            }
-            std::printf("\n");
-          }
-        }
-        std::fflush(stdout);
-      }
       State_->Result = Wafex::ColdIR::ExportPreRAToCIR3(View, State_->Input);
     }
   }
@@ -3195,7 +3164,6 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       std::fflush(stdout);
       Cap = PreRACaptureState{};
       Cap.Active = true;
-      Cap.DumpEntryPC = (std::strcmp(Label, "W483-SimdMemchr") == 0) ? EntryPC : 0u;
       Cap.Input.EntryRIP = EntryPC;
       Cap.Input.GuestCodeBytes = CodeLen;
       Cap.Input.CodePageWritable = false;
