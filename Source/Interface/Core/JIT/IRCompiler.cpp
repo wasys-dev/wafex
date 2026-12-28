@@ -20114,15 +20114,23 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           break;
         case IR::IROps::OP_CONSTANT:
         case IR::IROps::OP_ENTRYPOINTOFFSET:
-          if (!ActiveMruPlan.has_value() && !(Idx < DeadFlagSkip.size() && DeadFlagSkip[Idx])) {
-            if (IROp->Op == IR::IROps::OP_CONSTANT) {
-              Context.Op_Constant(CodeNode, IROp);
-            } else {
-              Context.Op_EntrypointOffset(CodeNode, IROp);
-            }
+          if (!(Idx < DeadFlagSkip.size() && DeadFlagSkip[Idx]) &&
+              !(ActiveMruPlan.has_value() &&
+                ((BlockIndex == ActiveMruPlan->LoadBlock && Idx == ActiveMruPlan->LoadIdx) ||
+                 (ActiveMruPlan->IsSplit && BlockIndex == ActiveMruPlan->LastBlock && Idx == ActiveMruPlan->B1LoadIdx)))) {
+            const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
+            const uint64_t Mask = BitWidth == 64 ? ~uint64_t {0} : ((uint64_t {1} << BitWidth) - 1);
+            const IR::PhysicalRegister DestReg(CodeNode);
+            const uint64_t RawVal = (IROp->Op == IR::IROps::OP_CONSTANT)
+              ? IR.GetOp<IR::IROp_Constant>(CodeNode)->Constant
+              : (GuestEntry + static_cast<uint64_t>(IR.GetOp<IR::IROp_EntrypointOffset>(CodeNode)->Offset));
+            const uint64_t Normalized = RawVal & Mask;
+            Function.I64Const(std::bit_cast<int64_t>(Normalized));
+            Function.LocalSet(LocalForRegister(DestReg));
+            Context.SetKnownGPRConstant(DestReg, Normalized);
             ClearPendingColdReload(CodeNode, IROp);
             if (Context.VerifiedSpanValid || Context.VerifiedSpan2Valid || Context.CachedPageBaseValid) {
-              const uint32_t DstRaw = IR::PhysicalRegister(CodeNode).Raw;
+              const uint32_t DstRaw = DestReg.Raw;
               if (DstRaw != 0u) {
                 if (Context.VerifiedSpanValid && Context.VerifiedSpanBaseRaw == DstRaw) {
                   Context.VerifiedSpanValid = false;
