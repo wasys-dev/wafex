@@ -3664,7 +3664,34 @@ void EmitVectorSearchBurstLoopPrefix(LoweringContext& Context, IR::Ref HeaderBlo
     if (W.IsInvalid()) { return Register::Invalid(); }
     return W.IsImmediate() ? Register(W) : Register(IR.GetNode(W));
   };
-  auto TryConst64 = [&](IR::OrderedNodeWrapper W, uint64_t& Out) noexcept { return TryBurstConst64(IR, W, Out); };
+  auto TryConst64 = [&](IR::OrderedNodeWrapper W, uint64_t& Out) noexcept -> bool {
+    if (TryBurstConst64(IR, W, Out)) {
+      return true;
+    }
+    if (W.IsInvalid() || W.IsImmediate()) {
+      return false;
+    }
+    const auto* H = IR.GetOp<IR::IROp_Header>(W);
+    if (H->Op == IR::OP_INLINEENTRYPOINTOFFSET) {
+      const auto* EO = IR.GetOp<IR::IROp_InlineEntrypointOffset>(W);
+      if (!EO) { return false; }
+      uint64_t Target = Context.GuestEntry + static_cast<uint64_t>(EO->Offset);
+      if (H->Size == IR::OpSize::i32Bit) { Target &= 0xffff'ffffULL; }
+      else if (H->Size != IR::OpSize::i64Bit) { return false; }
+      Out = Target;
+      return true;
+    }
+    if (H->Op == IR::OP_ENTRYPOINTOFFSET) {
+      const auto* EO = IR.GetOp<IR::IROp_EntrypointOffset>(W);
+      if (!EO) { return false; }
+      uint64_t Target = Context.GuestEntry + static_cast<uint64_t>(EO->Offset);
+      if (H->Size == IR::OpSize::i32Bit) { Target &= 0xffff'ffffULL; }
+      else if (H->Size != IR::OpSize::i64Bit) { return false; }
+      Out = Target;
+      return true;
+    }
+    return false;
+  };
 
   struct SearchLoad {
     Register DstXmm {Register::Invalid()};
@@ -3708,7 +3735,7 @@ void EmitVectorSearchBurstLoopPrefix(LoweringContext& Context, IR::Ref HeaderBlo
   Register MaskReg {Register::Invalid()};
   bool SawMaskTest = false;
   bool SawHeaderCondJump = false;
-  std::array<Register, 16> HeaderWrittenGPRs {};
+  std::array<std::optional<Register>, 16> HeaderWrittenGPRs {};
   uint32_t HeaderWrittenCount = 0;
   auto RecordHeaderWrite = [&](Register R) noexcept -> bool {
     if (!IsGPR(R)) { return true; }
@@ -3731,7 +3758,43 @@ void EmitVectorSearchBurstLoopPrefix(LoweringContext& Context, IR::Ref HeaderBlo
     case IR::OP_GUESTOPCODE:
     case IR::OP_INVALIDATEFLAGS:
     case IR::OP_INLINECONSTANT:
+    case IR::OP_INLINEENTRYPOINTOFFSET:
+    case IR::OP_STOREPF:
+    case IR::OP_STOREAF:
       continue;
+    case IR::OP_ENTRYPOINTOFFSET: {
+      if (SawHeaderCondJump) { return; }
+      const auto* EO = IR.GetOp<IR::IROp_EntrypointOffset>(Node);
+      if (!EO) { return; }
+      uint64_t Target = Context.GuestEntry + static_cast<uint64_t>(EO->Offset);
+      if (Op->Size == IR::OpSize::i32Bit) { Target &= 0xffff'ffffULL; }
+      else if (Op->Size != IR::OpSize::i64Bit) { return; }
+      const Register Out(Node);
+      if (IsGPR(Out)) {
+        HeaderTracker.Invalidate(Out);
+        SetConst(Out, Target);
+        if (!RecordHeaderWrite(Out)) { return; }
+      }
+      continue;
+    }
+    case IR::OP_LOADREGISTER: {
+      if (SawHeaderCondJump) { return; }
+      const Register Out(Node);
+      if (IsGPR(Out)) {
+        HeaderTracker.Invalidate(Out);
+        ClearConst(Out);
+        if (!RecordHeaderWrite(Out)) { return; }
+      }
+      continue;
+    }
+    case IR::OP_XOR: {
+      if (SawHeaderCondJump) { return; }
+      const Register Out(Node);
+      if (Out.AsRegClass() == IR::RegClass::GPRFixed && Out.Reg == GuestAFRegister) {
+        continue;
+      }
+      return;
+    }
     case IR::OP_CONSTANT: {
       if (SawHeaderCondJump) { return; }
       const auto* C = IR.GetOp<IR::IROp_Constant>(Node);
@@ -3976,7 +4039,7 @@ void EmitVectorSearchBurstLoopPrefix(LoweringContext& Context, IR::Ref HeaderBlo
   uint32_t CarryInvertCount = 0;
   IR::CondClass BackEdgeCond {};
   bool SawBackEdge = false;
-  std::array<Register, 16> LatchWrittenGPRs {};
+  std::array<std::optional<Register>, 16> LatchWrittenGPRs {};
   uint32_t LatchWrittenCount = 0;
   auto RecordLatchWrite = [&](Register R) noexcept -> bool {
     if (!IsGPR(R)) { return true; }
@@ -3995,64 +4058,90 @@ void EmitVectorSearchBurstLoopPrefix(LoweringContext& Context, IR::Ref HeaderBlo
     case IR::OP_GUESTOPCODE:
     case IR::OP_INVALIDATEFLAGS:
     case IR::OP_INLINECONSTANT:
+    case IR::OP_INLINEENTRYPOINTOFFSET:
     case IR::OP_CONSTANT:
+    case IR::OP_ENTRYPOINTOFFSET:
+    case IR::OP_STOREPF:
+    case IR::OP_STOREAF:
       continue;
+    case IR::OP_LOADREGISTER: {
+      if (SawBackEdge) { return; }
+      const Register Out(Node);
+      if (IsGPR(Out) && !RecordLatchWrite(Out)) { return; }
+      continue;
+    }
+    case IR::OP_XOR: {
+      if (SawBackEdge) { return; }
+      const Register Out(Node);
+      if (Out.AsRegClass() == IR::RegClass::GPRFixed && Out.Reg == GuestAFRegister) {
+        continue;
+      }
+      return;
+    }
     case IR::OP_CARRYINVERT: {
       if (SawBackEdge) { return; }
       if (SawSub) { ++CarryInvertCount; }
       continue;
     }
-    case IR::OP_ADD: {
+    case IR::OP_ADD:
+    case IR::OP_ADDWITHFLAGS: {
       if (SawBackEdge || Op->Size != IR::OpSize::i64Bit) { return; }
-      const auto* Add = IR.GetOp<IR::IROp_Add>(Node);
+      const bool IsFlagAdd = (Op->Op == IR::OP_ADDWITHFLAGS);
+      if (IsFlagAdd && SawSub) { return; } // clobbers NZCV before OP_CONDJUMP
+      const IR::OrderedNodeWrapper S1W = IsFlagAdd
+        ? IR.GetOp<IR::IROp_AddWithFlags>(Node)->Src1
+        : IR.GetOp<IR::IROp_Add>(Node)->Src1;
+      const IR::OrderedNodeWrapper S2W = IsFlagAdd
+        ? IR.GetOp<IR::IROp_AddWithFlags>(Node)->Src2
+        : IR.GetOp<IR::IROp_Add>(Node)->Src2;
       const Register Out(Node);
-      if (!Add || !IsGPR(Out) || !RecordLatchWrite(Out)) { return; }
-      const Register S1 = Operand(Add->Src1);
-      const Register S2 = Operand(Add->Src2);
+      if (!IsGPR(Out) || !RecordLatchWrite(Out)) { return; }
+      const Register S1 = Operand(S1W);
+      const Register S2 = Operand(S2W);
       uint64_t Imm = 0;
-      if (TryConst64(Add->Src2, Imm) && IsGPR(S1)) {
+      if (TryConst64(S2W, Imm) && IsGPR(S1)) {
         if (Out == S1 && Imm == static_cast<uint64_t>(kVecSearchStrideBytes) && !SawPtrUpdate) {
-          PtrReg = Out; SawPtrUpdate = true; CarryInvertCount = 0; continue;
+          PtrReg = Out; SawPtrUpdate = true; if (!SawSub) { CarryInvertCount = 0; } continue;
         }
         if (Out == S1 && Imm == static_cast<uint64_t>(-static_cast<int64_t>(kVecSearchStrideBytes))) {
           if (SawLenIdxAdd && Out == TmpReg && !SawTmpSub16) {
-            SawTmpSub16 = true; CarryInvertCount = 0; continue;
+            SawTmpSub16 = true; if (!SawSub) { CarryInvertCount = 0; } continue;
           }
           if (SawLenIdxAdd && (Out == IdxReg || Out == LenReg) && !SawIdxSub16) {
             if (Out == LenReg) { std::swap(LenReg, IdxReg); }
-            SawIdxSub16 = true; CarryInvertCount = 0; continue;
+            SawIdxSub16 = true; if (!SawSub) { CarryInvertCount = 0; } continue;
           }
           if (!SawLenIdxAdd && !SawCntSub16) {
-            CntReg = Out; SawCntSub16 = true; CarryInvertCount = 0; continue;
+            CntReg = Out; SawCntSub16 = true; if (!SawSub) { CarryInvertCount = 0; } continue;
           }
         }
         return;
       }
-      if (TryConst64(Add->Src1, Imm) && IsGPR(S2)) {
+      if (TryConst64(S1W, Imm) && IsGPR(S2)) {
         if (Out == S2 && Imm == static_cast<uint64_t>(kVecSearchStrideBytes) && !SawPtrUpdate) {
-          PtrReg = Out; SawPtrUpdate = true; CarryInvertCount = 0; continue;
+          PtrReg = Out; SawPtrUpdate = true; if (!SawSub) { CarryInvertCount = 0; } continue;
         }
         if (Out == S2 && Imm == static_cast<uint64_t>(-static_cast<int64_t>(kVecSearchStrideBytes))) {
           if (SawLenIdxAdd && Out == TmpReg && !SawTmpSub16) {
-            SawTmpSub16 = true; CarryInvertCount = 0; continue;
+            SawTmpSub16 = true; if (!SawSub) { CarryInvertCount = 0; } continue;
           }
           if (SawLenIdxAdd && (Out == IdxReg || Out == LenReg) && !SawIdxSub16) {
             if (Out == LenReg) { std::swap(LenReg, IdxReg); }
-            SawIdxSub16 = true; CarryInvertCount = 0; continue;
+            SawIdxSub16 = true; if (!SawSub) { CarryInvertCount = 0; } continue;
           }
           if (!SawLenIdxAdd && !SawCntSub16) {
-            CntReg = Out; SawCntSub16 = true; CarryInvertCount = 0; continue;
+            CntReg = Out; SawCntSub16 = true; if (!SawSub) { CarryInvertCount = 0; } continue;
           }
         }
         return;
       }
       // lea (%rbx, %rcx, 1), %rsi -> Out = S1 + S2 (must precede Idx -= 16)
-      if (!SawLenIdxAdd && IsGPR(S1) && IsGPR(S2) && S1 != S2 && Out != S1 && Out != S2) {
+      if (!IsFlagAdd && !SawLenIdxAdd && IsGPR(S1) && IsGPR(S2) && S1 != S2 && Out != S1 && Out != S2) {
         TmpReg = Out;
         LenReg = S1;
         IdxReg = S2;
         SawLenIdxAdd = true;
-        CarryInvertCount = 0;
+        if (!SawSub) { CarryInvertCount = 0; }
         continue;
       }
       return;
@@ -4092,6 +4181,9 @@ void EmitVectorSearchBurstLoopPrefix(LoweringContext& Context, IR::Ref HeaderBlo
           }
         }
       }
+      if (Op->Op == IR::OP_SUB) {
+        return; // Non-flag OP_SUB never sets NZCV for OP_CONDJUMP
+      }
       if (SawSub) { return; }
       if (Op->Op != IR::OP_SUBNZCV && IsGPR(Out) && !RecordLatchWrite(Out)) { return; }
       if (HasImm) {
@@ -4108,11 +4200,33 @@ void EmitVectorSearchBurstLoopPrefix(LoweringContext& Context, IR::Ref HeaderBlo
       if (SawBackEdge || !SawSub) { return; }
       const auto* Br = IR.GetOp<IR::IROp_CondJump>(Node);
       if (!Br || !Br->FromNZCV) { return; }
-      IR::CondClass EffCond = Br->Cond;
-      if ((CarryInvertCount & 1U) != 0U) {
-        if (EffCond == IR::CondClass::ULT) { EffCond = IR::CondClass::UGE; }
-        else if (EffCond == IR::CondClass::UGE) { EffCond = IR::CondClass::ULT; }
-      }
+      // Match IRCompiler.cpp NormalizeDeferredSelfLoopCond carry-invert parity exactly:
+      // odd OP_CARRYINVERT flips UGE<->ULT and maps UGT->ULT, ULE->UGE.
+      auto ToSearchCond = [](IR::CondClass C, VectorSearchCond& Out) noexcept -> bool {
+        switch (C) {
+        case IR::CondClass::EQ:  Out = VectorSearchCond::EQ;  return true;
+        case IR::CondClass::NEQ: Out = VectorSearchCond::NEQ; return true;
+        case IR::CondClass::UGE: Out = VectorSearchCond::UGE; return true;
+        case IR::CondClass::ULT: Out = VectorSearchCond::ULT; return true;
+        case IR::CondClass::UGT: Out = VectorSearchCond::UGT; return true;
+        case IR::CondClass::ULE: Out = VectorSearchCond::ULE; return true;
+        default: return false;
+        }
+      };
+      auto FromSearchCond = [](VectorSearchCond C) noexcept -> IR::CondClass {
+        switch (C) {
+        case VectorSearchCond::EQ:  return IR::CondClass::EQ;
+        case VectorSearchCond::NEQ: return IR::CondClass::NEQ;
+        case VectorSearchCond::UGE: return IR::CondClass::UGE;
+        case VectorSearchCond::ULT: return IR::CondClass::ULT;
+        case VectorSearchCond::UGT: return IR::CondClass::UGT;
+        case VectorSearchCond::ULE: return IR::CondClass::ULE;
+        }
+        return IR::CondClass::EQ;
+      };
+      VectorSearchCond RawCond {};
+      if (!ToSearchCond(Br->Cond, RawCond)) { return; }
+      const IR::CondClass EffCond = FromSearchCond(NormalizeVectorSearchCarryInvert(RawCond, CarryInvertCount));
       if (Br->TrueBlock.ID().Value == HeaderID &&
           (EffCond == IR::CondClass::UGT || EffCond == IR::CondClass::UGE ||
            EffCond == IR::CondClass::ULT || EffCond == IR::CondClass::NEQ)) {

@@ -18,6 +18,36 @@ enum class VectorSearchLatchShape : uint8_t {
   PtrLimit = 2,    // cmp Ptr, Limit; jb/jne H
 };
 
+// Pure representation of the unsigned CondClass subset used by search loop backedges.
+enum class VectorSearchCond : uint8_t {
+  EQ = 0,
+  NEQ = 1,
+  UGE = 2,
+  ULT = 3,
+  UGT = 4,
+  ULE = 5,
+};
+
+// Mirrors IRCompiler.cpp NormalizeDeferredSelfLoopCond carry-invert parity exactly:
+// after an odd number of OP_CARRYINVERT ops, ARM64 C is inverted (C_inv = !C_raw),
+// so UGT (C_inv && !Z) == !C_raw && !Z == ULT, and ULE (!C_inv || Z) == C_raw || Z == UGE.
+constexpr VectorSearchCond NormalizeVectorSearchCarryInvert(VectorSearchCond Cond,
+                                                            uint32_t CarryInvertCount) noexcept {
+  if ((CarryInvertCount & 1U) == 0U) {
+    return Cond;
+  }
+  switch (Cond) {
+  case VectorSearchCond::UGE: return VectorSearchCond::ULT;
+  case VectorSearchCond::ULT: return VectorSearchCond::UGE;
+  case VectorSearchCond::UGT: return VectorSearchCond::ULT;
+  case VectorSearchCond::ULE: return VectorSearchCond::UGE;
+  case VectorSearchCond::EQ:
+  case VectorSearchCond::NEQ:
+    return Cond;
+  }
+  return Cond;
+}
+
 struct VectorSearchBurstPlan {
   VectorSearchLatchShape Shape {VectorSearchLatchShape::LenIdxSub16};
   uint64_t PtrOffsetBytes {0};

@@ -88,8 +88,37 @@ void TestComputePageIters() {
   assert(ComputeVectorSearchPageIters(0x10000ULL, 31ULL, 100000ULL, 10U, 10U) == 0ULL);
   // Budget limits iterations while preserving BudgetReserve
   assert(ComputeVectorSearchPageIters(0x10000ULL, 65536ULL, 55U, 10U, 10U) == 4ULL);
+  assert(ComputeVectorSearchPageIters(0x10000ULL, 65536ULL, 20U, 10U, 10U) == 1ULL);
+  assert(ComputeVectorSearchPageIters(0x10000ULL, 65536ULL, 19U, 10U, 10U) == 0ULL);
   assert(ComputeVectorSearchPageIters(0x10000ULL, 65536ULL, 10U, 10U, 10U) == 0ULL);
   assert(ComputeVectorSearchPageIters(0x10000ULL, 65536ULL, 9U, 10U, 10U) == 0ULL);
+  assert(ComputeVectorSearchPageIters(0x10000ULL, 65536ULL, 0U, 10U, 10U) == 0ULL);
+
+  // Unmapped guard page crossing: never step across a page boundary without probing
+  assert(ComputeVectorSearchPageIters(0x10ff5ULL, 65536ULL, 100000ULL, 10U, 10U) == 0ULL); // 11B left
+  assert(ComputeVectorSearchPageIters(0x10fe5ULL, 65536ULL, 100000ULL, 10U, 10U) == 0ULL); // 27B left
+  assert(ComputeVectorSearchPageIters(0x10fd5ULL, 65536ULL, 100000ULL, 10U, 10U) == 1ULL); // 43B -> 16B burst
+  assert(ComputeVectorSearchPageIters(0x10fc5ULL, 65536ULL, 100000ULL, 10U, 10U) == 2ULL); // 59B -> 32B burst
+
+  // 64-bit wrap-around: never overflow uint64_t
+  assert(ComputeVectorSearchPageIters(std::numeric_limits<uint64_t>::max(), 65536ULL, 100000ULL, 10U, 10U) == 0ULL);
+  assert(ComputeVectorSearchPageIters(std::numeric_limits<uint64_t>::max() - 15ULL, 65536ULL, 100000ULL, 10U, 10U) == 0ULL);
+  assert(ComputeVectorSearchPageIters(std::numeric_limits<uint64_t>::max() - 63ULL, 65536ULL, 100000ULL, 10U, 10U) == 3ULL);
+}
+
+void TestCarryInvertParity() {
+  // Even parity leaves all conditions unchanged
+  assert(NormalizeVectorSearchCarryInvert(VectorSearchCond::UGT, 0U) == VectorSearchCond::UGT);
+  assert(NormalizeVectorSearchCarryInvert(VectorSearchCond::ULE, 2U) == VectorSearchCond::ULE);
+  assert(NormalizeVectorSearchCarryInvert(VectorSearchCond::ULT, 0U) == VectorSearchCond::ULT);
+  assert(NormalizeVectorSearchCarryInvert(VectorSearchCond::UGE, 2U) == VectorSearchCond::UGE);
+  // Odd parity flips UGE<->ULT and maps UGT->ULT, ULE->UGE (matches NormalizeDeferredSelfLoopCond)
+  assert(NormalizeVectorSearchCarryInvert(VectorSearchCond::UGE, 1U) == VectorSearchCond::ULT);
+  assert(NormalizeVectorSearchCarryInvert(VectorSearchCond::ULT, 1U) == VectorSearchCond::UGE);
+  assert(NormalizeVectorSearchCarryInvert(VectorSearchCond::UGT, 1U) == VectorSearchCond::ULT);
+  assert(NormalizeVectorSearchCarryInvert(VectorSearchCond::ULE, 1U) == VectorSearchCond::UGE);
+  assert(NormalizeVectorSearchCarryInvert(VectorSearchCond::EQ, 1U) == VectorSearchCond::EQ);
+  assert(NormalizeVectorSearchCarryInvert(VectorSearchCond::NEQ, 3U) == VectorSearchCond::NEQ);
 }
 
 // Minimal stack-based Wasm interpreter specifically verifying EmitVectorSearchPageBurstLoop.
@@ -442,6 +471,7 @@ int main() {
   TestPlanValidation();
   TestNeedlePageEntry();
   TestComputePageIters();
+  TestCarryInvertParity();
   TestEmittedBurstSemantics();
   TestMultiPageModel();
   std::cout << "VECTOR_SEARCH_BURST_UNIT_OK\n";

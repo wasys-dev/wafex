@@ -1116,6 +1116,10 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
   add_executable(TestFusedPackedSignZero unittests/TestFusedPackedSignZero.cpp)
   add_test(NAME FusedPackedSignZero COMMAND TestFusedPackedSignZero)
 
+  add_executable(TestVectorSearchBurst unittests/TestVectorSearchBurst.cpp)
+  target_include_directories(TestVectorSearchBurst PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  add_test(NAME VectorSearchBurst COMMAND TestVectorSearchBurst)
+
   add_executable(TestGuestSleep
     unittests/TestGuestSleep.cpp
     Source/Tools/LinuxEmulation/GuestSleep.cpp)
