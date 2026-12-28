@@ -1861,6 +1861,56 @@ bool ColdProbeFallbackReuseSession::ExportBatchSince(uint64_t SinceSeq,
   return true;
 }
 
+bool ColdProbeFallbackReuseSession::ExportBatchCompressedSince(
+    uint64_t SinceSeq,
+    std::vector<uint8_t>& OutBlob,
+    uint64_t* OutMaxSeq) const {
+  OutBlob.clear();
+  std::vector<uint8_t> Raw;
+  if (!ExportBatchSince(SinceSeq, Raw, OutMaxSeq)) {
+    return false;
+  }
+  PortableBatchHeader BH {};
+  std::memcpy(&BH, Raw.data(), sizeof(BH));
+  const uint8_t* Src = Raw.data() + sizeof(PortableBatchHeader);
+  const size_t SrcLen = static_cast<size_t>(BH.TotalBytes);
+
+  // Reserve worst-case: header + 8B raw length + ceil(SrcLen/8)*9.
+  const size_t WorstPayload = sizeof(uint64_t) + ((SrcLen + 7U) / 8U) * 9U;
+  OutBlob.reserve(sizeof(PortableBatchHeader) + WorstPayload);
+  OutBlob.resize(sizeof(PortableBatchHeader) + sizeof(uint64_t));
+  const uint64_t RawLen64 = static_cast<uint64_t>(SrcLen);
+  std::memcpy(OutBlob.data() + sizeof(PortableBatchHeader), &RawLen64, sizeof(RawLen64));
+
+  size_t Pos = 0U;
+  while (Pos < SrcLen) {
+    const size_t Group = (SrcLen - Pos < 8U) ? (SrcLen - Pos) : 8U;
+    uint8_t Mask = 0U;
+    uint8_t NonZero[8];
+    size_t NzCount = 0U;
+    for (size_t I = 0U; I < Group; ++I) {
+      const uint8_t B = Src[Pos + I];
+      if (B != 0U) {
+        Mask |= static_cast<uint8_t>(1U << I);
+        NonZero[NzCount++] = B;
+      }
+    }
+    OutBlob.push_back(Mask);
+    for (size_t I = 0U; I < NzCount; ++I) {
+      OutBlob.push_back(NonZero[I]);
+    }
+    Pos += Group;
+  }
+
+  const size_t CompPayloadLen = OutBlob.size() - sizeof(PortableBatchHeader);
+  BH.Flags = kPortableFlagZeroSkip;
+  BH.TotalBytes = static_cast<uint64_t>(CompPayloadLen);
+  BH.Checksum64 = ColdFrontendReuseCache::HashGuestBytes64(
+      OutBlob.data() + sizeof(PortableBatchHeader), CompPayloadLen);
+  std::memcpy(OutBlob.data(), &BH, sizeof(BH));
+  return true;
+}
+
 bool ColdProbeFallbackReuseSession::ImportBatchMerge(const uint8_t* Data,
                                                      size_t Size,
                                                      size_t* OutMergedCount,
@@ -1888,7 +1938,7 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
   PortableBatchHeader BH {};
   std::memcpy(&BH, Data, sizeof(BH));
   if (BH.Magic != kPortableBatchMagic || BH.Version != kPortableBatchVersion ||
-      BH.Flags != 0U || BH.EntryCount > kMaxPortableBatchEntries ||
+      (BH.Flags & ~kPortableFlagZeroSkip) != 0U || BH.EntryCount > kMaxPortableBatchEntries ||
       BH.TotalBytes != static_cast<uint64_t>(Size - sizeof(PortableBatchHeader))) {
     return false;
   }
@@ -1898,9 +1948,63 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
     return false;
   }
 
+  // Optional lossless zero-skip decompression with strict bomb/truncation/trailing guards.
+  std::vector<uint8_t> DecompBuf;
+  const uint8_t* PayloadData = Data + sizeof(PortableBatchHeader);
+  size_t PayloadSize = static_cast<size_t>(BH.TotalBytes);
+  if ((BH.Flags & kPortableFlagZeroSkip) != 0U) {
+    if (PayloadSize < sizeof(uint64_t)) {
+      return false;
+    }
+    uint64_t RawLen64 = 0ULL;
+    std::memcpy(&RawLen64, PayloadData, sizeof(RawLen64));
+    const size_t EntryHdrOverhead = static_cast<size_t>(BH.EntryCount) * sizeof(PortableEntryHeader);
+    if (BH.EntryCount == 0U) {
+      if (RawLen64 != 0ULL || PayloadSize != sizeof(uint64_t)) {
+        return false;
+      }
+    } else if (RawLen64 == 0ULL ||
+               EntryHdrOverhead > std::numeric_limits<size_t>::max() - MaxTotalBytes_ ||
+               RawLen64 > static_cast<uint64_t>(MaxTotalBytes_ + EntryHdrOverhead)) {
+      return false; // Decompression bomb guard BEFORE allocating!
+    }
+    const size_t RawLen = static_cast<size_t>(RawLen64);
+    DecompBuf.resize(RawLen);
+    size_t InPos = sizeof(uint64_t);
+    size_t OutPos = 0U;
+    while (OutPos < RawLen) {
+      if (InPos >= PayloadSize) {
+        return false; // Truncated mask byte.
+      }
+      const uint8_t Mask = PayloadData[InPos++];
+      const size_t Group = (RawLen - OutPos < 8U) ? (RawLen - OutPos) : 8U;
+      if (Group < 8U && (Mask >> Group) != 0U) {
+        return false; // Non-canonical trailing bits.
+      }
+      size_t Need = 0U;
+      for (size_t B = 0U; B < Group; ++B) {
+        Need += static_cast<size_t>((Mask >> B) & 1U);
+      }
+      if (Need > PayloadSize - InPos) {
+        return false; // Truncated data bytes.
+      }
+      for (size_t B = 0U; B < Group; ++B) {
+        DecompBuf[OutPos + B] = ((Mask >> B) & 1U) ? PayloadData[InPos++] : 0U;
+      }
+      OutPos += Group;
+    }
+    if (InPos != PayloadSize) {
+      return false; // Trailing garbage after stream end.
+    }
+    PayloadData = DecompBuf.data();
+    PayloadSize = RawLen;
+  }
+
   // Zero-staging Pass 1: validate ALL entries in-place BEFORE mutating *this
   // (zero temporary std::vector of entry payloads; stack scratch for <= 2 KiB IR).
-  size_t Off = sizeof(PortableBatchHeader);
+  const uint8_t* const StreamBase = PayloadData;
+  const size_t StreamSize = PayloadSize;
+  size_t Off = 0U;
   alignas(16) uint8_t StackData[2048];
   alignas(16) uint8_t StackList[2048];
   CapturedIRListSnapshot::AlignedBuffer HeapData;
@@ -1909,11 +2013,11 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
   size_t HeapListCap = 0U;
 
   for (uint32_t I = 0; I < BH.EntryCount; ++I) {
-    if (Size - Off < sizeof(PortableEntryHeader)) {
+    if (StreamSize - Off < sizeof(PortableEntryHeader)) {
       return false;
     }
     PortableEntryHeader EH {};
-    std::memcpy(&EH, Data + Off, sizeof(EH));
+    std::memcpy(&EH, StreamBase + Off, sizeof(EH));
     Off += sizeof(EH);
 
     if (EH.EntryMagic != kPortableEntryMagic || EH.Reserved != 0U || EH.Reserved2 != 0U ||
@@ -1964,7 +2068,7 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
                             static_cast<size_t>(EH.Page2SpanBytes) +
                             static_cast<size_t>(EH.DataSize) +
                             static_cast<size_t>(EH.ListSize);
-    if (RawBytes > Size - Off) {
+    if (RawBytes > StreamSize - Off) {
       return false;
     }
     const size_t NeedDataOff = AlignUp16(static_cast<size_t>(EH.Page1SpanBytes) +
@@ -1979,13 +2083,13 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
       return false;
     }
 
-    const uint8_t* P1Ptr = Data + Off;
+    const uint8_t* P1Ptr = StreamBase + Off;
     Off += EH.Page1SpanBytes;
-    const uint8_t* P2Ptr = (EH.Page2SpanBytes > 0U) ? (Data + Off) : nullptr;
+    const uint8_t* P2Ptr = (EH.Page2SpanBytes > 0U) ? (StreamBase + Off) : nullptr;
     Off += EH.Page2SpanBytes;
-    const uint8_t* DataPtr = Data + Off;
+    const uint8_t* DataPtr = StreamBase + Off;
     Off += EH.DataSize;
-    const uint8_t* ListPtr = Data + Off;
+    const uint8_t* ListPtr = StreamBase + Off;
     Off += EH.ListSize;
 
     // Verify stored guest byte hashes match payloads verbatim.
@@ -2047,23 +2151,23 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
       return false;
     }
   }
-  if (Off != Size) {
+  if (Off != StreamSize) {
     return false;
   }
 
   // Pass 2: re-walk validated blob in-place and commit LRU -> MRU (zero staging vector).
-  Off = sizeof(PortableBatchHeader);
+  Off = 0U;
   for (uint32_t I = 0; I < BH.EntryCount; ++I) {
     PortableEntryHeader EH {};
-    std::memcpy(&EH, Data + Off, sizeof(EH));
+    std::memcpy(&EH, StreamBase + Off, sizeof(EH));
     Off += sizeof(EH);
-    const uint8_t* P1Ptr = Data + Off;
+    const uint8_t* P1Ptr = StreamBase + Off;
     Off += EH.Page1SpanBytes;
-    const uint8_t* P2Ptr = (EH.Page2SpanBytes > 0U) ? (Data + Off) : nullptr;
+    const uint8_t* P2Ptr = (EH.Page2SpanBytes > 0U) ? (StreamBase + Off) : nullptr;
     Off += EH.Page2SpanBytes;
-    const uint8_t* DataPtr = Data + Off;
+    const uint8_t* DataPtr = StreamBase + Off;
     Off += EH.DataSize;
-    const uint8_t* ListPtr = Data + Off;
+    const uint8_t* ListPtr = StreamBase + Off;
     Off += EH.ListSize;
     const size_t NeedBytes =
         AlignUp16(static_cast<size_t>(EH.Page1SpanBytes) + static_cast<size_t>(EH.Page2SpanBytes)) +
@@ -2317,11 +2421,15 @@ struct CCIREntryHeader {
   uint64_t SessionId {0};
   uint32_t ModeFlags {0};
   uint32_t PayloadSize {0};
+  uint32_t MarkerFlags {0};
+  uint32_t GuestInstCount {0};
+  uint32_t DecodedSpanBytes {0};
+  uint32_t Reserved {0};
   uint64_t P1Hash {0};
   uint64_t P2Hash {0};
   uint64_t PayloadHash {0};
 };
-static_assert(sizeof(CCIREntryHeader) == 104U);
+static_assert(sizeof(CCIREntryHeader) == 120U);
 
 bool IsCCIRKeyWellFormed(const ColdCIRPayloadKeyView& K) noexcept {
   if (K.RegionCodeSize == 0U || K.GuestBytesSize != static_cast<size_t>(K.RegionCodeSize) ||
@@ -2556,6 +2664,9 @@ void ColdCIRPayloadCache::ClearAndRecycleNoRebuild(uint32_t Idx) noexcept {
   N.ReuseToken = 0U;
   N.InsertSeq = 0ULL;
   N.PayloadSize = 0U;
+  N.MarkerFlags = 0U;
+  N.GuestInstCount = 0U;
+  N.DecodedSpanBytes = 0U;
   --ActiveCount_;
   N.Next = FreeHead_;
   FreeHead_ = Idx;
@@ -2563,7 +2674,10 @@ void ColdCIRPayloadCache::ClearAndRecycleNoRebuild(uint32_t Idx) noexcept {
 
 bool ColdCIRPayloadCache::Store(const ColdCIRPayloadKeyView& Key,
                                 const uint8_t* PayloadPtr,
-                                size_t PayloadSize) {
+                                size_t PayloadSize,
+                                uint32_t MarkerFlags,
+                                uint32_t GuestInstCount,
+                                uint32_t DecodedSpanBytes) {
   if (MaxEntries_ == 0U || MaxTotalBytes_ == 0U || PayloadPtr == nullptr || PayloadSize == 0U ||
       !IsCCIRKeyWellFormed(Key)) {
     return false;
@@ -2673,6 +2787,11 @@ bool ColdCIRPayloadCache::Store(const ColdCIRPayloadKeyView& Key,
   Dst.ModeFlags = Key.ModeFlags;
   Dst.SessionId = Key.SessionId;
   Dst.PayloadSize = static_cast<uint32_t>(PayloadSize);
+  Dst.MarkerFlags = MarkerFlags;
+  Dst.GuestInstCount = GuestInstCount;
+  Dst.DecodedSpanBytes = (DecodedSpanBytes != 0U)
+                             ? DecodedSpanBytes
+                             : static_cast<uint32_t>(P1Len + P2Len);
   Dst.P1Hash = ColdFrontendReuseCache::HashGuestBytes64(Key.GuestBytesPtr + P1Off, P1Len);
   Dst.P2Hash = (P2Len > 0U) ? ColdFrontendReuseCache::HashGuestBytes64(Key.Page2BytesPtr + P2Off, P2Len) : 0ULL;
   Dst.PayloadHash = ColdFrontendReuseCache::HashGuestBytes64(PayloadPtr, PayloadSize);
@@ -2693,7 +2812,8 @@ bool ColdCIRPayloadCache::Store(const ColdCIRPayloadKeyView& Key,
 
 bool ColdCIRPayloadCache::Lookup(const ColdCIRPayloadKeyView& Key,
                                  const uint8_t*& OutPayloadPtr,
-                                 size_t& OutPayloadSize) noexcept {
+                                 size_t& OutPayloadSize,
+                                 ColdCIRPayloadMeta* OutMeta) noexcept {
   if (!MayContainEntryPC(Key.EntryPC) || PcIndex_.empty() || !IsCCIRKeyWellFormed(Key)) {
     ++Stats_.Misses;
     return false;
@@ -2745,6 +2865,11 @@ bool ColdCIRPayloadCache::Lookup(const ColdCIRPayloadKeyView& Key,
     MoveToFront(Idx);
     OutPayloadPtr = N.Storage.data() + N.Page1SpanBytes + N.Page2SpanBytes;
     OutPayloadSize = N.PayloadSize;
+    if (OutMeta) {
+      OutMeta->MarkerFlags = N.MarkerFlags;
+      OutMeta->GuestInstCount = N.GuestInstCount;
+      OutMeta->DecodedSpanBytes = N.DecodedSpanBytes;
+    }
     ++Stats_.Hits;
     return true;
   }
@@ -2838,6 +2963,10 @@ bool ColdCIRPayloadCache::ExportBatchSince(uint64_t SinceSeq,
     EH.SessionId = N.SessionId;
     EH.ModeFlags = N.ModeFlags;
     EH.PayloadSize = N.PayloadSize;
+    EH.MarkerFlags = N.MarkerFlags;
+    EH.GuestInstCount = N.GuestInstCount;
+    EH.DecodedSpanBytes = N.DecodedSpanBytes;
+    EH.Reserved = 0U;
     EH.P1Hash = N.P1Hash;
     EH.P2Hash = N.P2Hash;
     EH.PayloadHash = N.PayloadHash;
@@ -2899,7 +3028,8 @@ bool ColdCIRPayloadCache::ImportBatch(const uint8_t* Data,
     CCIREntryHeader EH {};
     std::memcpy(&EH, Data + Off, sizeof(EH));
     Off += sizeof(EH);
-    if (EH.EntryMagic != kEntryMagic || (EH.Flags & ~kCCIRFlagAllValid) != 0U ||
+    if (EH.EntryMagic != kEntryMagic || EH.Reserved != 0U ||
+        (EH.Flags & ~kCCIRFlagAllValid) != 0U ||
         EH.RegionCodeSize == 0U || EH.Page1SpanBytes == 0U || EH.PayloadSize == 0U ||
         EH.Page1Offset > EH.RegionCodeSize ||
         EH.Page1SpanBytes > EH.RegionCodeSize - EH.Page1Offset) {
@@ -3043,6 +3173,9 @@ bool ColdCIRPayloadCache::ImportBatch(const uint8_t* Data,
     Dst.ModeFlags = EH.ModeFlags;
     Dst.SessionId = EffSession;
     Dst.PayloadSize = EH.PayloadSize;
+    Dst.MarkerFlags = EH.MarkerFlags;
+    Dst.GuestInstCount = EH.GuestInstCount;
+    Dst.DecodedSpanBytes = EH.DecodedSpanBytes;
     Dst.P1Hash = EH.P1Hash;
     Dst.P2Hash = EH.P2Hash;
     Dst.PayloadHash = EH.PayloadHash;

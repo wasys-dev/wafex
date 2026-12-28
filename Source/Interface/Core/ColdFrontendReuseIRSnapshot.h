@@ -339,6 +339,7 @@ public:
   static constexpr uint32_t kPortableBatchMagic = 0x52494643U;   // "CFIR"
   static constexpr uint32_t kPortableBatchVersion = 1U;
   static constexpr uint32_t kPortableEntryMagic = 0x45495243U;   // "CRIE"
+  static constexpr uint32_t kPortableFlagZeroSkip = 1U << 0;     // Lossless 8-byte bitmask zero-skip.
   static constexpr uint32_t kMaxPortableBatchEntries = 16384U;
 
   [[nodiscard]] bool ExportBatch(std::vector<uint8_t>& OutBlob) const;
@@ -348,6 +349,12 @@ public:
   [[nodiscard]] bool ExportBatchSince(uint64_t SinceSeq,
                                       std::vector<uint8_t>& OutBlob,
                                       uint64_t* OutMaxSeq = nullptr) const;
+  // Compressed delta export using lossless zero-dependency 8-byte zero-skip
+  // encoding (kPortableFlagZeroSkip). ImportBatch/ImportBatchMerge decode
+  // both raw (Flags==0) and compressed (Flags==kPortableFlagZeroSkip) seamlessly.
+  [[nodiscard]] bool ExportBatchCompressedSince(uint64_t SinceSeq,
+                                                std::vector<uint8_t>& OutBlob,
+                                                uint64_t* OutMaxSeq = nullptr) const;
   [[nodiscard]] uint64_t CurrentInsertSeq() const noexcept {
     return (NextInsertSeq_ > 1ULL) ? (NextInsertSeq_ - 1ULL) : 0ULL;
   }
@@ -494,6 +501,12 @@ struct ColdCIRPayloadStats {
   uint64_t SecondChancePromotions {0};
 };
 
+struct ColdCIRPayloadMeta {
+  uint32_t MarkerFlags {0};
+  uint32_t GuestInstCount {0};
+  uint32_t DecodedSpanBytes {0};
+};
+
 class ColdCIRPayloadCache {
 public:
   static constexpr size_t kDefaultMaxEntries = 2048U;
@@ -509,11 +522,15 @@ public:
 
   [[nodiscard]] bool Store(const ColdCIRPayloadKeyView& Key,
                            const uint8_t* PayloadPtr,
-                           size_t PayloadSize);
+                           size_t PayloadSize,
+                           uint32_t MarkerFlags = 0U,
+                           uint32_t GuestInstCount = 0U,
+                           uint32_t DecodedSpanBytes = 0U);
   // Zero-copy lookup returning a non-owning pointer valid until next mutating call.
   [[nodiscard]] bool Lookup(const ColdCIRPayloadKeyView& Key,
                             const uint8_t*& OutPayloadPtr,
-                            size_t& OutPayloadSize) noexcept;
+                            size_t& OutPayloadSize,
+                            ColdCIRPayloadMeta* OutMeta = nullptr) noexcept;
 
   size_t InvalidateAll() noexcept;
   size_t InvalidatePage(uint64_t PageBase) noexcept;
@@ -573,6 +590,9 @@ private:
     uint32_t ModeFlags {0};
     uint64_t SessionId {0};
     uint32_t PayloadSize {0};
+    uint32_t MarkerFlags {0};
+    uint32_t GuestInstCount {0};
+    uint32_t DecodedSpanBytes {0};
     uint64_t P1Hash {0};
     uint64_t P2Hash {0};
     uint64_t PayloadHash {0};
