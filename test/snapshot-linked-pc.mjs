@@ -14,12 +14,13 @@ const reference = createSnapshotCompiler(new WebAssembly.Module(readFileSync(pro
 const a = 0x400100n, b = 0x123450100n;
 const opts = {memoryPages:1, mem32Table32:false};
 const execute = (block, pc, budget, options = {}) => {
-  const {tailChaining = false, mem32Table32 = false} = options;
+  const {tailChaining = false, mem32Table32 = false, nzcv = 0} = options;
   const memory = mem32Table32
     ? new WebAssembly.Memory({shared:true, initial:1, maximum:1})
     : new WebAssembly.Memory({address:'i64', shared:true, initial:1n, maximum:1n});
   const frame = new DataView(memory.buffer, 0, 4160);
   frame.setBigUint64(24, pc, true); // State.rip is the entry base
+  frame.setUint32(1008 + 24, nzcv, true); // State.flags[RFLAG_NZCV_LOC]
   frame.setUint32(4112, budget, true); // CooperativeDispatchBudget
   for (let i = 0; i < 16; ++i) frame.setBigUint64(32 + i * 8, 0x1122334400000000n + BigInt(i), true);
   const calls = [];
@@ -65,6 +66,41 @@ try {
     assert(!canReuseLinkedGuestPC(first.relocatablePC, bytes, b, bytes, {...opts, memoryPages:2}));
     assert(!canReuseLinkedGuestPC(first.relocatablePC, bytes, b, bytes, {...opts, mem32Table32:true}));
   }
+  // Both arms are in the decoded page; one jumps out and the other falls
+  // through. The second case computes flags from two GPRs before branching.
+  for (const [hex, count, minExit, maxExit] of [
+    ['74054889d8eb0b4889d1', 4, 10n, 18n],
+    ['4839d874054889d1eb0b4889d3', 5, 13n, 21n],
+  ]) {
+    const bytes = Buffer.from(hex, 'hex');
+    const flags = {multiblock:true, hoistFastMem:true, tailChaining:true, mem32Table32:true};
+    const first = compiler.compile(a, bytes, count, 1, {...flags, relocatablePC:true});
+    const second = compiler.compile(b, bytes, count, 1, {...flags, relocatablePC:true});
+    assert.equal(first.relocatablePC?.multiExit, true, hex);
+    assert.equal(first.relocatablePC.exitMinOffset, minExit, hex);
+    assert.equal(first.relocatablePC.exitMaxOffset, maxExit, hex);
+    if (!first.block.equals(second.block)) {
+      console.error('LINKED_PC_DIFF_A '+first.block.toString('base64'));
+      console.error('LINKED_PC_DIFF_B '+second.block.toString('base64'));
+    }
+    assert.deepEqual(first.block, second.block, 'independent multi-block compilation: '+hex);
+    assert(canReuseLinkedGuestPC(first.relocatablePC, bytes, b, bytes, {memoryPages:1, ...flags}));
+    assert(!canReuseLinkedGuestPC({...first.relocatablePC, exitMaxOffset:4095n}, bytes, b, bytes, {memoryPages:1, ...flags}));
+    const ordinary = reference.compile(b, bytes, count, 1, flags);
+    for (const nzcv of [0, 1 << 30]) for (const budget of [0, 1, 32]) {
+      assert.deepEqual(execute(first.block, b, budget, {...flags, nzcv}),
+        execute(ordinary.block, b, budget, {...flags, nzcv}), 'multi-block execution: '+hex);
+    }
+  }
+  // A PC-derived value, a guest store, or an indirect exit in either arm
+  // invalidates the whole graph, even if the other arm is otherwise safe.
+  for (const hex of ['74054889d8eb0b488d0d00000000', '74054889d8eb0b488901', '74054889d8eb0bffe0']) {
+    const bytes = Buffer.from(hex, 'hex');
+    const flags = {multiblock:true, hoistFastMem:true, tailChaining:true};
+    const requested = compiler.compile(a, bytes, 4, 1, {...flags, relocatablePC:true});
+    assert.equal(requested.relocatablePC, null, hex);
+    assert.deepEqual(requested.block, reference.compile(a, bytes, 4, 1, flags).block, hex);
+  }
   // Keep the production configuration intact. A relocated block must still
   // use the tail resolver with the actual successor PC.
   {
@@ -95,7 +131,22 @@ try {
     assert(['proven','invalidExtent','notSingleBlock','unsupportedIR','unsafeExit']
       .includes(observed.linkedPCObservation));
     if (!flags.multiblock) assert.equal(observed.linkedPCObservation, 'proven');
+    if (!flags.multiblock) assert.deepEqual(observed.linkedPCShape, {
+      blocks:1, jumps:0, conditionalJumps:0, exits:1, callExits:0, returnExits:0, firstUnsupportedOp:null,
+    });
     assert.equal(observed.relocatablePC, undefined);
+  }
+  // Observation does not change the ordinary branch module. Jump topology is
+  // reported separately from data ops.
+  {
+    const bytes = Buffer.from('74034889d84889d1', 'hex'); // jz +3; mov rax,rbx; mov rcx,rdx
+    const flags = {multiblock:true, hoistFastMem:true, tailChaining:true};
+    const ordinary = reference.compile(a, bytes, 3, 1, flags);
+    const observed = compiler.compile(a, bytes, 3, 1, {...flags, observeLinkedPC:true});
+    assert.deepEqual(observed.block, ordinary.block);
+    assert(observed.linkedPCShape.blocks >= 1);
+    assert(observed.linkedPCShape.conditionalJumps + observed.linkedPCShape.exits >= 1);
+    assert.notEqual(observed.linkedPCObservation, 'notChecked');
   }
   // RIP as data, a memory load, an immediate, indirect exit and a call must
   // retain the ordinary module, without a relocation proof.
@@ -110,6 +161,10 @@ try {
     assert.deepEqual(requested.block, ordinary.block, 'fallback changed: '+hex);
     const observed = compiler.compile(a, bytes, count, 1, {observeLinkedPC:true});
     assert.notEqual(observed.linkedPCObservation, 'proven', hex);
+    assert(observed.linkedPCShape.blocks >= 1, hex);
+    if (hex === '48b80100000000000000') {
+      assert.match(observed.linkedPCShape.firstUnsupportedOp, /^(Inline)?Constant$/, hex);
+    }
     assert.deepEqual(observed.block, ordinary.block, 'observation changed: '+hex);
   }
   console.log('SNAPSHOT_LINKED_PC_OK');

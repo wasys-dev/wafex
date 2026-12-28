@@ -8,6 +8,7 @@
 #endif
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/X86Enums.h>
+#include <array>
 #include <cstdio>
 #include <cstring>
 
@@ -40,18 +41,47 @@ static uint64_t observed_entry;
 static unsigned observed_regions;
 static uint32_t observed_status;
 static constexpr uint32_t kRelocatableLinkedPC = 0x02000000u;
+static constexpr uint32_t kObserveLinkedPC = 0x04000000u;
 static bool linked_pc_request;
+static bool linked_pc_observe;
 static int64_t linked_pc_offset;
+static int64_t linked_pc_min_exit, linked_pc_max_exit;
+static std::array<uint32_t, 6> linked_pc_shape {};
+static std::array<char, 64> linked_pc_rejected {};
+static size_t linked_pc_rejected_size;
 bool snapshot_linked_pc_requested() { return linked_pc_request; }
+bool snapshot_linked_pc_observe_requested() { return linked_pc_observe; }
 extern "C" __attribute__((export_name("WafexGetLinkedPCOffsetV1")))
-int64_t linked_offset() { return linked_pc_offset; }
-void snapshot_observe_linked_pc(uint64_t entry, uint32_t status, int64_t offset) {
+int64_t linked_offset(uint32_t selector) {
+  if (selector == 0) return linked_pc_min_exit == linked_pc_max_exit ? linked_pc_offset : 0;
+  if (selector == 1) return linked_pc_offset;
+  if (selector == 2) return linked_pc_min_exit;
+  if (selector == 3) return linked_pc_max_exit;
+  return 0;
+}
+void snapshot_observe_linked_pc(uint64_t entry, uint32_t status, int64_t offset,
+                                int64_t min_exit, int64_t max_exit,
+                                const std::array<uint32_t, 6>& shape,
+                                const char* rejected, size_t rejected_size) {
   observed_status = (++observed_regions == 1 && entry == observed_entry) ? status : 0u;
   linked_pc_offset = observed_status == 1 ? offset : 0;
+  linked_pc_min_exit = observed_status == 1 ? min_exit : 0;
+  linked_pc_max_exit = observed_status == 1 ? max_exit : 0;
+  linked_pc_shape = shape;
+  linked_pc_rejected_size = rejected_size < linked_pc_rejected.size() ? rejected_size : 0;
+  if (rejected && linked_pc_rejected_size) memcpy(linked_pc_rejected.data(), rejected, linked_pc_rejected_size);
 }
 extern "C" __attribute__((export_name("WafexGetLinkedPCObservationV1")))
-uint32_t linked_pc_observation() {
-  return observed_status;
+uint32_t linked_pc_observation(uint32_t selector) {
+  if (selector == 0) return observed_status;
+  if (selector <= linked_pc_shape.size()) return linked_pc_shape[selector - 1];
+  if (selector == 7) return static_cast<uint32_t>(linked_pc_rejected_size);
+  if (selector - 8 >= (linked_pc_rejected_size + 3) / 4) return 0;
+  const size_t offset = size_t(selector - 8) * 4;
+  uint32_t word = 0;
+  for (size_t i = 0; i < 4 && offset + i < linked_pc_rejected_size; ++i)
+    word |= uint32_t(static_cast<uint8_t>(linked_pc_rejected[offset + i])) << (8 * i);
+  return word;
 }
 #endif
 // Optional i32 export argument from JS. Omitted arguments become zero.
@@ -399,7 +429,10 @@ void snapshot_mark_cold_declined(const char* RejectReason, const char* RejectOpN
 extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_request(uint32_t marker_mode) {
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
   linked_pc_request = false;
-  linked_pc_offset = 0;
+  linked_pc_observe = false;
+  linked_pc_offset = linked_pc_min_exit = linked_pc_max_exit = 0;
+  linked_pc_shape = {};
+  linked_pc_rejected_size = 0;
 #endif
   using Frame = FEXCore::Core::CpuStateFrame;
   static_assert(sizeof(Frame) == SnapshotFrameSize && offsetof(Frame, State.rip) == SnapshotRip &&
@@ -443,7 +476,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
       WAFEX_SNAPSHOT_FLAG_COMPAT32 |
       WAFEX_SNAPSHOT_FLAG_SKIP_OPERATIONS |
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
-      kRelocatableLinkedPC |
+      kRelocatableLinkedPC | kObserveLinkedPC |
 #endif
       WAFEX_SNAPSHOT_FLAG_BRANCH_PAGE |
       (WAFEX_SNAPSHOT_ISA_MASK << WAFEX_SNAPSHOT_ISA_SHIFT);
@@ -462,6 +495,8 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   const unsigned mode = WafexSnapshotUnpackDispatchMode(r.dispatch);
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
   const bool want_linked_pc = (r.dispatch & kRelocatableLinkedPC) != 0;
+  const bool observe_linked_pc = (r.dispatch & kObserveLinkedPC) != 0;
+  if (observe_linked_pc && (mode != 2 || isa != WafexGuestIsaX86_64 || compat32 || cold_destination)) return 2;
   if (want_linked_pc && (mode != 2 || isa != WafexGuestIsaX86_64 || compat32 ||
                          cold_destination || page2_staged || inline_tlb || elide_straightline_budget)) return 2;
   if (cold_destination && (mode != 2 || isa != WafexGuestIsaX86_64 || compat32 ||
@@ -542,6 +577,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
 #endif
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
   linked_pc_request = want_linked_pc;
+  linked_pc_observe = observe_linked_pc;
   observed_entry = r.pc;
   observed_regions = observed_status = 0;
 #endif
@@ -549,6 +585,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
                                           r.pc, r.count, false, r.pages, tail_chaining, {}, addr_mode, hoist_fastmem, elide_straightline_budget, multiblock, inline_tlb, compat32);
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
   linked_pc_request = false;
+  linked_pc_observe = false;
   pre_ra_total_ra_runs += out.Telemetry.RARunCount;
   pre_ra_total_frontend_decodes += out.Telemetry.FrontendDecodeCount;
   if (out.Telemetry.ShortCircuitedBeforeRA) {

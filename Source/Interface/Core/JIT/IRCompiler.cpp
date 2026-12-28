@@ -4980,7 +4980,9 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
       Function.End();
     };
 
-    if (TailProbeRelocs != nullptr && !ConstNewRIP && Pure64Bit &&
+    // A shared constant MIC embeds absolute guest addresses. Relocatable
+    // blocks must use the dynamic path even for statically known exits.
+    if (!SystemImports->RelocatableGuestPC && TailProbeRelocs != nullptr && !ConstNewRIP && Pure64Bit &&
         PrivateGlobalMIC != nullptr && ActiveSharedConstMICTargets != nullptr &&
         ActiveSharedConstMICTargets->DistinctConstRIPs != nullptr &&
         !ActiveSharedConstMICTargets->DistinctConstRIPs->empty() &&

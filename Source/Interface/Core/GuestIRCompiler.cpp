@@ -6,7 +6,10 @@
 #include "Interpreter/ColdIR2BExport.h"
 #include "Interface/Core/JIT/LinkedGuestPCProof.h"
 bool snapshot_linked_pc_requested();
-void snapshot_observe_linked_pc(uint64_t Entry, uint32_t Status, int64_t Offset);
+bool snapshot_linked_pc_observe_requested();
+void snapshot_observe_linked_pc(uint64_t Entry, uint32_t Status, int64_t Offset,
+                                int64_t MinExit, int64_t MaxExit,
+                                const std::array<uint32_t, 6>& Shape, const char* Rejected, size_t RejectedSize);
 // A non-null destination exists only for the separate CIR trial entry.
 std::vector<uint8_t>* snapshot_cold_destination();
 bool snapshot_cold_probe_active();
@@ -1139,15 +1142,31 @@ struct GuestIRCompiler::Impl {
       }
 #endif
 #if defined(WAFEX_SNAPSHOT_COMPILER) && defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
-      if (!Compat32 && OutDecodedBytes && !snapshot_cold_destination()) {
+      if (!Compat32 && OutDecodedBytes && !snapshot_cold_destination() &&
+          (Imports.RequestRelocatableGuestPC || snapshot_linked_pc_observe_requested())) {
         FEXCore::CPU::LinkedPCProofStatus Status {};
+        int64_t MinExit = 0, MaxExit = 0;
+        uint32_t Rejected = 0;
         const auto Offset = FEXCore::CPU::ProveLinkedGuestPC(
-            *Generated.IRView, Region.EntryPC, *OutDecodedBytes, OutDecodedInsns, &Status);
+            *Generated.IRView, Region.EntryPC, *OutDecodedBytes, OutDecodedInsns, &Status,
+            snapshot_linked_pc_observe_requested() ? &Rejected : nullptr, &MinExit, &MaxExit);
         BlockImports.RelocatableGuestPC = Imports.RequestRelocatableGuestPC && Offset.has_value() &&
             !Imports.DirectFunctionBaseIndex && Imports.DirectModuleTargets.empty() &&
             Imports.DirectModuleReturnTargets.empty() && Imports.DirectModuleIndirectTargets.empty();
-        snapshot_observe_linked_pc(Region.EntryPC, static_cast<uint32_t>(Status),
-                                   BlockImports.RelocatableGuestPC ? *Offset : 0);
+        std::array<uint32_t, 6> Shape {};
+        if (snapshot_linked_pc_observe_requested()) {
+          uint32_t FirstUnsupported = 0;
+          Shape = FEXCore::CPU::ObserveLinkedPCShape(*Generated.IRView, FirstUnsupported);
+          if (!Rejected) Rejected = FirstUnsupported;
+        }
+        if (Rejected && snapshot_linked_pc_observe_requested()) {
+          const auto Name = FEXCore::IR::GetName(static_cast<FEXCore::IR::IROps>(Rejected - 1));
+          snapshot_observe_linked_pc(Region.EntryPC, static_cast<uint32_t>(Status),
+              BlockImports.RelocatableGuestPC ? *Offset : 0, MinExit, MaxExit, Shape, Name.data(), Name.size());
+        } else {
+          snapshot_observe_linked_pc(Region.EntryPC, static_cast<uint32_t>(Status),
+              BlockImports.RelocatableGuestPC ? *Offset : 0, MinExit, MaxExit, Shape, nullptr, 0);
+        }
       }
 #endif
       OutCompilation = FEXCore::CPU::CompileWasm64IR(
