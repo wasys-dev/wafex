@@ -8900,6 +8900,7 @@ int main() {
       ColdFrontendSnapshotMeta M = M16; M.ExactExceptionBoundaryPC = Entry + 20U;
       const uint32_t MaxI = ((I & 15ULL) == 0ULL) ? 1U : 64U;
       const uint32_t Downg = ((I & 15ULL) == 0ULL) ? 64U : 0U;
+      if (MaxI == 1U) { M.DecodedInstructions = 1U; }
       CHECK(Sess1024.RecordExactFrontendView(MakeK1024(Entry, C, 20U, 20U, MaxI, Downg, 446ULL), V, M));
     }
     for (uint32_t I = 0U; I < 128U; ++I) {
@@ -9016,6 +9017,7 @@ int main() {
         ColdFrontendSnapshotMeta M = M16; M.ExactExceptionBoundaryPC = Entry + 20U; M.SessionId = 447ULL;
         const uint32_t MaxI = ((I & 15ULL) == 0ULL) ? 1U : 64U;
         const uint32_t Downg = ((I & 15ULL) == 0ULL) ? 64U : 0U;
+        if (MaxI == 1U) { M.DecodedInstructions = 1U; }
         CHECK(Sess2048.RecordExactFrontendView(MakeK1024(Entry, C, 20U, 20U, MaxI, Downg, 447ULL), V, M));
       }
       for (uint32_t I = 0U; I < 256U; ++I) {
@@ -9154,6 +9156,7 @@ int main() {
           } else {
             auto V = T16.RestoreIRListView(); V.GetHeader()->OriginalRIP = Entry;
             ColdFrontendSnapshotMeta M = M16; M.ExactExceptionBoundaryPC = Entry + 20U; M.SessionId = 448ULL;
+            if (MaxI == 1U) { M.DecodedInstructions = 1U; }
             CHECK(SessTh.RecordExactFrontendView(MakeK1024(Entry, C, 20U, 20U, MaxI, Downg, 448ULL), V, M));
           }
         }
