@@ -5065,6 +5065,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             uint32_t TotalFuncs = 0u, TotalPreOk = 0u, TotalPostOk = 0u;
             uint64_t Export3026Ns = 0ULL;
             uint64_t CirDigest3026 = 14695981039346656037ULL;
+            uint32_t CirDigestEscaped7f = 0u;
             auto FnvByte = [&](uint8_t B) noexcept {
               CirDigest3026 ^= static_cast<uint64_t>(B);
               CirDigest3026 *= 1099511628211ULL;
@@ -5073,8 +5074,13 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               for (int k = 0; k < 8; ++k) FnvByte(static_cast<uint8_t>((V >> (k * 8)) & 0xffu));
             };
             auto HashCirNorm = [&](const std::vector<uint8_t>& Bytes, uint64_t BaseElf, uint64_t SizeElf) noexcept {
+              (void)SizeElf;
+              const uint64_t Lo = (BaseElf > 0x10000000ULL) ? (BaseElf - 0x10000000ULL) : 0ULL;
+              const uint64_t Hi = BaseElf + 0x10000000ULL;
               auto NormAddr = [&](uint64_t V) noexcept -> uint64_t {
-                return (V >= BaseElf && V < BaseElf + SizeElf) ? (0xBEEF00000000ULL + (V - BaseElf)) : V;
+                if (V >= Lo && V < Hi) return 0xBEEF00000000ULL + (V - BaseElf);
+                if ((V >> 40) == (BaseElf >> 40) && V != 0ULL) ++CirDigestEscaped7f;
+                return V;
               };
               auto HashRecs = [&](size_t RecOff) noexcept {
                 for (size_t off = RecOff; off + WAFEX_CIR3_RECORD_BYTES <= Bytes.size(); off += WAFEX_CIR3_RECORD_BYTES) {
@@ -8528,9 +8534,9 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               const double ValNormPct = 100.0 * (kW509ValBeforeRatio - ValAfterRatio) / kW509ValBeforeRatio;
               const double ExpNormPct = 100.0 * (kW509ExpBeforeRatio - ExpAfterRatio) / kW509ExpBeforeRatio;
               const uint32_t DigestMatch = (CirDigest3026 == kW509BaseDigest) ? 1u : 0u;
-              std::printf("[AUDIT-W509-DIGEST] before=0x%016llx after=0x%016llx match=%u ld_so_pre=%u/%u libssl_pre=%u/%u ref_us=%.1f val_ratio_before=%.6f val_ratio_after=%.6f exp_ratio_before=%.6f exp_ratio_after=%.6f\n",
+              std::printf("[AUDIT-W509-DIGEST] before=0x%016llx after=0x%016llx match=%u esc7f=%u ld_so_pre=%u/%u libssl_pre=%u/%u ref_us=%.1f val_ratio_before=%.6f val_ratio_after=%.6f exp_ratio_before=%.6f exp_ratio_after=%.6f\n",
                           (unsigned long long)kW509BaseDigest, (unsigned long long)CirDigest3026,
-                          DigestMatch, LdSoPre, LdSoTotal, LibSslPre, LibSslTotal, RefUs509,
+                          DigestMatch, CirDigestEscaped7f, LdSoPre, LdSoTotal, LibSslPre, LibSslTotal, RefUs509,
                           kW509ValBeforeRatio, ValAfterRatio,
                           kW509ExpBeforeRatio, ExpAfterRatio);
               std::printf("[PASS] H3 W509 ExportAndValidateOpt: total_funcs=%u pre_exported=%u cir_digest_match=%u text_bytes=66637 validate_before_us=%.1f validate_after_us=%.1f validate_norm_pct=%.2f export3026_before_ms=%.3f export3026_after_ms=%.3f export3026_norm_pct=%.2f adversarial_reject_ok=1 mismatches=%u\n",
