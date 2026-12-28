@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Interface/Core/Interpreter/ColdIRPreRAExport.h"
+#include "Interface/Core/Interpreter/ColdIR2BExport.h"
 
 #include <FEXCore/Config/Config.h>
 #include <FEXCore/Core/Context.h>
@@ -49,6 +50,23 @@ namespace {
 
 void Wr64(uint8_t* P, uint64_t V) { std::memcpy(P, &V, 8u); }
 uint64_t Rd64(const uint8_t* P) { uint64_t V = 0u; std::memcpy(&V, P, 8u); return V; }
+
+struct TestMem {
+  uint8_t* BasePtr {nullptr};
+  uint64_t BaseAddr {0};
+  uint64_t Size {4096u};
+};
+
+int TestMemRead(void* Ctx, uint64_t Addr, uint8_t Width, uint64_t* OutVal) {
+  auto* M = static_cast<TestMem*>(Ctx);
+  if (!M || !M->BasePtr || !OutVal) return -1;
+  if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return -1;
+  if (Addr < M->BaseAddr || Addr - M->BaseAddr > M->Size - static_cast<uint64_t>(Width)) return -1;
+  uint64_t V = 0u;
+  std::memcpy(&V, M->BasePtr + (Addr - M->BaseAddr), Width);
+  *OutVal = V;
+  return 0;
+}
 
 struct SynthPreRAIR {
   std::vector<uint8_t> Data;
@@ -108,11 +126,12 @@ private:
   PreRACaptureState* State_;
 };
 
-void RunCir3(const Wafex::ColdIR::ColdIR2BExportResult& Exp,
-             uint64_t EntryRIP,
-             const std::array<uint64_t, 16>& InGpr,
-             std::array<uint64_t, 16>& OutGpr,
-             WafexColdIR2BResult& ExecRes) {
+int RunCir3Raw(const Wafex::ColdIR::ColdIR2BExportResult& Exp,
+               uint64_t EntryRIP,
+               const std::array<uint64_t, 16>& InGpr,
+               const WafexColdIRMemOps* MemOps,
+               std::array<uint64_t, 16>& OutGpr,
+               WafexColdIR2BResult& ExecRes) {
   CHECK(Exp.Success);
   CHECK(Exp.Cir3Bytes.size() >= WAFEX_CIR3_HEADER_BYTES);
   CHECK(std::memcmp(Exp.Cir3Bytes.data(), "CIR3", 4u) == 0);
@@ -120,9 +139,57 @@ void RunCir3(const Wafex::ColdIR::ColdIR2BExportResult& Exp,
   Wr64(Frame + SnapshotRip, EntryRIP);
   for (size_t i = 0; i < 16u; ++i) Wr64(Frame + SnapshotGpr + i * 8u, InGpr[i]);
   std::memset(&ExecRes, 0, sizeof(ExecRes));
-  CHECK(WafexColdIR2BExecute(Frame, sizeof(Frame), Exp.Cir3Bytes.data(),
-                             Exp.Cir3Bytes.size(), 16u, nullptr, &ExecRes) == 1);
+  const int Rc = WafexColdIR2BExecute(Frame, sizeof(Frame), Exp.Cir3Bytes.data(),
+                                      Exp.Cir3Bytes.size(), 16u, MemOps, &ExecRes);
   for (size_t i = 0; i < 16u; ++i) OutGpr[i] = Rd64(Frame + SnapshotGpr + i * 8u);
+  return Rc;
+}
+
+void RunCir3(const Wafex::ColdIR::ColdIR2BExportResult& Exp,
+             uint64_t EntryRIP,
+             const std::array<uint64_t, 16>& InGpr,
+             std::array<uint64_t, 16>& OutGpr,
+             WafexColdIR2BResult& ExecRes) {
+  CHECK(RunCir3Raw(Exp, EntryRIP, InGpr, nullptr, OutGpr, ExecRes) == 1);
+}
+
+void AssertPreRAPostRADiffMatch(const char* Name,
+                                const Wafex::ColdIR::ColdIR2BExportResult& PreExp,
+                                const Wafex::ColdIR::ColdIR2BExportResult& PostExp,
+                                uint64_t EntryRIP,
+                                const std::array<uint64_t, 16>& InGpr,
+                                const WafexColdIRMemOps* MemOps,
+                                int ExpectedRc,
+                                uint64_t ExpectedNextRIP,
+                                uint32_t ExpectedInsns,
+                                std::array<uint64_t, 16>& OutPreGpr) {
+  if (!PreExp.Success) {
+    std::fprintf(stderr, "[FAIL] PreRA export %s rejected: reason=%s op=%s\n",
+                 Name, PreExp.RejectReason.c_str(), PreExp.RejectOpName.c_str());
+    std::exit(1);
+  }
+  if (!PostExp.Success) {
+    std::fprintf(stderr, "[FAIL] PostRA export %s rejected: reason=%s op=%s\n",
+                 Name, PostExp.RejectReason.c_str(), PostExp.RejectOpName.c_str());
+    std::exit(1);
+  }
+  std::array<uint64_t, 16> OutPostGpr {};
+  WafexColdIR2BResult PreExec {}, PostExec {};
+  const int PreRc = RunCir3Raw(PreExp, EntryRIP, InGpr, MemOps, OutPreGpr, PreExec);
+  const int PostRc = RunCir3Raw(PostExp, EntryRIP, InGpr, MemOps, OutPostGpr, PostExec);
+  CHECK(PreRc == ExpectedRc && PostRc == ExpectedRc);
+  CHECK(PreExec.status == PostExec.status);
+  CHECK(PreExec.completed_insns == PostExec.completed_insns);
+  CHECK(PreExec.next_rip == PostExec.next_rip);
+  for (size_t i = 0; i < 16u; ++i) {
+    CHECK(OutPreGpr[i] == OutPostGpr[i]);
+  }
+  if (ExpectedRc == 1) {
+    CHECK(PreExec.next_rip == ExpectedNextRIP);
+    CHECK(PreExec.completed_insns == ExpectedInsns);
+  } else {
+    CHECK(OutPreGpr == InGpr);
+  }
 }
 
 void TestSyntheticGuardsAndSeparation() {
@@ -168,7 +235,7 @@ void TestSyntheticGuardsAndSeparation() {
     CB->Last = EndW;
   };
 
-  // 1. Negative Post-RA guard: MUST fail closed with expected_pre_ra_ir.
+  // 1. Negative Post-RA guard.
   {
     SynthPreRAIR B;
     FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
@@ -249,14 +316,7 @@ void TestSyntheticGuardsAndSeparation() {
     CHECK(!Res.Success && Res.RejectReason == "unsupported_ir_op" && Res.RejectOpName == "AddWithFlags");
   }
 
-  // 5. SSA vs architectural GPR separation + Sub/And/Or/Xor + 32-bit zero-ext:
-  //    t0 = gregs[7] (rdi);
-  //    gregs[7] = 999;            // overwrites architectural rdi!
-  //    t1 = t0 + 1;               // MUST still see old rdi, NOT 999; MUST NOT touch gregs[0..15]!
-  //    t2 = (t1 ^ 0x55) & 0xff;   // uncommitted SSA temp
-  //    t3 = (u32)(t0 - 2);        // 32-bit zero-extension
-  //    gregs[0] = t2;             // explicit commit to rax
-  //    gregs[1] = t3;             // explicit commit to rcx
+  // 5. SSA vs arch GPR separation + shifts/not/neg/bfi + 32-bit zero-ext.
   {
     SynthPreRAIR B;
     FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
@@ -294,12 +354,41 @@ void TestSyntheticGuardsAndSeparation() {
     FEXCore::IR::IROp_Sub* T3 = nullptr;
     auto T3W = B.AppendOp(FEXCore::IR::IROps::OP_SUB, FEXCore::IR::OpSize::i32Bit, &T3);
     T3->Src1 = T0W; T3->Src2 = C2W;
+    // t4 = not(t2); t5 = neg_AL(t0) -> 64-bit; t6 = (t2 << 4) | 0x0a; t7 = bfi(t6, 0x3, lsb=8, w=4)
+    FEXCore::IR::IROp_Not* T4 = nullptr;
+    auto T4W = B.AppendOp(FEXCore::IR::IROps::OP_NOT, FEXCore::IR::OpSize::i64Bit, &T4);
+    T4->Src = T2W;
+    FEXCore::IR::IROp_Neg* T5 = nullptr;
+    auto T5W = B.AppendOp(FEXCore::IR::IROps::OP_NEG, FEXCore::IR::OpSize::i64Bit, &T5);
+    T5->Src = T0W; T5->Cond = FEXCore::IR::CondClass::AL;
+    FEXCore::IR::IROp_InlineConstant* C4 = nullptr;
+    auto C4W = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &C4);
+    C4->Constant = 4;
+    FEXCore::IR::IROp_Lshl* Sh = nullptr;
+    auto ShW = B.AppendOp(FEXCore::IR::IROps::OP_LSHL, FEXCore::IR::OpSize::i64Bit, &Sh);
+    Sh->Src1 = T2W; Sh->Src2 = C4W;
+    FEXCore::IR::IROp_InlineConstant* C3 = nullptr;
+    auto C3W = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &C3);
+    C3->Constant = 3;
+    FEXCore::IR::IROp_Bfi* Bfi = nullptr;
+    auto BfiW = B.AppendOp(FEXCore::IR::IROps::OP_BFI, FEXCore::IR::OpSize::i64Bit, &Bfi);
+    Bfi->Dest = ShW; Bfi->Src = C3W; Bfi->lsb = 8; Bfi->Width = 4;
+
     FEXCore::IR::IROp_StoreContext* StRax = nullptr;
     auto StRaxW = B.AppendOp(FEXCore::IR::IROps::OP_STORECONTEXT, FEXCore::IR::OpSize::i64Bit, &StRax);
     StRax->Class = FEXCore::IR::RegClass::GPR; StRax->Value = T2W; StRax->Offset = static_cast<uint32_t>(kGprBase + 0u * 8u);
     FEXCore::IR::IROp_StoreContext* StRcx = nullptr;
     auto StRcxW = B.AppendOp(FEXCore::IR::IROps::OP_STORECONTEXT, FEXCore::IR::OpSize::i64Bit, &StRcx);
     StRcx->Class = FEXCore::IR::RegClass::GPR; StRcx->Value = T3W; StRcx->Offset = static_cast<uint32_t>(kGprBase + 1u * 8u);
+    FEXCore::IR::IROp_StoreContext* StRdx = nullptr;
+    auto StRdxW = B.AppendOp(FEXCore::IR::IROps::OP_STORECONTEXT, FEXCore::IR::OpSize::i64Bit, &StRdx);
+    StRdx->Class = FEXCore::IR::RegClass::GPR; StRdx->Value = T4W; StRdx->Offset = static_cast<uint32_t>(kGprBase + 2u * 8u);
+    FEXCore::IR::IROp_StoreContext* StRbx = nullptr;
+    auto StRbxW = B.AppendOp(FEXCore::IR::IROps::OP_STORECONTEXT, FEXCore::IR::OpSize::i64Bit, &StRbx);
+    StRbx->Class = FEXCore::IR::RegClass::GPR; StRbx->Value = T5W; StRbx->Offset = static_cast<uint32_t>(kGprBase + 3u * 8u);
+    FEXCore::IR::IROp_StoreContext* StRsi = nullptr;
+    auto StRsiW = B.AppendOp(FEXCore::IR::IROps::OP_STORECONTEXT, FEXCore::IR::OpSize::i64Bit, &StRsi);
+    StRsi->Class = FEXCore::IR::RegClass::GPR; StRsi->Value = BfiW; StRsi->Offset = static_cast<uint32_t>(kGprBase + 6u * 8u);
     FEXCore::IR::IROp_InlineConstant* TC = nullptr;
     auto TCW = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &TC);
     TC->Constant = static_cast<int64_t>(kTarget);
@@ -307,8 +396,11 @@ void TestSyntheticGuardsAndSeparation() {
     B.LinkNext(BeginW, T0W); B.LinkNext(T0W, C999W); B.LinkNext(C999W, StRdiW);
     B.LinkNext(StRdiW, C1W); B.LinkNext(C1W, T1W); B.LinkNext(T1W, C55W);
     B.LinkNext(C55W, XrW); B.LinkNext(XrW, CffW); B.LinkNext(CffW, T2W);
-    B.LinkNext(T2W, C2W); B.LinkNext(C2W, T3W); B.LinkNext(T3W, StRaxW);
-    B.LinkNext(StRaxW, StRcxW); B.LinkNext(StRcxW, TCW);
+    B.LinkNext(T2W, C2W); B.LinkNext(C2W, T3W); B.LinkNext(T3W, T4W);
+    B.LinkNext(T4W, T5W); B.LinkNext(T5W, C4W); B.LinkNext(C4W, ShW);
+    B.LinkNext(ShW, C3W); B.LinkNext(C3W, BfiW); B.LinkNext(BfiW, StRaxW);
+    B.LinkNext(StRaxW, StRcxW); B.LinkNext(StRcxW, StRdxW); B.LinkNext(StRdxW, StRbxW);
+    B.LinkNext(StRbxW, StRsiW); B.LinkNext(StRsiW, TCW);
     MakeExit(B, CBW, CB, TCW, TCW);
 
     auto View = B.MakeView(HdrW, CBW, 1u, /*PostRA=*/false);
@@ -318,17 +410,21 @@ void TestSyntheticGuardsAndSeparation() {
     CHECK(Res.Success);
     std::array<uint64_t, 16> InGpr{}, OutGpr{};
     InGpr[7] = 0x1234567800000001ULL;
-    InGpr[2] = 0xdeadbeefcafebabeULL; // untouched sentinel
+    InGpr[8] = 0xdeadbeefcafebabeULL; // untouched sentinel
     WafexColdIR2BResult Exec{};
     RunCir3(Res, kEntry, InGpr, OutGpr, Exec);
+    const uint64_t ExpT2 = ((0x02ULL ^ 0x55ULL) & 0xffULL);
     CHECK(Exec.next_rip == kTarget && Exec.completed_insns == 3u);
     CHECK(OutGpr[7] == 999ULL);
-    CHECK(OutGpr[0] == ((0x02ULL ^ 0x55ULL) & 0xffULL));
-    CHECK(OutGpr[1] == 0xffffffffULL); // 32-bit zero-extended (1 - 2)
-    CHECK(OutGpr[2] == 0xdeadbeefcafebabeULL);
+    CHECK(OutGpr[0] == ExpT2);
+    CHECK(OutGpr[1] == 0xffffffffULL);
+    CHECK(OutGpr[2] == ~ExpT2);
+    CHECK(OutGpr[3] == (0ULL - InGpr[7]));
+    CHECK(OutGpr[6] == ((ExpT2 << 4) | (3ULL << 8)));
+    CHECK(OutGpr[8] == 0xdeadbeefcafebabeULL);
   }
 
-  // 6. Negative temp_slot_overflow guard (> 48 SSA temps in one block).
+  // 6. Negative temp_slot_overflow guard (> 48 SSA temps).
   {
     SynthPreRAIR B;
     FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
@@ -363,14 +459,46 @@ void TestSyntheticGuardsAndSeparation() {
     CHECK(!Res.Success && Res.RejectReason == "temp_slot_overflow");
   }
 
-  std::printf("[PASS] TestColdIRPreRAExport synthetic guards & SSA separation (6 cases)\n");
+  // 7. Negative scaled LoadMem guard (OffsetScale != 1 rejected cleanly).
+  {
+    SynthPreRAIR B;
+    FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
+    auto* CB = MakeBase(B, HdrW, CBW, BeginW);
+    FEXCore::IR::IROp_LoadContext* Base = nullptr;
+    auto BaseW = B.AppendOp(FEXCore::IR::IROps::OP_LOADCONTEXT, FEXCore::IR::OpSize::i64Bit, &Base);
+    Base->Class = FEXCore::IR::RegClass::GPR; Base->Offset = static_cast<uint32_t>(kGprBase + 7u * 8u);
+    FEXCore::IR::IROp_InlineConstant* Off = nullptr;
+    auto OffW = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &Off);
+    Off->Constant = 1;
+    FEXCore::IR::IROp_LoadMem* Ld = nullptr;
+    auto LdW = B.AppendOp(FEXCore::IR::IROps::OP_LOADMEM, FEXCore::IR::OpSize::i64Bit, &Ld);
+    Ld->Class = FEXCore::IR::RegClass::GPR; Ld->Addr = BaseW; Ld->Offset = OffW;
+    Ld->OffsetType = FEXCore::IR::MemOffsetType::SXTX; Ld->OffsetScale = 8u;
+    FEXCore::IR::IROp_InlineConstant* TC = nullptr;
+    auto TCW = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &TC);
+    TC->Constant = static_cast<int64_t>(kTarget);
+    B.LinkNext(BeginW, BaseW); B.LinkNext(BaseW, OffW); B.LinkNext(OffW, LdW); B.LinkNext(LdW, TCW);
+    MakeExit(B, CBW, CB, TCW, TCW);
+    auto View = B.MakeView(HdrW, CBW, 1u, /*PostRA=*/false);
+    Wafex::ColdIR::ColdIR2BExportInput In;
+    In.EntryRIP = kEntry; In.ExpectedGuestInsns = 1u;
+    const auto Res = Wafex::ColdIR::ExportPreRAToCIR3(View, In);
+    CHECK(!Res.Success && Res.RejectReason == "unsupported_mem_offset_mode");
+  }
+
+  std::printf("[PASS] TestColdIRPreRAExport synthetic guards & SSA separation (7 cases)\n");
 }
 
-void TestRealFEXPreRAPipeline() {
-  void* P = mmap(nullptr, 4096u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  CHECK(P != MAP_FAILED);
-  auto* CodePage = static_cast<uint8_t*>(P);
+void TestRealFEXPreRAAndDifferentialOracle() {
+  void* CP = mmap(nullptr, 4096u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  void* DP = mmap(nullptr, 4096u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  CHECK(CP != MAP_FAILED && DP != MAP_FAILED);
+  auto* CodePage = static_cast<uint8_t*>(CP);
+  auto* DataPage = static_cast<uint8_t*>(DP);
   const uint64_t CodeBase = reinterpret_cast<uint64_t>(CodePage);
+  const uint64_t DataBase = reinterpret_cast<uint64_t>(DataPage);
+  TestMem TM {DataPage, DataBase, 4096u};
+  WafexColdIRMemOps MemOps {&TM, TestMemRead, nullptr, nullptr};
 
   // 1. mov rax, rdi; mov rcx, rsi; jmp +0x20
   const uint8_t MovCopyCode[] = {0x48u, 0x89u, 0xf8u, 0x48u, 0x89u, 0xf1u, 0xebu, 0x20u};
@@ -383,17 +511,23 @@ void TestRealFEXPreRAPipeline() {
   // 4. mov rax, rdi; mov rdi, rsi; lea rcx, [rax + rdi]; jmp +0x20 (overwrite after read!)
   const uint8_t OverwriteCode[] = {0x48u, 0x89u, 0xf8u, 0x48u, 0x89u, 0xf7u,
                                    0x48u, 0x8du, 0x0cu, 0x38u, 0xebu, 0x20u};
-  // 5. Negative real-FEX: mov rax, [rdi]; jmp +0x20 (memory load unsupported in v1)
-  const uint8_t MemLoadCode[] = {0x48u, 0x8bu, 0x07u, 0xebu, 0x20u};
-  // 6. Negative real-FEX: jmp *%rax (indirect exit unsupported in v1)
+  // 5. not %rdi; mov %rdi, %rax; jmp +0x20 (flagless bitwise NOT)
+  const uint8_t NotCode[] = {0x48u, 0xf7u, 0xd7u, 0x48u, 0x89u, 0xf8u, 0xebu, 0x20u};
+  // 6. mov rax, 8(%rdi); jmp +0x20 (scalar GPR LoadMem/LoadMemTSO)
+  const uint8_t LoadMemCode[] = {0x48u, 0x8bu, 0x47u, 0x08u, 0xebu, 0x20u};
+  // 7. Negative real-FEX: mov (%rdi), %rax; jmp +0x20 (store unsupported in v1)
+  const uint8_t StoreMemCode[] = {0x48u, 0x89u, 0x07u, 0xebu, 0x20u};
+  // 8. Negative real-FEX: jmp *%rax (indirect exit unsupported in v1)
   const uint8_t IndJmpCode[] = {0xffu, 0xe0u};
 
   std::memcpy(CodePage + 0x00u, MovCopyCode, sizeof(MovCopyCode));
   std::memcpy(CodePage + 0x40u, ZeroExtConstCode, sizeof(ZeroExtConstCode));
   std::memcpy(CodePage + 0x80u, LeaChainCode, sizeof(LeaChainCode));
   std::memcpy(CodePage + 0xc0u, OverwriteCode, sizeof(OverwriteCode));
-  std::memcpy(CodePage + 0x100u, MemLoadCode, sizeof(MemLoadCode));
-  std::memcpy(CodePage + 0x140u, IndJmpCode, sizeof(IndJmpCode));
+  std::memcpy(CodePage + 0x100u, NotCode, sizeof(NotCode));
+  std::memcpy(CodePage + 0x140u, LoadMemCode, sizeof(LoadMemCode));
+  std::memcpy(CodePage + 0x180u, StoreMemCode, sizeof(StoreMemCode));
+  std::memcpy(CodePage + 0x1c0u, IndJmpCode, sizeof(IndJmpCode));
 
   struct LocalSigDelegator final : public FEXCore::SignalDelegator {};
   struct LocalSysHandler final : public FEXCore::HLE::SyscallHandler {
@@ -446,7 +580,11 @@ void TestRealFEXPreRAPipeline() {
     CS->D = 0;
   }
 
-  auto CaptureAt = [&](uint64_t EntryPC, uint32_t CodeLen, uint32_t Insns) -> Wafex::ColdIR::ColdIR2BExportResult {
+  struct DualExport {
+    Wafex::ColdIR::ColdIR2BExportResult Pre;
+    Wafex::ColdIR::ColdIR2BExportResult Post;
+  };
+  auto CaptureBoth = [&](uint64_t EntryPC, uint32_t CodeLen, uint32_t Insns) -> DualExport {
     Cap = PreRACaptureState{};
     Cap.Active = true;
     Cap.Input.EntryRIP = EntryPC;
@@ -457,78 +595,102 @@ void TestRealFEXPreRAPipeline() {
     Thread->CurrentFrame->State.rip = EntryPC;
     Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, EntryPC, 8u);
     auto Gen = Impl->GenerateIR(Thread, EntryPC, false, 8u);
-    (void)Gen;
     CHECK(Cap.Invoked && !Cap.SawPostRA);
-    return Cap.Result;
+    CHECK(Gen.IRView && Gen.IRView->PostRA());
+    Wafex::ColdIR::ColdIR2BExportInput PostIn = Cap.Input;
+    PostIn.NamedVectorConstants = Thread->CurrentFrame->Pointers.NamedVectorConstants;
+    return {std::move(Cap.Result), Wafex::ColdIR::ExportPostRAToCIR2B(*Gen.IRView, PostIn)};
   };
 
   // Case 1: mov rax, rdi; mov rcx, rsi; jmp +0x20
   {
     const uint64_t Entry = CodeBase + 0x00u;
-    const auto Exp = CaptureAt(Entry, sizeof(MovCopyCode), 3u);
-    CHECK(Exp.Success);
+    const auto Both = CaptureBoth(Entry, sizeof(MovCopyCode), 3u);
     std::array<uint64_t, 16> InGpr{}, OutGpr{};
     InGpr[7] = 0x1122334455667788ULL; InGpr[6] = 0xaabbccddeeff0011ULL;
-    WafexColdIR2BResult Exec{};
-    RunCir3(Exp, Entry, InGpr, OutGpr, Exec);
-    CHECK(Exec.next_rip == Entry + sizeof(MovCopyCode) + 0x20ULL && Exec.completed_insns == 3u);
+    AssertPreRAPostRADiffMatch("MovCopy", Both.Pre, Both.Post, Entry, InGpr, nullptr,
+                               1, Entry + sizeof(MovCopyCode) + 0x20ULL, 3u, OutGpr);
     CHECK(OutGpr[0] == InGpr[7] && OutGpr[1] == InGpr[6]);
   }
 
   // Case 2: mov eax, edi; mov ecx, 0x12345678; jmp +0x20
   {
     const uint64_t Entry = CodeBase + 0x40u;
-    const auto Exp = CaptureAt(Entry, sizeof(ZeroExtConstCode), 3u);
-    CHECK(Exp.Success);
+    const auto Both = CaptureBoth(Entry, sizeof(ZeroExtConstCode), 3u);
     std::array<uint64_t, 16> InGpr{}, OutGpr{};
     InGpr[7] = 0xffff'ffff'dead'beefULL;
     InGpr[0] = 0xaaaa'aaaa'aaaa'aaaaULL;
     InGpr[1] = 0xbbbb'bbbb'bbbb'bbbbULL;
-    WafexColdIR2BResult Exec{};
-    RunCir3(Exp, Entry, InGpr, OutGpr, Exec);
-    CHECK(Exec.next_rip == Entry + sizeof(ZeroExtConstCode) + 0x20ULL && Exec.completed_insns == 3u);
-    CHECK(OutGpr[0] == 0x0000'0000'dead'beefULL);
-    CHECK(OutGpr[1] == 0x0000'0000'1234'5678ULL);
+    AssertPreRAPostRADiffMatch("ZeroExtConst", Both.Pre, Both.Post, Entry, InGpr, nullptr,
+                               1, Entry + sizeof(ZeroExtConstCode) + 0x20ULL, 3u, OutGpr);
+    CHECK(OutGpr[0] == 0x0000'0000'dead'beefULL && OutGpr[1] == 0x0000'0000'1234'5678ULL);
   }
 
   // Case 3: lea rax, [rdi + rsi + 0x20]; lea rcx, [rax + 0x10]; mov rdx, rcx; jmp +0x20
   {
     const uint64_t Entry = CodeBase + 0x80u;
-    const auto Exp = CaptureAt(Entry, sizeof(LeaChainCode), 4u);
-    CHECK(Exp.Success);
+    const auto Both = CaptureBoth(Entry, sizeof(LeaChainCode), 4u);
     std::array<uint64_t, 16> InGpr{}, OutGpr{};
     InGpr[7] = 100ULL; InGpr[6] = 200ULL;
-    WafexColdIR2BResult Exec{};
-    RunCir3(Exp, Entry, InGpr, OutGpr, Exec);
-    CHECK(Exec.next_rip == Entry + sizeof(LeaChainCode) + 0x20ULL && Exec.completed_insns == 4u);
+    AssertPreRAPostRADiffMatch("LeaChain", Both.Pre, Both.Post, Entry, InGpr, nullptr,
+                               1, Entry + sizeof(LeaChainCode) + 0x20ULL, 4u, OutGpr);
     CHECK(OutGpr[0] == 332ULL && OutGpr[1] == 348ULL && OutGpr[2] == 348ULL);
   }
 
   // Case 4: mov rax, rdi; mov rdi, rsi; lea rcx, [rax + rdi]; jmp +0x20
   {
     const uint64_t Entry = CodeBase + 0xc0u;
-    const auto Exp = CaptureAt(Entry, sizeof(OverwriteCode), 4u);
-    CHECK(Exp.Success);
+    const auto Both = CaptureBoth(Entry, sizeof(OverwriteCode), 4u);
     std::array<uint64_t, 16> InGpr{}, OutGpr{};
     InGpr[7] = 1000ULL; InGpr[6] = 77ULL;
-    WafexColdIR2BResult Exec{};
-    RunCir3(Exp, Entry, InGpr, OutGpr, Exec);
-    CHECK(Exec.next_rip == Entry + sizeof(OverwriteCode) + 0x20ULL && Exec.completed_insns == 4u);
+    AssertPreRAPostRADiffMatch("Overwrite", Both.Pre, Both.Post, Entry, InGpr, nullptr,
+                               1, Entry + sizeof(OverwriteCode) + 0x20ULL, 4u, OutGpr);
     CHECK(OutGpr[0] == 1000ULL && OutGpr[7] == 77ULL && OutGpr[1] == 1077ULL);
   }
 
-  // Case 5 & 6: Real-FEX unsupported shapes MUST fail closed cleanly.
+  // Case 5: not %rdi; mov %rdi, %rax; jmp +0x20
   {
-    const auto MemExp = CaptureAt(CodeBase + 0x100u, sizeof(MemLoadCode), 2u);
-    CHECK(!MemExp.Success);
-    const auto IndExp = CaptureAt(CodeBase + 0x140u, sizeof(IndJmpCode), 1u);
-    CHECK(!IndExp.Success);
+    const uint64_t Entry = CodeBase + 0x100u;
+    const auto Both = CaptureBoth(Entry, sizeof(NotCode), 3u);
+    std::array<uint64_t, 16> InGpr{}, OutGpr{};
+    InGpr[7] = 0x0f0f'f0f0'1234'5678ULL;
+    AssertPreRAPostRADiffMatch("Not", Both.Pre, Both.Post, Entry, InGpr, nullptr,
+                               1, Entry + sizeof(NotCode) + 0x20ULL, 3u, OutGpr);
+    CHECK(OutGpr[7] == ~InGpr[7] && OutGpr[0] == ~InGpr[7]);
+  }
+
+  // Case 6: mov rax, 8(%rdi); jmp +0x20 (mapped hit + unmapped zero-mutation rollback)
+  {
+    const uint64_t Entry = CodeBase + 0x140u;
+    const auto Both = CaptureBoth(Entry, sizeof(LoadMemCode), 2u);
+    const uint64_t LoadedVal = 0x0123'4567'89ab'cdefULL;
+    Wr64(DataPage + 0x28u, LoadedVal);
+    std::array<uint64_t, 16> InGpr{}, OutGpr{};
+    InGpr[7] = DataBase + 0x20u;
+    InGpr[0] = 0x5555'5555'5555'5555ULL;
+    AssertPreRAPostRADiffMatch("LoadMem-Hit", Both.Pre, Both.Post, Entry, InGpr, &MemOps,
+                               1, Entry + sizeof(LoadMemCode) + 0x20ULL, 2u, OutGpr);
+    CHECK(OutGpr[0] == LoadedVal);
+
+    InGpr[7] = 0x7000'0000'0000ULL;
+    InGpr[0] = 0x5555'5555'5555'5555ULL;
+    AssertPreRAPostRADiffMatch("LoadMem-Fault", Both.Pre, Both.Post, Entry, InGpr, &MemOps,
+                               0, Entry, 0u, OutGpr);
+  }
+
+  // Case 7 & 8: Real-FEX unsupported shapes MUST fail closed cleanly.
+  {
+    const auto StoreBoth = CaptureBoth(CodeBase + 0x180u, sizeof(StoreMemCode), 2u);
+    CHECK(!StoreBoth.Pre.Success);
+    const auto IndBoth = CaptureBoth(CodeBase + 0x1c0u, sizeof(IndJmpCode), 1u);
+    CHECK(!IndBoth.Pre.Success);
   }
 
   Ctx->DestroyThread(Thread);
   Ctx.reset();
-  munmap(CodePage, 4096u);
-  std::printf("[PASS] TestColdIRPreRAExport real-FEX Pre-RA -> CIR3 -> execute (4 pos, 2 neg)\n");
+  munmap(CP, 4096u);
+  munmap(DP, 4096u);
+  std::printf("[PASS] TestColdIRPreRAExport real-FEX Pre-RA vs Post-RA diff oracle (6 pos, 2 neg, 1 fault)\n");
 }
 
 } // namespace
@@ -544,6 +706,6 @@ int main() {
   });
 
   TestSyntheticGuardsAndSeparation();
-  TestRealFEXPreRAPipeline();
+  TestRealFEXPreRAAndDifferentialOracle();
   return 0;
 }

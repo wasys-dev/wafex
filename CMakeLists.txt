@@ -1505,11 +1505,14 @@ if(_wafex_top_fex)
     add_executable(TestColdIRPreRAExport
       unittests/TestColdIRPreRAExport.cpp
       Source/Interface/Core/Interpreter/ColdIRPreRAExport.cpp
+      Source/Interface/Core/Interpreter/ColdIR2BExport.cpp
       Source/Interface/Core/Interpreter/ColdIR2BExecute.c
     )
     target_include_directories(TestColdIRPreRAExport PRIVATE
       "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Interpreter"
       "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Runtime")
+    target_compile_definitions(TestColdIRPreRAExport PRIVATE
+      WAFEX_ENABLE_COLD_IR3=1)
     target_link_libraries(TestColdIRPreRAExport PRIVATE WafexGuestIR)
     add_test(NAME ColdIRPreRAExport COMMAND TestColdIRPreRAExport)
 
