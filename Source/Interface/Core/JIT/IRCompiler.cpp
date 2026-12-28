@@ -12604,7 +12604,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           if (Cand->Kind != DeferredCondJumpTail::CompareKind::Sub) {
             return CurLive;
           }
-          if (!BlockDirectJumpTables[SuccBi].has_value()) {
+          if (SuccBi >= BlockDirectJumpTables.size() || !BlockDirectJumpTables[SuccBi].has_value()) {
             return CurLive;
           }
           const auto& JT = *BlockDirectJumpTables[SuccBi];
