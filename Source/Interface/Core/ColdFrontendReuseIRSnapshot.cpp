@@ -711,6 +711,8 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindability(
     if (!Block || Block->Begin.IsInvalid() || Block->Last.IsInvalid()) {
       return Reject(FrontendPCRebindRejectReason::InvalidIR);
     }
+    uint32_t InlineEODefs = 0U;
+    uint32_t InlineEOExitUses = 0U;
     // Track last StoreRegister value per context offset inside this block to
     // catch constant-folded `mov rax, imm; jmp rax` even across Store/Load.
     struct RegConstEntry {
@@ -832,6 +834,12 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindability(
       }
       if (O == FEXCore::IR::IROps::OP_ENTRYPOINTOFFSET) {
         ++Rep.NumEntrypointOffsets;
+        // FEX GetRelocatedPC emits OP_ENTRYPOINTOFFSET for RIP-relative
+        // memory/data/LEA operands (never for direct jmp exits, which use
+        // OP_INLINEENTRYPOINTOFFSET).
+        if (!AllowRipRelativeData) {
+          ++Rep.NumRipRelDataRefs;
+        }
         if (IRView.PostRA()) {
           const auto P = FEXCore::IR::PhysicalRegister(Node);
           if (IsGprClass(P.AsRegClass())) { SetRegConst(PhysKey(P), false); }
@@ -840,6 +848,7 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindability(
       }
       if (O == FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
         ++Rep.NumInlineEntrypointOffsets;
+        ++InlineEODefs;
         continue;
       }
       if (IsConstantOp(O)) {
@@ -918,6 +927,9 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindability(
             return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
           }
           if (IsEntrypointOffsetOp(TH->Op)) {
+            if (TH->Op == FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+              ++InlineEOExitUses;
+            }
             ++Rep.NumDirectExitTargets;
             continue;
           }
@@ -955,6 +967,9 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindability(
           SetRegConst(PhysKey(P), false);
         }
       }
+    }
+    if (InlineEODefs > InlineEOExitUses) {
+      Rep.NumRipRelDataRefs += (InlineEODefs - InlineEOExitUses);
     }
   }
 
