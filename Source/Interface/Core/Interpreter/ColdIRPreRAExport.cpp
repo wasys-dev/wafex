@@ -719,7 +719,7 @@ static inline bool RecWritesGprSlotCir3(const Cir3Record& R, uint8_t Slot) noexc
       Op == Cir3Op::VecElem || Op == Cir3Op::VecLoad || Op == Cir3Op::VecStore ||
       Op == Cir3Op::Store || Op == Cir3Op::StoreScaled || Op == Cir3Op::StoreNzcv ||
       Op == Cir3Op::StorePf || Op == Cir3Op::StoreAf || Op == Cir3Op::StoreDf ||
-      Op == Cir3Op::CarryInvert || Op == Cir3Op::RmifNzcv ||
+      Op == Cir3Op::CarryInvert || Op == Cir3Op::RmifNzcv || Op == Cir3Op::RotateFlags ||
       Op == Cir3Op::CondSubNZCV || Op == Cir3Op::CondAddNZCV || Op == Cir3Op::CheckAlign) {
     return false;
   }
@@ -793,6 +793,7 @@ static inline bool RecReadsVecSlotCir3(const Cir3Record& R, uint8_t Slot) noexce
       Op == Cir3Op::VecPmovmskb || Op == Cir3Op::VecInsertElem) {
     return R.Src == Slot;
   }
+  if (Op == Cir3Op::VecXor && R.Dst == R.Src && R.Src == R.Src2) return false;
   if (Op == Cir3Op::VecXor || Op == Cir3Op::VecAnd || Op == Cir3Op::VecOr ||
       Op == Cir3Op::VecCmpEqB || Op == Cir3Op::VecZipLo || Op == Cir3Op::VecZipHi ||
       Op == Cir3Op::VecAddI || Op == Cir3Op::VecSubI || Op == Cir3Op::VecShiftI ||
@@ -804,7 +805,8 @@ static inline bool RecReadsVecSlotCir3(const Cir3Record& R, uint8_t Slot) noexce
   }
   if (Op == Cir3Op::VecBsl) return R.Src == Slot || R.Src2 == Slot || R.Reserved == Slot;
   if (Op == Cir3Op::VecAluExt) {
-    if (R.FlagsMode == 6u || R.FlagsMode == 69u || R.FlagsMode == 90u || R.FlagsMode == 91u) return false;
+    if (R.FlagsMode == 91u) return R.Dst == Slot;
+    if (R.FlagsMode == 6u || R.FlagsMode == 69u || R.FlagsMode == 90u) return false;
     if (R.Src == Slot) return true;
     if (R.FlagsMode != 5u && R.FlagsMode != 9u && R.FlagsMode != 10u &&
         !(R.FlagsMode >= 12u && R.FlagsMode <= 14u) &&
@@ -1214,11 +1216,15 @@ template<bool AllowMultiBlock>
   auto& FreeGprTempMask = St.FreeGprTempMask;
   auto& GprSlotRefCount = St.GprSlotRefCount;
   auto& GprSlotPinned = St.GprSlotPinned;
+  uint64_t CurOpScratchMask = 0ULL;
   auto AllocRawTemp = [&]() noexcept -> std::optional<uint8_t> {
     if (FreeGprTempMask == 0ULL) return std::nullopt;
     const uint8_t Slot = static_cast<uint8_t>(std::countr_zero(FreeGprTempMask));
     if (Slot > kCir3MaxTempSlot) return std::nullopt;
     FreeGprTempMask &= ~(1ULL << Slot);
+    GprSlotRefCount[Slot] = 0u;
+    GprSlotPinned[Slot] = 0u;
+    CurOpScratchMask |= (1ULL << Slot);
     return Slot;
   };
   auto AllocSsaTemp = [&](FEXCore::IR::Ref Node) noexcept -> std::optional<uint8_t> {
@@ -1227,6 +1233,7 @@ template<bool AllowMultiBlock>
     if (HasSlot(Id)) return SsaToSlot[Id];
     const auto Slot = AllocRawTemp();
     if (!Slot) return std::nullopt;
+    CurOpScratchMask &= ~(1ULL << *Slot);
     SetSlot(Id, *Slot);
     GprSlotRefCount[*Slot] = 1u;
     GprSlotPinned[*Slot] = 0u;
@@ -1706,7 +1713,29 @@ template<bool AllowMultiBlock>
     }
     return false;
   };
+  auto ReclaimCurOpScratch = [&]() noexcept {
+    uint64_t M = CurOpScratchMask;
+    CurOpScratchMask = 0ULL;
+    while (M != 0ULL) {
+      const uint32_t Slot = static_cast<uint32_t>(std::countr_zero(M));
+      M &= (M - 1ULL);
+      const uint64_t Bit = 1ULL << Slot;
+      if (!IsTempSlot(static_cast<uint8_t>(Slot)) ||
+          GprSlotRefCount[Slot] != 0u || GprSlotPinned[Slot] != 0u ||
+          ((RspDerivedSlotMask | RspCopySlotMask) & Bit) != 0ULL ||
+          (LastFlagDstSlot && *LastFlagDstSlot == Slot) ||
+          (LastPush && (LastPush->PushDstSlot == Slot || LastPush->AddrSlot == Slot)) ||
+          (PendingPush && PendingPush->OldRspSlot == Slot) ||
+          (LastPop && (LastPop->OutSlot == Slot || LastPop->NewRspSlot == Slot)) ||
+          (PendingPop && (PendingPop->OldRspSlot == Slot || PendingPop->OutSlot == Slot)) ||
+          (TermKind == static_cast<uint8_t>(Cir3TermKind::IndirectJmp) && CondKind == Slot)) {
+        continue;
+      }
+      FreeGprTempMask |= Bit;
+    }
+  };
   for (auto [CN, IROp] : IR.GetCode(Blocks[BlockIdx].Node)) {
+    if (CurOpScratchMask != 0ULL) ReclaimCurOpScratch();
     ++CurOpIdx;
     if (!IROp) return Reject(Input.EntryRIP, "null_ir_op");
     if (SawTerm && IROp->Op != FEXCore::IR::IROps::OP_ENDBLOCK && IROp->Op != FEXCore::IR::IROps::OP_DUMMY) {
@@ -6565,6 +6594,8 @@ template<bool AllowMultiBlock>
             }
             const auto SaveTmp = AllocRawTemp();
             if (!SaveTmp) return Reject(Input.EntryRIP, "temp_slot_overflow", "ExitFunction");
+            CurOpScratchMask &= ~(1ULL << *SaveTmp);
+            GprSlotPinned[*SaveTmp] = 1u;
             for (size_t k = Records.Count; k > PushStart; --k) {
               Records.Data[k] = Records.Data[k - 1u];
             }
@@ -6780,7 +6811,9 @@ template<bool AllowMultiBlock>
         }
       }
     }
+    if (CurOpScratchMask != 0ULL) ReclaimCurOpScratch();
   }
+  if (CurOpScratchMask != 0ULL) ReclaimCurOpScratch();
 
   if (PendingStoreRip) return Reject(Input.EntryRIP, "dangling_store_rip");
   if (!SawTerm) return Reject(Input.EntryRIP, "missing_terminator");
@@ -7183,7 +7216,7 @@ template<bool AllowMultiBlock>
       for (size_t k = AfterIdx; k < Records.Count; ++k) {
         const Cir3Record& R = Records.Data[k];
         if (RecReadsGprSlot(R, Slot)) return true;
-        if (RecWritesGprSlot(R, Slot)) return false;
+        if (RecWritesGprSlot(R, Slot) && (R.FlagsMode & kCir3FlagDiscardDst) == 0u) return false;
       }
       return TermKind == static_cast<uint8_t>(Cir3TermKind::IndirectJmp) && CondKind == Slot;
     };
@@ -7210,7 +7243,7 @@ template<bool AllowMultiBlock>
           if (Dropped3[p - 1u]) continue;
           Cir3Record& P = Records.Data[p - 1u];
           const Cir3Op POp = static_cast<Cir3Op>(P.Op);
-          if (RecWritesGprSlot(P, TSrc)) {
+          if (RecWritesGprSlot(P, TSrc) && (P.FlagsMode & kCir3FlagDiscardDst) == 0u) {
             const bool WidthOk = (P.Width == C.Width) || (C.Width == 8u && IsZeroExt32Producer(P));
             if (WidthOk && IsFusableGprProducer(POp)) {
               P.Dst = Dst;
@@ -7318,7 +7351,7 @@ template<bool AllowMultiBlock>
       if (!PruneDeadTemps) return;
       const Cir3Op Op = static_cast<Cir3Op>(R.Op);
       // First clear Dst if this op unconditionally overwrites a temp slot (except fm=91 which merges hi64).
-      if (RecWritesGprSlot(R, R.Dst) && IsTempSlot(R.Dst)) {
+      if (RecWritesGprSlot(R, R.Dst) && (R.FlagsMode & kCir3FlagDiscardDst) == 0u && IsTempSlot(R.Dst)) {
         LiveGprTemp &= ~(1ULL << (R.Dst - kCir3TempSlotBase));
       } else if (RecWritesVecSlot(R, R.Dst) && R.Dst >= kCir3VecTempBase && R.Dst < kCir3VecSlots) {
         if (!(Op == Cir3Op::VecAluExt && R.FlagsMode == 91u)) {

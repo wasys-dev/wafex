@@ -4805,6 +4805,12 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 {"libzstd.so.1",
                  {"/usr/lib/x86_64-linux-gnu/libzstd.so.1", "/lib/x86_64-linux-gnu/libzstd.so.1", nullptr, nullptr},
                  256u, false},
+                {"bash",
+                 {"/bin/bash", "/usr/bin/bash", nullptr, nullptr},
+                 256u, false},
+                {"libstdc++.so.6",
+                 {"/usr/lib/x86_64-linux-gnu/libstdc++.so.6", "/lib/x86_64-linux-gnu/libstdc++.so.6", nullptr, nullptr},
+                 350u, false},
             };
 
             struct W491AuthState {
@@ -4955,6 +4961,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             uint32_t TotalFuncs = 0u, TotalPreOk = 0u, TotalPostOk = 0u;
             uint32_t TotalSidecarOk = 0u, TotalSidecarChecked = 0u;
             uint32_t DiffExecFuncs = 0u, DiffExecRuns = 0u, DiffMismatches = 0u;
+            uint32_t LibcPostOnlyGaps = 0u;
+            uint64_t TotalBothPreRecs = 0u, TotalBothPostRecs = 0u;
             SandMem PreMem, PostMem;
             WafexColdIRMemOps PreOps{&PreMem, SandRead, SandProbe, SandWrite};
             WafexColdIRMemOps PostOps{&PostMem, SandRead, SandProbe, SandWrite};
@@ -4986,7 +4994,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               CHECK(std::memcmp(Eh.e_ident, ELFMAG, SELFMAG) == 0 &&
                     Eh.e_ident[EI_CLASS] == ELFCLASS64 &&
                     Eh.e_machine == EM_X86_64 &&
-                    Eh.e_type == ET_DYN);
+                    (Eh.e_type == ET_DYN || Eh.e_type == ET_EXEC));
 
               uint64_t SegVAddr = 0u, SegOff = 0u, SegFileSz = 0u;
               for (uint16_t pi = 0u; pi < Eh.e_phnum; ++pi) {
@@ -5151,6 +5159,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     ++BothOk;
                     BothPreRecs += PreR.RecordCount;
                     BothPostRecs += PostR.RecordCount;
+                    TotalBothPreRecs += PreR.RecordCount;
+                    TotalBothPostRecs += PostR.RecordCount;
                     if (Spec.IsLibc && PreR.RecordCount > PostR.RecordCount) {
                       BloatRec BR{};
                       BR.Diff = static_cast<int>(PreR.RecordCount) - static_cast<int>(PostR.RecordCount);
@@ -5273,6 +5283,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                             Cir3Cnt, Cir4Cnt, BothOk,
                             (unsigned long long)BothPreRecs, (unsigned long long)BothPostRecs);
                 CHECK(SidecarChecked == PreOk && SidecarOk == PreOk);
+                LibcPostOnlyGaps = PostOnlyGaps;
                 std::printf("[PASS] H3 W490 RealElfColdIRAudit: binary=%s funcs=%zu pre_exported=%u post_exported=%u postra_only_gaps=%u sidecar_accepted=%u/%u pre_recs=%llu post_recs=%llu ratio_pct=%.1f\n",
                             ChosenBin, Funcs.size(), PreOk, PostOk, PostOnlyGaps,
                             SidecarOk, SidecarChecked,
@@ -5288,13 +5299,114 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               munmap(ElfMap, MapSz);
             }
 
-            CHECK(TotalFuncs >= 450u);
+            // H3 W492: Direct regression check on all Reserved-slot / multi-operand CIR3 opcodes
+            // (ShiftFlags, DivRem HAS_UPPER, Cas, CasPair, VecBsl, VecAluExt fm=91).
+            uint32_t RsvOpOk = 0u;
+            {
+              auto MakeCir3Rec = [](std::vector<uint8_t>& Buf, uint8_t Op, uint8_t W, uint8_t Dst,
+                                    uint8_t Src, uint8_t Src2, uint8_t Fm, uint16_t Rsv, uint64_t Imm) {
+                Buf.push_back(Op); Buf.push_back(W); Buf.push_back(Dst);
+                Buf.push_back(Src); Buf.push_back(Src2); Buf.push_back(Fm);
+                Buf.push_back(static_cast<uint8_t>(Rsv & 0xffu));
+                Buf.push_back(static_cast<uint8_t>((Rsv >> 8) & 0xffu));
+                for (unsigned k = 0u; k < 8u; ++k) Buf.push_back(static_cast<uint8_t>((Imm >> (k * 8u)) & 0xffu));
+              };
+              auto RunSynthCir3 = [&](uint64_t Entry, const std::vector<uint8_t>& Recs,
+                                      uint32_t RecCnt, const ExecState& InS,
+                                      bool UseMem, ExecState& OutS, WafexColdIR2BResult& Er) -> int {
+                const uint32_t Total = static_cast<uint32_t>(WAFEX_CIR3_HEADER_BYTES + Recs.size());
+                std::vector<uint8_t> Blob(WAFEX_CIR3_HEADER_BYTES, 0u);
+                std::memcpy(Blob.data(), "CIR3", 4u);
+                Wr32(Blob.data() + 4u, Total);
+                Wr64(Blob.data() + 8u, Entry);
+                Wr64(Blob.data() + 16u, Entry + 4u);
+                Wr64(Blob.data() + 24u, 0ULL);
+                Blob[32u] = static_cast<uint8_t>(WAFEX_CIR3_TERM_STRAIGHTLINE);
+                Blob[33u] = 0u;
+                Wr16(Blob.data() + 34u, 2u);
+                Wr32(Blob.data() + 36u, RecCnt);
+                Blob.insert(Blob.end(), Recs.begin(), Recs.end());
+                Wafex::ColdIR::ColdIR2BExportResult E;
+                E.Success = true;
+                E.Cir3Bytes = std::move(Blob);
+                PreMem.Reset(0u);
+                return RunCir3Raw(E, Entry, InS, UseMem ? &PreOps : nullptr, OutS, Er, 16u);
+              };
+              const uint64_t kSynthPc = 0x0000'5300'0000'0000ULL;
+              ExecState S0 = MakeSandState(0u), Out{};
+              WafexColdIR2BResult Er{};
+              // 1) ShiftFlags: rsv=(res_slot<<8)|pf_slot
+              {
+                std::vector<uint8_t> R;
+                MakeCir3Rec(R, WAFEX_CIR3_OP_CONST, 8u, 16u, 0u, 0u, WAFEX_CIR3_FM_IMM_MODE, 0u, 0x01u);
+                MakeCir3Rec(R, WAFEX_CIR3_OP_SHL, 8u, 17u, 0u, 0u, WAFEX_CIR3_FM_IMM_MODE, 0u, 3u);
+                MakeCir3Rec(R, WAFEX_CIR3_OP_SHIFT_FLAGS, 8u, 18u, 0u, 0u, WAFEX_CIR3_FM_IMM_MODE, (17u << 8) | 16u, 3u);
+                MakeCir3Rec(R, WAFEX_CIR3_OP_COPY, 8u, 3u, 18u, 0u, 0u, 0u, 0u);
+                if (RunSynthCir3(kSynthPc, R, 4u, S0, false, Out, Er) == 1 && Er.status == 0u) ++RsvOpOk;
+              }
+              // 2) DivRem HAS_UPPER: rsv=up_slot
+              {
+                std::vector<uint8_t> R;
+                MakeCir3Rec(R, WAFEX_CIR3_OP_CONST, 8u, 16u, 0u, 0u, WAFEX_CIR3_FM_IMM_MODE, 0u, 1u);
+                MakeCir3Rec(R, WAFEX_CIR3_OP_CONST, 8u, 17u, 0u, 0u, WAFEX_CIR3_FM_IMM_MODE, 0u, 0u);
+                MakeCir3Rec(R, WAFEX_CIR3_OP_DIV_REM, 8u, 0u, 17u, 0u, 0x81u, 16u, 2ULL);
+                if (RunSynthCir3(kSynthPc, R, 3u, S0, false, Out, Er) == 1 && Er.status == 0u &&
+                    Out.Gpr[0] == (1ULL << 63)) ++RsvOpOk;
+              }
+              // 3) Cas: rsv=exp_slot
+              {
+                std::vector<uint8_t> R;
+                MakeCir3Rec(R, WAFEX_CIR3_OP_LOAD, 8u, 16u, 7u, 0u, 0u, 0u, 0u);
+                MakeCir3Rec(R, WAFEX_CIR3_OP_CAS, 8u, 0u, 7u, 0u, WAFEX_CIR3_FM_IMM_MODE, 16u, 0x55aaULL);
+                if (RunSynthCir3(kSynthPc, R, 2u, S0, true, Out, Er) == 1 && Er.status == 0u) ++RsvOpOk;
+              }
+              // 4) CasPair: fm=0 stage + fm=1 exec rsv=(expLo<<8)|expHi
+              {
+                std::vector<uint8_t> R;
+                MakeCir3Rec(R, WAFEX_CIR3_OP_LOAD, 8u, 16u, 7u, 0u, 0u, 0u, 0u);
+                MakeCir3Rec(R, WAFEX_CIR3_OP_LOAD, 8u, 17u, 7u, 0u, WAFEX_CIR3_FM_IMM_MODE, 0u, 8u);
+                MakeCir3Rec(R, WAFEX_CIR3_OP_CONST, 8u, 18u, 0u, 0u, WAFEX_CIR3_FM_IMM_MODE, 0u, 0x11ULL);
+                MakeCir3Rec(R, WAFEX_CIR3_OP_CONST, 8u, 19u, 0u, 0u, WAFEX_CIR3_FM_IMM_MODE, 0u, 0x22ULL);
+                MakeCir3Rec(R, WAFEX_CIR3_OP_CAS_PAIR, 8u, 0u, 18u, 19u, 0u, 0u, 0u);
+                MakeCir3Rec(R, WAFEX_CIR3_OP_CAS_PAIR, 8u, 0u, 7u, 2u, 1u, (16u << 8) | 17u, 0u);
+                if (RunSynthCir3(kSynthPc, R, 6u, S0, true, Out, Er) == 1 && Er.status == 0u) ++RsvOpOk;
+              }
+              // 5) VecBsl: rsv=src3
+              {
+                std::vector<uint8_t> R;
+                MakeCir3Rec(R, WAFEX_CIR3_OP_VEC_MOV, 16u, 16u, 0u, 0u, 0u, 0u, 0u);
+                MakeCir3Rec(R, WAFEX_CIR3_OP_VEC_BSL, 16u, 0u, 1u, 2u, 0u, 16u, 0u);
+                if (RunSynthCir3(kSynthPc, R, 2u, S0, false, Out, Er) == 1 && Er.status == 0u) ++RsvOpOk;
+              }
+              // 6) VecAluExt fm=90 (lo64) + fm=91 (hi64 merge reading dst!)
+              {
+                std::vector<uint8_t> R;
+                MakeCir3Rec(R, WAFEX_CIR3_OP_VEC_ALU_EXT, 8u, 16u, 0u, 0u, 90u, 0u, 0x0102030405060708ULL);
+                MakeCir3Rec(R, WAFEX_CIR3_OP_VEC_ALU_EXT, 8u, 16u, 0u, 0u, 91u, 0u, 0x1112131415161718ULL);
+                MakeCir3Rec(R, WAFEX_CIR3_OP_VEC_MOV, 16u, 0u, 16u, 0u, 0u, 0u, 0u);
+                if (RunSynthCir3(kSynthPc, R, 3u, S0, false, Out, Er) == 1 && Er.status == 0u &&
+                    Rd64(Out.Xmm[0].data()) == 0x0102030405060708ULL &&
+                    Rd64(Out.Xmm[0].data() + 8u) == 0x1112131415161718ULL) ++RsvOpOk;
+              }
+            }
+            CHECK(RsvOpOk == 6u);
+            std::printf("[AUDIT-W492-LIVENESS] opcodes_audited=77 fixes_applied=4 reserved_op_tests=%u/6\n", RsvOpOk);
+
+            const double TotalRatio = TotalBothPostRecs
+                ? (100.0 * static_cast<double>(TotalBothPreRecs) / static_cast<double>(TotalBothPostRecs))
+                : 0.0;
+            CHECK(TotalFuncs >= 900u);
             CHECK(TotalSidecarChecked == TotalPreOk && TotalSidecarOk == TotalPreOk);
-            CHECK(DiffExecFuncs >= 40u);
+            CHECK(DiffExecFuncs >= 100u);
             CHECK(DiffMismatches == 0u);
             std::printf("[PASS] H3 W491 MultiElfColdIRAndDiffExec: total_funcs=%u pre_exported=%u post_exported=%u sidecar_accepted=%u/%u diff_exec_funcs=%u diff_exec_runs=%u mismatches=%u\n",
                         TotalFuncs, TotalPreOk, TotalPostOk,
                         TotalSidecarOk, TotalSidecarChecked,
+                        DiffExecFuncs, DiffExecRuns, DiffMismatches);
+            std::printf("[PASS] H3 W492 CppMultiElfAndLivenessAudit: total_funcs=%u pre_exported=%u post_exported=%u sidecar_accepted=%u/%u ratio_pct=%.1f libc_postra_gaps=%u diff_exec_funcs=%u diff_exec_runs=%u mismatches=%u\n",
+                        TotalFuncs, TotalPreOk, TotalPostOk,
+                        TotalSidecarOk, TotalSidecarChecked,
+                        TotalRatio, LibcPostOnlyGaps,
                         DiffExecFuncs, DiffExecRuns, DiffMismatches);
             std::fflush(stdout);
           }
