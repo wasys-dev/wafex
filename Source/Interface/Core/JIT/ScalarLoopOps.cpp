@@ -3,6 +3,7 @@
 #include "DualStreamVectorCopy.h"
 #include "PureStoreSpanProbe.h"
 #include "VectorFillBurst.h"
+#include "VectorSearchBurst.h"
 #ifdef WAFEX_ENABLE_VEC_ARITH_BURST
 #include "VectorArithBurst.h"
 #endif
@@ -3640,5 +3641,1032 @@ void EmitVectorArithBurstLoopPrefix(LoweringContext& Context, IR::Ref Block) {
   (void)Context;
   (void)Block;
 #endif
+}
+
+// Z3 W398: 2-block [H, H+1] SSE2 memchr burst prefix (matches search.asm:283-294 & 1177-1188,
+// plus Countdown and PtrLimit latch variants).
+// Eliminates 2-slot MRU ping-pong, hoists loop-invariant 16B needle vector once per call,
+// probes each 4 KiB page once (inline read-only TLB check), and runs a 4x-unrolled 64B/iter
+// SIMD inner loop with exact chunk refinement and tail reservation for [H, H+1].
+void EmitVectorSearchBurstLoopPrefix(LoweringContext& Context, IR::Ref HeaderBlock, IR::Ref LatchBlock,
+                                     uint32_t InsnsPerIter, uint32_t BudgetReserve) {
+  if (!Context.FastMem || !Context.HasHoistedPageCache ||
+      !Context.HasLocalBudget || Context.GuestAddressSize != IR::OpSize::i64Bit ||
+      (Context.SystemImports && Context.SystemImports->DirectFlatGuestMemory) ||
+      InsnsPerIter == 0U || BudgetReserve < InsnsPerIter) {
+    return;
+  }
+
+  auto& IR = Context.IR;
+  auto IsGPR = IsBurstGPR;
+  auto IsFPR = IsBurstFPR;
+  auto VecOperand = [&](IR::OrderedNodeWrapper W) noexcept -> Register {
+    if (W.IsInvalid()) { return Register::Invalid(); }
+    return W.IsImmediate() ? Register(W) : Register(IR.GetNode(W));
+  };
+  auto TryConst64 = [&](IR::OrderedNodeWrapper W, uint64_t& Out) noexcept -> bool {
+    if (TryBurstConst64(IR, W, Out)) {
+      return true;
+    }
+    if (W.IsInvalid() || W.IsImmediate()) {
+      return false;
+    }
+    const auto* H = IR.GetOp<IR::IROp_Header>(W);
+    if (H->Op == IR::OP_INLINEENTRYPOINTOFFSET) {
+      const auto* EO = IR.GetOp<IR::IROp_InlineEntrypointOffset>(W);
+      if (!EO) { return false; }
+      uint64_t Target = Context.GuestEntry + static_cast<uint64_t>(EO->Offset);
+      if (H->Size == IR::OpSize::i32Bit) { Target &= 0xffff'ffffULL; }
+      else if (H->Size != IR::OpSize::i64Bit) { return false; }
+      Out = Target;
+      return true;
+    }
+    if (H->Op == IR::OP_ENTRYPOINTOFFSET) {
+      const auto* EO = IR.GetOp<IR::IROp_EntrypointOffset>(W);
+      if (!EO) { return false; }
+      uint64_t Target = Context.GuestEntry + static_cast<uint64_t>(EO->Offset);
+      if (H->Size == IR::OpSize::i32Bit) { Target &= 0xffff'ffffULL; }
+      else if (H->Size != IR::OpSize::i64Bit) { return false; }
+      Out = Target;
+      return true;
+    }
+    return false;
+  };
+
+  struct SearchLoad {
+    Register DstXmm {Register::Invalid()};
+    Register Base {Register::Invalid()};
+    bool BaseIsConst {false};
+    uint64_t ConstAddr {0};
+    uint64_t Off {0};
+  };
+
+  struct ConstBinding {
+    bool Valid {false};
+    Register Reg {Register::Invalid()};
+    uint64_t Val {0};
+  };
+  std::array<ConstBinding, 8> Consts {};
+  uint32_t ConstCount = 0;
+  auto SetConst = [&](Register R, uint64_t V) noexcept {
+    for (uint32_t I = 0; I < ConstCount; ++I) {
+      if (Consts[I].Valid && Consts[I].Reg == R) { Consts[I].Val = V; return; }
+    }
+    if (ConstCount < Consts.size()) { Consts[ConstCount++] = {true, R, V}; }
+  };
+  auto ClearConst = [&](Register R) noexcept {
+    for (uint32_t I = 0; I < ConstCount; ++I) {
+      if (Consts[I].Valid && Consts[I].Reg == R) { Consts[I].Valid = false; }
+    }
+  };
+  auto LookupConst = [&](Register R, uint64_t& Out) noexcept -> bool {
+    for (uint32_t I = 0; I < ConstCount; ++I) {
+      if (Consts[I].Valid && Consts[I].Reg == R) { Out = Consts[I].Val; return true; }
+    }
+    return false;
+  };
+
+  BurstAddrTracker<16> HeaderTracker;
+  std::array<SearchLoad, 2> Loads {};
+  uint32_t NumLoads = 0;
+  bool SawVCmpEq = false;
+  Register VCmpDst {Register::Invalid()};
+  bool SawVCmpLtZ = false;
+  Register VCmpLtZDst {Register::Invalid()};
+  bool SawMask = false;
+  Register MaskReg {Register::Invalid()};
+  bool SawMaskTest = false;
+  bool SawHeaderCondJump = false;
+  std::array<std::optional<Register>, 16> HeaderWrittenGPRs {};
+  uint32_t HeaderWrittenCount = 0;
+  auto RecordHeaderWrite = [&](Register R) noexcept -> bool {
+    if (!IsGPR(R)) { return true; }
+    for (uint32_t I = 0; I < HeaderWrittenCount; ++I) {
+      if (HeaderWrittenGPRs[I] == R) { return true; }
+    }
+    if (HeaderWrittenCount >= HeaderWrittenGPRs.size()) { return false; }
+    HeaderWrittenGPRs[HeaderWrittenCount++] = R;
+    return true;
+  };
+
+  const uint32_t HeaderID = IR.WrapNode(HeaderBlock).ID().Value;
+  const uint32_t LatchID = IR.WrapNode(LatchBlock).ID().Value;
+
+  // --- Phase 1: Parse HeaderBlock [H] ---
+  for (auto [Node, Op] : IR.GetCode(HeaderBlock)) {
+    switch (Op->Op) {
+    case IR::OP_BEGINBLOCK:
+    case IR::OP_ENDBLOCK:
+    case IR::OP_GUESTOPCODE:
+    case IR::OP_INVALIDATEFLAGS:
+    case IR::OP_INLINECONSTANT:
+    case IR::OP_INLINEENTRYPOINTOFFSET:
+    case IR::OP_STOREPF:
+    case IR::OP_STOREAF:
+      continue;
+    case IR::OP_ENTRYPOINTOFFSET: {
+      if (SawHeaderCondJump) { return; }
+      const auto* EO = IR.GetOp<IR::IROp_EntrypointOffset>(Node);
+      if (!EO) { return; }
+      uint64_t Target = Context.GuestEntry + static_cast<uint64_t>(EO->Offset);
+      if (Op->Size == IR::OpSize::i32Bit) { Target &= 0xffff'ffffULL; }
+      else if (Op->Size != IR::OpSize::i64Bit) { return; }
+      const Register Out(Node);
+      if (IsGPR(Out)) {
+        HeaderTracker.Invalidate(Out);
+        SetConst(Out, Target);
+        if (!RecordHeaderWrite(Out)) { return; }
+      }
+      continue;
+    }
+    case IR::OP_LOADREGISTER: {
+      if (SawHeaderCondJump) { return; }
+      const Register Out(Node);
+      if (IsGPR(Out)) {
+        HeaderTracker.Invalidate(Out);
+        ClearConst(Out);
+        if (!RecordHeaderWrite(Out)) { return; }
+      }
+      continue;
+    }
+    case IR::OP_XOR: {
+      if (SawHeaderCondJump) { return; }
+      const Register Out(Node);
+      if (Out.AsRegClass() == IR::RegClass::GPRFixed && Out.Reg == GuestAFRegister) {
+        continue;
+      }
+      return;
+    }
+    case IR::OP_CONSTANT: {
+      if (SawHeaderCondJump) { return; }
+      const auto* C = IR.GetOp<IR::IROp_Constant>(Node);
+      if (!C) { return; }
+      const Register Out(Node);
+      if (IsGPR(Out)) {
+        HeaderTracker.Invalidate(Out);
+        SetConst(Out, C->Constant);
+        if (!RecordHeaderWrite(Out)) { return; }
+      }
+      continue;
+    }
+    case IR::OP_COPY: {
+      if (SawHeaderCondJump) { return; }
+      const auto* Cp = IR.GetOp<IR::IROp_Copy>(Node);
+      const Register Out(Node);
+      if (!Cp || !IsGPR(Out)) { return; }
+      const Register Src = Operand(Cp->Source);
+      if (!IsGPR(Src)) { return; }
+      HeaderTracker.Invalidate(Out);
+      ClearConst(Out);
+      uint64_t CV = 0;
+      if (LookupConst(Src, CV)) { SetConst(Out, CV); }
+      if (!RecordHeaderWrite(Out)) { return; }
+      continue;
+    }
+    case IR::OP_BFE: {
+      if (SawHeaderCondJump) { return; }
+      const auto* Bfe = IR.GetOp<IR::IROp_Bfe>(Node);
+      const Register Out(Node);
+      if (!Bfe || !IsGPR(Out) || Operand(Bfe->Src) != Out || Bfe->lsb != 0 || Bfe->Width != 32) {
+        return;
+      }
+      HeaderTracker.Invalidate(Out);
+      ClearConst(Out);
+      if (!RecordHeaderWrite(Out)) { return; }
+      continue;
+    }
+    case IR::OP_ADD: {
+      if (SawHeaderCondJump || Op->Size != IR::OpSize::i64Bit || SawVCmpEq) { return; }
+      const auto* Add = IR.GetOp<IR::IROp_Add>(Node);
+      const Register Out(Node);
+      if (!Add || !IsGPR(Out)) { return; }
+      const Register R1 = Operand(Add->Src1);
+      const Register R2 = Operand(Add->Src2);
+      uint64_t Imm = 0;
+      if (TryConst64(Add->Src2, Imm) && IsGPR(R1)) {
+        Register Base = Register::Invalid(), Idx = Register::Invalid();
+        uint64_t Off = 0;
+        if (!HeaderTracker.Resolve(R1, Register::Invalid(), Imm, Base, Idx, Off) ||
+            Idx.AsRegClass() != IR::RegClass::Invalid) {
+          return;
+        }
+        uint64_t BaseConst = 0;
+        if (LookupConst(Base, BaseConst)) {
+          HeaderTracker.Invalidate(Out);
+          SetConst(Out, BaseConst + Off);
+        } else {
+          ClearConst(Out);
+          if (!HeaderTracker.Set(Out, Base, Register::Invalid(), Off)) { return; }
+        }
+        if (!RecordHeaderWrite(Out)) { return; }
+        continue;
+      }
+      if (TryConst64(Add->Src1, Imm) && IsGPR(R2)) {
+        Register Base = Register::Invalid(), Idx = Register::Invalid();
+        uint64_t Off = 0;
+        if (!HeaderTracker.Resolve(R2, Register::Invalid(), Imm, Base, Idx, Off) ||
+            Idx.AsRegClass() != IR::RegClass::Invalid) {
+          return;
+        }
+        uint64_t BaseConst = 0;
+        if (LookupConst(Base, BaseConst)) {
+          HeaderTracker.Invalidate(Out);
+          SetConst(Out, BaseConst + Off);
+        } else {
+          ClearConst(Out);
+          if (!HeaderTracker.Set(Out, Base, Register::Invalid(), Off)) { return; }
+        }
+        if (!RecordHeaderWrite(Out)) { return; }
+        continue;
+      }
+      return;
+    }
+    case IR::OP_LOADMEM:
+    case IR::OP_WASMLOADMEM:
+    case IR::OP_LOADMEMTSO:
+    case IR::OP_WASMLOADMEMTSO: {
+      if (SawHeaderCondJump || Op->Size != IR::OpSize::i128Bit || NumLoads >= 2U || SawVCmpEq) {
+        return;
+      }
+      IR::RegClass Cls = IR::RegClass::Invalid;
+      IR::OrderedNodeWrapper AddrW {};
+      IR::OrderedNodeWrapper OffW {};
+      uint8_t Scale = 1;
+      if (Op->Op == IR::OP_LOADMEM) {
+        const auto* Ld = IR.GetOp<IR::IROp_LoadMem>(Node);
+        Cls = Ld->Class; AddrW = Ld->Addr; OffW = Ld->Offset; Scale = Ld->OffsetScale;
+      } else if (Op->Op == IR::OP_WASMLOADMEM) {
+        const auto* Ld = IR.GetOp<IR::IROp_WasmLoadMem>(Node);
+        Cls = Ld->Class; AddrW = Ld->Addr; OffW = Ld->Offset; Scale = Ld->OffsetScale;
+      } else if (Op->Op == IR::OP_LOADMEMTSO) {
+        const auto* Ld = IR.GetOp<IR::IROp_LoadMemTSO>(Node);
+        Cls = Ld->Class; AddrW = Ld->Addr; OffW = Ld->Offset; Scale = Ld->OffsetScale;
+      } else {
+        const auto* Ld = IR.GetOp<IR::IROp_WasmLoadMemTSO>(Node);
+        Cls = Ld->Class; AddrW = Ld->Addr; OffW = Ld->Offset; Scale = Ld->OffsetScale;
+      }
+      if (Cls != IR::RegClass::FPR || (!OffW.IsInvalid() && Scale != 1)) { return; }
+      const Register DstXmm(Node);
+      if (!IsFPR(DstXmm)) { return; }
+      uint64_t Off = 0;
+      if (!TryConst64(OffW, Off)) { return; }
+      uint64_t DirectConst = 0;
+      if (TryConst64(AddrW, DirectConst)) {
+        Loads[NumLoads++] = {DstXmm, Register::Invalid(), true, DirectConst + Off, 0};
+        continue;
+      }
+      const Register AddrR = VecOperand(AddrW);
+      if (!IsGPR(AddrR)) { return; }
+      uint64_t BaseConst = 0;
+      if (LookupConst(AddrR, BaseConst)) {
+        Loads[NumLoads++] = {DstXmm, Register::Invalid(), true, BaseConst + Off, 0};
+        continue;
+      }
+      Register Base = Register::Invalid(), Idx = Register::Invalid();
+      uint64_t ResolvedOff = 0;
+      if (!HeaderTracker.Resolve(AddrR, Register::Invalid(), Off, Base, Idx, ResolvedOff) ||
+          Idx.AsRegClass() != IR::RegClass::Invalid) {
+        return;
+      }
+      if (LookupConst(Base, BaseConst)) {
+        Loads[NumLoads++] = {DstXmm, Register::Invalid(), true, BaseConst + ResolvedOff, 0};
+      } else {
+        Loads[NumLoads++] = {DstXmm, Base, false, 0, ResolvedOff};
+      }
+      continue;
+    }
+    case IR::OP_VCMPEQ: {
+      if (SawHeaderCondJump || SawVCmpEq || NumLoads != 2U ||
+          Op->Size != IR::OpSize::i128Bit || Op->ElementSize != IR::OpSize::i8Bit) {
+        return;
+      }
+      const auto* Cmp = IR.GetOp<IR::IROp_VCMPEQ>(Node);
+      const Register Dst(Node);
+      if (!Cmp || !IsFPR(Dst)) { return; }
+      const Register V1 = VecOperand(Cmp->Vector1);
+      const Register V2 = VecOperand(Cmp->Vector2);
+      const bool MatchFwd = (V1 == Loads[0].DstXmm && V2 == Loads[1].DstXmm);
+      const bool MatchRev = (V1 == Loads[1].DstXmm && V2 == Loads[0].DstXmm);
+      if (!MatchFwd && !MatchRev) { return; }
+      VCmpDst = Dst;
+      SawVCmpEq = true;
+      continue;
+    }
+    case IR::OP_VCMPLTZ: {
+      // x86 pmovmskb lowers to VCMPLTZ(v, i8) -> VSignBitMask(s, i8);
+      // bitmask(vcmpltz(v, i8), i8) == bitmask(v, i8).
+      if (SawHeaderCondJump || !SawVCmpEq || SawVCmpLtZ || SawMask ||
+          Op->Size != IR::OpSize::i128Bit || Op->ElementSize != IR::OpSize::i8Bit) {
+        return;
+      }
+      const auto* LtZ = IR.GetOp<IR::IROp_VCMPLTZ>(Node);
+      const Register Dst(Node);
+      if (!LtZ || !IsFPR(Dst) || VecOperand(LtZ->Vector) != VCmpDst) {
+        return;
+      }
+      VCmpLtZDst = Dst;
+      SawVCmpLtZ = true;
+      continue;
+    }
+    case IR::OP_VSIGNBITMASK: {
+      if (SawHeaderCondJump || !SawVCmpEq || SawMask || Op->Size != IR::OpSize::i32Bit) {
+        return;
+      }
+      const auto* M = IR.GetOp<IR::IROp_VSignBitMask>(Node);
+      const Register Dst(Node);
+      if (!M || M->VectorSize != IR::OpSize::i128Bit || M->LaneSize != IR::OpSize::i8Bit || !IsGPR(Dst)) {
+        return;
+      }
+      const Register SrcV = VecOperand(M->Vector);
+      const bool MatchSrc = (SrcV == VCmpDst) || (SawVCmpLtZ && SrcV == VCmpLtZDst);
+      if (!MatchSrc) {
+        return;
+      }
+      HeaderTracker.Invalidate(Dst);
+      ClearConst(Dst);
+      if (!RecordHeaderWrite(Dst)) { return; }
+      MaskReg = Dst;
+      SawMask = true;
+      continue;
+    }
+    case IR::OP_TESTNZ:
+    case IR::OP_TESTZ:
+    case IR::OP_ANDWITHFLAGS: {
+      if (SawHeaderCondJump || !SawMask || SawMaskTest) { return; }
+      IR::OrderedNodeWrapper S1W {}, S2W {};
+      if (Op->Op == IR::OP_TESTNZ) {
+        const auto* T = IR.GetOp<IR::IROp_TestNZ>(Node);
+        S1W = T->Src1; S2W = T->Src2;
+      } else if (Op->Op == IR::OP_TESTZ) {
+        const auto* T = IR.GetOp<IR::IROp_TestZ>(Node);
+        S1W = T->Src1; S2W = T->Src2;
+      } else {
+        const auto* T = IR.GetOp<IR::IROp_AndWithFlags>(Node);
+        S1W = T->Src1; S2W = T->Src2;
+        const Register Out(Node);
+        if (IsGPR(Out)) {
+          HeaderTracker.Invalidate(Out);
+          ClearConst(Out);
+          if (!RecordHeaderWrite(Out)) { return; }
+        }
+      }
+      if (VecOperand(S1W) != MaskReg || VecOperand(S2W) != MaskReg) { return; }
+      SawMaskTest = true;
+      continue;
+    }
+    case IR::OP_SUBNZCV:
+    case IR::OP_SUBWITHFLAGS: {
+      if (SawHeaderCondJump || !SawMask || SawMaskTest) { return; }
+      const IR::OrderedNodeWrapper S1W = (Op->Op == IR::OP_SUBNZCV)
+        ? IR.GetOp<IR::IROp_SubNZCV>(Node)->Src1
+        : IR.GetOp<IR::IROp_SubWithFlags>(Node)->Src1;
+      const IR::OrderedNodeWrapper S2W = (Op->Op == IR::OP_SUBNZCV)
+        ? IR.GetOp<IR::IROp_SubNZCV>(Node)->Src2
+        : IR.GetOp<IR::IROp_SubWithFlags>(Node)->Src2;
+      uint64_t Imm = 0;
+      if (VecOperand(S1W) != MaskReg || !TryConst64(S2W, Imm) || Imm != 0ULL) {
+        return;
+      }
+      if (Op->Op == IR::OP_SUBWITHFLAGS) {
+        const Register Out(Node);
+        if (IsGPR(Out)) {
+          HeaderTracker.Invalidate(Out);
+          ClearConst(Out);
+          if (!RecordHeaderWrite(Out)) { return; }
+        }
+      }
+      SawMaskTest = true;
+      continue;
+    }
+    case IR::OP_CONDJUMP: {
+      if (SawHeaderCondJump || !SawMask) { return; }
+      const auto* Br = IR.GetOp<IR::IROp_CondJump>(Node);
+      if (!Br) { return; }
+      if (Br->FromNZCV) {
+        if (!SawMaskTest) { return; }
+      } else {
+        // BranchFoldingPass folds OP_TESTNZ(mask, mask) + CondJump(FromNZCV=true) into
+        // CondJump(FromNZCV=false, CompareSize=i32|i64, Cmp1=mask, Cmp2=0).
+        if (SawMaskTest ||
+            (Br->CompareSize != IR::OpSize::i32Bit && Br->CompareSize != IR::OpSize::i64Bit)) {
+          return;
+        }
+        uint64_t ZeroImm = 0;
+        const bool Cmp1Zero = TryConst64(Br->Cmp1, ZeroImm) && ZeroImm == 0ULL && VecOperand(Br->Cmp2) == MaskReg;
+        const bool Cmp2Zero = TryConst64(Br->Cmp2, ZeroImm) && ZeroImm == 0ULL && VecOperand(Br->Cmp1) == MaskReg;
+        if (!Cmp1Zero && !Cmp2Zero) { return; }
+      }
+      const bool FallthroughEq = (Br->TrueBlock.ID().Value == LatchID && Br->Cond == IR::CondClass::EQ);
+      const bool ExitNeq = (Br->FalseBlock.ID().Value == LatchID && Br->Cond == IR::CondClass::NEQ);
+      if (!FallthroughEq && !ExitNeq) { return; }
+      SawHeaderCondJump = true;
+      continue;
+    }
+    default:
+      return;
+    }
+  }
+  if (!SawHeaderCondJump || NumLoads != 2U) {
+    return;
+  }
+
+  // --- Phase 2: Parse LatchBlock [H+1] ---
+  Register PtrReg {Register::Invalid()};
+  bool SawPtrUpdate = false;
+  Register LenReg {Register::Invalid()};
+  Register IdxReg {Register::Invalid()};
+  Register TmpReg {Register::Invalid()};
+  bool SawLenIdxAdd = false;
+  bool SawTmpSub16 = false;
+  bool SawIdxSub16 = false;
+  Register CntReg {Register::Invalid()};
+  bool SawCntSub16 = false;
+  Register SubSrc1 {Register::Invalid()};
+  Register SubSrc2Reg {Register::Invalid()};
+  uint64_t SubImm = 0;
+  bool SubHasImm = false;
+  bool SawSub = false;
+  uint32_t CarryInvertCount = 0;
+  IR::CondClass BackEdgeCond {};
+  bool SawBackEdge = false;
+  Register AfXorDst {Register::Invalid()};
+  bool AfXorPending {false};
+  std::array<std::optional<Register>, 16> LatchWrittenGPRs {};
+  uint32_t LatchWrittenCount = 0;
+  auto RecordLatchWrite = [&](Register R) noexcept -> bool {
+    if (!IsGPR(R)) { return true; }
+    for (uint32_t I = 0; I < LatchWrittenCount; ++I) {
+      if (LatchWrittenGPRs[I] == R) { return true; }
+    }
+    if (LatchWrittenCount >= LatchWrittenGPRs.size()) { return false; }
+    LatchWrittenGPRs[LatchWrittenCount++] = R;
+    return true;
+  };
+
+  for (auto [Node, Op] : IR.GetCode(LatchBlock)) {
+    switch (Op->Op) {
+    case IR::OP_BEGINBLOCK:
+    case IR::OP_ENDBLOCK:
+    case IR::OP_GUESTOPCODE:
+    case IR::OP_INVALIDATEFLAGS:
+    case IR::OP_INLINECONSTANT:
+    case IR::OP_INLINEENTRYPOINTOFFSET:
+    case IR::OP_CONSTANT:
+    case IR::OP_ENTRYPOINTOFFSET:
+    case IR::OP_STOREPF:
+      continue;
+    case IR::OP_STOREAF: {
+      if (SawBackEdge) { return; }
+      if (AfXorPending) {
+        const auto* SAF = IR.GetOp<IR::IROp_StoreAF>(Node);
+        if (SAF && VecOperand(SAF->Value) == AfXorDst) {
+          AfXorPending = false;
+        }
+      }
+      continue;
+    }
+    case IR::OP_LOADREGISTER: {
+      if (SawBackEdge) { return; }
+      const Register Out(Node);
+      if (IsGPR(Out) && !RecordLatchWrite(Out)) { return; }
+      continue;
+    }
+    case IR::OP_BFE: {
+      if (SawBackEdge) { return; }
+      const auto* Bfe = IR.GetOp<IR::IROp_Bfe>(Node);
+      const Register Out(Node);
+      if (!Bfe || !IsGPR(Out) || Operand(Bfe->Src) != Out || Bfe->lsb != 0 || Bfe->Width != 32) {
+        return;
+      }
+      if (!RecordLatchWrite(Out)) { return; }
+      continue;
+    }
+    case IR::OP_XOR: {
+      if (SawBackEdge || AfXorPending) { return; }
+      const Register Out(Node);
+      if (Out.AsRegClass() == IR::RegClass::GPRFixed && Out.Reg == GuestAFRegister) {
+        continue;
+      }
+      // Allow a single x86_64 AF helper XOR into a scratch GPR consumed by OP_STOREAF.
+      if (IsGPR(Out) && RecordLatchWrite(Out)) {
+        AfXorDst = Out;
+        AfXorPending = true;
+        continue;
+      }
+      return;
+    }
+    case IR::OP_CARRYINVERT: {
+      if (SawBackEdge) { return; }
+      if (SawSub) { ++CarryInvertCount; }
+      continue;
+    }
+    case IR::OP_ADD:
+    case IR::OP_ADDWITHFLAGS: {
+      if (SawBackEdge || Op->Size != IR::OpSize::i64Bit) { return; }
+      const bool IsFlagAdd = (Op->Op == IR::OP_ADDWITHFLAGS);
+      if (IsFlagAdd && SawSub) { return; } // clobbers NZCV before OP_CONDJUMP
+      const IR::OrderedNodeWrapper S1W = IsFlagAdd
+        ? IR.GetOp<IR::IROp_AddWithFlags>(Node)->Src1
+        : IR.GetOp<IR::IROp_Add>(Node)->Src1;
+      const IR::OrderedNodeWrapper S2W = IsFlagAdd
+        ? IR.GetOp<IR::IROp_AddWithFlags>(Node)->Src2
+        : IR.GetOp<IR::IROp_Add>(Node)->Src2;
+      const Register Out(Node);
+      if (!IsGPR(Out) || !RecordLatchWrite(Out)) { return; }
+      const Register S1 = Operand(S1W);
+      const Register S2 = Operand(S2W);
+      uint64_t Imm = 0;
+      if (TryConst64(S2W, Imm) && IsGPR(S1)) {
+        if (Out == S1 && Imm == static_cast<uint64_t>(kVecSearchStrideBytes) && !SawPtrUpdate) {
+          PtrReg = Out; SawPtrUpdate = true; if (!SawSub) { CarryInvertCount = 0; } continue;
+        }
+        if (Out == S1 && Imm == static_cast<uint64_t>(-static_cast<int64_t>(kVecSearchStrideBytes))) {
+          if (SawLenIdxAdd && Out == TmpReg && !SawTmpSub16) {
+            SawTmpSub16 = true; if (!SawSub) { CarryInvertCount = 0; } continue;
+          }
+          if (SawLenIdxAdd && (Out == IdxReg || Out == LenReg) && !SawIdxSub16) {
+            if (Out == LenReg) { std::swap(LenReg, IdxReg); }
+            SawIdxSub16 = true; if (!SawSub) { CarryInvertCount = 0; } continue;
+          }
+          if (!SawLenIdxAdd && !SawCntSub16) {
+            CntReg = Out; SawCntSub16 = true; if (!SawSub) { CarryInvertCount = 0; } continue;
+          }
+        }
+        return;
+      }
+      if (TryConst64(S1W, Imm) && IsGPR(S2)) {
+        if (Out == S2 && Imm == static_cast<uint64_t>(kVecSearchStrideBytes) && !SawPtrUpdate) {
+          PtrReg = Out; SawPtrUpdate = true; if (!SawSub) { CarryInvertCount = 0; } continue;
+        }
+        if (Out == S2 && Imm == static_cast<uint64_t>(-static_cast<int64_t>(kVecSearchStrideBytes))) {
+          if (SawLenIdxAdd && Out == TmpReg && !SawTmpSub16) {
+            SawTmpSub16 = true; if (!SawSub) { CarryInvertCount = 0; } continue;
+          }
+          if (SawLenIdxAdd && (Out == IdxReg || Out == LenReg) && !SawIdxSub16) {
+            if (Out == LenReg) { std::swap(LenReg, IdxReg); }
+            SawIdxSub16 = true; if (!SawSub) { CarryInvertCount = 0; } continue;
+          }
+          if (!SawLenIdxAdd && !SawCntSub16) {
+            CntReg = Out; SawCntSub16 = true; if (!SawSub) { CarryInvertCount = 0; } continue;
+          }
+        }
+        return;
+      }
+      // lea (%rbx, %rcx, 1), %rsi -> Out = S1 + S2 (must precede Idx -= 16)
+      if (!IsFlagAdd && !SawLenIdxAdd && IsGPR(S1) && IsGPR(S2) && S1 != S2 && Out != S1 && Out != S2) {
+        TmpReg = Out;
+        LenReg = S1;
+        IdxReg = S2;
+        SawLenIdxAdd = true;
+        if (!SawSub) { CarryInvertCount = 0; }
+        continue;
+      }
+      return;
+    }
+    case IR::OP_SUB:
+    case IR::OP_SUBWITHFLAGS:
+    case IR::OP_SUBNZCV: {
+      if (SawBackEdge || Op->Size != IR::OpSize::i64Bit) { return; }
+      const Register Out(Node);
+      const IR::OrderedNodeWrapper S1W = (Op->Op == IR::OP_SUBNZCV)
+        ? IR.GetOp<IR::IROp_SubNZCV>(Node)->Src1
+        : ((Op->Op == IR::OP_SUBWITHFLAGS) ? IR.GetOp<IR::IROp_SubWithFlags>(Node)->Src1
+                                           : IR.GetOp<IR::IROp_Sub>(Node)->Src1);
+      const IR::OrderedNodeWrapper S2W = (Op->Op == IR::OP_SUBNZCV)
+        ? IR.GetOp<IR::IROp_SubNZCV>(Node)->Src2
+        : ((Op->Op == IR::OP_SUBWITHFLAGS) ? IR.GetOp<IR::IROp_SubWithFlags>(Node)->Src2
+                                           : IR.GetOp<IR::IROp_Sub>(Node)->Src2);
+      const Register S1 = Operand(S1W);
+      if (!IsGPR(S1)) { return; }
+      uint64_t Imm = 0;
+      const bool HasImm = TryConst64(S2W, Imm);
+      if (Op->Op != IR::OP_SUBNZCV && HasImm && Out == S1) {
+        if (!RecordLatchWrite(Out)) { return; }
+        if (Imm == static_cast<uint64_t>(-static_cast<int64_t>(kVecSearchStrideBytes)) && !SawPtrUpdate) {
+          PtrReg = Out; SawPtrUpdate = true; CarryInvertCount = 0; continue;
+        }
+        if (Imm == static_cast<uint64_t>(kVecSearchStrideBytes)) {
+          if (SawLenIdxAdd && Out == TmpReg && !SawTmpSub16) {
+            SawTmpSub16 = true; CarryInvertCount = 0; continue;
+          }
+          if (SawLenIdxAdd && (Out == IdxReg || Out == LenReg) && !SawIdxSub16) {
+            if (Out == LenReg) { std::swap(LenReg, IdxReg); }
+            SawIdxSub16 = true; CarryInvertCount = 0; continue;
+          }
+          if (!SawLenIdxAdd && !SawCntSub16) {
+            CntReg = Out; SawCntSub16 = true; CarryInvertCount = 0; continue;
+          }
+        }
+      }
+      if (Op->Op == IR::OP_SUB) {
+        return; // Non-flag OP_SUB never sets NZCV for OP_CONDJUMP
+      }
+      if (SawSub) { return; }
+      if (Op->Op != IR::OP_SUBNZCV && IsGPR(Out) && !RecordLatchWrite(Out)) { return; }
+      if (HasImm) {
+        SubImm = Imm; SubHasImm = true;
+      } else {
+        const Register S2 = Operand(S2W);
+        if (!IsGPR(S2)) { return; }
+        SubSrc2Reg = S2; SubHasImm = false;
+      }
+      SubSrc1 = S1; SawSub = true; CarryInvertCount = 0;
+      continue;
+    }
+    case IR::OP_CONDJUMP: {
+      if (SawBackEdge) { return; }
+      const auto* Br = IR.GetOp<IR::IROp_CondJump>(Node);
+      if (!Br) { return; }
+      // Match IRCompiler.cpp NormalizeDeferredSelfLoopCond carry-invert parity exactly:
+      // odd OP_CARRYINVERT flips UGE<->ULT and maps UGT->ULT, ULE->UGE.
+      auto ToSearchCond = [](IR::CondClass C, VectorSearchCond& Out) noexcept -> bool {
+        switch (C) {
+        case IR::CondClass::EQ:  Out = VectorSearchCond::EQ;  return true;
+        case IR::CondClass::NEQ: Out = VectorSearchCond::NEQ; return true;
+        case IR::CondClass::UGE: Out = VectorSearchCond::UGE; return true;
+        case IR::CondClass::ULT: Out = VectorSearchCond::ULT; return true;
+        case IR::CondClass::UGT: Out = VectorSearchCond::UGT; return true;
+        case IR::CondClass::ULE: Out = VectorSearchCond::ULE; return true;
+        default: return false;
+        }
+      };
+      auto FromSearchCond = [](VectorSearchCond C) noexcept -> IR::CondClass {
+        switch (C) {
+        case VectorSearchCond::EQ:  return IR::CondClass::EQ;
+        case VectorSearchCond::NEQ: return IR::CondClass::NEQ;
+        case VectorSearchCond::UGE: return IR::CondClass::UGE;
+        case VectorSearchCond::ULT: return IR::CondClass::ULT;
+        case VectorSearchCond::UGT: return IR::CondClass::UGT;
+        case VectorSearchCond::ULE: return IR::CondClass::ULE;
+        }
+        return IR::CondClass::EQ;
+      };
+      IR::CondClass EffCond {};
+      if (Br->FromNZCV) {
+        if (!SawSub) { return; }
+        VectorSearchCond RawCond {};
+        if (!ToSearchCond(Br->Cond, RawCond)) { return; }
+        EffCond = FromSearchCond(NormalizeVectorSearchCarryInvert(RawCond, CarryInvertCount));
+      } else {
+        // BranchFoldingPass folds OP_SUBNZCV(lhs, rhs) + CondJump(FromNZCV=true) into
+        // CondJump(FromNZCV=false, CompareSize=i64, Cmp1=lhs, Cmp2=rhs).
+        if (SawSub || Br->CompareSize != IR::OpSize::i64Bit) { return; }
+        const Register S1 = VecOperand(Br->Cmp1);
+        if (!IsGPR(S1)) { return; }
+        uint64_t Imm = 0;
+        if (TryConst64(Br->Cmp2, Imm)) {
+          SubImm = Imm; SubHasImm = true;
+        } else {
+          const Register S2 = VecOperand(Br->Cmp2);
+          if (!IsGPR(S2)) { return; }
+          SubSrc2Reg = S2; SubHasImm = false;
+        }
+        SubSrc1 = S1;
+        VectorSearchCond RawCond {};
+        if (!ToSearchCond(Br->Cond, RawCond)) { return; }
+        EffCond = FromSearchCond(RawCond);
+      }
+      if (Br->TrueBlock.ID().Value == HeaderID &&
+          (EffCond == IR::CondClass::UGT || EffCond == IR::CondClass::UGE ||
+           EffCond == IR::CondClass::ULT || EffCond == IR::CondClass::NEQ)) {
+        BackEdgeCond = EffCond; SawBackEdge = true; continue;
+      }
+      if (Br->FalseBlock.ID().Value == HeaderID &&
+          (EffCond == IR::CondClass::ULE || EffCond == IR::CondClass::ULT ||
+           EffCond == IR::CondClass::UGE || EffCond == IR::CondClass::EQ)) {
+        if (EffCond == IR::CondClass::ULE) { BackEdgeCond = IR::CondClass::UGT; }
+        else if (EffCond == IR::CondClass::ULT) { BackEdgeCond = IR::CondClass::UGE; }
+        else if (EffCond == IR::CondClass::UGE) { BackEdgeCond = IR::CondClass::ULT; }
+        else { BackEdgeCond = IR::CondClass::NEQ; }
+        SawBackEdge = true; continue;
+      }
+      return;
+    }
+    default:
+      return;
+    }
+  }
+  if (!SawBackEdge || !SawPtrUpdate || AfXorPending) {
+    return;
+  }
+
+  // --- Phase 3: Classify scan vs needle load & validate latch shape ---
+  auto IsWrittenInEither = [&](Register R) noexcept -> bool {
+    for (uint32_t I = 0; I < HeaderWrittenCount; ++I) {
+      if (HeaderWrittenGPRs[I] == R) { return true; }
+    }
+    for (uint32_t I = 0; I < LatchWrittenCount; ++I) {
+      if (LatchWrittenGPRs[I] == R) { return true; }
+    }
+    return false;
+  };
+
+  int ScanIdx = -1;
+  if (!Loads[0].BaseIsConst && Loads[0].Base == PtrReg) {
+    ScanIdx = 0;
+  } else if (!Loads[1].BaseIsConst && Loads[1].Base == PtrReg) {
+    ScanIdx = 1;
+  } else {
+    return;
+  }
+  const SearchLoad& ScanLoad = Loads[ScanIdx];
+  const SearchLoad& NeedleLoad = Loads[1 - ScanIdx];
+  if (!NeedleLoad.BaseIsConst && IsWrittenInEither(NeedleLoad.Base)) {
+    return; // Needle base must be loop-invariant
+  }
+
+  VectorSearchBurstPlan Plan {};
+  Plan.PtrOffsetBytes = ScanLoad.Off;
+  Plan.NeedleIsConstant = NeedleLoad.BaseIsConst;
+  Plan.NeedleConstAddr = NeedleLoad.BaseIsConst ? NeedleLoad.ConstAddr : 0ULL;
+  Plan.HasPtrBaseUpdate = true;
+  Plan.ExitCondOnNonZeroMask = true;
+  Plan.InsnsPerIter = InsnsPerIter;
+  Plan.BudgetReserve = BudgetReserve;
+
+  Register LimitReg {Register::Invalid()};
+  const bool CmpAbove15 = (SubHasImm && ((SubImm == 15ULL && BackEdgeCond == IR::CondClass::UGT) ||
+                                         (SubImm == 16ULL && BackEdgeCond == IR::CondClass::UGE)));
+  if (SawLenIdxAdd && SawTmpSub16 && SawIdxSub16 && SubSrc1 == TmpReg && CmpAbove15) {
+    // Disambiguate LenReg vs IdxReg (IdxReg was the one updated by -16).
+    if (TmpReg == PtrReg || LenReg == PtrReg || IdxReg == PtrReg || LenReg == IdxReg) { return; }
+    if (!NeedleLoad.BaseIsConst &&
+        (NeedleLoad.Base == PtrReg || NeedleLoad.Base == LenReg ||
+         NeedleLoad.Base == IdxReg || NeedleLoad.Base == TmpReg)) {
+      return;
+    }
+    // LenReg/IdxReg disambiguated above when the -16 update hit either operand.
+    Plan.Shape = VectorSearchLatchShape::LenIdxSub16;
+    Plan.HasIdxUpdate = true;
+    Plan.LoopBackCondIsStrictAbove15 = true;
+  } else if (SawCntSub16 && !SawLenIdxAdd && SubSrc1 == CntReg && CmpAbove15) {
+    if (CntReg == PtrReg) { return; }
+    if (!NeedleLoad.BaseIsConst && (NeedleLoad.Base == PtrReg || NeedleLoad.Base == CntReg)) {
+      return;
+    }
+    Plan.Shape = VectorSearchLatchShape::Countdown;
+    Plan.HasCountdownUpdate = true;
+    Plan.LoopBackCondIsStrictAbove15 = true;
+  } else if (!SawLenIdxAdd && !SawCntSub16 && !SubHasImm && SubSrc1 == PtrReg &&
+             Plan.PtrOffsetBytes == 0ULL &&
+             (BackEdgeCond == IR::CondClass::ULT || BackEdgeCond == IR::CondClass::NEQ)) {
+    LimitReg = SubSrc2Reg;
+    if (LimitReg == PtrReg) { return; }
+    if (!NeedleLoad.BaseIsConst && (NeedleLoad.Base == PtrReg || NeedleLoad.Base == LimitReg)) {
+      return;
+    }
+    Plan.Shape = VectorSearchLatchShape::PtrLimit;
+    Plan.PtrLimitIsNeq = (BackEdgeCond == IR::CondClass::NEQ);
+    Plan.LoopBackCondIsStrictAbove15 = true;
+  } else {
+    return;
+  }
+
+  if (!ValidateVectorSearchBurstPlan(Plan)) {
+    return;
+  }
+
+  // --- Phase 4: Emit hoisted needle check + outer page-stepping 64B/iter SIMD burst ---
+  auto& Function = Context.Function;
+  const uint32_t PtrLocal = LocalForRegister(PtrReg);
+  const uint32_t LenLocal = (Plan.Shape == VectorSearchLatchShape::LenIdxSub16) ? LocalForRegister(LenReg) : UINT32_MAX;
+  const uint32_t IdxLocal = (Plan.Shape == VectorSearchLatchShape::LenIdxSub16) ? LocalForRegister(IdxReg) : UINT32_MAX;
+  const uint32_t CntLocal = (Plan.Shape == VectorSearchLatchShape::Countdown) ? LocalForRegister(CntReg) : UINT32_MAX;
+  const uint32_t LimitLocal = (Plan.Shape == VectorSearchLatchShape::PtrLimit) ? LocalForRegister(LimitReg) : UINT32_MAX;
+  const uint32_t NeedleBaseLocal = (!Plan.NeedleIsConstant) ? LocalForRegister(NeedleLoad.Base) : UINT32_MAX;
+
+  auto EmitPushEffPtr = [&]() {
+    Function.LocalGet(PtrLocal);
+    if (Plan.PtrOffsetBytes != 0ULL) {
+      Function.I64Const(std::bit_cast<int64_t>(Plan.PtrOffsetBytes));
+      Function.I64Add();
+    }
+  };
+  auto EmitPushNeedleAddr = [&]() {
+    if (Plan.NeedleIsConstant) {
+      Function.I64Const(std::bit_cast<int64_t>(Plan.NeedleConstAddr));
+    } else {
+      Function.LocalGet(NeedleBaseLocal);
+      if (NeedleLoad.Off != 0ULL) {
+        Function.I64Const(std::bit_cast<int64_t>(NeedleLoad.Off));
+        Function.I64Add();
+      }
+    }
+  };
+  auto EmitPushRemBytes = [&]() {
+    if (Plan.Shape == VectorSearchLatchShape::LenIdxSub16) {
+      Function.LocalGet(LenLocal);
+      Function.LocalGet(IdxLocal);
+      Function.I64Add();
+    } else if (Plan.Shape == VectorSearchLatchShape::Countdown) {
+      Function.LocalGet(CntLocal);
+    } else {
+      Function.LocalGet(LimitLocal);
+      EmitPushEffPtr();
+      Function.I64Sub();
+    }
+  };
+
+  auto EmitInlineReadSpanProbe = [&](auto&& PushAddr, auto&& PushSpanBytes, uint32_t OutHostPtrLocal,
+                                     uint32_t MissBreakDepth, const char* Tag) {
+    constexpr uint32_t Entries = offsetof(WasmMemoryPageCache, Entries);
+    constexpr uint32_t Scale = 5;
+    constexpr uint32_t Unit = 1u << Scale;
+    constexpr uint64_t EpochMask = UINT64_C(0xffffffff00000000);
+    constexpr uint32_t PermRead = 1u;
+    static_assert(sizeof(WasmMemoryPageCacheEntry) == Unit);
+    static_assert(offsetof(WasmMemoryPageCacheEntry, EntryEpoch) ==
+                  offsetof(WasmMemoryPageCacheEntry, Perms) + sizeof(uint32_t));
+
+    PushAddr();
+    Function.LocalTee(WasmScratchLocal2);
+    Function.I64Const(WasmMemoryPageShift - Scale);
+    Function.I64ShrU();
+    Function.LocalGet(WasmScratchLocal2);
+    Function.I64Const(WasmMemoryPageShift + WasmMemoryPageCache::MixShift - Scale);
+    Function.I64ShrU();
+    Function.I64Xor();
+    Function.I64Const(static_cast<int64_t>((WasmMemoryPageCacheSize - 1) * Unit));
+    Function.I64And();
+    Function.LocalGet(WasmPageCacheLocal);
+    Function.I64Add();
+    Function.LocalTee(WasmMemFastValLocal);
+    Require(Function.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, Perms)), Tag);
+    Function.I64Const(static_cast<int64_t>(EpochMask | PermRead));
+    Function.I64And();
+    Function.LocalGet(WasmMemorySeqReadTagLocal);
+    Function.I64Ne();
+    Require(Function.BrIf(MissBreakDepth), Tag);
+
+    Function.LocalGet(WasmScratchLocal2);
+    Function.LocalGet(WasmMemFastValLocal);
+    Require(Function.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, GuestPage)), Tag);
+    Function.I64Sub();
+    Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
+    PushSpanBytes();
+    Function.I64Sub();
+    Function.I64GtU();
+    Require(Function.BrIf(MissBreakDepth), Tag);
+
+    Function.LocalGet(WasmScratchLocal2);
+    Function.LocalGet(WasmMemFastValLocal);
+    Require(Function.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, HostDelta)), Tag);
+    Function.I64Add();
+    Function.LocalSet(OutHostPtrLocal);
+  };
+
+  // Block($done) wraps everything; any miss/short-tail breaks straight into original [H, H+1].
+  Require(Function.Block(), "Wasm64 vec search done block");
+
+  // Fast pre-check: null cache, insufficient budget, or < 2 full 16B iterations.
+  Function.LocalGet(WasmPageCacheLocal);
+  Function.I64Eqz();
+  Require(Function.BrIf(0), "Wasm64 vec search null cache");
+
+  Function.LocalGet(WasmBudgetLocal);
+  Function.I64Const(static_cast<int64_t>(static_cast<uint64_t>(Plan.BudgetReserve) +
+                                         static_cast<uint64_t>(Plan.InsnsPerIter)));
+  Function.I64LtU();
+  Require(Function.BrIf(0), "Wasm64 vec search budget guard");
+
+  if (Plan.Shape == VectorSearchLatchShape::PtrLimit) {
+    Function.LocalGet(LimitLocal);
+    EmitPushEffPtr();
+    Function.I64LeU();
+    Require(Function.BrIf(0), "Wasm64 vec search limit <= ptr");
+    if (Plan.PtrLimitIsNeq) {
+      EmitPushRemBytes();
+      Function.I64Const(static_cast<int64_t>(kVecSearchStrideBytes - 1U));
+      Function.I64And();
+      Function.I64Eqz();
+      Function.I32Eqz();
+      Require(Function.BrIf(0), "Wasm64 vec search unaligned NEQ limit");
+    }
+  }
+
+  EmitPushRemBytes();
+  Function.I64Const(static_cast<int64_t>(kVecSearchStrideBytes * 2ULL));
+  Function.I64LtU();
+  Require(Function.BrIf(0), "Wasm64 vec search rem < 32");
+
+  // Hoist loop-invariant 16B needle vector once (zero stores in [H, H+1]).
+  EmitInlineReadSpanProbe(
+    EmitPushNeedleAddr,
+    [&]() { Function.I64Const(static_cast<int64_t>(kVecSearchStrideBytes)); },
+    WasmMemFastPtrLocal,
+    0,
+    "Wasm64 vec search needle TLB probe");
+  Function.LocalGet(WasmMemFastPtrLocal);
+  Require(Function.V128Load(0U, 0U), "Wasm64 vec search hoist needle v128.load");
+  Function.LocalSet(WasmMemFastVecLocal);
+
+  // Outer page-stepping loop (depth 0 = $page_loop, depth 1 = $done).
+  Function.Loop();
+
+  // PageIters = (PageSize - (EffPtr & (PageSize - 1))) >> 4 -> WasmMemFastAddrLocal
+  Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
+  EmitPushEffPtr();
+  Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 1U));
+  Function.I64And();
+  Function.I64Sub();
+  Function.I64Const(4);
+  Function.I64ShrU();
+  Function.LocalSet(WasmMemFastAddrLocal);
+
+  // MaxNoTail = min(PageIters, RemBytes >> 4)
+  EmitPushRemBytes();
+  Function.I64Const(4);
+  Function.I64ShrU();
+  Function.LocalSet(WasmScratchLocal2);
+  EmitBurstMinInto(Function, WasmMemFastAddrLocal, WasmScratchLocal2);
+
+  // Need >= 2 iterations so >= 1 tail iteration stays for original [H, H+1].
+  Function.LocalGet(WasmMemFastAddrLocal);
+  Function.I64Const(2);
+  Function.I64LtU();
+  Require(Function.BrIf(1), "Wasm64 vec search page chunk < 2 iters");
+
+  // MaxBurst = MaxNoTail - 1
+  Function.LocalGet(WasmMemFastAddrLocal);
+  Function.I64Const(1);
+  Function.I64Sub();
+  Function.LocalSet(WasmMemFastAddrLocal);
+
+  // BudgetIters = (Budget - BudgetReserve) / InsnsPerIter (Budget >= BudgetReserve checked above)
+  Function.LocalGet(WasmBudgetLocal);
+  Function.I64Const(static_cast<int64_t>(Plan.BudgetReserve));
+  Function.I64Sub();
+  Function.I64Const(static_cast<int64_t>(Plan.InsnsPerIter));
+  Function.I64DivU();
+  Function.LocalSet(WasmScratchLocal2);
+  EmitBurstMinInto(Function, WasmMemFastAddrLocal, WasmScratchLocal2);
+
+  Function.LocalGet(WasmMemFastAddrLocal);
+  Function.I64Eqz();
+  Require(Function.BrIf(1), "Wasm64 vec search budget chunk == 0");
+
+  // BurstBytes = BurstIters << 4 -> WasmScratchLocal1 (used for probe check, then zeroed).
+  Function.LocalGet(WasmMemFastAddrLocal);
+  Function.I64Const(4);
+  Function.I64Shl();
+  Function.LocalSet(WasmScratchLocal1);
+
+  EmitInlineReadSpanProbe(
+    EmitPushEffPtr,
+    [&]() { Function.LocalGet(WasmScratchLocal1); },
+    WasmMemFastPtrLocal,
+    1,
+    "Wasm64 vec search page TLB probe");
+
+  // Initialize RemIters (WasmScratchLocal0) and ExecBytes (WasmScratchLocal1 = 0).
+  Function.LocalGet(WasmMemFastAddrLocal);
+  Function.LocalSet(WasmScratchLocal0);
+  Function.I64Const(0);
+  Function.LocalSet(WasmScratchLocal1);
+
+  EmitVectorSearchPageBurstLoop(Function, WasmMemFastPtrLocal, WasmMemFastVecLocal,
+                                WasmScratchLocal0, WasmScratchLocal1);
+
+  // Apply exact executed byte/iteration delta to guest registers & budget.
+  Function.LocalGet(PtrLocal);
+  Function.LocalGet(WasmScratchLocal1);
+  Function.I64Add();
+  Function.LocalSet(PtrLocal);
+  if (Plan.Shape == VectorSearchLatchShape::LenIdxSub16) {
+    Function.LocalGet(IdxLocal);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Sub();
+    Function.LocalSet(IdxLocal);
+  } else if (Plan.Shape == VectorSearchLatchShape::Countdown) {
+    Function.LocalGet(CntLocal);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Sub();
+    Function.LocalSet(CntLocal);
+  }
+  Function.LocalGet(WasmBudgetLocal);
+  Function.LocalGet(WasmScratchLocal1);
+  Function.I64Const(4);
+  Function.I64ShrU();
+  Function.I64Const(static_cast<int64_t>(Plan.InsnsPerIter));
+  Function.I64Mul();
+  Function.I64Sub();
+  Function.LocalSet(WasmBudgetLocal);
+
+  // Continue to next page only if NO match (RemIters == 0), RemBytes >= 32, and budget suffices.
+  Function.LocalGet(WasmScratchLocal0);
+  Function.I64Eqz();
+  EmitPushRemBytes();
+  Function.I64Const(static_cast<int64_t>(kVecSearchStrideBytes * 2ULL));
+  Function.I64GeU();
+  Function.I32And();
+  Function.LocalGet(WasmBudgetLocal);
+  Function.I64Const(static_cast<int64_t>(static_cast<uint64_t>(Plan.BudgetReserve) +
+                                         static_cast<uint64_t>(Plan.InsnsPerIter)));
+  Function.I64GeU();
+  Function.I32And();
+  Require(Function.BrIfLikely(0), "Wasm64 vec search outer page loop");
+
+  Function.End(); // End Loop($page_loop)
+  Function.End(); // End Block($done)
 }
 } // namespace FEXCore::CPU::Wasm64

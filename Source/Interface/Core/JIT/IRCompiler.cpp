@@ -14440,6 +14440,20 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 #endif
         }
       }
+      if (!Block.SelfLoopBranch && !CheckTF &&
+          GuestAddressSize == IR::OpSize::i64Bit &&
+          Context.FastMem && Context.HasHoistedPageCache && Context.HasLocalBudget &&
+          !SystemImports.DirectFlatGuestMemory &&
+          BlockIndex + 1 < Blocks.size() &&
+          BlockPredCount[BlockIndex + 1] == 1 &&
+          !Blocks[BlockIndex + 1].Header->EntryPoint) {
+        const uint32_t PairInsns =
+          BlockGuestInsnCount[BlockIndex] + BlockGuestInsnCount[BlockIndex + 1];
+        if (PairInsns > 0U) {
+          EmitVectorSearchBurstLoopPrefix(Context, Block.Node, Blocks[BlockIndex + 1].Node,
+                                          PairInsns, PairInsns);
+        }
+      }
     }
     Context.BlockBodyDepth = Function.CurrentControlDepth();
     if (HasDeferredSyscallR11 && BlockReadsIncomingR11[BlockIndex]) {

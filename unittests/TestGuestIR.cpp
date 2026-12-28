@@ -20,6 +20,9 @@
 #include <Interface/IR/IntrusiveIRList.h>
 #include <Interface/IR/RegisterAllocationData.h>
 #include "Interface/Core/Interpreter/ColdIR2BExport.h"
+#include "Interface/Core/JIT/IRCompiler.h"
+#include <array>
+#include <utility>
 #include "Interface/IR/WasmPasses.h"
 
 extern "C" {
@@ -4930,6 +4933,171 @@ int main(int argc, char** argv) {
     munmap(S.CodePage, 4096u);
     munmap(S.StackPage, 4096u);
     munmap(S.DataPage, 4096u);
+  }
+
+  // Section 56: Z3 W400 — Real FEX Post-RA IR trigger proof for VectorSearchBurst
+  // on exact SSE2 memchr loop bytes (RIP-relative needle and GPR-base needle).
+  {
+    uint8_t* SearchPage = static_cast<uint8_t*>(
+        mmap(nullptr, 4096u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    CHECK(SearchPage != MAP_FAILED);
+    const uint64_t SearchBase = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(SearchPage));
+
+    // Exact SSE2 memchr loop shape (with 2-insn preheader + RIP-relative pcmpeqb):
+    //   +0x00: 31 c9                   xor    %ecx, %ecx
+    //   +0x02: 4c 89 f2                mov    %r14, %rdx
+    //   +0x05: f3 0f 6f 02             movdqu (%rdx), %xmm0
+    //   +0x09: 66 0f 74 05 c4 2b 01 00 pcmpeqb 0x12bc4(%rip), %xmm0
+    //   +0x11: 66 0f d7 f0             pmovmskb %xmm0, %esi
+    //   +0x15: 85 f6                   test   %esi, %esi
+    //   +0x17: 75 17                   jne    +0x17 (to +0x30: ret)
+    //   +0x19: 48 83 c2 10             add    $0x10, %rdx
+    //   +0x1d: 48 8d 34 0b             lea    (%rbx,%rcx,1), %rsi
+    //   +0x21: 48 83 c6 f0             add    $-0x10, %rsi
+    //   +0x25: 48 83 c1 f0             add    $-0x10, %rcx
+    //   +0x29: 48 83 fe 0f             cmp    $0xf, %rsi
+    //   +0x2d: 77 d6                   ja     -0x2a (to +0x05)
+    //   +0x2f: c3                      ret    (fallthrough)
+    //   +0x30: c3                      ret    (match exit)
+    static constexpr uint8_t SearchRipCode[] = {
+      0x31, 0xC9,
+      0x4C, 0x89, 0xF2,
+      0xF3, 0x0F, 0x6F, 0x02,
+      0x66, 0x0F, 0x74, 0x05, 0xC4, 0x2B, 0x01, 0x00,
+      0x66, 0x0F, 0xD7, 0xF0,
+      0x85, 0xF6,
+      0x75, 0x17,
+      0x48, 0x83, 0xC2, 0x10,
+      0x48, 0x8D, 0x34, 0x0B,
+      0x48, 0x83, 0xC6, 0xF0,
+      0x48, 0x83, 0xC1, 0xF0,
+      0x48, 0x83, 0xFE, 0x0F,
+      0x77, 0xD6,
+      0xC3,
+      0xC3,
+    };
+    // Variant 2: loop-invariant GPR needle (`pcmpeqb (%r15), %xmm0`).
+    static constexpr uint8_t SearchRegCode[] = {
+      0x31, 0xC9,
+      0x4C, 0x89, 0xF2,
+      0xF3, 0x0F, 0x6F, 0x02,
+      0x66, 0x41, 0x0F, 0x74, 0x07,
+      0x66, 0x0F, 0xD7, 0xF0,
+      0x85, 0xF6,
+      0x75, 0x17,
+      0x48, 0x83, 0xC2, 0x10,
+      0x48, 0x8D, 0x34, 0x0B,
+      0x48, 0x83, 0xC6, 0xF0,
+      0x48, 0x83, 0xC1, 0xF0,
+      0x48, 0x83, 0xFE, 0x0F,
+      0x77, 0xD9,
+      0xC3,
+      0xC3,
+    };
+    std::memcpy(SearchPage + 0x100u, SearchRipCode, sizeof(SearchRipCode));
+    std::memcpy(SearchPage + 0x200u, SearchRegCode, sizeof(SearchRegCode));
+
+    struct SearchSigDel final : public FEXCore::SignalDelegator {};
+    struct SearchSysH final : public FEXCore::HLE::SyscallHandler {
+      uint64_t Base {0};
+      void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+      FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+          FEXCore::Core::InternalThreadState*, uint64_t Address) override {
+        if (Address >= Base && Address - Base < 4096ULL) {
+          return {Base, 4096ULL, false};
+        }
+        return {0, 0, false};
+      }
+      std::optional<FEXCore::ExecutableFileSectionInfo>
+      LookupExecutableFileSection(FEXCore::Core::InternalThreadState*, uint64_t) override {
+        return std::nullopt;
+      }
+    };
+    SearchSigDel SigDel;
+    SearchSysH SysH;
+    SysH.Base = SearchBase;
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    FEXCore::HostFeatures HF = FEX::FetchHostFeatures();
+    FEX::ApplyWasmHostFeatures(HF);
+    HF.SupportsCodeByteValidation = false;
+    auto Ctx = FEXCore::Context::Context::CreateNewContext(HF);
+    Ctx->SetSignalDelegator(&SigDel);
+    Ctx->SetSyscallHandler(&SysH);
+    CHECK(Ctx->InitCore());
+    auto* CtxImpl = static_cast<FEXCore::Context::ContextImpl*>(Ctx.get());
+    auto* Thread = Ctx->CreateThread();
+    CHECK(Thread && Thread->PassManager && Thread->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*Thread->PassManager);
+    static FEXCore::Core::CPUState::gdt_segment SearchGdt[32] {};
+    {
+      auto* TF = Thread->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = SearchGdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = SearchGdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      auto* CS = FEXCore::Core::CPUState::GetSegmentFromIndex(TF->State, TF->State.cs_idx);
+      FEXCore::Core::CPUState::SetGDTBase(CS, 0);
+      FEXCore::Core::CPUState::SetGDTLimit(CS, 0xfffffu);
+      TF->State.cs_cached = FEXCore::Core::CPUState::CalculateGDTBase(*CS);
+      CS->L = 1;
+      CS->D = 0;
+    }
+
+    auto CountSimdOp = [](const fextl::vector<uint8_t>& Bytes, uint8_t SubOp) -> uint32_t {
+      uint32_t Count = 0;
+      for (size_t i = 0; i + 1 < Bytes.size(); ++i) {
+        if (Bytes[i] == 0xFDu && Bytes[i + 1] == SubOp) {
+          ++Count;
+        }
+      }
+      return Count;
+    };
+
+    FEXCore::CPU::WasmSystemImports Imports {};
+    Imports.DirectFlatGuestMemory = false;
+    Imports.MemoryLoad = 0;
+    Imports.MemoryStore = 1;
+    Imports.MemoryAtomic = 2;
+    Imports.MemoryLoadVector = 3;
+    Imports.MemoryStoreVector = 4;
+    Imports.EnableMultiblock = true;
+    Imports.IsX86Guest = true;
+
+    for (const auto& Case : std::array<std::pair<const char*, uint64_t>, 2>{
+             std::pair{"rip-needle", SearchBase + 0x100u},
+             std::pair{"reg-needle", SearchBase + 0x200u}}) {
+      Thread->CurrentFrame->State.rip = Case.second;
+      Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, Case.second, 64u);
+      auto Gen = CtxImpl->GenerateIR(Thread, Case.second, false, 64u);
+      CHECK(Gen.IRView && Gen.IRView->PostRA());
+      auto Compiled = FEXCore::CPU::CompileWasm64IR(
+          *Gen.IRView, Case.second, false, std::nullopt, Imports, FEXCore::IR::OpSize::i64Bit);
+      const uint32_t EqCount = CountSimdOp(Compiled.FunctionBody, 0x23u);      // i8x16.eq
+      const uint32_t OrCount = CountSimdOp(Compiled.FunctionBody, 0x50u);      // v128.or
+      const uint32_t BitmaskCount = CountSimdOp(Compiled.FunctionBody, 0x64u); // i8x16.bitmask
+      std::printf("[INFO] Z3 W400 VectorSearchBurst %s: i8x16.eq=%u v128.or=%u i8x16.bitmask=%u wasm=%zuB\n",
+                  Case.first, EqCount, OrCount, BitmaskCount, Compiled.FunctionBody.size());
+      if (EqCount < 9u || OrCount < 3u || BitmaskCount < 6u) {
+        for (auto [BlockNode, BlockHeader] : Gen.IRView->GetBlocks()) {
+          std::printf("[DIAG] block=%u:", Gen.IRView->WrapNode(BlockNode).ID().Value);
+          for (auto [CodeNode, Op] : Gen.IRView->GetCode(BlockNode)) {
+            const std::string_view OpName {FEXCore::IR::GetName(Op->Op)};
+            std::printf(" %.*s", static_cast<int>(OpName.size()), OpName.data());
+            (void)CodeNode;
+          }
+          std::printf("\n");
+          (void)BlockHeader;
+        }
+        std::fflush(stdout);
+      }
+      CHECK(EqCount >= 9u);      // 4 fast64 + 3 cold refinement + 1 tail16 + 1 fallback
+      CHECK(OrCount >= 3u);      // 3 ORs across 4x-unrolled 64B chunk
+      CHECK(BitmaskCount >= 6u); // 1 fast64 + 3 cold refinement + 1 tail16 + 1 fallback
+    }
+
+    Ctx->DestroyThread(Thread);
+    Ctx.reset();
+    munmap(SearchPage, 4096u);
+    std::printf("[PASS] Z3 W400 VectorSearchBurst real-FEX-IR trigger verified (rip-needle + reg-needle)\n");
   }
 
   // Print CpuStateFrame offsets for V8 verification script
