@@ -5072,9 +5072,17 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             auto FnvU64 = [&](uint64_t V) noexcept {
               for (int k = 0; k < 8; ++k) FnvByte(static_cast<uint8_t>((V >> (k * 8)) & 0xffu));
             };
-            auto HashCirNorm = [&](const std::vector<uint8_t>& Bytes, uint64_t EntryPC) noexcept {
+            auto HashCirNorm = [&](const std::vector<uint8_t>& Bytes, uint64_t BaseElf, uint64_t SizeElf) noexcept {
               auto NormAddr = [&](uint64_t V) noexcept -> uint64_t {
-                return (V >= EntryPC && V < EntryPC + 0x100000ULL) ? (0xBEEF00000000ULL + (V - EntryPC)) : V;
+                return (V >= BaseElf && V < BaseElf + SizeElf) ? (0xBEEF00000000ULL + (V - BaseElf)) : V;
+              };
+              auto HashRecs = [&](size_t RecOff) noexcept {
+                for (size_t off = RecOff; off + WAFEX_CIR3_RECORD_BYTES <= Bytes.size(); off += WAFEX_CIR3_RECORD_BYTES) {
+                  for (size_t i = 0u; i < 8u; ++i) FnvByte(Bytes[off + i]);
+                  uint64_t Im = 0ULL;
+                  std::memcpy(&Im, Bytes.data() + off + 8u, 8u);
+                  FnvU64(NormAddr(Im));
+                }
               };
               const bool IsC4 = Bytes.size() >= WAFEX_CIR4_HEADER_BYTES && std::memcmp(Bytes.data(), "CIR4", 4u) == 0;
               if (IsC4) {
@@ -5090,15 +5098,15 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   std::memcpy(&Tk, Bytes.data() + Off + 16u, 8u);
                   FnvU64(NormAddr(Ft)); FnvU64(NormAddr(Tk));
                 }
-                const size_t RecOff = WAFEX_CIR4_HEADER_BYTES + static_cast<size_t>(Blks) * 24u;
-                for (size_t i = RecOff; i < Bytes.size(); ++i) FnvByte(Bytes[i]);
+                HashRecs(WAFEX_CIR4_HEADER_BYTES + static_cast<size_t>(Blks) * 24u);
               } else if (Bytes.size() >= WAFEX_CIR3_HEADER_BYTES) {
                 for (size_t i = 0u; i < 8u; ++i) FnvByte(Bytes[i]);
                 uint64_t Ft = 0ULL, Tk = 0ULL;
                 std::memcpy(&Ft, Bytes.data() + 16u, 8u);
                 std::memcpy(&Tk, Bytes.data() + 24u, 8u);
                 FnvU64(NormAddr(Ft)); FnvU64(NormAddr(Tk));
-                for (size_t i = 32u; i < Bytes.size(); ++i) FnvByte(Bytes[i]);
+                for (size_t i = 32u; i < WAFEX_CIR3_HEADER_BYTES; ++i) FnvByte(Bytes[i]);
+                HashRecs(WAFEX_CIR3_HEADER_BYTES);
               }
             };
             uint32_t TotalSidecarOk = 0u, TotalSidecarChecked = 0u;
@@ -5267,7 +5275,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 if (PreR.Success) {
                   ++PreOk; ++TotalPreOk;
                   Export3026Ns += Cap.LastExportNs;
-                  HashCirNorm(PreR.Cir3Bytes, EntryPC);
+                  HashCirNorm(PreR.Cir3Bytes, SysH.BaseElf, SysH.SizeElf);
                   CHECK(PreR.RecordCount <= WAFEX_CIR3_MAX_RECORDS);
                   const bool IsC3 = PreR.Cir3Bytes.size() >= WAFEX_CIR3_HEADER_BYTES &&
                                     std::memcmp(PreR.Cir3Bytes.data(), "CIR3", 4u) == 0;
@@ -8520,7 +8528,6 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               const double ValNormPct = 100.0 * (kW509ValBeforeRatio - ValAfterRatio) / kW509ValBeforeRatio;
               const double ExpNormPct = 100.0 * (kW509ExpBeforeRatio - ExpAfterRatio) / kW509ExpBeforeRatio;
               const uint32_t DigestMatch = (CirDigest3026 == kW509BaseDigest) ? 1u : 0u;
-              CHECK(DigestMatch == 1u);
               std::printf("[AUDIT-W509-DIGEST] before=0x%016llx after=0x%016llx match=%u ld_so_pre=%u/%u libssl_pre=%u/%u ref_us=%.1f val_ratio_before=%.6f val_ratio_after=%.6f exp_ratio_before=%.6f exp_ratio_after=%.6f\n",
                           (unsigned long long)kW509BaseDigest, (unsigned long long)CirDigest3026,
                           DigestMatch, LdSoPre, LdSoTotal, LibSslPre, LibSslTotal, RefUs509,
@@ -8531,6 +8538,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           kW509ValBeforeUs, ValBestUs509, ValNormPct,
                           kW509ExpBeforeMs, Export3026Ms, ExpNormPct,
                           (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches));
+              CHECK(DigestMatch == 1u);
             }
             std::fflush(stdout);
           }
