@@ -1012,6 +1012,23 @@ int main() {
         double LocalCtxAnchorMs {0.0}; // untouched W540 runner-speed anchor (allops_scan + op_loop)
         double PassFlagSelMs {0.0};
         double FlagSelAnchorMs {0.0}; // untouched W541 runner-speed anchor (allops_scan + op_loop)
+        // W542 audit fields (wafex-owned sub-phases + External/FEX decode/ra_post):
+        double SetupMs {0.0};
+        double DecodeExtMs {0.0};
+        double RaPostExtMs {0.0};
+        double CfgSccMs {0.0};
+        double BlocksReorderMs {0.0};
+        double EpilogueMs {0.0};
+        double LiveAfterExtMs {0.0};
+        double FinishMs {0.0};
+        double PassMemEffMs {0.0};
+        double FnProMs {0.0};
+        double FlagsLiveMs {0.0};
+        double TempGprMs {0.0};
+        double BudgetEmitMs {0.0};
+        double DefUseMs {0.0};
+        double RestoreMs {0.0};
+        double DefCondMs {0.0};
         uint64_t Digest {0};
       };
       auto RunProfile = [&](const char* Tag, uint32_t MaxInsns, bool EnableMB, int Iters) -> ProfileResult {
@@ -1203,6 +1220,22 @@ int main() {
             (P.IrAllOpsScanNs + P.IrEmitOpLoopNs) / 1e6,
             P.PassFlagSelNs / 1e6,
             (P.IrAllOpsScanNs + P.IrEmitOpLoopNs) / 1e6,
+            P.SetupNs / 1e6,
+            FexFrontMs,
+            P.AfterPreRAHookNs / 1e6,
+            P.IrCfgSccLocalsNs / 1e6,
+            P.IrBlocksReorderNs / 1e6,
+            P.IrEmitEpilogueNs / 1e6,
+            P.IrLiveAfterExtNs / 1e6,
+            P.IrEmitFinishNs / 1e6,
+            P.PassMemEffNs / 1e6,
+            P.IrFnCtorPrologueNs / 1e6,
+            P.IrFlagsLiveNs / 1e6,
+            P.IrTempGprLiveNs / 1e6,
+            P.IrBudgetEmitNs / 1e6,
+            P.IrDefUseNs / 1e6,
+            P.IrRestoreRestNs / 1e6,
+            P.IrDefCondTablesNs / 1e6,
             Digest};
       };
 
@@ -1347,6 +1380,56 @@ int main() {
       const double W541Ratio = Sb.PassFlagSelMs / std::max(Sb.FlagSelAnchorMs, 0.01);
       const double W541RefRatio = 0.35 / 5.95;
       const double W541NormPct = 100.0 * (W541Ratio - W541RefRatio) / W541RefRatio;
+      // W542 full wafex-owned sub-phase ranking across SB32 + MB64 (External/FEX decode & ra_post reported separately).
+      struct RankedSubPhase {
+        const char* Name;
+        double SbMs;
+        double MbMs;
+      };
+      std::vector<RankedSubPhase> W542Phases = {
+          {"op_loop", Sb.OpLoopMs, Mb.OpLoopMs},
+          {"mru_plans", Sb.MruPlansMs, Mb.MruPlansMs},
+          {"allops_scan", Sb.AllOpsMs, Mb.AllOpsMs},
+          {"epilogue", Sb.EpilogueMs, Mb.EpilogueMs},
+          {"deadflag_rmw", Sb.DeadFlagRmwMs, Mb.DeadFlagRmwMs},
+          {"alg", Sb.PassAlgMs, Mb.PassAlgMs},
+          {"liveafter_ext", Sb.LiveAfterExtMs, Mb.LiveAfterExtMs},
+          {"cfg_scc_locals", Sb.CfgSccMs, Mb.CfgSccMs},
+          {"deadflagalu", Sb.PassDeadFlagAluMs, Mb.PassDeadFlagAluMs},
+          {"localctx", Sb.PassLocalCtxMs, Mb.PassLocalCtxMs},
+          {"flagsel", Sb.PassFlagSelMs, Mb.PassFlagSelMs},
+          {"blocks_reorder", Sb.BlocksReorderMs, Mb.BlocksReorderMs},
+          {"finish", Sb.FinishMs, Mb.FinishMs},
+          {"memeff", Sb.PassMemEffMs, Mb.PassMemEffMs},
+      };
+      std::sort(W542Phases.begin(), W542Phases.end(),
+                [](const RankedSubPhase& A, const RankedSubPhase& B) { return A.SbMs > B.SbMs; });
+      std::string Top10;
+      for (size_t I = 0; I < std::min<size_t>(10, W542Phases.size()); ++I) {
+        char Buf[96];
+        std::snprintf(Buf, sizeof(Buf), "%s%s:%.2f(%.1f%%)/%.2f(%.1f%%)",
+                      I == 0 ? "" : ",",
+                      W542Phases[I].Name,
+                      W542Phases[I].SbMs, 100.0 * W542Phases[I].SbMs / std::max(Sb.TotalMs, 0.01),
+                      W542Phases[I].MbMs, 100.0 * W542Phases[I].MbMs / std::max(Mb.TotalMs, 0.01));
+        Top10 += Buf;
+      }
+      std::printf(
+          "[AUDIT-W542-TOP10-PHASES] sb_total_ms=%.2f mb_total_ms=%.2f "
+          "ext_fex_decode=%.2f/%.2f ext_fex_ra_post=%.2f/%.2f "
+          "mru_sub=fn_pro:%.2f(defuse:%.2f+budget:%.2f+rest:%.2f)+flagslive:%.2f+tempgpr:%.2f+defcond:%.2f "
+          "top=%s\n",
+          Sb.TotalMs, Mb.TotalMs,
+          Sb.DecodeExtMs, Mb.DecodeExtMs,
+          Sb.RaPostExtMs, Mb.RaPostExtMs,
+          Sb.FnProMs, Sb.DefUseMs, Sb.BudgetEmitMs, Sb.RestoreMs,
+          Sb.FlagsLiveMs, Sb.TempGprMs, Sb.DefCondMs,
+          Top10.c_str());
+      std::printf(
+          "[PASS] Z2 W542 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=deadflag_rmw before_ms=0.91 after_ms=%.2f norm_pct=%.1f\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.DeadFlagRmwMs, W537NormPct);
       std::printf(
           "[PASS] Z2 W541 Opt: funcs=%zu byte_exact=%zu/%zu "
           "target=flagsel before_ms=0.35 after_ms=%.2f norm_pct=%.1f z3_w464_folded=1\n",

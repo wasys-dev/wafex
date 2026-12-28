@@ -15717,53 +15717,105 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       // memory op in SuccBi (instead of bool -> FlagBit_All), so e.g. a loop
       // back-edge whose header runs OP_STORENZCV + OP_STOREPF before OP_LOADMEM
       // only materializes AF instead of forcing all 34 dead NZCV ops eager.
-      // Z2 W537: L1-resident table skipping non-flag/non-barrier ops (~85% of IR)
-      // before IsDeferred checks and the 98-case deadflag_rmw / 67-case succ switches.
-      static constexpr auto kDeadFlagTouchOp = []() constexpr {
+      // Z2 W542: Single L1-resident op classification table replacing both the
+      // 67-case SuccEdgeMissingFaultFlags switch and 61 unconditional cases of
+      // the 98-case deadflag_rmw main reverse loop (100% bit-identical).
+      enum DeadFlagInfoBits : uint8_t {
+        kDfTouch = 1u << 0,
+        kDfSuccFault = 1u << 1,
+        kDfSuccClearNzcv = 1u << 2,
+        kDfSuccClearPf = 1u << 3,
+        kDfSuccClearAf = 1u << 4,
+        kDfMainBarrierAll = 1u << 5,
+        kDfMainClearNzcv = 1u << 6,
+        kDfMainSetNzcv = 1u << 7,
+      };
+      static constexpr auto kDeadFlagInfo = []() constexpr {
         std::array<uint8_t, kTgpTableSize> T {};
-        const IR::IROps TouchOps[] = {
-          IR::IROps::OP_ADC, IR::IROps::OP_ADCNZCV, IR::IROps::OP_ADCWITHFLAGS,
-          IR::IROps::OP_ADCZERO, IR::IROps::OP_ADCZEROWITHFLAGS, IR::IROps::OP_ADDNZCV,
-          IR::IROps::OP_ADDWITHFLAGS, IR::IROps::OP_ANDWITHFLAGS, IR::IROps::OP_ATOMICFETCHADD,
-          IR::IROps::OP_ATOMICFETCHAND, IR::IROps::OP_ATOMICFETCHCLR, IR::IROps::OP_ATOMICFETCHNEG,
-          IR::IROps::OP_ATOMICFETCHOR, IR::IROps::OP_ATOMICFETCHSUB, IR::IROps::OP_ATOMICFETCHXOR,
-          IR::IROps::OP_ATOMICSWAP, IR::IROps::OP_AXFLAG, IR::IROps::OP_BREAK,
-          IR::IROps::OP_CACHELINECLEAN, IR::IROps::OP_CACHELINECLEAR, IR::IROps::OP_CACHELINEZERO,
-          IR::IROps::OP_CALLBACKRETURN, IR::IROps::OP_CARRYINVERT, IR::IROps::OP_CAS,
-          IR::IROps::OP_CASPAIR, IR::IROps::OP_CMPPAIRZ, IR::IROps::OP_CONDADDNZCV,
-          IR::IROps::OP_CONDJUMP, IR::IROps::OP_CONDSUBNZCV, IR::IROps::OP_CONTEXTCLEAR,
-          IR::IROps::OP_CPUID, IR::IROps::OP_DIV, IR::IROps::OP_EXITFUNCTION,
-          IR::IROps::OP_FCMP, IR::IROps::OP_JUMP, IR::IROps::OP_LOADAF,
-          IR::IROps::OP_LOADCONTEXT, IR::IROps::OP_LOADCONTEXTINDEXED, IR::IROps::OP_LOADCONTEXTPAIR,
-          IR::IROps::OP_LOADMEM, IR::IROps::OP_LOADMEMPAIR, IR::IROps::OP_LOADMEMTSO,
-          IR::IROps::OP_LOADNZCV, IR::IROps::OP_LOADPF, IR::IROps::OP_MEMCPY,
-          IR::IROps::OP_MEMSET, IR::IROps::OP_NEG, IR::IROps::OP_NZCVSELECT,
-          IR::IROps::OP_NZCVSELECTINCREMENT, IR::IROps::OP_NZCVSELECTV, IR::IROps::OP_PARITY,
-          IR::IROps::OP_POP, IR::IROps::OP_POPTWO, IR::IROps::OP_PUSH,
-          IR::IROps::OP_PUSHTWO, IR::IROps::OP_RMIFNZCV, IR::IROps::OP_RMWHANDLE,
-          IR::IROps::OP_ROTATEFLAGS, IR::IROps::OP_SBB, IR::IROps::OP_SBBNZCV,
-          IR::IROps::OP_SBBWITHFLAGS, IR::IROps::OP_SELECT, IR::IROps::OP_SETSMALLNZV,
-          IR::IROps::OP_SHIFTFLAGS, IR::IROps::OP_STOREAF, IR::IROps::OP_STORECONTEXTINDEXED,
-          IR::IROps::OP_STOREMEM, IR::IROps::OP_STOREMEMPAIR, IR::IROps::OP_STOREMEMTSO,
-          IR::IROps::OP_STORENZCV, IR::IROps::OP_STOREPF, IR::IROps::OP_SUBNZCV,
-          IR::IROps::OP_SUBWITHFLAGS, IR::IROps::OP_SYSCALL, IR::IROps::OP_TESTNZ,
-          IR::IROps::OP_TESTZ, IR::IROps::OP_THUNK, IR::IROps::OP_UDIV,
-          IR::IROps::OP_VLOADNONTEMPORAL, IR::IROps::OP_VLOADVECTORELEMENT,
-          IR::IROps::OP_VLOADVECTORGATHERMASKED, IR::IROps::OP_VLOADVECTORGATHERMASKEDQPS,
-          IR::IROps::OP_VLOADVECTORMASKED, IR::IROps::OP_VSTORENONTEMPORAL,
-          IR::IROps::OP_VSTORENONTEMPORALPAIR, IR::IROps::OP_VSTOREVECTORELEMENT,
-          IR::IROps::OP_VSTOREVECTORMASKED, IR::IROps::OP_WASMCHECKALIGNMENT,
-          IR::IROps::OP_WASMCHECKMXCSR, IR::IROps::OP_WASMCHECKX87PENDINGINVALID,
-          IR::IROps::OP_WASMCHECKXSTATE, IR::IROps::OP_WASMLOADMEM, IR::IROps::OP_WASMLOADMEMTSO,
-          IR::IROps::OP_WASMLOADVECTORMASKED, IR::IROps::OP_WASMREPMEMCPY32,
-          IR::IROps::OP_WASMREPMEMSET32, IR::IROps::OP_WASMSYSCALL, IR::IROps::OP_WASMX87WAIT,
-        };
-        for (auto Op : TouchOps) {
+        auto Set = [&](IR::IROps Op, uint8_t Bits) constexpr {
           const size_t Idx = static_cast<size_t>(Op);
           if (Idx < kTgpTableSize) {
-            T[Idx] = 1u;
+            T[Idx] |= Bits;
           }
-        }
+        };
+        const IR::IROps TouchOps[] = {
+          IR::IROps::OP_ADC, IR::IROps::OP_ADCNZCV, IR::IROps::OP_ADCWITHFLAGS, IR::IROps::OP_ADCZERO,
+          IR::IROps::OP_ADCZEROWITHFLAGS, IR::IROps::OP_ADDNZCV, IR::IROps::OP_ADDWITHFLAGS, IR::IROps::OP_ANDWITHFLAGS,
+          IR::IROps::OP_ATOMICFETCHADD, IR::IROps::OP_ATOMICFETCHAND, IR::IROps::OP_ATOMICFETCHCLR, IR::IROps::OP_ATOMICFETCHNEG,
+          IR::IROps::OP_ATOMICFETCHOR, IR::IROps::OP_ATOMICFETCHSUB, IR::IROps::OP_ATOMICFETCHXOR, IR::IROps::OP_ATOMICSWAP,
+          IR::IROps::OP_AXFLAG, IR::IROps::OP_BREAK, IR::IROps::OP_CACHELINECLEAN, IR::IROps::OP_CACHELINECLEAR,
+          IR::IROps::OP_CACHELINEZERO, IR::IROps::OP_CALLBACKRETURN, IR::IROps::OP_CARRYINVERT, IR::IROps::OP_CAS,
+          IR::IROps::OP_CASPAIR, IR::IROps::OP_CMPPAIRZ, IR::IROps::OP_CONDADDNZCV, IR::IROps::OP_CONDJUMP,
+          IR::IROps::OP_CONDSUBNZCV, IR::IROps::OP_CONTEXTCLEAR, IR::IROps::OP_CPUID, IR::IROps::OP_DIV,
+          IR::IROps::OP_EXITFUNCTION, IR::IROps::OP_FCMP, IR::IROps::OP_JUMP, IR::IROps::OP_LOADAF,
+          IR::IROps::OP_LOADCONTEXT, IR::IROps::OP_LOADCONTEXTINDEXED, IR::IROps::OP_LOADCONTEXTPAIR, IR::IROps::OP_LOADMEM,
+          IR::IROps::OP_LOADMEMPAIR, IR::IROps::OP_LOADMEMTSO, IR::IROps::OP_LOADNZCV, IR::IROps::OP_LOADPF,
+          IR::IROps::OP_MEMCPY, IR::IROps::OP_MEMSET, IR::IROps::OP_NEG, IR::IROps::OP_NZCVSELECT,
+          IR::IROps::OP_NZCVSELECTINCREMENT, IR::IROps::OP_NZCVSELECTV, IR::IROps::OP_PARITY, IR::IROps::OP_POP,
+          IR::IROps::OP_POPTWO, IR::IROps::OP_PUSH, IR::IROps::OP_PUSHTWO, IR::IROps::OP_RMIFNZCV,
+          IR::IROps::OP_RMWHANDLE, IR::IROps::OP_ROTATEFLAGS, IR::IROps::OP_SBB, IR::IROps::OP_SBBNZCV,
+          IR::IROps::OP_SBBWITHFLAGS, IR::IROps::OP_SELECT, IR::IROps::OP_SETSMALLNZV, IR::IROps::OP_SHIFTFLAGS,
+          IR::IROps::OP_STOREAF, IR::IROps::OP_STORECONTEXTINDEXED, IR::IROps::OP_STOREMEM, IR::IROps::OP_STOREMEMPAIR,
+          IR::IROps::OP_STOREMEMTSO, IR::IROps::OP_STORENZCV, IR::IROps::OP_STOREPF, IR::IROps::OP_SUBNZCV,
+          IR::IROps::OP_SUBWITHFLAGS, IR::IROps::OP_SYSCALL, IR::IROps::OP_TESTNZ, IR::IROps::OP_TESTZ,
+          IR::IROps::OP_THUNK, IR::IROps::OP_UDIV, IR::IROps::OP_VLOADNONTEMPORAL, IR::IROps::OP_VLOADVECTORELEMENT,
+          IR::IROps::OP_VLOADVECTORGATHERMASKED, IR::IROps::OP_VLOADVECTORGATHERMASKEDQPS, IR::IROps::OP_VLOADVECTORMASKED, IR::IROps::OP_VSTORENONTEMPORAL,
+          IR::IROps::OP_VSTORENONTEMPORALPAIR, IR::IROps::OP_VSTOREVECTORELEMENT, IR::IROps::OP_VSTOREVECTORMASKED, IR::IROps::OP_WASMCHECKALIGNMENT,
+          IR::IROps::OP_WASMCHECKMXCSR, IR::IROps::OP_WASMCHECKX87PENDINGINVALID, IR::IROps::OP_WASMCHECKXSTATE, IR::IROps::OP_WASMLOADMEM,
+          IR::IROps::OP_WASMLOADMEMTSO, IR::IROps::OP_WASMLOADVECTORMASKED, IR::IROps::OP_WASMREPMEMCPY32, IR::IROps::OP_WASMREPMEMSET32,
+          IR::IROps::OP_WASMSYSCALL, IR::IROps::OP_WASMX87WAIT,
+        };
+        for (auto Op : TouchOps) Set(Op, kDfTouch);
+        const IR::IROps SuccFaultOps[] = {
+          IR::IROps::OP_LOADMEM, IR::IROps::OP_LOADMEMPAIR, IR::IROps::OP_LOADMEMTSO, IR::IROps::OP_WASMLOADMEM,
+          IR::IROps::OP_WASMLOADMEMTSO, IR::IROps::OP_STOREMEM, IR::IROps::OP_STOREMEMPAIR, IR::IROps::OP_STOREMEMTSO,
+          IR::IROps::OP_PUSH, IR::IROps::OP_POP, IR::IROps::OP_PUSHTWO, IR::IROps::OP_POPTWO,
+          IR::IROps::OP_VLOADVECTORELEMENT, IR::IROps::OP_VSTOREVECTORELEMENT, IR::IROps::OP_VLOADNONTEMPORAL, IR::IROps::OP_VSTORENONTEMPORAL,
+          IR::IROps::OP_VSTORENONTEMPORALPAIR, IR::IROps::OP_CAS, IR::IROps::OP_CASPAIR, IR::IROps::OP_ATOMICSWAP,
+          IR::IROps::OP_ATOMICFETCHADD, IR::IROps::OP_ATOMICFETCHSUB, IR::IROps::OP_ATOMICFETCHAND, IR::IROps::OP_ATOMICFETCHCLR,
+          IR::IROps::OP_ATOMICFETCHOR, IR::IROps::OP_ATOMICFETCHXOR, IR::IROps::OP_ATOMICFETCHNEG, IR::IROps::OP_MEMSET,
+          IR::IROps::OP_MEMCPY, IR::IROps::OP_WASMREPMEMSET32, IR::IROps::OP_WASMREPMEMCPY32, IR::IROps::OP_DIV,
+          IR::IROps::OP_UDIV, IR::IROps::OP_RMWHANDLE, IR::IROps::OP_BREAK, IR::IROps::OP_SYSCALL,
+          IR::IROps::OP_WASMSYSCALL, IR::IROps::OP_CPUID, IR::IROps::OP_THUNK, IR::IROps::OP_CALLBACKRETURN,
+          IR::IROps::OP_LOADCONTEXTINDEXED, IR::IROps::OP_STORECONTEXTINDEXED, IR::IROps::OP_CONTEXTCLEAR, IR::IROps::OP_VLOADVECTORMASKED,
+          IR::IROps::OP_WASMLOADVECTORMASKED, IR::IROps::OP_VSTOREVECTORMASKED, IR::IROps::OP_VLOADVECTORGATHERMASKED, IR::IROps::OP_VLOADVECTORGATHERMASKEDQPS,
+          IR::IROps::OP_CACHELINEZERO, IR::IROps::OP_CACHELINECLEAR, IR::IROps::OP_CACHELINECLEAN, IR::IROps::OP_WASMCHECKALIGNMENT,
+          IR::IROps::OP_WASMCHECKXSTATE, IR::IROps::OP_WASMCHECKX87PENDINGINVALID, IR::IROps::OP_WASMX87WAIT, IR::IROps::OP_WASMCHECKMXCSR,
+        };
+        for (auto Op : SuccFaultOps) Set(Op, kDfSuccFault);
+        const IR::IROps SuccClearNzcvOps[] = {
+          IR::IROps::OP_SUBNZCV, IR::IROps::OP_ADDNZCV, IR::IROps::OP_TESTNZ, IR::IROps::OP_TESTZ,
+          IR::IROps::OP_ANDWITHFLAGS, IR::IROps::OP_SUBWITHFLAGS, IR::IROps::OP_ADDWITHFLAGS, IR::IROps::OP_STORENZCV,
+          IR::IROps::OP_FCMP,
+        };
+        for (auto Op : SuccClearNzcvOps) Set(Op, kDfSuccClearNzcv);
+        Set(IR::IROps::OP_STOREPF, kDfSuccClearPf);
+        Set(IR::IROps::OP_STOREAF, kDfSuccClearAf);
+        const IR::IROps MainBarrierOps[] = {
+          IR::IROps::OP_BREAK, IR::IROps::OP_CPUID, IR::IROps::OP_CALLBACKRETURN, IR::IROps::OP_SYSCALL,
+          IR::IROps::OP_WASMSYSCALL, IR::IROps::OP_THUNK, IR::IROps::OP_MEMSET, IR::IROps::OP_MEMCPY,
+          IR::IROps::OP_WASMREPMEMSET32, IR::IROps::OP_WASMREPMEMCPY32, IR::IROps::OP_DIV, IR::IROps::OP_UDIV,
+          IR::IROps::OP_RMWHANDLE, IR::IROps::OP_ATOMICSWAP, IR::IROps::OP_ATOMICFETCHADD, IR::IROps::OP_ATOMICFETCHSUB,
+          IR::IROps::OP_ATOMICFETCHAND, IR::IROps::OP_ATOMICFETCHCLR, IR::IROps::OP_ATOMICFETCHOR, IR::IROps::OP_ATOMICFETCHXOR,
+          IR::IROps::OP_ATOMICFETCHNEG, IR::IROps::OP_CAS, IR::IROps::OP_CASPAIR, IR::IROps::OP_STOREMEMPAIR,
+          IR::IROps::OP_PUSH, IR::IROps::OP_POP, IR::IROps::OP_PUSHTWO, IR::IROps::OP_POPTWO,
+          IR::IROps::OP_VLOADVECTORELEMENT, IR::IROps::OP_VSTOREVECTORELEMENT, IR::IROps::OP_VLOADNONTEMPORAL, IR::IROps::OP_VSTORENONTEMPORAL,
+          IR::IROps::OP_VSTORENONTEMPORALPAIR, IR::IROps::OP_VLOADVECTORMASKED, IR::IROps::OP_WASMLOADVECTORMASKED, IR::IROps::OP_VSTOREVECTORMASKED,
+          IR::IROps::OP_VLOADVECTORGATHERMASKED, IR::IROps::OP_VLOADVECTORGATHERMASKEDQPS, IR::IROps::OP_CACHELINEZERO, IR::IROps::OP_CACHELINECLEAR,
+          IR::IROps::OP_CACHELINECLEAN, IR::IROps::OP_WASMCHECKALIGNMENT, IR::IROps::OP_WASMCHECKXSTATE, IR::IROps::OP_WASMCHECKX87PENDINGINVALID,
+          IR::IROps::OP_WASMX87WAIT, IR::IROps::OP_WASMCHECKMXCSR, IR::IROps::OP_LOADCONTEXTINDEXED, IR::IROps::OP_STORECONTEXTINDEXED,
+          IR::IROps::OP_CONTEXTCLEAR,
+        };
+        for (auto Op : MainBarrierOps) Set(Op, kDfMainBarrierAll);
+        const IR::IROps MainClearNzcvOps[] = {
+          IR::IROps::OP_ADDNZCV, IR::IROps::OP_TESTNZ, IR::IROps::OP_TESTZ, IR::IROps::OP_STORENZCV,
+        };
+        for (auto Op : MainClearNzcvOps) Set(Op, kDfMainClearNzcv);
+        const IR::IROps MainSetNzcvOps[] = {
+          IR::IROps::OP_NZCVSELECTV, IR::IROps::OP_NEG, IR::IROps::OP_ADC, IR::IROps::OP_SBB,
+          IR::IROps::OP_ADCZERO, IR::IROps::OP_ADCZEROWITHFLAGS, IR::IROps::OP_SHIFTFLAGS, IR::IROps::OP_ROTATEFLAGS,
+        };
+        for (auto Op : MainSetNzcvOps) Set(Op, kDfMainSetNzcv);
         return T;
       }();
       auto SuccEdgeMissingFaultFlags = [&](int32_t SuccBi, uint8_t EdgeLive) -> uint8_t {
@@ -15781,87 +15833,19 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         const auto SOps = std::span<const std::pair<IR::Ref, const IR::IROp_Header*>>(Scratch.AllOps)
                               .subspan(Blocks[SuccBi].OpStart, Blocks[SuccBi].OpTermLen);
         for (const auto& [SN, SH] : SOps) {
-          if (!kDeadFlagTouchOp[static_cast<size_t>(SH->Op)]) {
+          const uint8_t DfF = kDeadFlagInfo[static_cast<size_t>(SH->Op)];
+          if ((DfF & (kDfSuccFault | kDfSuccClearNzcv | kDfSuccClearPf | kDfSuccClearAf)) == 0u) {
             continue;
           }
-          switch (SH->Op) {
-          case IR::IROps::OP_LOADMEM:
-          case IR::IROps::OP_LOADMEMPAIR:
-          case IR::IROps::OP_LOADMEMTSO:
-          case IR::IROps::OP_WASMLOADMEM:
-          case IR::IROps::OP_WASMLOADMEMTSO:
-          case IR::IROps::OP_STOREMEM:
-          case IR::IROps::OP_STOREMEMPAIR:
-          case IR::IROps::OP_STOREMEMTSO:
-          case IR::IROps::OP_PUSH:
-          case IR::IROps::OP_POP:
-          case IR::IROps::OP_PUSHTWO:
-          case IR::IROps::OP_POPTWO:
-          case IR::IROps::OP_VLOADVECTORELEMENT:
-          case IR::IROps::OP_VSTOREVECTORELEMENT:
-          case IR::IROps::OP_VLOADNONTEMPORAL:
-          case IR::IROps::OP_VSTORENONTEMPORAL:
-          case IR::IROps::OP_VSTORENONTEMPORALPAIR:
-          case IR::IROps::OP_CAS:
-          case IR::IROps::OP_CASPAIR:
-          // H2-w361: Also cover atomic/bulk-mem/div/trap/syscall ops on inter-block edges.
-          case IR::IROps::OP_ATOMICSWAP:
-          case IR::IROps::OP_ATOMICFETCHADD:
-          case IR::IROps::OP_ATOMICFETCHSUB:
-          case IR::IROps::OP_ATOMICFETCHAND:
-          case IR::IROps::OP_ATOMICFETCHCLR:
-          case IR::IROps::OP_ATOMICFETCHOR:
-          case IR::IROps::OP_ATOMICFETCHXOR:
-          case IR::IROps::OP_ATOMICFETCHNEG:
-          case IR::IROps::OP_MEMSET:
-          case IR::IROps::OP_MEMCPY:
-          case IR::IROps::OP_WASMREPMEMSET32:
-          case IR::IROps::OP_WASMREPMEMCPY32:
-          case IR::IROps::OP_DIV:
-          case IR::IROps::OP_UDIV:
-          case IR::IROps::OP_RMWHANDLE:
-          case IR::IROps::OP_BREAK:
-          case IR::IROps::OP_SYSCALL:
-          case IR::IROps::OP_WASMSYSCALL:
-          case IR::IROps::OP_CPUID:
-          case IR::IROps::OP_THUNK:
-          case IR::IROps::OP_CALLBACKRETURN:
-          case IR::IROps::OP_LOADCONTEXTINDEXED:
-          case IR::IROps::OP_STORECONTEXTINDEXED:
-          case IR::IROps::OP_CONTEXTCLEAR:
-          case IR::IROps::OP_VLOADVECTORMASKED:
-          case IR::IROps::OP_WASMLOADVECTORMASKED:
-          case IR::IROps::OP_VSTOREVECTORMASKED:
-          case IR::IROps::OP_VLOADVECTORGATHERMASKED:
-          case IR::IROps::OP_VLOADVECTORGATHERMASKEDQPS:
-          case IR::IROps::OP_CACHELINEZERO:
-          case IR::IROps::OP_CACHELINECLEAR:
-          case IR::IROps::OP_CACHELINECLEAN:
-          case IR::IROps::OP_WASMCHECKALIGNMENT:
-          case IR::IROps::OP_WASMCHECKXSTATE:
-          case IR::IROps::OP_WASMCHECKX87PENDINGINVALID:
-          case IR::IROps::OP_WASMX87WAIT:
-          case IR::IROps::OP_WASMCHECKMXCSR:
+          if ((DfF & kDfSuccFault) != 0u) {
             return StillMissing;
-          case IR::IROps::OP_SUBNZCV:
-          case IR::IROps::OP_ADDNZCV:
-          case IR::IROps::OP_TESTNZ:
-          case IR::IROps::OP_TESTZ:
-          case IR::IROps::OP_ANDWITHFLAGS:
-          case IR::IROps::OP_SUBWITHFLAGS:
-          case IR::IROps::OP_ADDWITHFLAGS:
-          case IR::IROps::OP_STORENZCV:
-          case IR::IROps::OP_FCMP:
+          }
+          if ((DfF & kDfSuccClearNzcv) != 0u) {
             StillMissing = static_cast<uint8_t>(StillMissing & ~FlagBit_NZCV);
-            break;
-          case IR::IROps::OP_STOREPF:
+          } else if ((DfF & kDfSuccClearPf) != 0u) {
             StillMissing = static_cast<uint8_t>(StillMissing & ~FlagBit_PF);
-            break;
-          case IR::IROps::OP_STOREAF:
+          } else {
             StillMissing = static_cast<uint8_t>(StillMissing & ~FlagBit_AF);
-            break;
-          default:
-            break;
           }
           if (StillMissing == 0) return 0;
         }
@@ -15890,7 +15874,26 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       };
       for (size_t Rev = BlockOps.size(); Rev-- > 0;) {
         const auto [Node, Header] = BlockOps[Rev];
-        if (!kDeadFlagTouchOp[static_cast<size_t>(Header->Op)]) {
+        const uint8_t DfF = kDeadFlagInfo[static_cast<size_t>(Header->Op)];
+        if (DfF == 0u) {
+          continue;
+        }
+        if ((DfF & kDfMainBarrierAll) != 0u) {
+          Live = FlagBit_All;
+          continue;
+        }
+        if ((DfF & kDfMainSetNzcv) != 0u) {
+          Live = static_cast<uint8_t>(Live | FlagBit_NZCV);
+          continue;
+        }
+        if ((DfF & kDfMainClearNzcv) != 0u) {
+          const bool IsDeferred = (DeferredTail && DeferredTail->ShouldSkip(Rev)) ||
+                                  (DeferredCondTail && (Rev == DeferredCondTail->TriggerIdx || DeferredCondTail->ShouldSkip(Rev))) ||
+                                  (DeferredReturnFlags && (Rev == DeferredReturnFlags->AluIdx || DeferredReturnFlags->ShouldSkip(Rev)));
+          if (!IsDeferred && (Live & FlagBit_NZCV) == 0) {
+            DeadFlagSkip[Rev] = 1;
+          }
+          Live = static_cast<uint8_t>(Live & ~FlagBit_NZCV);
           continue;
         }
         const bool IsDeferred = (DeferredTail && DeferredTail->ShouldSkip(Rev)) ||
@@ -15963,60 +15966,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               Live = FlagBit_All;
             }
           }
-          break;
-        // H2-w382: None of these 13 non-scalar-memop ops bind
-        // Context.ActiveColdLoadFlagReplay during lowering (only the 7 scalar
-        // LOADMEM/STOREMEM ops do). Never suppress NZCV via TryMatchColdLoadFlagReplay.
-        case IR::IROps::OP_BREAK:
-        case IR::IROps::OP_CPUID:
-        case IR::IROps::OP_CALLBACKRETURN:
-        case IR::IROps::OP_SYSCALL:
-        case IR::IROps::OP_WASMSYSCALL:
-        case IR::IROps::OP_THUNK:
-        case IR::IROps::OP_MEMSET:
-        case IR::IROps::OP_MEMCPY:
-        case IR::IROps::OP_WASMREPMEMSET32:
-        case IR::IROps::OP_WASMREPMEMCPY32:
-        case IR::IROps::OP_DIV:
-        case IR::IROps::OP_UDIV:
-        case IR::IROps::OP_RMWHANDLE:
-        case IR::IROps::OP_ATOMICSWAP:
-        case IR::IROps::OP_ATOMICFETCHADD:
-        case IR::IROps::OP_ATOMICFETCHSUB:
-        case IR::IROps::OP_ATOMICFETCHAND:
-        case IR::IROps::OP_ATOMICFETCHCLR:
-        case IR::IROps::OP_ATOMICFETCHOR:
-        case IR::IROps::OP_ATOMICFETCHXOR:
-        case IR::IROps::OP_ATOMICFETCHNEG:
-        case IR::IROps::OP_CAS:
-        case IR::IROps::OP_CASPAIR:
-        case IR::IROps::OP_STOREMEMPAIR:
-        case IR::IROps::OP_PUSH:
-        case IR::IROps::OP_POP:
-        case IR::IROps::OP_PUSHTWO:
-        case IR::IROps::OP_POPTWO:
-        case IR::IROps::OP_VLOADVECTORELEMENT:
-        case IR::IROps::OP_VSTOREVECTORELEMENT:
-        case IR::IROps::OP_VLOADNONTEMPORAL:
-        case IR::IROps::OP_VSTORENONTEMPORAL:
-        case IR::IROps::OP_VSTORENONTEMPORALPAIR:
-        case IR::IROps::OP_VLOADVECTORMASKED:
-        case IR::IROps::OP_WASMLOADVECTORMASKED:
-        case IR::IROps::OP_VSTOREVECTORMASKED:
-        case IR::IROps::OP_VLOADVECTORGATHERMASKED:
-        case IR::IROps::OP_VLOADVECTORGATHERMASKEDQPS:
-        case IR::IROps::OP_CACHELINEZERO:
-        case IR::IROps::OP_CACHELINECLEAR:
-        case IR::IROps::OP_CACHELINECLEAN:
-        case IR::IROps::OP_WASMCHECKALIGNMENT:
-        case IR::IROps::OP_WASMCHECKXSTATE:
-        case IR::IROps::OP_WASMCHECKX87PENDINGINVALID:
-        case IR::IROps::OP_WASMX87WAIT:
-        case IR::IROps::OP_WASMCHECKMXCSR:
-        case IR::IROps::OP_LOADCONTEXTINDEXED:
-        case IR::IROps::OP_STORECONTEXTINDEXED:
-        case IR::IROps::OP_CONTEXTCLEAR:
-          Live = FlagBit_All;
           break;
         case IR::IROps::OP_LOADCONTEXT: {
           const auto* Load = IR.GetOp<IR::IROp_LoadContext>(Node);
@@ -16113,15 +16062,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             };
             TrySkipFlagArg(Sub->Src1);
             TrySkipFlagArg(Sub->Src2);
-          }
-          Live = static_cast<uint8_t>(Live & ~FlagBit_NZCV);
-          break;
-        case IR::IROps::OP_ADDNZCV:
-        case IR::IROps::OP_TESTNZ:
-        case IR::IROps::OP_TESTZ:
-        case IR::IROps::OP_STORENZCV:
-          if (!IsDeferred && (Live & FlagBit_NZCV) == 0) {
-            DeadFlagSkip[Rev] = 1;
           }
           Live = static_cast<uint8_t>(Live & ~FlagBit_NZCV);
           break;
@@ -16276,16 +16216,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           if (!FusedNZCVSelects[Rev].has_value()) {
             Live = static_cast<uint8_t>(Live | FlagBit_NZCV);
           }
-          break;
-        case IR::IROps::OP_NZCVSELECTV:
-        case IR::IROps::OP_NEG:
-        case IR::IROps::OP_ADC:
-        case IR::IROps::OP_SBB:
-        case IR::IROps::OP_ADCZERO:
-        case IR::IROps::OP_ADCZEROWITHFLAGS:
-        case IR::IROps::OP_SHIFTFLAGS:
-        case IR::IROps::OP_ROTATEFLAGS:
-          Live = static_cast<uint8_t>(Live | FlagBit_NZCV);
           break;
         case IR::IROps::OP_LOADPF:
         case IR::IROps::OP_PARITY:

@@ -2017,6 +2017,169 @@ try {
       } finally {
         peekInst.inst.close();
       }
+
+      // Z2 W542: Unified 500-fn Real Node/V8 Wasm64 Cold-Startup Scoreboard.
+      // Compares across the exact same 500 untouched ELF64 functions (shifted ASLR, samepc_hits=0):
+      //   1) Pure JIT (MB64/TC/P2, apples-to-apples with Reuse+Peek)
+      //   2) Cold Pre-RA CIR (SB32 coldReadOnly:false + immediate fallback vs matching SB32 pure JIT)
+      //   3) Cross-proc Chunked BlobPoolLZ (5 chunks) + PeekRequiredBranchPagePC (MB64/TC/P2)
+      {
+        const combRounds = 3;
+        const P500_COMB_BASE = 0x61000000n;
+        let sumJitMbMs = 0, sumJitSbMs = 0, sumPreRaMs = 0, sumReusePeekMs = 0, sumDeserMs = 0;
+        let combPeekHits = 0, combPeekSavedDec = 0, combPreExp = 0, combPreFb = 0;
+        let combExact = 0;
+        const runJitMb = () => {
+          const ji = makeTrackedInst();
+          try {
+            assert.equal(ji.inst.preRAColdControl(CTRL_SET_FLAGS, 0n), 0n);
+            ji.inst.preRAColdControl(CTRL_RESET, 0n);
+            const t0 = performance.now();
+            for (let k = 0; k < verified500.length; ++k) {
+              const { r } = compileWithElfP2(ji.inst, BASE_D, verified500[k], elfOpts);
+              assert(r && r.block);
+            }
+            return performance.now() - t0;
+          } finally {
+            ji.inst.close();
+          }
+        };
+        const runPreRaAndSbJit = () => {
+          const pi = makeTrackedInst();
+          const js = makeTrackedInst();
+          let exp = 0, fb = 0;
+          try {
+            assert.equal(pi.inst.preRAColdControl(CTRL_SET_FLAGS, 3n), 3n);
+            pi.inst.preRAColdControl(CTRL_RESET, 0n);
+            assert.equal(js.inst.preRAColdControl(CTRL_SET_FLAGS, 0n), 0n);
+            js.inst.preRAColdControl(CTRL_RESET, 0n);
+            const tP0 = performance.now();
+            for (let k = 0; k < verified500.length; ++k) {
+              const i = verified500[k];
+              const pc = P500_COMB_BASE + BigInt(i) * 0x10000n + 0x100n;
+              try {
+                const out = pi.inst.compile(pc, realElf500[i].code, 32, 8192, {
+                  coldTrial: true, coldProbe: true, coldReadOnly: false,
+                });
+                if (out && out.coldIR) {
+                  ++exp;
+                } else if (out && out.coldDeclined) {
+                  ++fb;
+                  const r = pi.inst.compile(pc, realElf500[i].code, 32, 8192);
+                  assert(r && r.block);
+                }
+              } catch {
+                // Skip functions requiring unstubbed imports in SB32 standalone mode.
+              }
+            }
+            const preMs = performance.now() - tP0;
+            const tJ0 = performance.now();
+            for (let k = 0; k < verified500.length; ++k) {
+              const i = verified500[k];
+              const pc = P500_COMB_BASE + BigInt(i) * 0x10000n + 0x100n;
+              try {
+                const r = js.inst.compile(pc, realElf500[i].code, 32, 8192);
+                assert(r && r.block);
+              } catch {
+                // Match SB32 subset.
+              }
+            }
+            const sbMs = performance.now() - tJ0;
+            return { preMs, sbMs, exp, fb };
+          } finally {
+            pi.inst.close();
+            js.inst.close();
+          }
+        };
+        const runReusePeek = () => {
+          const ri = makeTrackedInst();
+          try {
+            const rs = (m) => Number(ri.inst.preRAColdStats(m));
+            assert.equal(ri.inst.setFrontendInMemoryLZ(true), 1);
+            assert.equal(ri.inst.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+            ri.inst.preRAColdControl(CTRL_RESET, 0n);
+            const t0 = performance.now();
+            for (let ci = 0; ci < chunks500.length; ++ci) {
+              const imp = ri.inst.importFrontendBatch(chunks500[ci].blob, 8n, ci > 0);
+              assert(imp >= 0, `combined startup chunk import failed at chunk=${ci}`);
+            }
+            const deserMs = performance.now() - t0;
+            let pHits = 0, pSavedDec = 0, exact = 0;
+            for (let k = 0; k < verified500.length; ++k) {
+              const i = verified500[k];
+              const fn = realElf500[i];
+              const pageOff = fn.va & 0xfffn;
+              const pcD = BASE_D + BigInt(i) * 0x100000n + pageOff;
+              const maxP1 = 4096 - Number(pageOff);
+              const p1Code = fn.code.length > maxP1 ? fn.code.subarray(0, maxP1) : fn.code;
+              const p2Hint = ri.inst.peekFrontendBranchPage(pcD, p1Code, 64, 8192, elfOpts);
+              let r = null;
+              if (p2Hint !== 0n) {
+                const elfP2Va = p2Hint - (pcD - fn.va);
+                const p2Bytes = fn.readPage4k(elfP2Va);
+                if (p2Bytes) {
+                  ri.inst.clearBranchPage();
+                  ri.inst.stageBranchPage(p2Hint, p2Bytes);
+                  const h0 = rs(STAT_DIFF_PC_HITS);
+                  const d0 = rs(STAT_TOTAL_DECODES);
+                  r = ri.inst.compile(pcD, p1Code, 64, 8192, elfOpts);
+                  ri.inst.clearBranchPage();
+                  if (rs(STAT_DIFF_PC_HITS) > h0 && rs(STAT_TOTAL_DECODES) === d0) {
+                    ++pHits;
+                    ++pSavedDec;
+                  }
+                }
+              }
+              if (!r || !r.block) {
+                r = compileWithElfP2(ri.inst, BASE_D, i, elfOpts).r;
+              }
+              assert(r && r.block && WebAssembly.validate(r.block));
+              assert.equal(Buffer.compare(Buffer.from(r.block), refBlocks500[k]), 0,
+                `combined startup mismatch at idx=${i}`);
+              ++exact;
+            }
+            const totalMs = performance.now() - t0;
+            assert.equal(rs(STAT_EXACT_REPEAT_HITS), 0, "combined startup must have samepc_hits=0");
+            return { totalMs, deserMs, pHits, pSavedDec, exact };
+          } finally {
+            ri.inst.close();
+          }
+        };
+        const orders = [["J", "P", "R"], ["R", "P", "J"], ["P", "R", "J"]];
+        for (const ord of orders) {
+          for (const step of ord) {
+            if (step === "J") {
+              sumJitMbMs += runJitMb();
+            } else if (step === "P") {
+              const pr = runPreRaAndSbJit();
+              sumPreRaMs += pr.preMs;
+              sumJitSbMs += pr.sbMs;
+              combPreExp = pr.exp;
+              combPreFb = pr.fb;
+            } else {
+              const rr = runReusePeek();
+              sumReusePeekMs += rr.totalMs;
+              sumDeserMs += rr.deserMs;
+              combPeekHits = rr.pHits;
+              combPeekSavedDec = rr.pSavedDec;
+              combExact = rr.exact;
+            }
+          }
+        }
+        const jitMbMs = sumJitMbMs / combRounds;
+        const jitSbMs = sumJitSbMs / combRounds;
+        const preRaMs = sumPreRaMs / combRounds;
+        const reusePeekMs = sumReusePeekMs / combRounds;
+        const deserMs = sumDeserMs / combRounds;
+        const preraSavedPct = jitSbMs > 0 ? ((jitSbMs - preRaMs) / jitSbMs) * 100 : 0;
+        const reuseSavedPct = jitMbMs > 0 ? ((jitMbMs - reusePeekMs) / jitMbMs) * 100 : 0;
+        console.log(
+          `AUDIT [W542_COMBINED_DETAIL] funcs=${verified500.length} rounds=${combRounds} jit_mb_ms=${jitMbMs.toFixed(1)} jit_sb_ms=${jitSbMs.toFixed(1)} prera_ms=${preRaMs.toFixed(1)} prera_exp=${combPreExp} prera_fb=${combPreFb} reuse_peek_ms=${reusePeekMs.toFixed(1)} deser_ms=${deserMs.toFixed(2)} peek_hits=${combPeekHits} peek_saved_decodes=${combPeekSavedDec} exact=${combExact}/${verified500.length}`
+        );
+        console.log(
+          `PASS [REAL_ELF_WASM64_COMBINED_STARTUP] funcs=${verified500.length} jit_ms=${jitMbMs.toFixed(1)} prera_ms=${preRaMs.toFixed(1)} prera_saved_pct=${preraSavedPct.toFixed(1)} reuse_peek_ms=${reusePeekMs.toFixed(1)} reuse_saved_pct=${reuseSavedPct.toFixed(1)} deser_ms=${deserMs.toFixed(2)} peek_saved_decodes=${combPeekSavedDec} exact=${combExact}/${verified500.length}`
+        );
+      }
     } finally {
       d500.inst.close();
     }
