@@ -648,7 +648,7 @@ struct GuestIRCompiler::Impl {
       [[maybe_unused]] DirectCallSite* CallSite = nullptr,
       std::vector<uint8_t>* OutPreRAPayload = nullptr
 #if WAFEX_HAS_PRERA_CIR3_E2E
-      , const ColdFrontendReuseKey* ReuseStoreKeyTemplate = nullptr
+      , ColdFrontendReuseKey* ReuseStoreKeyTemplate = nullptr
 #endif
   ) {
     if (OutDecodedBytes) {
@@ -1061,7 +1061,9 @@ struct GuestIRCompiler::Impl {
             Meta.ProducerMaxInstructions = Region.MaxInstructions;
           }
         }
-        ColdFrontendReuseKey StoreKey = *ReuseStoreKeyTemplate;
+        // The consumer lookup has finished. The producer now owns the
+        // request's private byte snapshot through insertion into the cache.
+        ColdFrontendReuseKey StoreKey = std::move(*ReuseStoreKeyTemplate);
         StoreKey.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
         StoreKey.EnableMultiblock = false;
         StoreKey.MultiblockClosed = IsClosed;
@@ -1069,11 +1071,11 @@ struct GuestIRCompiler::Impl {
         StoreKey.PageAuthFlags = ReusePageAuthFlags;
         StoreKey.SessionId = ReuseSessionId;
         if (ReuseSession != nullptr) {
-          (void)ReuseSession->RecordDeclinedColdProbe(StoreKey, *Generated.IRView, Meta);
+          (void)ReuseSession->RecordDeclinedColdProbe(std::move(StoreKey), *Generated.IRView, Meta);
         } else {
           ColdFrontendArtifact Art {};
           if (CapturedIRListSnapshot::CaptureToArtifact(*Generated.IRView, Meta, Art)) {
-            (void)ReuseCache->Store(StoreKey, Art);
+            (void)ReuseCache->Store(std::move(StoreKey), std::move(Art));
           }
         }
       }

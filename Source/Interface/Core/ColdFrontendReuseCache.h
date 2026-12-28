@@ -127,7 +127,7 @@ public:
   // Store a verified frontend artifact under Key. Replaces an existing entry
   // with identical (EntryPC, BasePC, SessionId, RegionKind) or evicts LRU.
   // Returns false if Capacity() == 0 or Key fails structural checks.
-  bool Store(const ColdFrontendReuseKey& Key, const ColdFrontendArtifact& Artifact);
+  bool Store(ColdFrontendReuseKey Key, ColdFrontendArtifact Artifact);
 
   // One-shot consume: returns true and moves Artifact into OutArtifact only on
   // 100% exact match (preferring same SessionId). Erases the entry on hit.

@@ -6,6 +6,7 @@
 
 #include <cstring>
 #include <new>
+#include <utility>
 
 namespace Wafex::GuestIR {
 namespace {
@@ -374,7 +375,7 @@ ColdProbeFallbackReuseSession::ColdProbeFallbackReuseSession(size_t MaxEntries) 
     : Cache_(MaxEntries) {}
 
 bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
-    const ColdFrontendReuseKey& Key,
+    ColdFrontendReuseKey Key,
     const FEXCore::IR::IRListView& IRView,
     const ColdFrontendSnapshotMeta& Meta) {
   if (Key.RegionKind != FrontendRegionKind::SingleBlockColdProbe || Key.EnableMultiblock) {
@@ -393,7 +394,7 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
   }
   ColdFrontendArtifact Art {};
   if (!CapturedIRListSnapshot::CaptureToArtifact(IRView, Meta, Art) ||
-      !Cache_.Store(Key, Art)) {
+      !Cache_.Store(std::move(Key), std::move(Art))) {
     ++SessionStats_.ProducerRejects;
     return false;
   }

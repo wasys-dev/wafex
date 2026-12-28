@@ -2,6 +2,7 @@
 #include "Interface/Core/ColdFrontendReuseCache.h"
 
 #include <limits>
+#include <utility>
 
 namespace Wafex::GuestIR {
 
@@ -192,8 +193,7 @@ void ColdFrontendReuseCache::RecordReject(ReuseRejectReason Reason) noexcept {
   }
 }
 
-bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
-                                   const ColdFrontendArtifact& Artifact) {
+bool ColdFrontendReuseCache::Store(ColdFrontendReuseKey Key, ColdFrontendArtifact Artifact) {
   if (MaxEntries_ == 0U || !IsKeyWellFormed(Key)) {
     return false;
   }
@@ -218,8 +218,8 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
         It->Key.BasePC == Key.BasePC &&
         It->Key.SessionId == Key.SessionId &&
         It->Key.RegionKind == Key.RegionKind) {
-      It->Key = Key;
-      It->Artifact = Artifact;
+      It->Key = std::move(Key);
+      It->Artifact = std::move(Artifact);
       Entries_.splice(Entries_.begin(), Entries_, It);
       return true;
     }
@@ -229,7 +229,7 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
     Entries_.pop_back();
     ++Stats_.Evictions;
   }
-  Entries_.push_front(Entry{Key, Artifact});
+  Entries_.push_front(Entry{std::move(Key), std::move(Artifact)});
   return true;
 }
 
