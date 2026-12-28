@@ -163,6 +163,110 @@ void TestAntiMasqueradeMultiblock() {
   assert(ColdFrontendReuseCache::IsRegionKindCompatible(
       FrontendRegionKind::MultiBlockJIT, true,
       FrontendRegionKind::MultiBlockJIT, true));
+  assert(ColdFrontendReuseCache::IsRegionKindCompatible(
+      FrontendRegionKind::SingleBlockColdProbe, false,
+      FrontendRegionKind::MultiBlockJIT, true, true));
+  assert(!ColdFrontendReuseCache::IsRegionKindCompatible(
+      FrontendRegionKind::SingleBlockColdProbe, false,
+      FrontendRegionKind::MultiBlockJIT, true, false));
+  assert(!ColdFrontendReuseCache::IsRegionKindCompatible(
+      FrontendRegionKind::SingleBlockJIT, false,
+      FrontendRegionKind::MultiBlockJIT, true, true));
+}
+
+void TestCommonFrontendCrossModeReuse() {
+  // Positive: provably closed SingleBlockColdProbe (backend flags OFF)
+  // reuses common frontend IR for MultiBlockJIT (backend flags ON),
+  // while strict Take STILL rejects.
+  {
+    ColdFrontendReuseCache Cache;
+    auto S = MakeBaseKey();
+    S.EnableMultiblock = false;
+    S.MultiblockClosed = true;
+    S.EnableTailChaining = false;
+    S.HoistFastMemHelpers = false;
+    S.InlineExternalTLB = false;
+    S.ElideStraightlineBudgetCheck = false;
+    S.AddressMode = 0U;
+    S.DispatchMode = 1U;
+    assert(Cache.Store(S, MakeBaseArtifact()));
+
+    auto Q = S;
+    Q.RegionKind = FrontendRegionKind::MultiBlockJIT;
+    Q.EnableMultiblock = true;
+    Q.EnableTailChaining = true;
+    Q.HoistFastMemHelpers = true;
+    Q.InlineExternalTLB = true;
+    Q.AddressMode = 1U;
+    Q.DispatchMode = 2U;
+
+    ColdFrontendArtifact Out {};
+    ReuseRejectReason R = ReuseRejectReason::None;
+    assert(!Cache.Take(Q, Out, R));
+    assert(R == ReuseRejectReason::MultiblockMismatch);
+    assert(Cache.Size() == 1U);
+
+    assert(Cache.PeekCommonFrontend(Q, Out, R));
+    assert(R == ReuseRejectReason::None);
+    assert(Cache.Size() == 1U);
+
+    assert(Cache.TakeCommonFrontend(Q, Out, R));
+    assert(R == ReuseRejectReason::None);
+    assert(Cache.Size() == 0U);
+    assert(Cache.Stats().Hits == 1U);
+
+    assert(!Cache.TakeCommonFrontend(Q, Out, R));
+    assert(R == ReuseRejectReason::CacheMiss);
+  }
+
+  // Negative: open block (MultiblockClosed == false) MUST reject cross-mode.
+  {
+    ColdFrontendReuseCache Cache;
+    auto S = MakeBaseKey();
+    S.EnableMultiblock = false;
+    S.MultiblockClosed = false;
+    assert(Cache.Store(S, MakeBaseArtifact()));
+    auto Q = S;
+    Q.RegionKind = FrontendRegionKind::MultiBlockJIT;
+    Q.EnableMultiblock = true;
+    ColdFrontendArtifact Out {};
+    ReuseRejectReason R = ReuseRejectReason::None;
+    assert(!Cache.TakeCommonFrontend(Q, Out, R));
+    assert(R == ReuseRejectReason::MultiblockMismatch);
+  }
+
+  // Negative: ALL frontend dimensions MUST still reject in TakeCommonFrontend.
+  auto AssertCFReject = [](const ColdFrontendReuseKey& S,
+                           const ColdFrontendReuseKey& Q,
+                           ReuseRejectReason Expected) {
+    ColdFrontendReuseCache Cache;
+    assert(Cache.Store(S, MakeBaseArtifact(S.PageAuthFlags)));
+    ColdFrontendArtifact Out {};
+    ReuseRejectReason R = ReuseRejectReason::None;
+    assert(!Cache.TakeCommonFrontend(Q, Out, R));
+    assert(R == Expected);
+  };
+  auto S = MakeBaseKey();
+  S.MultiblockClosed = true;
+  S.EnableTailChaining = false;
+  auto MakeCFQ = [&]() {
+    auto Q = S;
+    Q.RegionKind = FrontendRegionKind::MultiBlockJIT;
+    Q.EnableMultiblock = true;
+    Q.EnableTailChaining = true;
+    return Q;
+  };
+  { auto Q = MakeCFQ(); Q.SessionId += 1ULL; AssertCFReject(S, Q, ReuseRejectReason::SessionMismatch); }
+  { auto Q = MakeCFQ(); Q.GuestArch ^= 1U; AssertCFReject(S, Q, ReuseRejectReason::ArchMismatch); }
+  { auto Q = MakeCFQ(); Q.EntryPC += 1ULL; AssertCFReject(S, Q, ReuseRejectReason::BoundaryMismatch); }
+  { auto Q = MakeCFQ(); Q.BasePC += 0x1000ULL; AssertCFReject(S, Q, ReuseRejectReason::BoundaryMismatch); }
+  { auto Q = MakeCFQ(); Q.MaxInstructions += 1U; AssertCFReject(S, Q, ReuseRejectReason::OptionsMismatch); }
+  { auto Q = MakeCFQ(); Q.Compat32 = !Q.Compat32; AssertCFReject(S, Q, ReuseRejectReason::OptionsMismatch); }
+  { auto Q = MakeCFQ(); Q.ReadOnlyMemory = !Q.ReadOnlyMemory; AssertCFReject(S, Q, ReuseRejectReason::OptionsMismatch); }
+  { auto Q = MakeCFQ(); Q.TrapFlagOrSingleStep = !Q.TrapFlagOrSingleStep; AssertCFReject(S, Q, ReuseRejectReason::OptionsMismatch); }
+  { auto Q = MakeCFQ(); Q.PageAuthFlags = 0x7ULL; AssertCFReject(S, Q, ReuseRejectReason::PageAuthMismatch); }
+  { auto Q = MakeCFQ(); Q.CodePageEpoch += 1ULL; AssertCFReject(S, Q, ReuseRejectReason::EpochMismatch); }
+  { auto Q = MakeCFQ(); Q.GuestBytes[0] ^= 0x01U; AssertCFReject(S, Q, ReuseRejectReason::BytesMismatch); }
 }
 
 void TestByteTamper() {
@@ -407,6 +511,7 @@ void TestLruEvictionAndStress() {
 int main() {
   TestPositiveOneShotFallback();
   TestAntiMasqueradeMultiblock();
+  TestCommonFrontendCrossModeReuse();
   TestByteTamper();
   TestBoundaryAndOptionMismatches();
   TestAuthEpochSessionAndInvalidation();

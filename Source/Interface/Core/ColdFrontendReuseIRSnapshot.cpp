@@ -30,6 +30,7 @@ static_assert(sizeof(SnapshotPayloadHeader) == 72U);
 
 constexpr uint32_t kFlagWasPostRA = 1U << 0;
 constexpr uint32_t kFlagHasTrailingPartialInsn = 1U << 1;
+constexpr uint32_t kFlagMultiblockClosed = 1U << 2;
 
 CapturedIRListSnapshot::AlignedBuffer AllocateAlignedCopy(const void* Src, size_t Size) {
   if (!Src || Size == 0U) {
@@ -117,6 +118,7 @@ bool CapturedIRListSnapshot::CaptureIRListView(const FEXCore::IR::IRListView& IR
   Tmp.SessionId = Meta.SessionId;
   Tmp.VerifiedSnapshotReads = Meta.VerifiedSnapshotReads;
   Tmp.VerifiedMarkerCount = Meta.VerifiedMarkerCount;
+  Tmp.MultiblockClosed = Meta.MultiblockClosed;
 
   OutSnapshot = std::move(Tmp);
   return true;
@@ -130,7 +132,8 @@ bool CapturedIRListSnapshot::SerializePayload(std::vector<uint8_t>& OutPayload) 
   Hdr.Magic = kPayloadMagic;
   Hdr.Version = kPayloadVersion;
   Hdr.Flags = (WasPostRA ? kFlagWasPostRA : 0U) |
-              (HasTrailingPartialInsn ? kFlagHasTrailingPartialInsn : 0U);
+              (HasTrailingPartialInsn ? kFlagHasTrailingPartialInsn : 0U) |
+              (MultiblockClosed ? kFlagMultiblockClosed : 0U);
   Hdr.DataSize = static_cast<uint32_t>(DataSize);
   Hdr.ListSize = static_cast<uint32_t>(ListSize);
   Hdr.DecodedInstructions = DecodedInstructions;
@@ -160,7 +163,7 @@ bool CapturedIRListSnapshot::DeserializePayload(const std::vector<uint8_t>& Payl
   if (Hdr.Magic != kPayloadMagic || Hdr.Version != kPayloadVersion || Hdr.Reserved != 0U) {
     return false;
   }
-  if ((Hdr.Flags & ~(kFlagWasPostRA | kFlagHasTrailingPartialInsn)) != 0U) {
+  if ((Hdr.Flags & ~(kFlagWasPostRA | kFlagHasTrailingPartialInsn | kFlagMultiblockClosed)) != 0U) {
     return false;
   }
   const size_t DataLen = static_cast<size_t>(Hdr.DataSize);
@@ -187,6 +190,7 @@ bool CapturedIRListSnapshot::DeserializePayload(const std::vector<uint8_t>& Payl
   Tmp.ListSize = ListLen;
   Tmp.WasPostRA = (Hdr.Flags & kFlagWasPostRA) != 0U;
   Tmp.HasTrailingPartialInsn = (Hdr.Flags & kFlagHasTrailingPartialInsn) != 0U;
+  Tmp.MultiblockClosed = (Hdr.Flags & kFlagMultiblockClosed) != 0U;
   Tmp.DecodedInstructions = Hdr.DecodedInstructions;
   Tmp.DecodedBytes = Hdr.DecodedBytes;
   Tmp.ExactExceptionBoundaryPC = Hdr.ExactExceptionBoundaryPC;
@@ -263,7 +267,8 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
   if (Meta.PageAuthFlags != Key.PageAuthFlags ||
       Meta.CodePageEpoch != Key.CodePageEpoch ||
       Meta.SessionId != Key.SessionId ||
-      Meta.DecodedBytes != Key.DecodedBytes) {
+      Meta.DecodedBytes != Key.DecodedBytes ||
+      Meta.MultiblockClosed != Key.MultiblockClosed) {
     ++SessionStats_.ProducerRejects;
     return false;
   }
@@ -306,6 +311,43 @@ bool ColdProbeFallbackReuseSession::TryConsumeForJitFallback(
   OutMeta.SessionId = Tmp.SessionId;
   OutMeta.VerifiedSnapshotReads = Tmp.VerifiedSnapshotReads;
   OutMeta.VerifiedMarkerCount = Tmp.VerifiedMarkerCount;
+  OutMeta.MultiblockClosed = Tmp.MultiblockClosed;
+  OutSnapshot = std::move(Tmp);
+  OutReason = ReuseRejectReason::None;
+  ++SessionStats_.ConsumerHits;
+  return true;
+}
+
+bool ColdProbeFallbackReuseSession::TryConsumeCommonFrontendForJitFallback(
+    const ColdFrontendReuseKey& QueryKey,
+    CapturedIRListSnapshot& OutSnapshot,
+    ColdFrontendSnapshotMeta& OutMeta,
+    ReuseRejectReason& OutReason) {
+  ColdFrontendArtifact Art {};
+  if (!Cache_.TakeCommonFrontend(QueryKey, Art, OutReason)) {
+    if (OutReason == ReuseRejectReason::CacheMiss) {
+      ++SessionStats_.ConsumerMisses;
+    } else {
+      ++SessionStats_.ConsumerRejects;
+    }
+    return false;
+  }
+  CapturedIRListSnapshot Tmp;
+  if (!CapturedIRListSnapshot::RestoreFromArtifact(Art, Tmp)) {
+    OutReason = ReuseRejectReason::BytesMismatch;
+    ++SessionStats_.ConsumerRejects;
+    return false;
+  }
+  OutMeta.DecodedInstructions = Tmp.DecodedInstructions;
+  OutMeta.DecodedBytes = Tmp.DecodedBytes;
+  OutMeta.ExactExceptionBoundaryPC = Tmp.ExactExceptionBoundaryPC;
+  OutMeta.PageAuthFlags = Tmp.PageAuthFlags;
+  OutMeta.HasTrailingPartialInsn = Tmp.HasTrailingPartialInsn;
+  OutMeta.CodePageEpoch = Tmp.CodePageEpoch;
+  OutMeta.SessionId = Tmp.SessionId;
+  OutMeta.VerifiedSnapshotReads = Tmp.VerifiedSnapshotReads;
+  OutMeta.VerifiedMarkerCount = Tmp.VerifiedMarkerCount;
+  OutMeta.MultiblockClosed = Tmp.MultiblockClosed;
   OutSnapshot = std::move(Tmp);
   OutReason = ReuseRejectReason::None;
   ++SessionStats_.ConsumerHits;

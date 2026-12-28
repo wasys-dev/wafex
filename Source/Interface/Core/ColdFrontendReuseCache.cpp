@@ -24,9 +24,14 @@ bool ColdFrontendReuseCache::IsKeyWellFormed(const ColdFrontendReuseKey& Key) no
 bool ColdFrontendReuseCache::IsRegionKindCompatible(FrontendRegionKind StoredKind,
                                                     bool StoredMultiblock,
                                                     FrontendRegionKind QueryKind,
-                                                    bool QueryMultiblock) noexcept {
+                                                    bool QueryMultiblock,
+                                                    bool StoredMultiblockClosed) noexcept {
   if (StoredMultiblock != QueryMultiblock) {
-    return false;
+    return !StoredMultiblock &&
+           QueryMultiblock &&
+           StoredMultiblockClosed &&
+           StoredKind == FrontendRegionKind::SingleBlockColdProbe &&
+           QueryKind == FrontendRegionKind::MultiBlockJIT;
   }
   if (StoredMultiblock) {
     return StoredKind == FrontendRegionKind::MultiBlockJIT &&
@@ -45,7 +50,8 @@ bool ColdFrontendReuseCache::IsRegionKindCompatible(FrontendRegionKind StoredKin
 }
 
 ReuseRejectReason ColdFrontendReuseCache::ValidateMatch(const ColdFrontendReuseKey& Stored,
-                                                        const ColdFrontendReuseKey& Query) noexcept {
+                                                        const ColdFrontendReuseKey& Query,
+                                                        bool AllowCommonFrontend) noexcept {
   if (Stored.SessionId != Query.SessionId) {
     return ReuseRejectReason::SessionMismatch;
   }
@@ -53,7 +59,8 @@ ReuseRejectReason ColdFrontendReuseCache::ValidateMatch(const ColdFrontendReuseK
     return ReuseRejectReason::ArchMismatch;
   }
   if (!IsRegionKindCompatible(Stored.RegionKind, Stored.EnableMultiblock,
-                              Query.RegionKind, Query.EnableMultiblock)) {
+                              Query.RegionKind, Query.EnableMultiblock,
+                              AllowCommonFrontend && Stored.MultiblockClosed)) {
     return ReuseRejectReason::MultiblockMismatch;
   }
   if (Stored.EntryPC != Query.EntryPC ||
@@ -67,14 +74,17 @@ ReuseRejectReason ColdFrontendReuseCache::ValidateMatch(const ColdFrontendReuseK
   }
   if (Stored.MaxInstructions != Query.MaxInstructions ||
       Stored.Compat32 != Query.Compat32 ||
-      Stored.EnableTailChaining != Query.EnableTailChaining ||
-      Stored.HoistFastMemHelpers != Query.HoistFastMemHelpers ||
-      Stored.ElideStraightlineBudgetCheck != Query.ElideStraightlineBudgetCheck ||
-      Stored.InlineExternalTLB != Query.InlineExternalTLB ||
       Stored.ReadOnlyMemory != Query.ReadOnlyMemory ||
-      Stored.TrapFlagOrSingleStep != Query.TrapFlagOrSingleStep ||
-      Stored.AddressMode != Query.AddressMode ||
-      Stored.DispatchMode != Query.DispatchMode) {
+      Stored.TrapFlagOrSingleStep != Query.TrapFlagOrSingleStep) {
+    return ReuseRejectReason::OptionsMismatch;
+  }
+  if (!AllowCommonFrontend &&
+      (Stored.EnableTailChaining != Query.EnableTailChaining ||
+       Stored.HoistFastMemHelpers != Query.HoistFastMemHelpers ||
+       Stored.ElideStraightlineBudgetCheck != Query.ElideStraightlineBudgetCheck ||
+       Stored.InlineExternalTLB != Query.InlineExternalTLB ||
+       Stored.AddressMode != Query.AddressMode ||
+       Stored.DispatchMode != Query.DispatchMode)) {
     return ReuseRejectReason::OptionsMismatch;
   }
   if (Stored.PageAuthFlags != Query.PageAuthFlags) {
@@ -174,7 +184,8 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
 
 ColdFrontendReuseCache::EntryList::const_iterator
 ColdFrontendReuseCache::FindBestCandidate(const ColdFrontendReuseKey& Query,
-                                          ReuseRejectReason& OutReason) const noexcept {
+                                          ReuseRejectReason& OutReason,
+                                          bool AllowCommonFrontend) const noexcept {
   OutReason = ReuseRejectReason::CacheMiss;
   if (Entries_.empty()) {
     return Entries_.end();
@@ -187,7 +198,7 @@ ColdFrontendReuseCache::FindBestCandidate(const ColdFrontendReuseKey& Query,
     if (It->Key.SessionId != Query.SessionId) {
       continue;
     }
-    const ReuseRejectReason Reason = ValidateMatch(It->Key, Query);
+    const ReuseRejectReason Reason = ValidateMatch(It->Key, Query, AllowCommonFrontend);
     if (Reason == ReuseRejectReason::None) {
       OutReason = ReuseRejectReason::None;
       return It;
@@ -207,7 +218,7 @@ ColdFrontendReuseCache::FindBestCandidate(const ColdFrontendReuseKey& Query,
   // EntryPC exists in another session (or any other mismatched EntryPC entry).
   for (auto It = Entries_.cbegin(); It != Entries_.cend(); ++It) {
     if (It->Key.EntryPC == Query.EntryPC) {
-      OutReason = ValidateMatch(It->Key, Query);
+      OutReason = ValidateMatch(It->Key, Query, AllowCommonFrontend);
       return Entries_.end();
     }
   }
@@ -249,6 +260,48 @@ bool ColdFrontendReuseCache::Peek(const ColdFrontendReuseKey& Key,
   }
 
   const auto It = FindBestCandidate(Key, OutReason);
+  if (It == Entries_.cend()) {
+    return false;
+  }
+
+  OutArtifact = It->Artifact;
+  OutReason = ReuseRejectReason::None;
+  return true;
+}
+
+bool ColdFrontendReuseCache::TakeCommonFrontend(const ColdFrontendReuseKey& Key,
+                                                ColdFrontendArtifact& OutArtifact,
+                                                ReuseRejectReason& OutReason) {
+  if (!IsKeyWellFormed(Key)) {
+    OutReason = ReuseRejectReason::BoundaryMismatch;
+    RecordReject(OutReason);
+    return false;
+  }
+
+  const auto ConstIt = FindBestCandidate(Key, OutReason, true);
+  if (ConstIt == Entries_.cend()) {
+    RecordReject(OutReason);
+    return false;
+  }
+
+  auto It = Entries_.begin();
+  std::advance(It, std::distance(Entries_.cbegin(), ConstIt));
+  OutArtifact = std::move(It->Artifact);
+  Entries_.erase(It);
+  ++Stats_.Hits;
+  OutReason = ReuseRejectReason::None;
+  return true;
+}
+
+bool ColdFrontendReuseCache::PeekCommonFrontend(const ColdFrontendReuseKey& Key,
+                                                ColdFrontendArtifact& OutArtifact,
+                                                ReuseRejectReason& OutReason) const {
+  if (!IsKeyWellFormed(Key)) {
+    OutReason = ReuseRejectReason::BoundaryMismatch;
+    return false;
+  }
+
+  const auto It = FindBestCandidate(Key, OutReason, true);
   if (It == Entries_.cend()) {
     return false;
   }

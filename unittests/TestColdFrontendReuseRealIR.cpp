@@ -368,6 +368,119 @@ int main() {
     CHECK(Session.SessionStats().ConsumerMisses == 1U);
   }
 
+  // Step 7: Common-frontend cross-mode reuse proof (closed SingleBlockColdProbe
+  // -> MultiBlockJIT with tail-chaining backend options, bit-for-bit identical
+  // to fresh multiblock+tail_chaining JIT; open Jcc block MUST reject).
+  std::printf("[STEP] 7 common-frontend multiblock+tail_chaining reuse proof\n");
+  std::fflush(stdout);
+  bool TailDiff = false;
+  {
+    FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+    ImportsMbTail.EnableMultiblock = true;
+    ImportsMbTail.InlineExternalTLB = true;
+    ImportsMbTail.HoistFastMemHelpers = true;
+    ImportsMbTail.MemoryLoad = 1U;
+    ImportsMbTail.MemoryStore = 2U;
+    ImportsMbTail.ResolveTailTarget = 100U;
+    ImportsMbTail.TailBlockType = 1U;
+
+    // Fresh multiblock=true + tail_chaining=true baseline on closed BlockA.
+    const bool PrevMb = CtxImpl->Config.Multiblock();
+    CtxImpl->Config.Multiblock.Set(true);
+    Thread->CurrentFrame->State.rip = EntryA;
+    Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, EntryA, 64u);
+    auto GenAMb = CtxImpl->GenerateIR(Thread, EntryA, false, 64u);
+    CtxImpl->Config.Multiblock.Set(PrevMb);
+    CHECK(GenAMb.IRView && GenAMb.IRView->PostRA());
+    const auto FreshMbTailWasmA = FEXCore::CPU::CompileWasm64IR(
+        *GenAMb.IRView, EntryA, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+    CHECK(!FreshMbTailWasmA.FunctionBody.empty());
+    TailDiff = !BytesEqual(FreshMbTailWasmA.FunctionBody, FreshWasmA.FunctionBody);
+
+    // Positive: closed single-block cold probe (backend flags OFF) ->
+    // MultiBlockJIT fallback (backend flags ON), lowered with query options.
+    ColdProbeFallbackReuseSession Session;
+    auto KeyClosed = KeyA;
+    KeyClosed.EnableMultiblock = false;
+    KeyClosed.MultiblockClosed = true;
+    KeyClosed.EnableTailChaining = false;
+    KeyClosed.InlineExternalTLB = false;
+    KeyClosed.HoistFastMemHelpers = false;
+    auto MetaClosed = MetaA;
+    MetaClosed.MultiblockClosed = true;
+    CHECK(Session.RecordDeclinedColdProbe(KeyClosed, RestoredView, MetaClosed));
+
+    // Reject mismatched MultiblockClosed between Key and Meta at producer boundary.
+    auto MetaDrift = MetaClosed;
+    MetaDrift.MultiblockClosed = false;
+    CHECK(!Session.RecordDeclinedColdProbe(KeyClosed, RestoredView, MetaDrift));
+
+    auto QueryMbTail = KeyClosed;
+    QueryMbTail.RegionKind = FrontendRegionKind::MultiBlockJIT;
+    QueryMbTail.EnableMultiblock = true;
+    QueryMbTail.EnableTailChaining = true;
+    QueryMbTail.InlineExternalTLB = true;
+    QueryMbTail.HoistFastMemHelpers = true;
+
+    CapturedIRListSnapshot MbSnap;
+    ColdFrontendSnapshotMeta MbMeta {};
+    CHECK(Session.TryConsumeCommonFrontendForJitFallback(QueryMbTail, MbSnap, MbMeta, Reason));
+    CHECK(Reason == ReuseRejectReason::None);
+    CHECK(MbMeta.MultiblockClosed);
+    const auto ReusedMbTailWasmA = FEXCore::CPU::CompileWasm64IR(
+        MbSnap.RestoreIRListView(), EntryA, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+    CHECK(BytesEqual(ReusedMbTailWasmA.FunctionBody, FreshMbTailWasmA.FunctionBody));
+
+    // Negative: open BlockC with in-region je (MultiblockClosed == false) MUST reject.
+    //   test %rdi, %rdi; je +6; mov $1, %eax; ret; mov $2, %eax; ret
+    static constexpr uint8_t BlockCCode[] = {
+      0x48, 0x85, 0xFF,
+      0x74, 0x06,
+      0xB8, 0x01, 0x00, 0x00, 0x00,
+      0xC3,
+      0xB8, 0x02, 0x00, 0x00, 0x00,
+      0xC3,
+    };
+    const uint64_t EntryC = CodeBase + 0x300u;
+    std::memcpy(CodePage + 0x300u, BlockCCode, sizeof(BlockCCode));
+    Thread->CurrentFrame->State.rip = EntryC;
+    Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, EntryC, 64u);
+    auto GenCOpen = CtxImpl->GenerateIR(Thread, EntryC, false, 64u);
+    CHECK(GenCOpen.IRView && GenCOpen.IRView->PostRA());
+
+    ColdFrontendReuseKey KeyOpen {};
+    KeyOpen.GuestArch = KeyA.GuestArch;
+    KeyOpen.EntryPC = EntryC;
+    KeyOpen.BasePC = EntryC;
+    KeyOpen.RegionCodeSize = static_cast<uint32_t>(sizeof(BlockCCode));
+    KeyOpen.DecodedBytes = static_cast<uint32_t>(sizeof(BlockCCode));
+    KeyOpen.GuestBytes.assign(BlockCCode, BlockCCode + sizeof(BlockCCode));
+    KeyOpen.MaxInstructions = 64U;
+    KeyOpen.EnableMultiblock = false;
+    KeyOpen.MultiblockClosed = false;
+    KeyOpen.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
+    KeyOpen.CodePageEpoch = 11ULL;
+    KeyOpen.PageAuthFlags = 0x5ULL;
+    KeyOpen.SessionId = 101ULL;
+    ColdFrontendSnapshotMeta MetaOpen {};
+    MetaOpen.DecodedInstructions = static_cast<uint32_t>(GenCOpen.TotalInstructions);
+    MetaOpen.DecodedBytes = static_cast<uint32_t>(sizeof(BlockCCode));
+    MetaOpen.ExactExceptionBoundaryPC = EntryC + sizeof(BlockCCode) - 1ULL;
+    MetaOpen.PageAuthFlags = 0x5ULL;
+    MetaOpen.CodePageEpoch = 11ULL;
+    MetaOpen.SessionId = 101ULL;
+    MetaOpen.MultiblockClosed = false;
+    CHECK(Session.RecordDeclinedColdProbe(KeyOpen, *GenCOpen.IRView, MetaOpen));
+
+    auto QueryOpenMb = KeyOpen;
+    QueryOpenMb.RegionKind = FrontendRegionKind::MultiBlockJIT;
+    QueryOpenMb.EnableMultiblock = true;
+    QueryOpenMb.EnableTailChaining = true;
+    CHECK(!Session.TryConsumeCommonFrontendForJitFallback(QueryOpenMb, MbSnap, MbMeta, Reason));
+    CHECK(Reason == ReuseRejectReason::MultiblockMismatch);
+  }
+  std::printf("[PASS] Z3 W407 CommonFrontendReuseRealIR: closed_mb_tail_exact=1 tail_diff=%d open_jcc_reject=1\n", TailDiff ? 1 : 0);
+
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
               FreshWasmA.FunctionBody.size(), FreshWasmB.FunctionBody.size(), TakenArt.Payload.size());
 
