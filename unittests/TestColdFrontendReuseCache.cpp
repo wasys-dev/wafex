@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Interface/Core/ColdFrontendReuseCache.h"
 
+#include <array>
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
@@ -927,6 +928,9 @@ void TestWordHashAndPageBloomSoundness() {
   KHuge.RegionCodeSize = 80U * 4096U;
   KHuge.DecodedBytes = 80U * 4096U;
   KHuge.GuestBytes.assign(KHuge.RegionCodeSize, 0x90U);
+  // Default MaxSingleEntryBytes (256 KiB) rejects 320 KiB fail-closed.
+  assert(!Cache.Store(KHuge, MakeBaseArtifact()));
+  Cache.SetMaxSingleEntryBytes(512U * 1024U);
   assert(Cache.Store(KHuge, MakeBaseArtifact()));
   assert(Cache.HasEntryOnPage(0x4040000ULL));
   assert(Cache.InvalidateByPC(0x404F000ULL) == 1U);
@@ -1137,6 +1141,202 @@ void TestRepeatableCrossExecReuse() {
   std::cout << "[PASS] Z3 W425 RepeatableReuseCache: hits=8 size_kept=1 tamper_reject=1 epoch_reject=1 inval_miss=1\n";
 }
 
+void TestByteBudgetAndAntiThrash4xReplay() {
+  static_assert(ColdFrontendReuseCache::kDefaultMaxEntries >= 2048U);
+  static_assert(ColdFrontendReuseCache::kDefaultMaxTotalBytes == 16U * 1024U * 1024U);
+  static_assert(ColdFrontendReuseCache::kDefaultMaxSingleEntryBytes == 256U * 1024U);
+
+  // Lazy empty state: 0 B heap, 0 slots, 0 index entries.
+  {
+    ColdFrontendReuseCache Empty;
+    assert(Empty.Size() == 0U);
+    assert(Empty.SlotStorageSize() == 0U);
+    assert(Empty.IndexTableSize() == 0U);
+    assert(Empty.TotalStorageBytes() == 0U);
+    assert(Empty.Capacity() == 2048U);
+    assert(Empty.MaxTotalBytes() == 16U * 1024U * 1024U);
+    assert(Empty.MaxSingleEntryBytes() == 256U * 1024U);
+  }
+
+  // ProvenPage1SpanBytes / ProvenPage2SpanBytes well-formedness guards.
+  {
+    static constexpr uint8_t kB[8] = {0x48, 0x89, 0xF8, 0xC3, 0x90, 0x90, 0x90, 0x90};
+    ColdFrontendReuseKeyView V {};
+    V.RegionCodeSize = 8U; V.DecodedBytes = 8U;
+    V.GuestBytesPtr = kB; V.GuestBytesSize = 8U;
+    V.ProvenPage1SpanBytes = 4U;
+    assert(ColdFrontendReuseCache::IsKeyViewWellFormed(V));
+    V.ProvenPage1SpanBytes = 9U; // > GuestBytesSize -> fail closed.
+    assert(!ColdFrontendReuseCache::IsKeyViewWellFormed(V));
+    V.ProvenPage1SpanBytes = 4U;
+    V.HasPage2 = false; V.ProvenPage2SpanBytes = 1U;
+    assert(!ColdFrontendReuseCache::IsKeyViewWellFormed(V));
+    V.HasPage2 = true; V.Page2Base = 0x801000ULL; V.Page2Size = 8U;
+    V.Page2BytesPtr = kB; V.Page2BytesSize = 8U;
+    V.ProvenPage2SpanBytes = 4U;
+    assert(ColdFrontendReuseCache::IsKeyViewWellFormed(V));
+    V.ProvenPage2SpanBytes = 9U;
+    assert(!ColdFrontendReuseCache::IsKeyViewWellFormed(V));
+  }
+
+  // Byte-budget eviction + oversized fail-closed guard (no existing entry wiped).
+  {
+    ColdFrontendReuseCache Budget(100U, 1000U);
+    Budget.SetMaxSingleEntryBytes(400U);
+    for (uint64_t I = 0; I < 4ULL; ++I) {
+      auto K = MakeBaseKey();
+      K.EntryPC = 0x900000ULL + I * 0x100ULL;
+      K.BasePC = K.EntryPC;
+      K.RegionCodeSize = 100U;
+      K.DecodedBytes = 100U;
+      K.GuestBytes.assign(100U, static_cast<uint8_t>(I + 1U));
+      auto A = MakeBaseArtifact();
+      A.Payload.assign(200U, static_cast<uint8_t>(I + 0x10U)); // Total entry = 300 B.
+      assert(Budget.Store(K, A));
+      assert(Budget.TotalStorageBytes() <= 1000U);
+    }
+    assert(Budget.Size() == 3U);
+    assert(Budget.TotalStorageBytes() == 900U);
+    assert(Budget.Stats().ByteBudgetEvictions == 1ULL);
+    assert(Budget.Stats().Evictions == 1ULL);
+
+    // Oversized entry (> MaxSingleEntryBytes=400) must reject with 0 evictions!
+    auto HugeK = MakeBaseKey();
+    HugeK.EntryPC = 0x910000ULL;
+    HugeK.BasePC = HugeK.EntryPC;
+    HugeK.RegionCodeSize = 100U;
+    HugeK.DecodedBytes = 100U;
+    HugeK.GuestBytes.assign(100U, 0xAAU);
+    auto HugeA = MakeBaseArtifact();
+    HugeA.Payload.assign(400U, 0xBBU); // Total 500 B > 400 B.
+    assert(!Budget.Store(HugeK, HugeA));
+    assert(Budget.Size() == 3U);
+    assert(Budget.TotalStorageBytes() == 900U);
+    assert(Budget.Stats().ByteBudgetEvictions == 1ULL);
+
+    // Entry 0 evicted; entries 1..3 remain exact hits.
+    ColdFrontendArtifact Out {};
+    ReuseRejectReason R = ReuseRejectReason::None;
+    auto Q0 = MakeBaseKey();
+    Q0.EntryPC = 0x900000ULL; Q0.BasePC = Q0.EntryPC;
+    Q0.RegionCodeSize = 100U; Q0.DecodedBytes = 100U;
+    Q0.GuestBytes.assign(100U, 1U);
+    Q0.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    assert(!Budget.Take(Q0, Out, R) && R == ReuseRejectReason::CacheMiss);
+    for (uint64_t I = 1; I < 4ULL; ++I) {
+      auto Q = MakeBaseKey();
+      Q.EntryPC = 0x900000ULL + I * 0x100ULL; Q.BasePC = Q.EntryPC;
+      Q.RegionCodeSize = 100U; Q.DecodedBytes = 100U;
+      Q.GuestBytes.assign(100U, static_cast<uint8_t>(I + 1U));
+      Q.RegionKind = FrontendRegionKind::SingleBlockJIT;
+      assert(Budget.Take(Q, Out, R) && R == ReuseRejectReason::None);
+    }
+    assert(Budget.Size() == 0U && Budget.TotalStorageBytes() == 0U);
+  }
+
+  // Replace shrinking/growing with byte-budget eviction of another LRU entry.
+  {
+    ColdFrontendReuseCache Rep(10U, 700U);
+    auto K0 = MakeBaseKey(); K0.EntryPC = 0x920000ULL; K0.BasePC = K0.EntryPC;
+    K0.RegionCodeSize = 100U; K0.DecodedBytes = 100U; K0.GuestBytes.assign(100U, 1U);
+    auto A0 = MakeBaseArtifact(); A0.Payload.assign(200U, 1U); // 300 B
+    auto K1 = K0; K1.EntryPC = 0x920100ULL; K1.BasePC = K1.EntryPC; K1.GuestBytes.assign(100U, 2U);
+    auto A1 = MakeBaseArtifact(); A1.Payload.assign(200U, 2U); // 300 B
+    assert(Rep.Store(K0, A0));
+    assert(Rep.Store(K1, A1));
+    assert(Rep.TotalStorageBytes() == 600U);
+    // Replace K1 with 500 B -> must evict K0 (300 B) so Total = 500 <= 700.
+    A1.Payload.assign(400U, 3U); // 500 B
+    assert(Rep.Store(K1, A1));
+    assert(Rep.Size() == 1U && Rep.TotalStorageBytes() == 500U);
+    assert(Rep.Stats().ByteBudgetEvictions == 1ULL);
+    assert(Rep.InvalidateAll() == 1U && Rep.TotalStorageBytes() == 0U);
+  }
+
+  // 600 distinct MultiBlockJIT entries x 4 repeated execs (exec 1 stores 600,
+  // exec 2/3/4 = 1800/1800 hits, 0 evictions, 0 steady-state allocs, bounded bytes).
+  {
+    ColdFrontendReuseCache Replay;
+    constexpr uint64_t kEntries = 600ULL;
+    constexpr size_t kCodeLen = 16U;
+    std::vector<std::array<uint8_t, kCodeLen>> Codes(kEntries);
+    const auto BaseK = MakeBaseKey();
+    auto MakeMbKey = [&](uint64_t I) {
+      ColdFrontendReuseKeyView V = MakeKeyView(BaseK);
+      V.EntryPC = 0x4000000ULL + I * 0x100ULL;
+      V.BasePC = V.EntryPC;
+      V.RegionCodeSize = kCodeLen;
+      V.DecodedBytes = kCodeLen;
+      V.GuestBytesPtr = Codes[I].data();
+      V.GuestBytesSize = kCodeLen;
+      V.MaxInstructions = 64U;
+      V.BudgetContextSafe = true;
+      V.BudgetMemoryPages = 16ULL;
+      V.EnableMultiblock = true;
+      V.EnableTailChaining = true;
+      V.RegionKind = FrontendRegionKind::MultiBlockJIT;
+      V.CodePageEpoch = 1ULL;
+      V.PageAuthFlags = 0x5ULL;
+      V.SessionId = 42ULL;
+      return V;
+    };
+    for (uint64_t I = 0; I < kEntries; ++I) {
+      for (size_t J = 0; J < kCodeLen; ++J) {
+        Codes[I][J] = static_cast<uint8_t>((I + J * 7U) & 0xFFU);
+      }
+      auto K = MakeBaseKey();
+      K.EntryPC = 0x4000000ULL + I * 0x100ULL;
+      K.BasePC = K.EntryPC;
+      K.RegionCodeSize = kCodeLen;
+      K.DecodedBytes = kCodeLen;
+      K.GuestBytes.assign(Codes[I].begin(), Codes[I].end());
+      K.MaxInstructions = 64U;
+      K.BudgetContextSafe = true;
+      K.BudgetMemoryPages = 16ULL;
+      K.EnableMultiblock = true;
+      K.EnableTailChaining = true;
+      K.RegionKind = FrontendRegionKind::MultiBlockJIT;
+      K.CodePageEpoch = 1ULL;
+      K.PageAuthFlags = 0x5ULL;
+      K.SessionId = 42ULL;
+      auto A = MakeBaseArtifact();
+      A.Payload.assign(128U, static_cast<uint8_t>(I & 0xFFU));
+      assert(Replay.Store(K, A));
+    }
+    assert(Replay.Size() == kEntries);
+    assert(Replay.Stats().Evictions == 0ULL);
+    assert(Replay.Stats().ByteBudgetEvictions == 0ULL);
+    assert(Replay.TotalStorageBytes() == kEntries * (kCodeLen + 128U));
+    assert(Replay.TotalStorageBytes() <= Replay.MaxTotalBytes());
+
+#if !WAFEX_TEST_HAS_ASAN
+    g_alloc_count = 0ULL;
+    g_count_allocs = true;
+#endif
+    uint64_t Hits = 0;
+    for (int Exec = 2; Exec <= 4; ++Exec) {
+      for (uint64_t I = 0; I < kEntries; ++I) {
+        const auto Q = MakeMbKey(I);
+        ReuseRejectReason R = ReuseRejectReason::CacheMiss;
+        const auto* Dir = Replay.LookupReusableDirect(Q, R, false);
+        assert(Dir != nullptr && R == ReuseRejectReason::None &&
+               Dir->Payload.size() == 128U &&
+               Dir->Payload[0] == static_cast<uint8_t>(I & 0xFFU));
+        ++Hits;
+      }
+    }
+#if !WAFEX_TEST_HAS_ASAN
+    g_count_allocs = false;
+    assert(g_alloc_count == 0ULL);
+#endif
+    assert(Hits == 1800ULL && Replay.Stats().Hits == 1800ULL);
+    assert(Replay.Stats().Evictions == 0ULL && Replay.Size() == kEntries);
+    std::cout << "[PASS] Z3 W427 Replay600x4Cache: entries=600 hits=" << Hits
+              << " evictions=0 steady_allocs=0 bytes=" << Replay.TotalStorageBytes()
+              << " max_bytes=" << Replay.MaxTotalBytes() << "\n";
+  }
+}
+
 void TestLruEvictionAndStress() {
   ColdFrontendReuseCache Cache(4U);
   for (uint64_t I = 0; I < 64ULL; ++I) {
@@ -1190,6 +1390,7 @@ int main() {
   TestWordHashAndPageBloomSoundness();
   TestZeroAllocFastPathAndKeyView();
   TestRepeatableCrossExecReuse();
+  TestByteBudgetAndAntiThrash4xReplay();
   TestByteTamper();
   TestBoundaryAndOptionMismatches();
   TestAuthEpochSessionAndInvalidation();

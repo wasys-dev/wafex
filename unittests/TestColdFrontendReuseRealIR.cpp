@@ -2740,6 +2740,349 @@ int main() {
     munmap(RawPage20, 8192u);
   }
 
+  // Step 21: Z3 W427 — Bounded byte-budget LRU (2048 default, 16 MiB cap),
+  // exact decoded-span hashing (avoid storing/hashing 4 KiB page tail),
+  // 600-entry MultiBlockJIT 4x replay (1800/1800 hits, 0 evictions), and
+  // real-FEX 4x BusyBox replay across 8 distinct multi-block + closed functions
+  // proving decode_ra_calls=8/32 (-75%!) and produced_modules=32/32 byte-exact!
+  std::printf("[STEP] 21 Z3 W427 byte-budget LRU + decoded-span hashing + 4x BusyBox replay\n");
+  std::fflush(stdout);
+  {
+    void* RawPage21 = mmap(nullptr, 8192u, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(RawPage21 != MAP_FAILED);
+    auto* Page21 = static_cast<uint8_t*>(RawPage21);
+    const uint64_t Base21 = reinterpret_cast<uintptr_t>(Page21);
+    std::memset(Page21, 0x90, 8192u);
+    LocalSysH SysH21; SysH21.Base = Base21; SysH21.Size = 8192ULL;
+
+    FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+    ImportsMbTail.EnableMultiblock = true;
+    ImportsMbTail.InlineExternalTLB = true;
+    ImportsMbTail.HoistFastMemHelpers = true;
+    ImportsMbTail.MemoryLoad = 1U;
+    ImportsMbTail.MemoryStore = 2U;
+    ImportsMbTail.ResolveTailTarget = 100U;
+    ImportsMbTail.TailBlockType = 1U;
+
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    auto MbCtx21 = FEXCore::Context::Context::CreateNewContext(HF);
+    MbCtx21->SetSignalDelegator(&SigDel);
+    MbCtx21->SetSyscallHandler(&SysH21);
+    CHECK(MbCtx21->InitCore());
+    auto* MbImpl21 = static_cast<FEXCore::Context::ContextImpl*>(MbCtx21.get());
+    auto* MbThr21 = MbCtx21->CreateThread();
+    CHECK(MbThr21 && MbThr21->PassManager && MbThr21->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*MbThr21->PassManager);
+    {
+      auto* TF = MbThr21->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    // Build 8 distinct real multi-block + closed functions on 8 KiB Page21.
+    static constexpr uint8_t Fn0_MbLoop[] = {
+      0x31, 0xC0, 0x48, 0x85, 0xFF, 0x74, 0x08,
+      0x48, 0x01, 0xF8, 0x48, 0xFF, 0xCF, 0x75, 0xF8, 0xC3
+    };
+    static constexpr uint8_t Fn1_Diamond[] = {
+      0x85, 0xFF, 0x74, 0x06, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3,
+      0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3
+    };
+    static constexpr uint8_t Fn2_RepMovsb[]  = {0xF3, 0xA4, 0xC3};
+    static constexpr uint8_t Fn3_EndbrRet[]  = {0xF3, 0x0F, 0x1E, 0xFA, 0xB8, 0x09, 0x00, 0x00, 0x00, 0xC3};
+    static constexpr uint8_t Fn4_JmpReg[]    = {0x48, 0x89, 0xF8, 0xFF, 0xE0};
+    static constexpr uint8_t Fn5_LeaveRet[]  = {0xC9, 0xC3};
+    static constexpr uint8_t Fn6_CallStub[]  = {0xB8, 0x07, 0x00, 0x00, 0x00, 0xC3};
+    // Fn6 (call rel32 + continuation) placed at 0x200 calling stub at 0x260.
+    const uint64_t CallPC21 = Base21 + 0x200u;
+    const uint64_t CalleePC21 = Base21 + 0x260u;
+    std::memcpy(Page21 + 0x260u, Fn6_CallStub, sizeof(Fn6_CallStub));
+    const int32_t Disp21 = static_cast<int32_t>(static_cast<int64_t>(CalleePC21 - (CallPC21 + 5ULL + 5ULL)));
+    uint8_t Fn6_CallCont[] = {
+      0xBF, 0x01, 0x00, 0x00, 0x00,
+      0xE8, 0x00, 0x00, 0x00, 0x00,
+      0xB8, 0x2A, 0x00, 0x00, 0x00,
+      0xC3
+    };
+    std::memcpy(Fn6_CallCont + 6, &Disp21, 4);
+    // Fn7 (cross-page HasPage2=true) at 0xFF4 -> 0x1020.
+    static constexpr uint8_t Fn7_P1[] = {
+      0x85, 0xFF, 0x74, 0x28, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3
+    };
+    static constexpr uint8_t Fn7_P2[] = {0xB8, 0x07, 0x00, 0x00, 0x00, 0xC3};
+
+    struct ReplayFn {
+      uint64_t EntryPC;
+      size_t Page1Off;
+      size_t RegionSize;     // Simulated large page region (up to 4096 B)
+      size_t ProvenP1Span;   // Exact decoded span covering all decoded bytes
+      bool HasPage2;
+      size_t Page2Size;
+      size_t ProvenP2Span;
+      uint32_t CallSiteInsns;
+      uint64_t CallSiteTarget;
+    };
+
+    std::memcpy(Page21 + 0x000u, Fn0_MbLoop, sizeof(Fn0_MbLoop));
+    std::memcpy(Page21 + 0x080u, Fn1_Diamond, sizeof(Fn1_Diamond));
+    std::memcpy(Page21 + 0x100u, Fn2_RepMovsb, sizeof(Fn2_RepMovsb));
+    std::memcpy(Page21 + 0x140u, Fn3_EndbrRet, sizeof(Fn3_EndbrRet));
+    std::memcpy(Page21 + 0x180u, Fn4_JmpReg, sizeof(Fn4_JmpReg));
+    std::memcpy(Page21 + 0x1C0u, Fn5_LeaveRet, sizeof(Fn5_LeaveRet));
+    std::memcpy(Page21 + 0x200u, Fn6_CallCont, sizeof(Fn6_CallCont));
+    std::memcpy(Page21 + 0xFF4u, Fn7_P1, sizeof(Fn7_P1));
+    std::memcpy(Page21 + 0x1020u, Fn7_P2, sizeof(Fn7_P2));
+
+    const ReplayFn Fns[8] = {
+      {Base21 + 0x000u, 0x000u, 0x080U, sizeof(Fn0_MbLoop),  false, 0U,     0U,                 0U, 0ULL},
+      {Base21 + 0x080u, 0x080u, 0x080U, sizeof(Fn1_Diamond), false, 0U,     0U,                 0U, 0ULL},
+      {Base21 + 0x100u, 0x100u, 0x040U, sizeof(Fn2_RepMovsb),false, 0U,     0U,                 0U, 0ULL},
+      {Base21 + 0x140u, 0x140u, 0x040U, sizeof(Fn3_EndbrRet),false, 0U,     0U,                 0U, 0ULL},
+      {Base21 + 0x180u, 0x180u, 0x040U, sizeof(Fn4_JmpReg),  false, 0U,     0U,                 0U, 0ULL},
+      {Base21 + 0x1C0u, 0x1C0u, 0x040U, sizeof(Fn5_LeaveRet),false, 0U,     0U,                 0U, 0ULL},
+      {Base21 + 0x200u, 0x200u, 0x060U, sizeof(Fn6_CallCont),false, 0U,     0U,                 2U, CalleePC21},
+      {Base21 + 0xFF4u, 0xFF4u, 0x00CU, sizeof(Fn7_P1),      true,  0x080U, 0x20U + sizeof(Fn7_P2), 0U, 0ULL},
+    };
+
+    // Precompute fresh baselines for all 8 functions.
+    std::vector<fextl::vector<uint8_t>> Baselines(8);
+    for (size_t I = 0; I < 8U; ++I) {
+      MbThr21->CurrentFrame->State.rip = Fns[I].EntryPC;
+      MbThr21->FrontendDecoder->SetupDecodeInstructionsAtEntry(MbThr21, Fns[I].EntryPC, 64u);
+      auto Gen = MbImpl21->GenerateIR(MbThr21, Fns[I].EntryPC, false, 64u);
+      CHECK(Gen.IRView && Gen.IRView->PostRA() && Gen.TotalInstructions > 0U);
+      if (I == 0U) {
+        CHECK(Gen.IRView->GetHeader()->BlockCount >= 3U);
+      }
+      if (I == 6U) {
+        // BranchHint::Call stays strictly rejected for 32->64 BudgetProof!
+        CHECK(!CapturedIRListSnapshot::IsTerminalExitForBudgetProof(*Gen.IRView));
+      }
+      const auto W = FEXCore::CPU::CompileWasm64IR(
+          *Gen.IRView, Fns[I].EntryPC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+      Baselines[I] = W.FunctionBody;
+    }
+
+    auto MakeKey21 = [&](const ReplayFn& F) {
+      ColdFrontendReuseKeyView K {};
+      K.GuestArch = KeyA.GuestArch;
+      K.EntryPC = F.EntryPC;
+      K.BasePC = F.EntryPC;
+      K.RegionCodeSize = static_cast<uint32_t>(F.RegionSize);
+      K.DecodedBytes = static_cast<uint32_t>(F.RegionSize);
+      K.GuestBytesPtr = Page21 + F.Page1Off;
+      K.GuestBytesSize = F.RegionSize;
+      K.ProvenPage1SpanBytes = static_cast<uint32_t>(F.ProvenP1Span);
+      if (F.HasPage2) {
+        K.HasPage2 = true;
+        K.Page2Base = Base21 + 0x1000u;
+        K.Page2Size = static_cast<uint32_t>(F.Page2Size);
+        K.Page2BytesPtr = Page21 + 0x1000u;
+        K.Page2BytesSize = F.Page2Size;
+        K.ProvenPage2SpanBytes = static_cast<uint32_t>(F.ProvenP2Span);
+      }
+      K.MaxInstructions = 64U;
+      K.BudgetContextSafe = true;
+      K.BudgetMemoryPages = 16ULL;
+      K.EnableMultiblock = true;
+      K.EnableTailChaining = true;
+      K.HoistFastMemHelpers = true;
+      K.InlineExternalTLB = true;
+      K.RegionKind = FrontendRegionKind::MultiBlockJIT;
+      K.CodePageEpoch = 99ULL;
+      K.PageAuthFlags = 0x5ULL;
+      K.SessionId = 2026ULL;
+      return K;
+    };
+
+    // Real-FEX 4x BusyBox replay across 8 distinct functions.
+    ColdProbeFallbackReuseSession Sess21;
+    CHECK(Sess21.Capacity() == 2048U);
+    CHECK(Sess21.MaxTotalBytes() == 16U * 1024U * 1024U);
+    size_t DecodeRaCalls = 0;
+    size_t ProducedModules = 0;
+    std::vector<std::vector<uint8_t>> RefData(8), RefList(8);
+    std::vector<const CapturedIRListSnapshot*> SnapPtrs(8, nullptr);
+
+    for (int Exec = 0; Exec < 4; ++Exec) {
+      for (size_t I = 0; I < 8U; ++I) {
+        const auto K = MakeKey21(Fns[I]);
+        std::optional<FEXCore::IR::IRListView> View;
+        ColdFrontendSnapshotMeta OutM {};
+        ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+        if (Sess21.TryReuseExactRepeatableView(K, View, OutM, RR)) {
+          CHECK(View.has_value() && RR == ReuseRejectReason::None);
+          CHECK(OutM.CallSiteInsns == Fns[I].CallSiteInsns &&
+                OutM.CallSiteTarget == Fns[I].CallSiteTarget);
+          const auto W = FEXCore::CPU::CompileWasm64IR(
+              *View, Fns[I].EntryPC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+          CHECK(BytesEqual(W.FunctionBody, Baselines[I]));
+          CHECK(std::memcmp(SnapPtrs[I]->DataPtr(), RefData[I].data(), RefData[I].size()) == 0);
+          CHECK(std::memcmp(SnapPtrs[I]->ListPtr(), RefList[I].data(), RefList[I].size()) == 0);
+          ++ProducedModules;
+        } else {
+          CHECK(Exec == 0 && RR == ReuseRejectReason::CacheMiss);
+          ++DecodeRaCalls;
+          MbThr21->CurrentFrame->State.rip = Fns[I].EntryPC;
+          MbThr21->FrontendDecoder->SetupDecodeInstructionsAtEntry(MbThr21, Fns[I].EntryPC, 64u);
+          auto Gen = MbImpl21->GenerateIR(MbThr21, Fns[I].EntryPC, false, 64u);
+          CHECK(Gen.IRView && Gen.IRView->PostRA() && Gen.TotalInstructions > 0U);
+          ColdFrontendSnapshotMeta M {};
+          M.DecodedInstructions = static_cast<uint32_t>(Gen.TotalInstructions);
+          M.DecodedBytes = static_cast<uint32_t>(Fns[I].RegionSize);
+          M.ExactExceptionBoundaryPC = Fns[I].EntryPC + Fns[I].ProvenP1Span;
+          M.PageAuthFlags = 0x5ULL; M.CodePageEpoch = 99ULL; M.SessionId = 2026ULL;
+          M.CallSiteInsns = Fns[I].CallSiteInsns;
+          M.CallSiteTarget = Fns[I].CallSiteTarget;
+          CHECK(Sess21.RecordExactFrontendView(K, *Gen.IRView, M));
+          const auto* SP = Sess21.LookupReusableSnapshotView(K, OutM, RR, false);
+          CHECK(SP != nullptr && RR == ReuseRejectReason::None);
+          CHECK(SP->GuestBytesSize == Fns[I].ProvenP1Span);
+          if (Fns[I].HasPage2) {
+            CHECK(SP->Page2BytesSize == Fns[I].ProvenP2Span);
+          }
+          SnapPtrs[I] = SP;
+          RefData[I].assign(SP->DataPtr(), SP->DataPtr() + SP->DataSize);
+          RefList[I].assign(SP->ListPtr(), SP->ListPtr() + SP->ListSize);
+          const auto W = FEXCore::CPU::CompileWasm64IR(
+              SP->RestoreIRListView(), Fns[I].EntryPC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+          CHECK(BytesEqual(W.FunctionBody, Baselines[I]));
+          ++ProducedModules;
+        }
+      }
+    }
+    CHECK(DecodeRaCalls == 8U && ProducedModules == 32U);
+    CHECK(Sess21.Size() == 8U && Sess21.CacheStats().Evictions == 0U);
+    const size_t SpanSlicedBytes = Sess21.TotalStorageBytes();
+    CHECK(SpanSlicedBytes <= Sess21.MaxTotalBytes());
+
+    // Span-tamper soundness on Fn0 (Page1) and Fn7 (Page2):
+    // - tamper at ProvenSpan - 1 -> BytesMismatch
+    // - tamper at ProvenSpan + 1 (unused page tail) -> STILL HIT
+    // - truncated Query.GuestBytesSize < ProvenSpan -> BytesMismatch
+    {
+      std::vector<uint8_t> Buf0(Page21 + Fns[0].Page1Off, Page21 + Fns[0].Page1Off + Fns[0].RegionSize);
+      Buf0[Fns[0].ProvenP1Span - 1U] ^= 0x01U;
+      auto QTamper = MakeKey21(Fns[0]); QTamper.GuestBytesPtr = Buf0.data();
+      std::optional<FEXCore::IR::IRListView> V; ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::None;
+      CHECK(!Sess21.TryReuseExactRepeatableView(QTamper, V, OM, RR) && RR == ReuseRejectReason::BytesMismatch);
+
+      Buf0[Fns[0].ProvenP1Span - 1U] ^= 0x01U;
+      Buf0[Fns[0].ProvenP1Span + 1U] ^= 0xFFU; // Untouched tail outside decoded span!
+      CHECK(Sess21.TryReuseExactRepeatableView(QTamper, V, OM, RR) && RR == ReuseRejectReason::None);
+
+      // Page2 tamper at ProvenP2Span - 1 -> BytesMismatch; tail past ProvenP2Span -> STILL HIT.
+      std::vector<uint8_t> BufP2(Page21 + 0x1000u, Page21 + 0x1000u + Fns[7].Page2Size);
+      BufP2[Fns[7].ProvenP2Span - 1U] ^= 0x01U;
+      auto QP2T = MakeKey21(Fns[7]); QP2T.Page2BytesPtr = BufP2.data();
+      CHECK(!Sess21.TryReuseExactRepeatableView(QP2T, V, OM, RR) && RR == ReuseRejectReason::BytesMismatch);
+      BufP2[Fns[7].ProvenP2Span - 1U] ^= 0x01U;
+      BufP2[Fns[7].ProvenP2Span + 1U] ^= 0xFFU;
+      CHECK(Sess21.TryReuseExactRepeatableView(QP2T, V, OM, RR) && RR == ReuseRejectReason::None);
+    }
+
+    // 600-entry MultiBlockJIT 4x replay on default 2048-entry ColdProbeFallbackReuseSession
+    // using real captured MbLoop IR + full 4 KiB page views sliced to ProvenPage1SpanBytes.
+    uint64_t Mb600Hits = 0;
+    size_t Mb600TotalBytes = 0;
+    {
+      MbThr21->CurrentFrame->State.rip = Fns[0].EntryPC;
+      MbThr21->FrontendDecoder->SetupDecodeInstructionsAtEntry(MbThr21, Fns[0].EntryPC, 64u);
+      auto GenTpl = MbImpl21->GenerateIR(MbThr21, Fns[0].EntryPC, false, 64u);
+      CHECK(GenTpl.IRView && GenTpl.IRView->PostRA());
+      ColdProbeFallbackReuseSession S600;
+      std::vector<uint8_t> Page4K(4096U, 0x90U);
+      std::memcpy(Page4K.data(), Fn0_MbLoop, sizeof(Fn0_MbLoop));
+      constexpr uint64_t kN = 600ULL;
+      for (uint64_t I = 0; I < kN; ++I) {
+        auto K = MakeKey21(Fns[0]);
+        K.EntryPC = 0x10000000ULL + I * 0x1000ULL;
+        K.BasePC = K.EntryPC;
+        K.RegionCodeSize = 4096U;
+        K.DecodedBytes = 4096U;
+        K.GuestBytesPtr = Page4K.data();
+        K.GuestBytesSize = 4096U;
+        K.ProvenPage1SpanBytes = static_cast<uint32_t>(sizeof(Fn0_MbLoop));
+        ColdFrontendSnapshotMeta M {};
+        M.DecodedInstructions = static_cast<uint32_t>(GenTpl.TotalInstructions);
+        M.DecodedBytes = 4096U;
+        M.ExactExceptionBoundaryPC = K.EntryPC + sizeof(Fn0_MbLoop);
+        M.PageAuthFlags = 0x5ULL; M.CodePageEpoch = 99ULL; M.SessionId = 2026ULL;
+        CHECK(S600.RecordExactFrontendView(K, *GenTpl.IRView, M));
+      }
+      Mb600TotalBytes = S600.TotalStorageBytes();
+      CHECK(S600.Size() == kN && S600.CacheStats().Evictions == 0ULL);
+      CHECK(S600.CacheStats().ByteBudgetEvictions == 0ULL);
+      CHECK(Mb600TotalBytes <= S600.MaxTotalBytes());
+      // Span slicing stores only 16 B guest bytes instead of 4096 B per entry!
+      CHECK(Mb600TotalBytes < kN * 4096U);
+      for (int Exec = 2; Exec <= 4; ++Exec) {
+        for (uint64_t I = 0; I < kN; ++I) {
+          auto K = MakeKey21(Fns[0]);
+          K.EntryPC = 0x10000000ULL + I * 0x1000ULL;
+          K.BasePC = K.EntryPC;
+          K.RegionCodeSize = 4096U;
+          K.DecodedBytes = 4096U;
+          K.GuestBytesPtr = Page4K.data();
+          K.GuestBytesSize = 4096U;
+          K.ProvenPage1SpanBytes = static_cast<uint32_t>(sizeof(Fn0_MbLoop));
+          std::optional<FEXCore::IR::IRListView> V; ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::None;
+          CHECK(S600.TryReuseExactRepeatableView(K, V, OM, RR) && V.has_value() && RR == ReuseRejectReason::None);
+          ++Mb600Hits;
+        }
+      }
+      CHECK(Mb600Hits == 1800ULL && S600.CacheStats().Evictions == 0ULL);
+
+      // Byte-budget eviction + oversized single-entry fail-closed guard on session.
+      ColdProbeFallbackReuseSession Tiny(100U);
+      const size_t OneEntryBytes = Mb600TotalBytes / kN;
+      Tiny.SetMaxTotalBytes(OneEntryBytes * 2U + 16U);
+      Tiny.SetMaxSingleEntryBytes(OneEntryBytes + 8U);
+      for (uint64_t I = 0; I < 3ULL; ++I) {
+        auto K = MakeKey21(Fns[0]);
+        K.EntryPC = 0x20000000ULL + I * 0x1000ULL;
+        K.BasePC = K.EntryPC;
+        K.RegionCodeSize = 4096U; K.DecodedBytes = 4096U;
+        K.GuestBytesPtr = Page4K.data(); K.GuestBytesSize = 4096U;
+        K.ProvenPage1SpanBytes = static_cast<uint32_t>(sizeof(Fn0_MbLoop));
+        ColdFrontendSnapshotMeta M {};
+        M.DecodedInstructions = static_cast<uint32_t>(GenTpl.TotalInstructions);
+        M.DecodedBytes = 4096U;
+        M.ExactExceptionBoundaryPC = K.EntryPC + sizeof(Fn0_MbLoop);
+        M.PageAuthFlags = 0x5ULL; M.CodePageEpoch = 99ULL; M.SessionId = 2026ULL;
+        CHECK(Tiny.RecordExactFrontendView(K, *GenTpl.IRView, M));
+      }
+      CHECK(Tiny.Size() == 2U && Tiny.TotalStorageBytes() <= Tiny.MaxTotalBytes());
+      CHECK(Tiny.CacheStats().ByteBudgetEvictions == 1ULL);
+      // Un-sliced 4 KiB guest page exceeds MaxSingleEntryBytes -> rejected with 0 evictions!
+      auto OversizedK = MakeKey21(Fns[0]);
+      OversizedK.EntryPC = 0x20009000ULL; OversizedK.BasePC = OversizedK.EntryPC;
+      OversizedK.RegionCodeSize = 4096U; OversizedK.DecodedBytes = 4096U;
+      OversizedK.GuestBytesPtr = Page4K.data(); OversizedK.GuestBytesSize = 4096U;
+      OversizedK.ProvenPage1SpanBytes = 0U;
+      ColdFrontendSnapshotMeta OversizedM {};
+      OversizedM.DecodedInstructions = static_cast<uint32_t>(GenTpl.TotalInstructions);
+      OversizedM.DecodedBytes = 4096U;
+      OversizedM.ExactExceptionBoundaryPC = OversizedK.EntryPC + sizeof(Fn0_MbLoop);
+      OversizedM.PageAuthFlags = 0x5ULL; OversizedM.CodePageEpoch = 99ULL; OversizedM.SessionId = 2026ULL;
+      CHECK(!Tiny.RecordExactFrontendView(OversizedK, *GenTpl.IRView, OversizedM));
+      CHECK(Tiny.Size() == 2U && Tiny.CacheStats().ByteBudgetEvictions == 1ULL);
+    }
+
+    std::printf("[PASS] Z3 W427 BusyBoxReplay4xRealIR: fns=8 decode_ra_calls=%zu/32 produced_modules=%zu/32 mb600_hits=%llu total_bytes=%zu span_sliced_bytes=%zu immutable_ir=1 span_tamper_reject=1 tail_ignored=1 byte_budget_evict=1 oversized_reject=1 call_bp_reject=1\n",
+                DecodeRaCalls, ProducedModules, static_cast<unsigned long long>(Mb600Hits),
+                Mb600TotalBytes, SpanSlicedBytes);
+    std::fflush(stdout);
+
+    MbCtx21->DestroyThread(MbThr21);
+    MbCtx21.reset();
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    munmap(RawPage21, 8192u);
+  }
+
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
               FreshWasmA.FunctionBody.size(), FreshWasmB.FunctionBody.size(), TakenArt.Payload.size());
 

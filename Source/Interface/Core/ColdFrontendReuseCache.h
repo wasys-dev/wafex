@@ -95,6 +95,14 @@ struct ColdFrontendReuseKeyView {
   const uint8_t* Page2BytesPtr {nullptr};
   size_t Page2BytesSize {0};
 
+  // Optional exact decoded guest byte span lengths covering every decoded
+  // instruction byte (including any trailing partial-decode check).
+  // 0 means "store/match full GuestBytesSize / Page2BytesSize".
+  // Strictly fail-closed: must satisfy ProvenSpan <= BytesSize, and lookup
+  // must satisfy Query.BytesSize >= Slot.StoredBytesSize.
+  uint32_t ProvenPage1SpanBytes {0};
+  uint32_t ProvenPage2SpanBytes {0};
+
   uint32_t MaxInstructions {0};
   bool BudgetContextSafe {false};
   uint64_t BudgetMemoryPages {0};
@@ -177,6 +185,7 @@ struct ColdFrontendReuseStats {
   uint64_t RejectSession {0};
   uint64_t RejectArch {0};
   uint64_t Evictions {0};
+  uint64_t ByteBudgetEvictions {0};
   uint64_t Invalidations {0};
 };
 
@@ -193,11 +202,14 @@ struct ColdFrontendReuseStats {
 //      Invalidate* method.
 class ColdFrontendReuseCache {
 public:
-  // Lazy std::list allocation (0 heap bytes until Store); 512 avoids
-  // self-eviction across Alpine boots (~380 filtered BudgetProof stores).
-  static constexpr size_t kDefaultMaxEntries = 512;
+  // Lazy flat-slot allocation (0 heap bytes until Store); 2048 avoids
+  // cross-exec thrashing across ~1k-2k BusyBox blocks.
+  static constexpr size_t kDefaultMaxEntries = 2048U;
+  static constexpr size_t kDefaultMaxTotalBytes = 16U * 1024U * 1024U;
+  static constexpr size_t kDefaultMaxSingleEntryBytes = 256U * 1024U;
 
-  explicit ColdFrontendReuseCache(size_t MaxEntries = kDefaultMaxEntries) noexcept;
+  explicit ColdFrontendReuseCache(size_t MaxEntries = kDefaultMaxEntries,
+                                  size_t MaxTotalBytes = kDefaultMaxTotalBytes) noexcept;
 
   // Store a verified frontend artifact under Key. Replaces an existing entry
   // with identical (EntryPC, BasePC, SessionId, RegionKind) or evicts LRU.
@@ -281,6 +293,11 @@ public:
   [[nodiscard]] size_t Size() const noexcept { return ActiveCount_; }
   [[nodiscard]] size_t SlotStorageSize() const noexcept { return Slots_.size(); }
   [[nodiscard]] size_t Capacity() const noexcept { return MaxEntries_; }
+  void SetMaxTotalBytes(size_t MaxBytes) noexcept { MaxTotalBytes_ = MaxBytes; }
+  [[nodiscard]] size_t MaxTotalBytes() const noexcept { return MaxTotalBytes_; }
+  void SetMaxSingleEntryBytes(size_t MaxBytes) noexcept { MaxSingleEntryBytes_ = MaxBytes; }
+  [[nodiscard]] size_t MaxSingleEntryBytes() const noexcept { return MaxSingleEntryBytes_; }
+  [[nodiscard]] size_t TotalStorageBytes() const noexcept { return TotalStorageBytes_; }
   [[nodiscard]] const ColdFrontendReuseStats& Stats() const noexcept { return Stats_; }
   void ResetStats() noexcept { Stats_ = {}; }
 
@@ -311,13 +328,14 @@ public:
       bool AllowCommonFrontend = false,
       const ColdFrontendArtifact* StoredArtifact = nullptr,
       uint64_t StoredBytesHash = 0ULL,
-      uint64_t QueryBytesHash = 0ULL) noexcept;
+      uint64_t QueryBytesHash = 0ULL,
+      bool AllowSpanPrefix = false) noexcept;
   [[nodiscard]] static bool RangesOverlap(uint64_t ABase, uint64_t ASize,
                                           uint64_t BBase, uint64_t BSize) noexcept;
   [[nodiscard]] static bool PointInRange(uint64_t Point, uint64_t Base, uint64_t Size) noexcept;
   [[nodiscard]] static uint32_t GuestPCBloomBit(uint64_t EntryPC) noexcept {
     const uint64_t H = EntryPC * 11400714819323198485ULL;
-    return static_cast<uint32_t>((H >> 53) & 2047U);
+    return static_cast<uint32_t>((H >> 52) & 4095U);
   }
   [[nodiscard]] static uint32_t PageBloomBit(uint64_t Address) noexcept {
     const uint64_t Page = Address >> 12;
@@ -349,6 +367,7 @@ private:
     uint32_t Next {kInvalidSlotIdx};
     bool Active {false};
     uint64_t BytesHash {0};
+    size_t StoredBytes {0};
     Entry Data {};
   };
 
@@ -371,7 +390,10 @@ private:
                              bool AllowCommonFrontend = false) const noexcept;
 
   size_t MaxEntries_ {kDefaultMaxEntries};
-  uint64_t PcBloom_[32] {};        // 2048-bit PC bloom filter.
+  size_t MaxTotalBytes_ {kDefaultMaxTotalBytes};
+  size_t MaxSingleEntryBytes_ {kDefaultMaxSingleEntryBytes};
+  size_t TotalStorageBytes_ {0};
+  uint64_t PcBloom_[64] {};        // 4096-bit PC bloom filter.
   uint64_t PageBloom_[4] {};       // 256-bit 4 KiB page bloom filter.
   bool PageBloomSaturated_ {false};
   std::vector<SlotNode> Slots_ {}; // Flat intrusive LRU (zero per-entry node heap allocs).

@@ -68,6 +68,7 @@ struct CapturedIRListSnapshot {
   // (1 allocation instead of 3-4).
   AlignedBuffer CompactStorage {};
   size_t CompactCapacity {0};
+  size_t CompactUsedBytes {0};
   size_t GuestBytesSize {0};
   size_t Page2BytesSize {0};
   size_t DataOffset {0};
@@ -201,7 +202,8 @@ struct ColdProbeFallbackStats {
 class ColdProbeFallbackReuseSession {
 public:
   explicit ColdProbeFallbackReuseSession(
-      size_t MaxEntries = ColdFrontendReuseCache::kDefaultMaxEntries) noexcept;
+      size_t MaxEntries = ColdFrontendReuseCache::kDefaultMaxEntries,
+      size_t MaxTotalBytes = ColdFrontendReuseCache::kDefaultMaxTotalBytes) noexcept;
 
   // Producer: record a declined SingleBlockColdProbe IRListView for immediate
   // compatible SingleBlockJIT fallback. Strictly rejects non-SingleBlockColdProbe
@@ -281,6 +283,11 @@ public:
   // allocation, or LRU eviction (default false preserves all existing callers).
   void SetStoreOnlyBudgetProofEligible(bool Enabled) noexcept { StoreOnlyBudgetProofEligible_ = Enabled; }
   [[nodiscard]] bool StoreOnlyBudgetProofEligible() const noexcept { return StoreOnlyBudgetProofEligible_; }
+  void SetMaxTotalBytes(size_t MaxBytes) noexcept { MaxTotalBytes_ = MaxBytes; }
+  [[nodiscard]] size_t MaxTotalBytes() const noexcept { return MaxTotalBytes_; }
+  void SetMaxSingleEntryBytes(size_t MaxBytes) noexcept { MaxSingleEntryBytes_ = MaxBytes; }
+  [[nodiscard]] size_t MaxSingleEntryBytes() const noexcept { return MaxSingleEntryBytes_; }
+  [[nodiscard]] size_t TotalStorageBytes() const noexcept { return TotalStorageBytes_; }
 
   [[nodiscard]] const ColdProbeFallbackStats& SessionStats() const noexcept { return SessionStats_; }
   [[nodiscard]] const ColdFrontendReuseStats& CacheStats() const noexcept { return CacheStats_; }
@@ -314,6 +321,8 @@ private:
     uint32_t Prev {kInvalidSlotIdx};
     uint32_t Next {kInvalidSlotIdx};
     bool Active {false};
+    bool Page1SpanSliced {false};
+    bool Page2SpanSliced {false};
     uint64_t BytesHash {0};
     uint64_t Page2BytesHash {0};
     DirectSlot Data {};
@@ -344,8 +353,11 @@ private:
                                     ReuseRejectReason& OutReason);
 
   size_t MaxEntries_ {ColdFrontendReuseCache::kDefaultMaxEntries};
+  size_t MaxTotalBytes_ {ColdFrontendReuseCache::kDefaultMaxTotalBytes};
+  size_t MaxSingleEntryBytes_ {ColdFrontendReuseCache::kDefaultMaxSingleEntryBytes};
+  size_t TotalStorageBytes_ {0};
   bool StoreOnlyBudgetProofEligible_ {false};
-  uint64_t PcBloom_[32] {};          // 2048-bit PC bloom filter.
+  uint64_t PcBloom_[64] {};          // 4096-bit PC bloom filter.
   uint64_t PageBloom_[4] {};         // 256-bit 4 KiB page bloom filter.
   bool PageBloomSaturated_ {false};
   std::vector<SlotNode> Slots_ {};   // Flat intrusive LRU (zero per-entry node heap allocs).

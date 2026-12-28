@@ -6,11 +6,13 @@
 
 namespace Wafex::GuestIR {
 
-ColdFrontendReuseCache::ColdFrontendReuseCache(size_t MaxEntries) noexcept
-    : MaxEntries_(MaxEntries) {}
+ColdFrontendReuseCache::ColdFrontendReuseCache(size_t MaxEntries,
+                                               size_t MaxTotalBytes) noexcept
+    : MaxEntries_(MaxEntries), MaxTotalBytes_(MaxTotalBytes) {}
 
 bool ColdFrontendReuseCache::IsKeyViewWellFormed(const ColdFrontendReuseKeyView& Key) noexcept {
-  if (!Key.HasPage2 && (Key.Page2Base != 0ULL || Key.Page2Size != 0U || Key.Page2BytesSize != 0U)) {
+  if (!Key.HasPage2 && (Key.Page2Base != 0ULL || Key.Page2Size != 0U || Key.Page2BytesSize != 0U ||
+                        Key.ProvenPage2SpanBytes != 0U)) {
     return false;
   }
   if (Key.HasPage2 && Key.Page2Size == 0U) {
@@ -24,6 +26,14 @@ bool ColdFrontendReuseCache::IsKeyViewWellFormed(const ColdFrontendReuseKeyView&
     return false;
   }
   if (Key.GuestBytesSize > 0U && Key.GuestBytesPtr == nullptr) {
+    return false;
+  }
+  if (Key.ProvenPage1SpanBytes > 0U &&
+      static_cast<size_t>(Key.ProvenPage1SpanBytes) > Key.GuestBytesSize) {
+    return false;
+  }
+  if (Key.ProvenPage2SpanBytes > 0U &&
+      (!Key.HasPage2 || static_cast<size_t>(Key.ProvenPage2SpanBytes) > Key.Page2BytesSize)) {
     return false;
   }
   return true;
@@ -69,7 +79,8 @@ ReuseRejectReason ColdFrontendReuseCache::ValidateMatchViewWithBytes(
     bool AllowCommonFrontend,
     const ColdFrontendArtifact* StoredArtifact,
     uint64_t StoredBytesHash,
-    uint64_t QueryBytesHash) noexcept {
+    uint64_t QueryBytesHash,
+    bool AllowSpanPrefix) noexcept {
   if (Stored.EntryPC != Query.EntryPC) {
     return (Stored.SessionId != Query.SessionId) ? ReuseRejectReason::SessionMismatch
            : (Stored.GuestArch != Query.GuestArch) ? ReuseRejectReason::ArchMismatch
@@ -156,6 +167,19 @@ ReuseRejectReason ColdFrontendReuseCache::ValidateMatchViewWithBytes(
   }
   if (Stored.CodePageEpoch != Query.CodePageEpoch) {
     return ReuseRejectReason::EpochMismatch;
+  }
+  if (AllowSpanPrefix) {
+    // Exact decoded-span prefix match: fail-closed unless Query covers the
+    // entire stored decoded span and matches byte-for-byte.
+    if (StoredBytesSize == 0U || Query.GuestBytesSize < StoredBytesSize) {
+      return ReuseRejectReason::BytesMismatch;
+    }
+    if (StoredBytesPtr == nullptr || Query.GuestBytesPtr == nullptr ||
+        (StoredBytesHash != 0ULL && QueryBytesHash != 0ULL && StoredBytesHash != QueryBytesHash) ||
+        std::memcmp(StoredBytesPtr, Query.GuestBytesPtr, StoredBytesSize) != 0) {
+      return ReuseRejectReason::BytesMismatch;
+    }
+    return ReuseRejectReason::None;
   }
   if (StoredBytesSize != Query.GuestBytesSize) {
     return ReuseRejectReason::BytesMismatch;
@@ -435,6 +459,8 @@ void ColdFrontendReuseCache::FreeActiveSlotNoRebuild(uint32_t Idx) noexcept {
   UnlinkActive(Idx);
   N.Active = false;
   --ActiveCount_;
+  TotalStorageBytes_ = (TotalStorageBytes_ >= N.StoredBytes) ? (TotalStorageBytes_ - N.StoredBytes) : 0U;
+  N.StoredBytes = 0U;
   N.BytesHash = 0ULL;
   N.Data.Key.GuestBytes.clear();
   N.Data.Artifact.Payload.clear();
@@ -522,7 +548,14 @@ void AssignArtifactPreservingCapacity(ColdFrontendArtifact& Dst, const ColdFront
 
 bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
                                    const ColdFrontendArtifact& Artifact) {
-  if (MaxEntries_ == 0U || !IsKeyWellFormed(Key)) {
+  if (MaxEntries_ == 0U || MaxTotalBytes_ == 0U || !IsKeyWellFormed(Key)) {
+    return false;
+  }
+  if (Key.GuestBytes.size() > std::numeric_limits<size_t>::max() - Artifact.Payload.size()) {
+    return false;
+  }
+  const size_t EntryBytes = Key.GuestBytes.size() + Artifact.Payload.size();
+  if (EntryBytes > MaxSingleEntryBytes_ || EntryBytes > MaxTotalBytes_) {
     return false;
   }
   if (Artifact.PageAuthFlags != Key.PageAuthFlags) {
@@ -554,6 +587,22 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
           E.Key.BasePC == Key.BasePC &&
           E.Key.SessionId == Key.SessionId &&
           E.Key.RegionKind == Key.RegionKind) {
+        const size_t OldBytes = Slots_[Idx].StoredBytes;
+        size_t EffectiveBytes = (TotalStorageBytes_ >= OldBytes) ? (TotalStorageBytes_ - OldBytes) : 0U;
+        bool Evicted = false;
+        while (ActiveCount_ > 1U && EntryBytes > MaxTotalBytes_ - EffectiveBytes) {
+          const uint32_t EvictIdx = (Tail_ == Idx) ? Slots_[Tail_].Prev : Tail_;
+          if (EvictIdx == kInvalidSlotIdx || EvictIdx == Idx) {
+            break;
+          }
+          const size_t EvictBytes = Slots_[EvictIdx].StoredBytes;
+          EffectiveBytes = (EffectiveBytes >= EvictBytes) ? (EffectiveBytes - EvictBytes) : 0U;
+          IndexErase(EvictIdx, Slots_[EvictIdx].Data.Key.EntryPC);
+          FreeActiveSlotNoRebuild(EvictIdx);
+          ++Stats_.Evictions;
+          ++Stats_.ByteBudgetEvictions;
+          Evicted = true;
+        }
         const bool PageShapeChanged =
             E.Key.RegionCodeSize != Key.RegionCodeSize ||
             E.Key.HasPage2 != Key.HasPage2 ||
@@ -562,8 +611,10 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
         AssignKeyPreservingCapacity(E.Key, Key);
         AssignArtifactPreservingCapacity(E.Artifact, Artifact);
         Slots_[Idx].BytesHash = NewBytesHash;
+        Slots_[Idx].StoredBytes = EntryBytes;
+        TotalStorageBytes_ = EffectiveBytes + EntryBytes;
         MoveToFront(Idx);
-        if (PageShapeChanged) {
+        if (Evicted || PageShapeChanged) {
           RebuildFilters();
         }
         return true;
@@ -573,12 +624,29 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
 
   bool Evicted = false;
   uint32_t Target = kInvalidSlotIdx;
-  if (ActiveCount_ >= MaxEntries_) {
+  if (ActiveCount_ >= MaxEntries_ || (ActiveCount_ > 0U && EntryBytes > MaxTotalBytes_ - TotalStorageBytes_)) {
     Target = Tail_;
+    const bool ByteEvict = (ActiveCount_ < MaxEntries_);
     IndexErase(Target, Slots_[Target].Data.Key.EntryPC);
+    TotalStorageBytes_ = (TotalStorageBytes_ >= Slots_[Target].StoredBytes)
+        ? (TotalStorageBytes_ - Slots_[Target].StoredBytes) : 0U;
+    Slots_[Target].StoredBytes = 0U;
     MoveToFront(Target);
     ++Stats_.Evictions;
+    if (ByteEvict) {
+      ++Stats_.ByteBudgetEvictions;
+    }
     Evicted = true;
+    while (ActiveCount_ > 1U && EntryBytes > MaxTotalBytes_ - TotalStorageBytes_) {
+      const uint32_t ExtraIdx = (Tail_ == Target) ? Slots_[Tail_].Prev : Tail_;
+      if (ExtraIdx == kInvalidSlotIdx || ExtraIdx == Target) {
+        break;
+      }
+      IndexErase(ExtraIdx, Slots_[ExtraIdx].Data.Key.EntryPC);
+      FreeActiveSlotNoRebuild(ExtraIdx);
+      ++Stats_.Evictions;
+      ++Stats_.ByteBudgetEvictions;
+    }
   } else {
     EnsureIndexCapacity();
     if (FreeHead_ != kInvalidSlotIdx) {
@@ -600,6 +668,8 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
   AssignKeyPreservingCapacity(Dst.Key, Key);
   AssignArtifactPreservingCapacity(Dst.Artifact, Artifact);
   Slots_[Target].BytesHash = NewBytesHash;
+  Slots_[Target].StoredBytes = EntryBytes;
+  TotalStorageBytes_ += EntryBytes;
   IndexInsert(Target);
 
   if (Evicted) {

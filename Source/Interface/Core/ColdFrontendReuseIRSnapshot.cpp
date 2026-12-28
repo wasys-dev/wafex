@@ -176,6 +176,7 @@ bool CapturedIRListSnapshot::CaptureIRListViewCompactWithPage2Into(
   OutSnapshot.ListCapacity = 0;
   OutSnapshot.GuestBytesSize = Page1BytesLen;
   OutSnapshot.Page2BytesSize = Page2BytesLen;
+  OutSnapshot.CompactUsedBytes = TotalNeeded;
   OutSnapshot.DataOffset = DataOff;
   OutSnapshot.ListOffset = ListOff;
   OutSnapshot.DataSize = SrcDataSize;
@@ -514,8 +515,9 @@ bool CapturedIRListSnapshot::RestoreFromArtifact(const ColdFrontendArtifact& Art
   return true;
 }
 
-ColdProbeFallbackReuseSession::ColdProbeFallbackReuseSession(size_t MaxEntries) noexcept
-    : MaxEntries_(MaxEntries) {}
+ColdProbeFallbackReuseSession::ColdProbeFallbackReuseSession(size_t MaxEntries,
+                                                             size_t MaxTotalBytes) noexcept
+    : MaxEntries_(MaxEntries), MaxTotalBytes_(MaxTotalBytes) {}
 
 void ColdProbeFallbackReuseSession::RecordReject(ReuseRejectReason Reason) noexcept {
   switch (Reason) {
@@ -728,11 +730,16 @@ void ColdProbeFallbackReuseSession::ClearAndRecycleNoRebuild(uint32_t Idx) noexc
   UnlinkActive(Idx);
   N.Active = false;
   --ActiveCount_;
+  TotalStorageBytes_ = (TotalStorageBytes_ >= N.Data.Snapshot.CompactUsedBytes)
+      ? (TotalStorageBytes_ - N.Data.Snapshot.CompactUsedBytes) : 0U;
+  N.Page1SpanSliced = false;
+  N.Page2SpanSliced = false;
   N.BytesHash = 0ULL;
   N.Page2BytesHash = 0ULL;
   auto& D = N.Data;
   D.Key.GuestBytes.clear();
   D.MetaView = {};
+  D.Snapshot.CompactUsedBytes = 0;
   D.Snapshot.GuestBytesSize = 0;
   D.Snapshot.Page2BytesSize = 0;
   D.Snapshot.DataOffset = 0;
@@ -792,16 +799,23 @@ uint32_t ColdProbeFallbackReuseSession::FindBestCandidate(const ColdFrontendReus
                                                          : D.Key.GuestBytes.size();
       ReuseRejectReason Reason = ColdFrontendReuseCache::ValidateMatchViewWithBytes(
           D.Key, StoredBytes, StoredLen, Query, AllowCommonFrontend, &D.MetaView,
-          Slots_[Idx].BytesHash);
+          Slots_[Idx].BytesHash, 0ULL, Slots_[Idx].Page1SpanSliced);
       if (Reason == ReuseRejectReason::None && D.Key.HasPage2 &&
           (D.Snapshot.Page2BytesSize > 0U || Query.Page2BytesSize > 0U)) {
         const uint8_t* StoredP2 = D.Snapshot.Page2BytesPtr();
-        if (D.Snapshot.Page2BytesSize != Query.Page2BytesSize ||
-            StoredP2 == nullptr || Query.Page2BytesPtr == nullptr ||
-            (Slots_[Idx].Page2BytesHash != 0ULL &&
-             Slots_[Idx].Page2BytesHash !=
-                 ColdFrontendReuseCache::HashGuestBytes64(Query.Page2BytesPtr, Query.Page2BytesSize)) ||
-            std::memcmp(StoredP2, Query.Page2BytesPtr, Query.Page2BytesSize) != 0) {
+        const size_t StoredP2Len = D.Snapshot.Page2BytesSize;
+        if (Slots_[Idx].Page2SpanSliced) {
+          if (StoredP2Len == 0U || Query.Page2BytesSize < StoredP2Len ||
+              StoredP2 == nullptr || Query.Page2BytesPtr == nullptr ||
+              std::memcmp(StoredP2, Query.Page2BytesPtr, StoredP2Len) != 0) {
+            Reason = ReuseRejectReason::BytesMismatch;
+          }
+        } else if (StoredP2Len != Query.Page2BytesSize ||
+                   StoredP2 == nullptr || Query.Page2BytesPtr == nullptr ||
+                   (Slots_[Idx].Page2BytesHash != 0ULL &&
+                    Slots_[Idx].Page2BytesHash !=
+                        ColdFrontendReuseCache::HashGuestBytes64(Query.Page2BytesPtr, Query.Page2BytesSize)) ||
+                   std::memcmp(StoredP2, Query.Page2BytesPtr, Query.Page2BytesSize) != 0) {
           Reason = ReuseRejectReason::BytesMismatch;
         }
       }
@@ -826,7 +840,7 @@ uint32_t ColdProbeFallbackReuseSession::FindBestCandidate(const ColdFrontendReus
                                                          : D.Key.GuestBytes.size();
       OutReason = ColdFrontendReuseCache::ValidateMatchViewWithBytes(
           D.Key, StoredBytes, StoredLen, Query, AllowCommonFrontend, &D.MetaView,
-          Slots_[OtherSessionIdx].BytesHash);
+          Slots_[OtherSessionIdx].BytesHash, 0ULL, Slots_[OtherSessionIdx].Page1SpanSliced);
       return kInvalidSlotIdx;
     }
   }
@@ -844,7 +858,7 @@ uint32_t ColdProbeFallbackReuseSession::FindBestCandidate(const ColdFrontendReus
                                                            : D.Key.GuestBytes.size();
         OutReason = ColdFrontendReuseCache::ValidateMatchViewWithBytes(
             D.Key, StoredBytes, StoredLen, Query, AllowCommonFrontend, &D.MetaView,
-            Slots_[Idx].BytesHash);
+            Slots_[Idx].BytesHash, 0ULL, Slots_[Idx].Page1SpanSliced);
         return kInvalidSlotIdx;
       }
     }
@@ -899,6 +913,44 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendView(
     return false;
   }
 
+  // Validate geometry and compute exact byte footprint BEFORE evicting anything
+  // so malformed or oversized entries fail closed without disturbing cached state.
+  if (MaxTotalBytes_ == 0U ||
+      !ValidateBufferGeometry(IRView.GetData(), IRView.GetDataSize(),
+                              IRView.GetListData(), IRView.GetListSize())) {
+    ++SessionStats_.ProducerRejects;
+    return false;
+  }
+  const bool Page1SpanSliced =
+      (Key.ProvenPage1SpanBytes > 0U &&
+       static_cast<size_t>(Key.ProvenPage1SpanBytes) < Key.GuestBytesSize);
+  const size_t StorePage1Len =
+      (Key.ProvenPage1SpanBytes > 0U) ? static_cast<size_t>(Key.ProvenPage1SpanBytes) : Key.GuestBytesSize;
+  const bool Page2SpanSliced =
+      (Key.HasPage2 && Key.ProvenPage2SpanBytes > 0U &&
+       static_cast<size_t>(Key.ProvenPage2SpanBytes) < Key.Page2BytesSize);
+  const size_t StorePage2Len =
+      (Key.HasPage2 && Key.ProvenPage2SpanBytes > 0U)
+          ? static_cast<size_t>(Key.ProvenPage2SpanBytes)
+          : Key.Page2BytesSize;
+  if (StorePage1Len > CapturedIRListSnapshot::kMaxDataBytes ||
+      StorePage2Len > CapturedIRListSnapshot::kMaxDataBytes) {
+    ++SessionStats_.ProducerRejects;
+    return false;
+  }
+  const size_t NeedDataOff = AlignUp16(StorePage1Len + StorePage2Len);
+  const size_t NeedDataAligned = AlignUp16(IRView.GetDataSize());
+  if (NeedDataOff > std::numeric_limits<size_t>::max() - NeedDataAligned ||
+      NeedDataOff + NeedDataAligned > std::numeric_limits<size_t>::max() - IRView.GetListSize()) {
+    ++SessionStats_.ProducerRejects;
+    return false;
+  }
+  const size_t NeedBytes = NeedDataOff + NeedDataAligned + IRView.GetListSize();
+  if (NeedBytes > MaxSingleEntryBytes_ || NeedBytes > MaxTotalBytes_) {
+    ++SessionStats_.ProducerRejects;
+    return false;
+  }
+
   uint32_t Target = kInvalidSlotIdx;
   bool ReplacingExisting = false;
   uint64_t OldEntryPC = Key.EntryPC;
@@ -921,14 +973,34 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendView(
     }
   }
   bool Evicted = false;
+  size_t OldTargetBytes = 0U;
   if (Target == kInvalidSlotIdx) {
-    if (ActiveCount_ >= MaxEntries_) {
+    if (ActiveCount_ >= MaxEntries_ ||
+        (ActiveCount_ > 0U && NeedBytes > MaxTotalBytes_ - TotalStorageBytes_)) {
       Target = Tail_;
+      const bool ByteEvict = (ActiveCount_ < MaxEntries_);
       OldEntryPC = Slots_[Target].Data.Key.EntryPC;
+      OldTargetBytes = Slots_[Target].Data.Snapshot.CompactUsedBytes;
+      TotalStorageBytes_ = (TotalStorageBytes_ >= OldTargetBytes)
+          ? (TotalStorageBytes_ - OldTargetBytes) : 0U;
+      Slots_[Target].Data.Snapshot.CompactUsedBytes = 0U;
       IndexErase(Target, OldEntryPC);
       ++CacheStats_.Evictions;
+      if (ByteEvict) {
+        ++CacheStats_.ByteBudgetEvictions;
+      }
       Evicted = true;
       MoveToFront(Target);
+      while (ActiveCount_ > 1U && NeedBytes > MaxTotalBytes_ - TotalStorageBytes_) {
+        const uint32_t ExtraIdx = (Tail_ == Target) ? Slots_[Tail_].Prev : Tail_;
+        if (ExtraIdx == kInvalidSlotIdx || ExtraIdx == Target) {
+          break;
+        }
+        IndexErase(ExtraIdx, Slots_[ExtraIdx].Data.Key.EntryPC);
+        ClearAndRecycleNoRebuild(ExtraIdx);
+        ++CacheStats_.Evictions;
+        ++CacheStats_.ByteBudgetEvictions;
+      }
     } else {
       EnsureIndexCapacity();
       if (FreeHead_ != kInvalidSlotIdx) {
@@ -947,13 +1019,28 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendView(
       PushFrontActive(Target);
     }
   } else {
+    OldTargetBytes = Slots_[Target].Data.Snapshot.CompactUsedBytes;
+    TotalStorageBytes_ = (TotalStorageBytes_ >= OldTargetBytes)
+        ? (TotalStorageBytes_ - OldTargetBytes) : 0U;
+    Slots_[Target].Data.Snapshot.CompactUsedBytes = 0U;
     MoveToFront(Target);
+    while (ActiveCount_ > 1U && NeedBytes > MaxTotalBytes_ - TotalStorageBytes_) {
+      const uint32_t ExtraIdx = (Tail_ == Target) ? Slots_[Tail_].Prev : Tail_;
+      if (ExtraIdx == kInvalidSlotIdx || ExtraIdx == Target) {
+        break;
+      }
+      IndexErase(ExtraIdx, Slots_[ExtraIdx].Data.Key.EntryPC);
+      ClearAndRecycleNoRebuild(ExtraIdx);
+      ++CacheStats_.Evictions;
+      ++CacheStats_.ByteBudgetEvictions;
+      Evicted = true;
+    }
   }
 
   auto& Dst = Slots_[Target].Data;
   if (!CapturedIRListSnapshot::CaptureIRListViewCompactWithPage2Into(
-          IRView, Meta, Key.GuestBytesPtr, Key.GuestBytesSize,
-          Key.Page2BytesPtr, Key.Page2BytesSize, Dst.Snapshot)) {
+          IRView, Meta, Key.GuestBytesPtr, StorePage1Len,
+          Key.Page2BytesPtr, StorePage2Len, Dst.Snapshot)) {
     if (ReplacingExisting) {
       ClearAndRecycle(Target, OldEntryPC);
     } else {
@@ -963,6 +1050,9 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendView(
     ++SessionStats_.ProducerRejects;
     return false;
   }
+  TotalStorageBytes_ += Dst.Snapshot.CompactUsedBytes;
+  Slots_[Target].Page1SpanSliced = Page1SpanSliced;
+  Slots_[Target].Page2SpanSliced = Page2SpanSliced;
 
   const bool PageShapeChanged = ReplacingExisting &&
       (Dst.Key.RegionCodeSize != Key.RegionCodeSize ||
@@ -996,9 +1086,9 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendView(
   Dst.Key.CodePageEpoch = Key.CodePageEpoch;
   Dst.Key.PageAuthFlags = Key.PageAuthFlags;
   Dst.Key.SessionId = Key.SessionId;
-  Slots_[Target].BytesHash = ColdFrontendReuseCache::HashGuestBytes64(Key.GuestBytesPtr, Key.GuestBytesSize);
-  Slots_[Target].Page2BytesHash = (Key.Page2BytesSize > 0U)
-      ? ColdFrontendReuseCache::HashGuestBytes64(Key.Page2BytesPtr, Key.Page2BytesSize)
+  Slots_[Target].BytesHash = ColdFrontendReuseCache::HashGuestBytes64(Key.GuestBytesPtr, StorePage1Len);
+  Slots_[Target].Page2BytesHash = (StorePage2Len > 0U)
+      ? ColdFrontendReuseCache::HashGuestBytes64(Key.Page2BytesPtr, StorePage2Len)
       : 0ULL;
 
   Dst.MetaView.DecodedInstructions = Dst.Snapshot.DecodedInstructions;
@@ -1111,9 +1201,15 @@ bool ColdProbeFallbackReuseSession::TryConsumeImpl(
   OutMeta.CallSiteBytes = S.CallSiteBytes;
   OutMeta.CallSiteTarget = S.CallSiteTarget;
 
+  // Subtract slot bytes BEFORE swapping OutSnapshot so caller's recycled
+  // OutSnapshot.CompactUsedBytes can never corrupt TotalStorageBytes_.
+  TotalStorageBytes_ = (TotalStorageBytes_ >= D.Snapshot.CompactUsedBytes)
+      ? (TotalStorageBytes_ - D.Snapshot.CompactUsedBytes) : 0U;
+  D.Snapshot.CompactUsedBytes = 0U;
   // Swap caller's OutSnapshot with the slot so repeated consumers recycle
   // aligned Data/ListData buffers with zero malloc/free churn.
   std::swap(OutSnapshot, D.Snapshot);
+  D.Snapshot.CompactUsedBytes = 0U;
   ClearAndRecycle(Idx, OldPC);
 
   OutReason = ReuseRejectReason::None;
