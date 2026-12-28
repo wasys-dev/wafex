@@ -1005,6 +1005,8 @@ int main() {
         double DeadFlagAnchorMs {0.0}; // untouched W537 runner-speed anchor (allops_scan + op_loop)
         double PassAlgMs {0.0};
         double AlgAnchorMs {0.0}; // untouched W538 runner-speed anchor (allops_scan + op_loop)
+        double PassDeadFlagAluMs {0.0};
+        double DeadFlagAluAnchorMs {0.0}; // untouched W539 runner-speed anchor (allops_scan + op_loop)
         uint64_t Digest {0};
       };
       auto RunProfile = [&](const char* Tag, uint32_t MaxInsns, bool EnableMB, int Iters) -> ProfileResult {
@@ -1190,6 +1192,8 @@ int main() {
             (P.IrAllOpsScanNs + P.IrEmitOpLoopNs) / 1e6,
             P.PassAlgNs / 1e6,
             (P.IrAllOpsScanNs + P.IrEmitOpLoopNs) / 1e6,
+            P.PassDeadFlagALUNs / 1e6,
+            (P.IrAllOpsScanNs + P.IrEmitOpLoopNs) / 1e6,
             Digest};
       };
 
@@ -1319,6 +1323,16 @@ int main() {
       const double W538Ratio = Sb.PassAlgMs / std::max(Sb.AlgAnchorMs, 0.01);
       const double W538RefRatio = 1.09 / 5.95;
       const double W538NormPct = 100.0 * (W538Ratio - W538RefRatio) / W538RefRatio;
+      // W537 baseline (c0b7ffbdc, CI 52375499068):
+      // SB32: deadflagalu=0.70ms, untouched allops_scan+op_loop=1.20+4.75=5.95ms
+      const double W539Ratio = Sb.PassDeadFlagAluMs / std::max(Sb.DeadFlagAluAnchorMs, 0.01);
+      const double W539RefRatio = 0.70 / 5.95;
+      const double W539NormPct = 100.0 * (W539Ratio - W539RefRatio) / W539RefRatio;
+      std::printf(
+          "[PASS] Z2 W539 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=deadflagalu before_ms=0.70 after_ms=%.2f norm_pct=%.1f h3_w506_folded=1 z3_w462_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.PassDeadFlagAluMs, W539NormPct);
       std::printf(
           "[PASS] Z2 W538 Opt: funcs=%zu byte_exact=%zu/%zu "
           "target=alg_walk1 before_ms=1.09 after_ms=%.2f norm_pct=%.1f h3_w505_folded=1 z3_w461_folded=1\n",

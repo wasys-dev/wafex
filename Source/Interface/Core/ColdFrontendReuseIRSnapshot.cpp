@@ -5297,9 +5297,21 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZSince(
     uint64_t SinceSeq,
     std::vector<uint8_t>& OutBlob,
     uint64_t* OutMaxSeq) const {
+  return ExportBatchBlobPoolLZChunk(SinceSeq, 0U, OutBlob, OutMaxSeq, nullptr);
+}
+
+bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
+    uint64_t SinceSeq,
+    size_t MaxEntries,
+    std::vector<uint8_t>& OutBlob,
+    uint64_t* OutNextSeq,
+    bool* OutHasMore) const {
   OutBlob.clear();
-  if (OutMaxSeq) {
-    *OutMaxSeq = SinceSeq;
+  if (OutNextSeq) {
+    *OutNextSeq = SinceSeq;
+  }
+  if (OutHasMore) {
+    *OutHasMore = false;
   }
   if (ActiveCount_ > kMaxPortableBatchEntries) {
     return false;
@@ -5334,6 +5346,22 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZSince(
     WireBlobs.push_back({Ptr, static_cast<uint32_t>(Len), Hash});
     return Id;
   };
+  std::vector<std::pair<uint64_t, uint32_t>> Cand;
+  Cand.reserve(ActiveCount_);
+  for (uint32_t Idx = Tail_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Prev) {
+    const auto& N = Slots_[Idx];
+    if (N.Active && N.InsertSeq > SinceSeq) {
+      Cand.emplace_back(N.InsertSeq, Idx);
+    }
+  }
+  bool HasMore = false;
+  if (MaxEntries > 0U && Cand.size() > MaxEntries) {
+    std::sort(Cand.begin(), Cand.end());
+    Cand.resize(MaxEntries);
+    HasMore = true;
+  } else if (MaxEntries > 0U) {
+    std::sort(Cand.begin(), Cand.end());
+  }
   struct PendingEntryRef {
     uint32_t SlotIdx {0};
     uint32_t P1Id {kInvalidSlotIdx};
@@ -5342,15 +5370,13 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZSince(
     uint8_t IRIsLZ {0};
   };
   std::vector<PendingEntryRef> Entries;
-  Entries.reserve(ActiveCount_);
+  Entries.reserve(Cand.size());
   size_t IRRawBytes = 0U;
   uint64_t MaxSeq = SinceSeq;
-  for (uint32_t Idx = Tail_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Prev) {
+  for (const auto& Pair : Cand) {
+    const uint32_t Idx = Pair.second;
     const auto& N = Slots_[Idx];
     const auto& S = N.Data.Snapshot;
-    if (!N.Active || N.InsertSeq <= SinceSeq) {
-      continue;
-    }
     const bool SlotOk = (N.InMemLZBytes == 0U)
         ? (S.IsValid() && static_cast<bool>(S.CompactStorage))
         : (S.CompactStorage && S.DataSize > 0U && S.ListSize > 0U);
@@ -5645,9 +5671,92 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZSince(
   BH.Checksum64 = ColdFrontendReuseCache::HashGuestBytes64(
       OutBlob.data() + sizeof(PortableBatchHeader), TotalPayload);
   std::memcpy(OutBlob.data(), &BH, sizeof(BH));
-  if (OutMaxSeq) {
-    *OutMaxSeq = MaxSeq;
+  if (OutNextSeq) {
+    *OutNextSeq = MaxSeq;
   }
+  if (OutHasMore) {
+    *OutHasMore = HasMore;
+  }
+  return true;
+}
+
+void ColdProbeFallbackReuseSession::GetGuestBlobPoolStats(
+    size_t& OutLiveBlobs, size_t& OutLiveBytes, size_t& OutSlotCount) const noexcept {
+  OutLiveBlobs = 0U;
+  OutLiveBytes = 0U;
+  OutSlotCount = GuestBlobPool_.size();
+  for (const auto& E : GuestBlobPool_) {
+    if (E.RefCount > 0U) {
+      ++OutLiveBlobs;
+      OutLiveBytes += E.Len;
+    }
+  }
+}
+
+bool ColdProbeFallbackReuseSession::VerifyInternalInvariants() const noexcept {
+  // 1. Active LRU walk forward & backward must match ActiveCount_.
+  size_t FwdCnt = 0U, BwdCnt = 0U;
+  for (uint32_t I = Head_; I != kInvalidSlotIdx; I = Slots_[I].Next) {
+    if (I >= Slots_.size() || !Slots_[I].Active || ++FwdCnt > Slots_.size()) { return false; }
+  }
+  for (uint32_t I = Tail_; I != kInvalidSlotIdx; I = Slots_[I].Prev) {
+    if (I >= Slots_.size() || !Slots_[I].Active || ++BwdCnt > Slots_.size()) { return false; }
+  }
+  if (FwdCnt != ActiveCount_ || BwdCnt != ActiveCount_) { return false; }
+
+  // 2. GuestBlobPool_ refcounts and byte accounting must match active slots exactly.
+  std::vector<uint32_t> RefCheck(GuestBlobPool_.size(), 0U);
+  for (uint32_t I = 0U; I < static_cast<uint32_t>(Slots_.size()); ++I) {
+    const auto& N = Slots_[I];
+    if (!N.Active) {
+      if (N.P1PoolIdx != kInvalidSlotIdx || N.P2PoolIdx != kInvalidSlotIdx ||
+          N.HotIdx != kInvalidSlotIdx) {
+        return false;
+      }
+      continue;
+    }
+    if (N.P1PoolIdx != kInvalidSlotIdx) {
+      if (N.P1PoolIdx >= GuestBlobPool_.size()) { return false; }
+      ++RefCheck[N.P1PoolIdx];
+    }
+    if (N.P2PoolIdx != kInvalidSlotIdx) {
+      if (N.P2PoolIdx >= GuestBlobPool_.size()) { return false; }
+      ++RefCheck[N.P2PoolIdx];
+    }
+    if (N.HotIdx != kInvalidSlotIdx) {
+      if (N.HotIdx >= HotSlots_.size() || HotSlots_[N.HotIdx].OwnerSlotIdx != I) {
+        return false;
+      }
+    }
+  }
+  size_t SumBytes = 0U;
+  for (size_t B = 0U; B < GuestBlobPool_.size(); ++B) {
+    const auto& E = GuestBlobPool_[B];
+    if (E.RefCount != RefCheck[B]) { return false; }
+    if (E.RefCount > 0U) {
+      if (!E.Bytes || E.Len == 0U) { return false; }
+      SumBytes += E.Len;
+    } else if (E.Bytes || E.Len != 0U) {
+      return false;
+    }
+  }
+  if (SumBytes != GuestBlobPoolBytes_) { return false; }
+
+  // 3. HotTier LRU walk & back-links must match HotActiveCount_ and HotBytes_.
+  size_t HFwd = 0U, HBwd = 0U, HBytes = 0U;
+  for (uint32_t H = HotHead_; H != kInvalidSlotIdx; H = HotSlots_[H].Next) {
+    if (H >= HotSlots_.size() || ++HFwd > HotSlots_.size()) { return false; }
+    const auto& HS = HotSlots_[H];
+    if (HS.OwnerSlotIdx >= Slots_.size() || !Slots_[HS.OwnerSlotIdx].Active ||
+        Slots_[HS.OwnerSlotIdx].HotIdx != H) {
+      return false;
+    }
+    HBytes += HS.DataSize + HS.ListSize;
+  }
+  for (uint32_t H = HotTail_; H != kInvalidSlotIdx; H = HotSlots_[H].Prev) {
+    if (H >= HotSlots_.size() || ++HBwd > HotSlots_.size()) { return false; }
+  }
+  if (HFwd != HotActiveCount_ || HBwd != HotActiveCount_ || HBytes != HotBytes_) { return false; }
   return true;
 }
 
@@ -6084,7 +6193,7 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
     size_t OldTargetBytes = 0U;
     if (Target == kInvalidSlotIdx) {
       if (ActiveCount_ >= MaxEntries_ ||
-          (ActiveCount_ > 0U && NeedBytes > MaxTotalBytes_ - TotalStorageBytes_)) {
+          (ActiveCount_ > 0U && (TotalStorageBytes_ >= MaxTotalBytes_ || NeedBytes > MaxTotalBytes_ - TotalStorageBytes_))) {
         Target = SelectEvictionVictim();
         const bool ByteEvict = (ActiveCount_ < MaxEntries_);
         OldEntryPC = Slots_[Target].Data.Key.EntryPC;
@@ -6093,11 +6202,15 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
             ? (TotalStorageBytes_ - OldTargetBytes) : 0U;
         Slots_[Target].Data.Snapshot.CompactUsedBytes = 0U;
         Slots_[Target].ReuseToken = 0U;
+        EvictHotForSlot(Target);
+        ReleaseGuestBlob(Slots_[Target].P1PoolIdx);
+        ReleaseGuestBlob(Slots_[Target].P2PoolIdx);
         IndexErase(Target, OldEntryPC);
         ++CacheStats_.Evictions; ++EvictsSinceBloomRefresh_;
         if (ByteEvict) { ++CacheStats_.ByteBudgetEvictions; }
         Evicted = true;
-        while (ActiveCount_ > 1U && NeedBytes > MaxTotalBytes_ - TotalStorageBytes_) {
+        MoveToFront(Target);
+        while (ActiveCount_ > 1U && (TotalStorageBytes_ >= MaxTotalBytes_ || NeedBytes > MaxTotalBytes_ - TotalStorageBytes_)) {
           const uint32_t ExtraIdx = SelectEvictionVictim(Target);
           if (ExtraIdx == kInvalidSlotIdx || ExtraIdx == Target) { break; }
           IndexErase(ExtraIdx, Slots_[ExtraIdx].Data.Key.EntryPC);
@@ -6112,8 +6225,8 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
           Target = static_cast<uint32_t>(Slots_.size()); Slots_.emplace_back();
         }
         ++ActiveCount_;
+        PushFrontActive(Target);
       }
-      PushFrontActive(Target);
       Slots_[Target].Active = true;
       Slots_[Target].ReuseToken = 0U;
     } else {
@@ -6122,8 +6235,11 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
           ? (TotalStorageBytes_ - OldTargetBytes) : 0U;
       Slots_[Target].Data.Snapshot.CompactUsedBytes = 0U;
       Slots_[Target].ReuseToken = 0U;
+      EvictHotForSlot(Target);
+      ReleaseGuestBlob(Slots_[Target].P1PoolIdx);
+      ReleaseGuestBlob(Slots_[Target].P2PoolIdx);
       MoveToFront(Target);
-      while (ActiveCount_ > 1U && NeedBytes > MaxTotalBytes_ - TotalStorageBytes_) {
+      while (ActiveCount_ > 1U && (TotalStorageBytes_ >= MaxTotalBytes_ || NeedBytes > MaxTotalBytes_ - TotalStorageBytes_)) {
         const uint32_t ExtraIdx = SelectEvictionVictim(Target);
         if (ExtraIdx == kInvalidSlotIdx || ExtraIdx == Target) { break; }
         IndexErase(ExtraIdx, Slots_[ExtraIdx].Data.Key.EntryPC);

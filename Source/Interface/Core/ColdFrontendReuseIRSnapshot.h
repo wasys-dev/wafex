@@ -508,6 +508,13 @@ public:
   [[nodiscard]] bool ExportBatchBlobPoolLZSince(uint64_t SinceSeq,
                                                 std::vector<uint8_t>& OutBlob,
                                                 uint64_t* OutMaxSeq = nullptr) const;
+  // Bounded-latency cursor-based BlobPoolLZ chunk export (InsertSeq ascending,
+  // safe under arbitrary LRU reordering — Z3 W462). MaxEntries==0 exports all.
+  [[nodiscard]] bool ExportBatchBlobPoolLZChunk(uint64_t SinceSeq,
+                                                size_t MaxEntries,
+                                                std::vector<uint8_t>& OutBlob,
+                                                uint64_t* OutNextSeq = nullptr,
+                                                bool* OutHasMore = nullptr) const;
   [[nodiscard]] uint64_t CurrentInsertSeq() const noexcept {
     return (NextInsertSeq_ > 1ULL) ? (NextInsertSeq_ - 1ULL) : 0ULL;
   }
@@ -596,6 +603,10 @@ public:
   }
   void GetStorageBreakdown(size_t& OutGuestBytes, size_t& OutIRRawBytes,
                            size_t& OutIRStoredBytes, size_t& OutLZCount) const noexcept;
+  void GetGuestBlobPoolStats(size_t& OutLiveBlobs, size_t& OutLiveBytes,
+                             size_t& OutSlotCount) const noexcept;
+  // Strict internal invariant check for leak audits & stress fuzzing (Z3 W462).
+  [[nodiscard]] bool VerifyInternalInvariants() const noexcept;
 
 private:
   static constexpr uint32_t kInvalidSlotIdx = 0xFFFFFFFFU;

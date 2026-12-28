@@ -475,6 +475,10 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       assert(!closed && !busy && typeof e.WafexPreRAColdControl === 'function');
       return Number(e.WafexPreRAColdControl(4, BigInt(maxEntries >>> 0)));
     },
+    setFrontendMaxEntries(maxEntries) {
+      assert(!closed && !busy && typeof e.WafexPreRAColdControl === 'function');
+      return Number(e.WafexPreRAColdControl(5, BigInt(maxEntries >>> 0)));
+    },
     exportFrontendBatchBlobPoolSince(sinceSeq = 0n) {
       assert(!closed && !busy &&
         typeof e.WafexColdFrontendBatchBuffer === 'function' &&
@@ -510,6 +514,28 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       const newSeq = metaView.getBigUint64(0, true);
       const entryCount = Number(metaView.getBigUint64(8, true));
       return { blob: bytes(bufPtr + 16, res).slice(), newSeq, entryCount };
+    },
+    exportFrontendBatchBlobPoolLZChunk(sinceSeq = 0n, maxEntries = 0) {
+      assert(!closed && !busy &&
+        typeof e.WafexColdFrontendBatchBuffer === 'function' &&
+        typeof e.WafexColdFrontendExportBatchBlobPoolLZChunk === 'function');
+      const metaPtr = e.WafexColdFrontendBatchBuffer(24) >>> 0;
+      assert(metaPtr > 0, 'WafexColdFrontendBatchBuffer(24) failed');
+      let res = e.WafexColdFrontendExportBatchBlobPoolLZChunk(
+        BigInt(sinceSeq), maxEntries >>> 0, 0, 0, metaPtr);
+      assert(res !== -1, 'WafexColdFrontendExportBatchBlobPoolLZChunk size probe failed');
+      const need = res < 0 ? -res : res;
+      const bufPtr = e.WafexColdFrontendBatchBuffer(24 + need) >>> 0;
+      assert(bufPtr > 0, 'WafexColdFrontendBatchBuffer grow failed');
+      res = e.WafexColdFrontendExportBatchBlobPoolLZChunk(
+        BigInt(sinceSeq), maxEntries >>> 0, bufPtr + 24, need, bufPtr);
+      assert(res >= 0 && res === need,
+        `WafexColdFrontendExportBatchBlobPoolLZChunk copy failed: ${res} vs ${need}`);
+      const metaView = new DataView(memory.buffer, bufPtr, 24);
+      const newSeq = metaView.getBigUint64(0, true);
+      const entryCount = Number(metaView.getBigUint64(8, true));
+      const hasMore = metaView.getBigUint64(16, true) !== 0n;
+      return { blob: bytes(bufPtr + 24, res).slice(), newSeq, entryCount, hasMore };
     },
     importFrontendBatch(blob, overrideSessionId = 0n, merge = false) {
       assert(!closed && !busy &&

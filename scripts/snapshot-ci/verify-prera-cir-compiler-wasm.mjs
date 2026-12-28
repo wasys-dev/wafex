@@ -109,6 +109,8 @@ assert(trialExports.has("WafexColdFrontendExportBatchCompressedSince"), "cir-com
 assert(trialExports.has("WafexColdFrontendSetInMemoryLZ"), "cir-compiler.wasm missing WafexColdFrontendSetInMemoryLZ");
 assert(trialExports.has("WafexColdFrontendExportBatchBlobPoolSince"), "cir-compiler.wasm missing WafexColdFrontendExportBatchBlobPoolSince");
 assert(trialExports.has("WafexColdFrontendExportBatchBlobPoolLZSince"), "cir-compiler.wasm missing WafexColdFrontendExportBatchBlobPoolLZSince");
+assert(trialExports.has("WafexColdFrontendExportBatchBlobPoolLZChunk"), "cir-compiler.wasm missing WafexColdFrontendExportBatchBlobPoolLZChunk");
+assert(!normalExports.has("WafexColdFrontendExportBatchBlobPoolLZChunk"), "default compiler.wasm must NOT export WafexColdFrontendExportBatchBlobPoolLZChunk");
 assert(trialExports.has("WafexColdFrontendImportBatch"), "cir-compiler.wasm missing WafexColdFrontendImportBatch");
 
 // Locked WafexPreRAColdControl(op, val) contract (#6133):
@@ -117,6 +119,7 @@ const CTRL_SET_FLAGS = 1;
 const CTRL_RESET = 2;
 const CTRL_INVALIDATE_PAGE = 3;
 const CTRL_SET_HOT_CAP = 4;
+const CTRL_SET_MAX_ENTRIES = 5;
 
 // Locked WafexPreRAColdStats(slot) contract (#6133, 0..7) + additive slot 8:
 const STAT_PRERA_HITS = 0;
@@ -1568,6 +1571,9 @@ try {
     let blobA;
     let entryCountA = 0;
     let p2StagedA = 0;
+    const chunks500 = [];
+    let maxChunkBytes = 0;
+    let maxChunkSerMs = 0;
     const a500 = makeTrackedInst();
     try {
       assert.equal(a500.inst.setFrontendInMemoryLZ(true), 1);
@@ -1608,6 +1614,21 @@ try {
       blobA = expA.blob;
       entryCountA = expA.entryCount;
       assert(blobA.byteLength > 32 && entryCountA > 0, "Inst A 500-func BlobPoolLZ export empty");
+      // Z2 W539: Export 5 incremental BlobPoolLZ chunks (ascending InsertSeq).
+      const chunkCap = Math.max(1, Math.ceil(entryCountA / 5));
+      let curSeq = 0n;
+      for (let ci = 0; ci < 16; ++ci) {
+        const tC0 = performance.now();
+        const ch = a500.inst.exportFrontendBatchBlobPoolLZChunk(curSeq, chunkCap);
+        const cSerMs = performance.now() - tC0;
+        if (ch.entryCount === 0) break;
+        chunks500.push(ch);
+        maxChunkBytes = Math.max(maxChunkBytes, ch.blob.byteLength);
+        maxChunkSerMs = Math.max(maxChunkSerMs, cSerMs);
+        curSeq = ch.newSeq;
+        if (!ch.hasMore) break;
+      }
+      assert(chunks500.length === 5, `expected 5 BlobPoolLZ chunks, got ${chunks500.length} (entryCountA=${entryCountA}, cap=${chunkCap})`);
     } finally {
       a500.inst.close();
     }
@@ -1699,21 +1720,31 @@ try {
       let exact500 = 0;
       let mismatch500 = 0;
       let endbr64FalsePrefixHits = 0;
+      let p1Hits = 0;
+      let p2RetryHits = 0;
+      let realMisses = 0;
       const tRun0 = performance.now();
       for (let k = 0; k < verified500.length; ++k) {
         const i = verified500[k];
         const dh0 = ds(STAT_DIFF_PC_HITS);
         const dd0 = ds(STAT_TOTAL_DECODES);
         const dr0 = ds(STAT_TOTAL_RA_RUNS);
-        const { r } = compileWithElfP2(d500.inst, BASE_D, i, elfOpts);
+        const { r, usedP2 } = compileWithElfP2(d500.inst, BASE_D, i, elfOpts);
         assert(r && r.block && WebAssembly.validate(r.block));
+        const dHit = ds(STAT_DIFF_PC_HITS) - dh0;
+        const dDec = ds(STAT_TOTAL_DECODES) - dd0;
+        if (dHit > 0) {
+          if (usedP2) ++p2RetryHits;
+          else ++p1Hits;
+        } else if (dDec > 0) {
+          ++realMisses;
+        }
         const gotBuf = Buffer.from(r.block);
         const refBuf = refBlocks500[k];
         if (Buffer.compare(gotBuf, refBuf) === 0) {
           ++exact500;
         } else {
           ++mismatch500;
-          const dHit = ds(STAT_DIFF_PC_HITS) - dh0;
           const c = realElf500[i].code;
           if (dHit > 0 && gotBuf.length < refBuf.length && c.length >= 4 &&
               c[0] === 0xf3 && c[1] === 0x0f && c[2] === 0x1e && c[3] === 0xfa) {
@@ -1726,7 +1757,7 @@ try {
           }
           if (mismatch500 <= 5) {
             const hex = Buffer.from(realElf500[i].code.subarray(0, 32)).toString("hex");
-            console.log(`DIAG_MISMATCH_500 idx=${i} va=0x${realElf500[i].va.toString(16)} got_b=${gotBuf.length} ref_b=${refBuf.length} diff_off=${off} got_v=${off >= 0 ? gotBuf[off].toString(16) : "na"} ref_v=${off >= 0 ? refBuf[off].toString(16) : "na"} d_hit=${dHit} d_dec=${ds(STAT_TOTAL_DECODES) - dd0} d_ra=${ds(STAT_TOTAL_RA_RUNS) - dr0} bytes=${hex}`);
+            console.log(`DIAG_MISMATCH_500 idx=${i} va=0x${realElf500[i].va.toString(16)} got_b=${gotBuf.length} ref_b=${refBuf.length} diff_off=${off} got_v=${off >= 0 ? gotBuf[off].toString(16) : "na"} ref_v=${off >= 0 ? refBuf[off].toString(16) : "na"} d_hit=${dHit} d_dec=${dDec} d_ra=${ds(STAT_TOTAL_RA_RUNS) - dr0} bytes=${hex}`);
           }
         }
       }
@@ -1753,6 +1784,69 @@ try {
         `PASS [REAL_ELF_WASM64_500_BLOBPOOL_LZ] funcs=${realElf500.length} accepted=${verified500.length} exact=${exact500}/${verified500.length} endbr64_false_prefix_hits=${endbr64FalsePrefixHits} rejects=${topRej500} blob_raw_bytes=${blobRawBytes} blob_lz_bytes=${blobA.byteLength} wire_saved_pct=${wireSavedPct.toFixed(1)} ser_ms=${serMs.toFixed(2)} deser_ms=${deserMs.toFixed(2)} instA_ms=${instAMs.toFixed(1)} instD_ms=${instDMs.toFixed(1)} instD_saved_pct=${savedPct500.toFixed(1)} cache_kb_off=${cacheOffKb} cache_kb_lz=${cacheLzKb}`
       );
       assert.equal(mismatch500, 0, `REAL_ELF_WASM64_500_CHAIN had ${mismatch500} mismatch(es)`);
+
+      // Z2 W539: Out-of-order [3,0,4,1,2] + dup [1,3] incremental BlobPoolLZ chunk import
+      // + tightly capped MaxEntries=128 HotTier(64) eviction proof (Z3 W462 LRU-cycle fix).
+      let maxChunkDeserMs = 0;
+      let oooExact = 0;
+      const chunkInst = makeTrackedInst();
+      try {
+        assert.equal(chunkInst.inst.setFrontendInMemoryLZ(true), 1);
+        assert.equal(chunkInst.inst.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+        chunkInst.inst.preRAColdControl(CTRL_RESET, 0n);
+        const order = [3, 0, 4, 1, 2, 1, 3];
+        for (let oi = 0; oi < order.length; ++oi) {
+          const ch = chunks500[order[oi]];
+          const tI0 = performance.now();
+          const imp = chunkInst.inst.importFrontendBatch(ch.blob, 5n, oi > 0);
+          maxChunkDeserMs = Math.max(maxChunkDeserMs, performance.now() - tI0);
+          assert(imp >= 0, `chunk import failed at order[${oi}]=${order[oi]}`);
+        }
+        for (let k = 0; k < verified500.length; ++k) {
+          const i = verified500[k];
+          const { r } = compileWithElfP2(chunkInst.inst, BASE_D, i, elfOpts);
+          assert(r && r.block && WebAssembly.validate(r.block));
+          assert.equal(Buffer.compare(Buffer.from(r.block), refBlocks500[k]), 0,
+            `chunked OOO+dup mismatch at idx=${i}`);
+          ++oooExact;
+        }
+        assert.equal(Number(chunkInst.inst.preRAColdStats(STAT_EXACT_REPEAT_HITS)), 0,
+          "chunkInst must have samepc_hits=0");
+      } finally {
+        chunkInst.inst.close();
+      }
+      let tightStaleHits = 0;
+      const tightInst = makeTrackedInst();
+      try {
+        assert.equal(tightInst.inst.setFrontendInMemoryLZ(true), 1);
+        assert.equal(tightInst.inst.setFrontendHotDecodedCapacity(64), 64);
+        assert.equal(tightInst.inst.setFrontendMaxEntries(128), 128);
+        assert.equal(tightInst.inst.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+        tightInst.inst.preRAColdControl(CTRL_RESET, 0n);
+        for (let ci = 0; ci < chunks500.length; ++ci) {
+          const imp = tightInst.inst.importFrontendBatch(chunks500[ci].blob, 6n, ci > 0);
+          assert(imp >= 0, `tight128 chunk import failed at chunk=${ci}`);
+        }
+        // Verify 0 stale HotTier hits after invalidating a live page from the final batch.
+        const invIdx = verified500[verified500.length - 1];
+        const invOff = realElf500[invIdx].va & 0xfffn;
+        const { r: rWarm } = compileWithElfP2(tightInst.inst, 0xd0000000n, invIdx, elfOpts);
+        assert(rWarm && rWarm.block && WebAssembly.validate(rWarm.block));
+        tightInst.inst.preRAColdControl(CTRL_INVALIDATE_PAGE, BASE_A + BigInt(invIdx) * 0x100000n + invOff);
+        tightInst.inst.preRAColdControl(CTRL_INVALIDATE_PAGE, 0xd0000000n + BigInt(invIdx) * 0x100000n + invOff);
+        const h0 = Number(tightInst.inst.preRAColdStats(STAT_HOT_HITS));
+        const { r: rAfter } = compileWithElfP2(tightInst.inst, 0xd1000000n, invIdx, elfOpts);
+        assert(rAfter && rAfter.block && WebAssembly.validate(rAfter.block));
+        if (Number(tightInst.inst.preRAColdStats(STAT_HOT_HITS)) > h0) {
+          ++tightStaleHits;
+        }
+      } finally {
+        tightInst.inst.close();
+      }
+      assert.equal(tightStaleHits, 0, `tight128 served ${tightStaleHits} stale HotTier hit(s)`);
+      console.log(
+        `PASS [REAL_ELF_WASM64_500_CHUNKED_EVICT] funcs=${realElf500.length} chunks=${chunks500.length} exact=${oooExact}/${verified500.length} ooo_dup_safe=1 max_chunk_kb=${Math.round(maxChunkBytes / 1024)} max_chunk_ser_ms=${maxChunkSerMs.toFixed(2)} max_chunk_deser_ms=${maxChunkDeserMs.toFixed(2)} tight128_evict_ok=1 stale_hits=${tightStaleHits} p1_hits=${p1Hits} p2_retry_hits=${p2RetryHits} real_misses=${realMisses}`
+      );
     } finally {
       d500.inst.close();
     }
