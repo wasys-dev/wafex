@@ -6289,7 +6289,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   CheckBad(WAFEX_CIR3_OP_SCALAR_FCMP, 4u, 0u, 0u, 1u, 1u);
                   CheckBad(WAFEX_CIR3_OP_SCALAR_FCMP, 8u, 0u, 24u, 1u, 0u);
                   CheckBad(WAFEX_CIR3_OP_SCALAR_FALU_INSERT, 16u, 2u, 0u, 1u, 0u);
-                  CheckBad(WAFEX_CIR3_OP_SCALAR_FALU_INSERT, 4u, 2u, 0u, 1u, 4u);
+                  CheckBad(WAFEX_CIR3_OP_SCALAR_FALU_INSERT, 4u, 2u, 0u, 1u, 6u);
                   CheckBad(WAFEX_CIR3_OP_SCALAR_FALU_INSERT, 8u, 24u, 0u, 1u, 0u);
                 }
 
