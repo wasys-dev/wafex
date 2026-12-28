@@ -3988,7 +3988,7 @@ void EmitVectorSearchBurstLoopPrefix(LoweringContext& Context, IR::Ref HeaderBlo
           if (!RecordHeaderWrite(Out)) { return; }
         }
       }
-      if (Operand(S1W) != MaskReg || Operand(S2W) != MaskReg) { return; }
+      if (VecOperand(S1W) != MaskReg || VecOperand(S2W) != MaskReg) { return; }
       SawMaskTest = true;
       continue;
     }
@@ -3996,16 +3996,30 @@ void EmitVectorSearchBurstLoopPrefix(LoweringContext& Context, IR::Ref HeaderBlo
       if (SawHeaderCondJump || !SawMask || SawMaskTest) { return; }
       const auto* S = IR.GetOp<IR::IROp_SubNZCV>(Node);
       uint64_t Imm = 0;
-      if (!S || Operand(S->Src1) != MaskReg || !TryConst64(S->Src2, Imm) || Imm != 0ULL) {
+      if (!S || VecOperand(S->Src1) != MaskReg || !TryConst64(S->Src2, Imm) || Imm != 0ULL) {
         return;
       }
       SawMaskTest = true;
       continue;
     }
     case IR::OP_CONDJUMP: {
-      if (SawHeaderCondJump || !SawMaskTest) { return; }
+      if (SawHeaderCondJump || !SawMask) { return; }
       const auto* Br = IR.GetOp<IR::IROp_CondJump>(Node);
-      if (!Br || !Br->FromNZCV) { return; }
+      if (!Br) { return; }
+      if (Br->FromNZCV) {
+        if (!SawMaskTest) { return; }
+      } else {
+        // BranchFoldingPass folds OP_TESTNZ(mask, mask) + CondJump(FromNZCV=true) into
+        // CondJump(FromNZCV=false, CompareSize=i32|i64, Cmp1=mask, Cmp2=0).
+        if (SawMaskTest ||
+            (Br->CompareSize != IR::OpSize::i32Bit && Br->CompareSize != IR::OpSize::i64Bit)) {
+          return;
+        }
+        uint64_t ZeroImm = 0;
+        const bool Cmp1Zero = TryConst64(Br->Cmp1, ZeroImm) && ZeroImm == 0ULL && VecOperand(Br->Cmp2) == MaskReg;
+        const bool Cmp2Zero = TryConst64(Br->Cmp2, ZeroImm) && ZeroImm == 0ULL && VecOperand(Br->Cmp1) == MaskReg;
+        if (!Cmp1Zero && !Cmp2Zero) { return; }
+      }
       const bool FallthroughEq = (Br->TrueBlock.ID().Value == LatchID && Br->Cond == IR::CondClass::EQ);
       const bool ExitNeq = (Br->FalseBlock.ID().Value == LatchID && Br->Cond == IR::CondClass::NEQ);
       if (!FallthroughEq && !ExitNeq) { return; }
@@ -4197,9 +4211,9 @@ void EmitVectorSearchBurstLoopPrefix(LoweringContext& Context, IR::Ref HeaderBlo
       continue;
     }
     case IR::OP_CONDJUMP: {
-      if (SawBackEdge || !SawSub) { return; }
+      if (SawBackEdge) { return; }
       const auto* Br = IR.GetOp<IR::IROp_CondJump>(Node);
-      if (!Br || !Br->FromNZCV) { return; }
+      if (!Br) { return; }
       // Match IRCompiler.cpp NormalizeDeferredSelfLoopCond carry-invert parity exactly:
       // odd OP_CARRYINVERT flips UGE<->ULT and maps UGT->ULT, ULE->UGE.
       auto ToSearchCond = [](IR::CondClass C, VectorSearchCond& Out) noexcept -> bool {
@@ -4224,9 +4238,31 @@ void EmitVectorSearchBurstLoopPrefix(LoweringContext& Context, IR::Ref HeaderBlo
         }
         return IR::CondClass::EQ;
       };
-      VectorSearchCond RawCond {};
-      if (!ToSearchCond(Br->Cond, RawCond)) { return; }
-      const IR::CondClass EffCond = FromSearchCond(NormalizeVectorSearchCarryInvert(RawCond, CarryInvertCount));
+      IR::CondClass EffCond {};
+      if (Br->FromNZCV) {
+        if (!SawSub) { return; }
+        VectorSearchCond RawCond {};
+        if (!ToSearchCond(Br->Cond, RawCond)) { return; }
+        EffCond = FromSearchCond(NormalizeVectorSearchCarryInvert(RawCond, CarryInvertCount));
+      } else {
+        // BranchFoldingPass folds OP_SUBNZCV(lhs, rhs) + CondJump(FromNZCV=true) into
+        // CondJump(FromNZCV=false, CompareSize=i64, Cmp1=lhs, Cmp2=rhs).
+        if (SawSub || Br->CompareSize != IR::OpSize::i64Bit) { return; }
+        const Register S1 = VecOperand(Br->Cmp1);
+        if (!IsGPR(S1)) { return; }
+        uint64_t Imm = 0;
+        if (TryConst64(Br->Cmp2, Imm)) {
+          SubImm = Imm; SubHasImm = true;
+        } else {
+          const Register S2 = VecOperand(Br->Cmp2);
+          if (!IsGPR(S2)) { return; }
+          SubSrc2Reg = S2; SubHasImm = false;
+        }
+        SubSrc1 = S1;
+        VectorSearchCond RawCond {};
+        if (!ToSearchCond(Br->Cond, RawCond)) { return; }
+        EffCond = FromSearchCond(RawCond);
+      }
       if (Br->TrueBlock.ID().Value == HeaderID &&
           (EffCond == IR::CondClass::UGT || EffCond == IR::CondClass::UGE ||
            EffCond == IR::CondClass::ULT || EffCond == IR::CondClass::NEQ)) {
