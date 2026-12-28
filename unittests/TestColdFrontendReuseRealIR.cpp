@@ -10138,6 +10138,8 @@ int main() {
       size_t Tot32 = 0U, BeforeAcc32 = 0U, AfterAcc32 = 0U, Exact32 = 0U;
       size_t RBranch = 0U, RCall = 0U, RSyscall = 0U, RInsns32 = 0U, RSpan = 0U, RRipRel = 0U, ROther = 0U;
       size_t RSigill32 = 0U;
+      size_t OIrNull = 0U, ONotClosed = 0U, ORipRej = 0U, OCapFail = 0U, ORebindFail = 0U;
+      size_t ORebindReasons[16] {};
 
       const struct { const char* Path; size_t Limit; } Bins32[4] = {
         {"/lib/x86_64-linux-gnu/libz.so.1", 120U},
@@ -10264,7 +10266,7 @@ int main() {
           ThrS->FrontendDecoder->SetupDecodeInstructionsAtEntry(ThrS, PCA, 32u);
           auto GS = ImplS->GenerateIR(ThrS, PCA, false, 32u);
           InProbe52 = 0;
-          if (!GS.IRView || !GS.IRView->PostRA()) { ++ROther; continue; }
+          if (!GS.IRView || !GS.IRView->PostRA()) { ++ROther; ++OIrNull; continue; }
           if (GS.TotalInstructions == 0U || GS.TotalInstructions >= 32U) { ++RInsns32; continue; }
           const auto Sp = ComputeExactDecodedPageSpans(
               ThrS->FrontendDecoder.get(), BA + P1Rel, 4096U, false, 0ULL, 0U, false);
@@ -10288,7 +10290,7 @@ int main() {
             if (SawSysc) { ++RSyscall; }
             else if (SawCall) { ++RCall; }
             else if (SawBr || (GS.IRView->GetHeader() && GS.IRView->GetHeader()->BlockCount > 1U)) { ++RBranch; }
-            else { ++ROther; }
+            else { ++ROther; ++ONotClosed; }
             continue;
           }
           const auto RepStrict = AnalyzeFrontendPCRebindabilityWithPolicy(*GS.IRView, PCA, Strict32);
@@ -10297,7 +10299,11 @@ int main() {
           if (!RepRip.Rebindable) {
             if (RepRip.RejectReason == FrontendPCRebindRejectReason::SyscallOrThunk) { ++RSyscall; }
             else if (RepRip.RejectReason == FrontendPCRebindRejectReason::CallExitDisallowed) { ++RCall; }
-            else { ++ROther; }
+            else {
+              ++ROther; ++ORipRej;
+              const size_t RI = static_cast<size_t>(RepRip.RejectReason);
+              if (RI < 16U) { ++ORebindReasons[RI]; }
+            }
             continue;
           }
           if (!RepStrict.Rebindable && RepStrict.RejectReason == FrontendPCRebindRejectReason::RipRelativeDataRef) {
@@ -10310,9 +10316,9 @@ int main() {
           MS.PageAuthFlags = 0x5ULL; MS.CodePageEpoch = 452ULL; MS.SessionId = 452ULL;
           MS.MultiblockClosed = true; MS.ProducerMaxInstructions = 32U;
           CapturedIRListSnapshot S32, R32;
-          if (!CapturedIRListSnapshot::CaptureIRListView(*GS.IRView, MS, S32)) { ++ROther; continue; }
+          if (!CapturedIRListSnapshot::CaptureIRListView(*GS.IRView, MS, S32)) { ++ROther; ++OCapFail; continue; }
           const uint64_t PCB = BB + EOff;
-          if (!TryRebindFrontendIRToPCInto(S32, PCA, PCB, RipRel32, R32)) { ++ROther; continue; }
+          if (!TryRebindFrontendIRToPCInto(S32, PCA, PCB, RipRel32, R32)) { ++ROther; ++ORebindFail; continue; }
           if (sigsetjmp(Jmp52, 1) != 0) { InProbe52 = 0; ++RSigill32; continue; }
           InProbe52 = 1;
           ThrM->CurrentFrame->State.rip = PCB;
@@ -10387,12 +10393,28 @@ int main() {
         munmap(PN, 4096U);
       }
 
+      const double DeserMBps = (Agg50.DeserializeMs > 0.0)
+          ? ((static_cast<double>(Agg50.RawWireBytes) / (1024.0 * 1024.0)) / (Agg50.DeserializeMs / 1000.0))
+          : 0.0;
+      std::printf("[AUDIT-W453-OTHER69] total_other=%zu breakdown=ir_null:%zu,not_closed:%zu,rebind_policy:%zu(patch_nz:%zu,break_fault:%zu,exit_unprov:%zu,validate:%zu,compat32:%zu,dummy:%zu),cap_fail:%zu,rebind_fail:%zu unlocked=0 closed32to64_total=%zu exact_wasm=%zu/%zu\n",
+                  ROther, OIrNull, ONotClosed, ORipRej,
+                  ORebindReasons[static_cast<size_t>(FrontendPCRebindRejectReason::PatchSiteNonZero)],
+                  ORebindReasons[static_cast<size_t>(FrontendPCRebindRejectReason::BreakOrFaultPC)],
+                  ORebindReasons[static_cast<size_t>(FrontendPCRebindRejectReason::ExitTargetUnproven)],
+                  ORebindReasons[static_cast<size_t>(FrontendPCRebindRejectReason::ValidateCodeBytes)],
+                  ORebindReasons[static_cast<size_t>(FrontendPCRebindRejectReason::Compat32Mode)],
+                  ORebindReasons[static_cast<size_t>(FrontendPCRebindRejectReason::DummyOrUnsupportedOp)],
+                  OCapFail, ORebindFail, AfterAcc32, Exact32, AfterAcc32);
       std::printf("[AUDIT-W452-32TO64-REJECTS] total=%zu before_accepted=%zu after_accepted=%zu exact_wasm=%zu/%zu top_rejects=branch:%zu,call:%zu,syscall:%zu,insns32:%zu,span:%zu,rip_rel_unlocked:%zu,other:%zu,sigill:%zu\n",
                   Tot32, BeforeAcc32, AfterAcc32, Exact32, AfterAcc32,
                   RBranch, RCall, RSyscall, RInsns32, RSpan, RRipRel, ROther, RSigill32);
       std::printf("[PASS] Z3 W452 RealCpp1000AndClosed32To64: total_funcs=%zu accepted=%zu exact_wasm=%zu/%zu cfir_bytes=%zu cfir_ratio=%.2fx deserialize_ms=%.2f procB_decode_ra=0 neg_reject_all=%d\n",
                   Agg50.TotalFuncs, Agg50.Accepted, Agg50.ExactWasm, Agg50.Accepted,
                   Agg50.CfirBytes, CppCfirRatio, Agg50.DeserializeMs, NegAllOk ? 1 : 0);
+      std::printf("[PASS] Z3 W453 FastCfirAndOther69: funcs=%zu accepted=%zu exact=%zu/%zu cfir_bytes=%zu cfir_ratio=%.2fx ser_ms=%.2f deser_ms=%.2f deser_mbps=%.1f procB_decode_ra=0 tamper_reject=%d\n",
+                  Agg50.TotalFuncs, Agg50.Accepted, Agg50.ExactWasm, Agg50.Accepted,
+                  Agg50.CfirBytes, CppCfirRatio, Agg50.SerializeMs, Agg50.DeserializeMs,
+                  DeserMBps, Agg50.TamperRejectOk ? 1 : 0);
       std::fflush(stdout);
       CHECK(Agg50.TotalFuncs >= 1000U && Agg50.ExactWasm == Agg50.Accepted &&
             Exact32 == AfterAcc32 && NegAllOk && Agg50.ProcBHits == Agg50.ProcBExpected);

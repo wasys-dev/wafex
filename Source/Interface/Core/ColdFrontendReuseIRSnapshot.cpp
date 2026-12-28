@@ -3537,20 +3537,20 @@ void FlushLZLiterals(const uint8_t* Src, size_t Start, size_t End, std::vector<u
   }
 }
 
-void CompressLZ77(const uint8_t* Src, size_t SrcLen, std::vector<uint8_t>& OutPayload) {
+void CompressLZ77(const uint8_t* Src, size_t SrcLen, std::vector<uint8_t>& OutPayload, size_t OutOffset = 0U) {
   // Fast MIT-clean byte-oriented LZ77: 16K hash table, 65535B window,
-  // min_match=4, max_match=131, literals 1..128 (Z3 W451).
-  OutPayload.clear();
-  OutPayload.reserve(sizeof(uint64_t) + SrcLen / 2U + 64U);
-  OutPayload.resize(sizeof(uint64_t));
+  // min_match=4, max_match=131, literals 1..128, 64-bit match compare (Z3 W453).
+  OutPayload.resize(OutOffset + sizeof(uint64_t));
+  OutPayload.reserve(OutOffset + sizeof(uint64_t) + SrcLen / 2U + 64U);
   const uint64_t RawLen64 = static_cast<uint64_t>(SrcLen);
-  std::memcpy(OutPayload.data(), &RawLen64, sizeof(RawLen64));
+  std::memcpy(OutPayload.data() + OutOffset, &RawLen64, sizeof(RawLen64));
   if (SrcLen == 0U) {
     return;
   }
   constexpr uint32_t kInvalid = 0xFFFFFFFFU;
   constexpr uint32_t kHashSize = 16384U;
-  std::vector<uint32_t> Table(kHashSize, kInvalid);
+  thread_local uint32_t Table[kHashSize];
+  std::memset(Table, 0xFF, sizeof(Table));
   auto Hash4 = [](const uint8_t* P) noexcept -> uint32_t {
     uint32_t V = 0U;
     std::memcpy(&V, P, 4U);
@@ -3567,15 +3567,24 @@ void CompressLZ77(const uint8_t* Src, size_t SrcLen, std::vector<uint8_t>& OutPa
       size_t MaxLen = SrcLen - Pos;
       if (MaxLen > 131U) { MaxLen = 131U; }
       size_t MatchLen = 0U;
+      while (MatchLen + 8U <= MaxLen) {
+        uint64_t A = 0ULL, B = 0ULL;
+        std::memcpy(&A, Src + Prev + MatchLen, 8U);
+        std::memcpy(&B, Src + Pos + MatchLen, 8U);
+        if (A != B) { break; }
+        MatchLen += 8U;
+      }
       while (MatchLen < MaxLen && Src[Prev + MatchLen] == Src[Pos + MatchLen]) {
         ++MatchLen;
       }
       if (MatchLen >= 4U) {
         FlushLZLiterals(Src, LitStart, Pos, OutPayload);
         const uint16_t Dist = static_cast<uint16_t>(Pos - Prev);
-        OutPayload.push_back(static_cast<uint8_t>(0x80U | (MatchLen - 4U)));
-        OutPayload.push_back(static_cast<uint8_t>(Dist & 0xFFU));
-        OutPayload.push_back(static_cast<uint8_t>((Dist >> 8) & 0xFFU));
+        const size_t OldSz = OutPayload.size();
+        OutPayload.resize(OldSz + 3U);
+        OutPayload[OldSz] = static_cast<uint8_t>(0x80U | (MatchLen - 4U));
+        OutPayload[OldSz + 1U] = static_cast<uint8_t>(Dist & 0xFFU);
+        OutPayload[OldSz + 2U] = static_cast<uint8_t>((Dist >> 8) & 0xFFU);
         Pos += MatchLen;
         LitStart = Pos;
         continue;
@@ -3587,8 +3596,8 @@ void CompressLZ77(const uint8_t* Src, size_t SrcLen, std::vector<uint8_t>& OutPa
 }
 
 bool DecompressLZ77(const uint8_t* In, size_t InSize, size_t RawLen, std::vector<uint8_t>& Out) {
-  Out.clear();
   Out.resize(RawLen);
+  uint8_t* const Dst = Out.data();
   size_t InPos = sizeof(uint64_t);
   size_t OutPos = 0U;
   while (OutPos < RawLen) {
@@ -3601,7 +3610,7 @@ bool DecompressLZ77(const uint8_t* In, size_t InSize, size_t RawLen, std::vector
       if (LitLen > InSize - InPos || LitLen > RawLen - OutPos) {
         return false;
       }
-      std::memcpy(Out.data() + OutPos, In + InPos, LitLen);
+      std::memcpy(Dst + OutPos, In + InPos, LitLen);
       InPos += LitLen;
       OutPos += LitLen;
     } else {
@@ -3615,8 +3624,20 @@ bool DecompressLZ77(const uint8_t* In, size_t InSize, size_t RawLen, std::vector
       if (Dist == 0U || Dist > OutPos || MatchLen > RawLen - OutPos) {
         return false;
       }
-      for (size_t K = 0U; K < MatchLen; ++K) {
-        Out[OutPos + K] = Out[OutPos + K - Dist];
+      if (Dist >= 8U) {
+        size_t K = 0U;
+        while (K + 8U <= MatchLen) {
+          std::memcpy(Dst + OutPos + K, Dst + OutPos + K - Dist, 8U);
+          K += 8U;
+        }
+        while (K < MatchLen) {
+          Dst[OutPos + K] = Dst[OutPos + K - Dist];
+          ++K;
+        }
+      } else {
+        for (size_t K = 0U; K < MatchLen; ++K) {
+          Dst[OutPos + K] = Dst[OutPos + K - Dist];
+        }
       }
       OutPos += MatchLen;
     }
@@ -3639,20 +3660,26 @@ bool ColdProbeFallbackReuseSession::ExportBatchCompressedSince(
   const uint8_t* Src = Raw.data() + sizeof(PortableBatchHeader);
   const size_t SrcLen = static_cast<size_t>(BH.TotalBytes);
 
-  std::vector<uint8_t> PayloadZS;
-  std::vector<uint8_t> PayloadLZ;
-  CompressZeroSkip8(Src, SrcLen, PayloadZS);
-  CompressLZ77(Src, SrcLen, PayloadLZ);
-  const bool UseLZ = (PayloadLZ.size() < PayloadZS.size());
-  const auto& Chosen = UseLZ ? PayloadLZ : PayloadZS;
+  // Compress LZ77 directly into OutBlob (zero extra copy buffer); only compute
+  // ZeroSkip8 fallback when LZ77 did not beat raw size (Z3 W453).
+  CompressLZ77(Src, SrcLen, OutBlob, sizeof(PortableBatchHeader));
+  uint32_t ChosenFlag = kPortableFlagLZ;
+  size_t ChosenLen = OutBlob.size() - sizeof(PortableBatchHeader);
+  if (ChosenLen >= SrcLen) {
+    std::vector<uint8_t> PayloadZS;
+    CompressZeroSkip8(Src, SrcLen, PayloadZS);
+    if (PayloadZS.size() < ChosenLen) {
+      OutBlob.resize(sizeof(PortableBatchHeader) + PayloadZS.size());
+      std::memcpy(OutBlob.data() + sizeof(PortableBatchHeader), PayloadZS.data(), PayloadZS.size());
+      ChosenLen = PayloadZS.size();
+      ChosenFlag = kPortableFlagZeroSkip;
+    }
+  }
 
-  OutBlob.resize(sizeof(PortableBatchHeader) + Chosen.size());
-  std::memcpy(OutBlob.data() + sizeof(PortableBatchHeader), Chosen.data(), Chosen.size());
-
-  BH.Flags = UseLZ ? kPortableFlagLZ : kPortableFlagZeroSkip;
-  BH.TotalBytes = static_cast<uint64_t>(Chosen.size());
+  BH.Flags = ChosenFlag;
+  BH.TotalBytes = static_cast<uint64_t>(ChosenLen);
   BH.Checksum64 = ColdFrontendReuseCache::HashGuestBytes64(
-      OutBlob.data() + sizeof(PortableBatchHeader), Chosen.size());
+      OutBlob.data() + sizeof(PortableBatchHeader), ChosenLen);
   std::memcpy(OutBlob.data(), &BH, sizeof(BH));
   return true;
 }
