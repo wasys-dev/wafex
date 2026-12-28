@@ -11436,6 +11436,7 @@ int main() {
                 ++AdvOk;
               } else {
                 std::printf("[ADV-FAIL] case=%s accepted_or_dirty size=%zu\n", Name, Neg.Size());
+                std::fflush(stdout);
               }
             };
             // (1) Raw bitflip (checksum mismatch).
@@ -11454,8 +11455,8 @@ int main() {
             {
               auto B = BP1000;
               uint32_t Huge = static_cast<uint32_t>(CapturedIRListSnapshot::kMaxDataBytes + 1U);
-              // EH tail: DataSize(4)+ListSize(4)+Reserved2(4)+pad(4)+BytesHash(8)+Page2BytesHash(8) = 32B before P1Id.
-              std::memcpy(B.data() + P1FieldOff - 32U, &Huge, 4U);
+              // EH tail: DataSize(4)+ListSize(4)+Reserved2(4)+BytesHash(8)+Page2BytesHash(8) = 28B before P1Id.
+              std::memcpy(B.data() + P1FieldOff - 28U, &Huge, 4U);
               ReCkBP(B); CheckAdvFail("lz_bomb", std::move(B));
             }
             // (8) Unknown flag bit (re-checksummed).
