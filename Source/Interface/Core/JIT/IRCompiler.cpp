@@ -4954,6 +4954,11 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         }
         ConstMicSlots.push_back(ConstMicSlot {TargetRIP, *Base});
       }
+      std::optional<uint32_t> FallbackDynMicWay1Base;
+      if (FallbackDynMicBase.has_value() && !ConstMicSlots.empty() &&
+          (PrivateGlobalMIC->Allocated + 3u <= WasmPrivateGlobalMICTracker::MaxGlobals)) {
+        FallbackDynMicWay1Base = PrivateGlobalMIC->Allocate(3u);
+      }
       if (!ConstMicSlots.empty()) {
         Require(Function.Block(), "Wasm64 could not open multi-const MIC miss block");
         // Reuse C3-w103 invariant: frame[1920] != 0 implies bound frame (skip L2Pointer load on hit).
@@ -4970,31 +4975,35 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         // shared ReturnCallIndirect via a typed i64 $Hit block (cuts py_re_6448ab rci
         // 12 -> 2 and eliminates duplicate state-get / [i32.wrap_i64] / tail-call tails).
         const bool CoalesceHitTail =
-          (ConstMicSlots.size() + (FallbackDynMicBase.has_value() ? 1u : 0u)) >= 2u;
+          (ConstMicSlots.size() + (FallbackDynMicBase.has_value() ? 1u : 0u) +
+           (FallbackDynMicWay1Base.has_value() ? 1u : 0u)) >= 2u;
         if (CoalesceHitTail) {
           Function.LocalGet(WasmStateParameter);
           Require(Function.Block(CodeEmitter::ValType::I64), "Wasm64 could not open multi-const MIC hit block");
         }
-        // H1-w310: Check FallbackDynMicBase BEFORE ConstMicSlots when a block mixes
-        // const exits with a dynamic indirect call (e.g. libc msort_with_tmp / qsort
-        // `call *%rax` comparator). Refill only writes FallbackDynMicBase when NewRIP
-        // matched no ConstMicSlot, so matching RIP with stale epoch can br to miss
-        // straight to TailProbeHelper without scanning any ConstMicSlot.
-        if (FallbackDynMicBase.has_value()) {
+        // H1-w310: Check FallbackDynMicBase (and optional 2-way LRU Way1) BEFORE
+        // ConstMicSlots when a block mixes const exits with dynamic indirect exits
+        // (e.g. `call *%rax` or `jmp *%r8`). Refill only writes FallbackDynMicBase
+        // when NewRIP matched no ConstMicSlot, so matching RIP with stale epoch can
+        // br straight to miss/TailProbeHelper without scanning any ConstMicSlot.
+        for (uint32_t DynBase : {FallbackDynMicBase.value_or(UINT32_MAX), FallbackDynMicWay1Base.value_or(UINT32_MAX)}) {
+          if (DynBase == UINT32_MAX) {
+            continue;
+          }
           Function.LocalGet(WasmScratchLocal1);
-          Function.GlobalGet(*FallbackDynMicBase);
+          Function.GlobalGet(DynBase);
           Function.I64Eq();
           Require(Function.If(), "Wasm64 could not open fallback dyn MIC RIP match");
           Function.LocalGet(CurEpLocal);
-          Function.GlobalGet(*FallbackDynMicBase + 2u);
+          Function.GlobalGet(DynBase + 2u);
           Function.I64Eq();
           Require(Function.IfLikely(), "Wasm64 could not open fallback dyn MIC hit branch");
           if (CoalesceHitTail) {
-            Function.GlobalGet(*FallbackDynMicBase + 1u);
+            Function.GlobalGet(DynBase + 1u);
             Require(Function.Br(2), "Wasm64 could not branch to shared dyn MIC hit");
           } else {
             Function.LocalGet(WasmStateParameter);
-            Function.GlobalGet(*FallbackDynMicBase + 1u);
+            Function.GlobalGet(DynBase + 1u);
             Function.ReturnCallIndirect(*SystemImports->TailBlockType);
           }
           Function.End();
@@ -5214,6 +5223,20 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
           Function.End();
         }
         if (FallbackDynMicBase.has_value()) {
+          if (FallbackDynMicWay1Base.has_value()) {
+            // Preserve 2-way LRU across alternating dynamic indirect targets.
+            Function.LocalGet(WasmScratchLocal1);
+            Function.GlobalGet(*FallbackDynMicBase);
+            Function.I64Ne();
+            Function.If();
+            Function.GlobalGet(*FallbackDynMicBase);
+            Function.GlobalSet(*FallbackDynMicWay1Base);
+            Function.GlobalGet(*FallbackDynMicBase + 1u);
+            Function.GlobalSet(*FallbackDynMicWay1Base + 1u);
+            Function.GlobalGet(*FallbackDynMicBase + 2u);
+            Function.GlobalSet(*FallbackDynMicWay1Base + 2u);
+            Function.End();
+          }
           Function.LocalGet(WasmScratchLocal1);
           Function.GlobalSet(*FallbackDynMicBase);
           if (TailProbeI32 && !HoistExt32u) {
@@ -5652,10 +5675,38 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
               Function.LocalGet(SlotOut);
               Function.I32WrapI64();
               if (MicBase.has_value()) {
-                Function.LocalTee(WasmNZCVLocal);
-                Function.I64ExtendI32U();
+                Function.LocalSet(WasmNZCVLocal);
+                if (MicWay1Base.has_value()) {
+                  Function.LocalGet(WasmScratchLocal1);
+                  Function.GlobalGet(*MicBase);
+                  Function.I64Ne();
+                  Function.If();
+                  if (MicWay2Base.has_value() && MicWay3Base.has_value()) {
+                    Function.GlobalGet(*MicWay2Base);
+                    Function.GlobalSet(*MicWay3Base);
+                    Function.GlobalGet(*MicWay2Base + 1u);
+                    Function.GlobalSet(*MicWay3Base + 1u);
+                    Function.GlobalGet(*MicWay2Base + 2u);
+                    Function.GlobalSet(*MicWay3Base + 2u);
+                    Function.GlobalGet(*MicWay1Base);
+                    Function.GlobalSet(*MicWay2Base);
+                    Function.GlobalGet(*MicWay1Base + 1u);
+                    Function.GlobalSet(*MicWay2Base + 1u);
+                    Function.GlobalGet(*MicWay1Base + 2u);
+                    Function.GlobalSet(*MicWay2Base + 2u);
+                  }
+                  Function.GlobalGet(*MicBase);
+                  Function.GlobalSet(*MicWay1Base);
+                  Function.GlobalGet(*MicBase + 1u);
+                  Function.GlobalSet(*MicWay1Base + 1u);
+                  Function.GlobalGet(*MicBase + 2u);
+                  Function.GlobalSet(*MicWay1Base + 2u);
+                  Function.End();
+                }
                 Function.LocalGet(WasmScratchLocal1);
                 Function.GlobalSet(*MicBase);
+                Function.LocalGet(WasmNZCVLocal);
+                Function.I64ExtendI32U();
                 Function.GlobalSet(*MicBase + 1u);
                 Function.LocalGet(CurEpLocal);
                 Function.GlobalSet(*MicBase + 2u);
@@ -20983,7 +21034,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     EmitTailExitSequence(Function, DirtyRegisters, &SystemImports, &ImportTracker, WritesCsIdx,
                          GuestAddressSize == IR::OpSize::i64Bit, SharedConstExitRIP,
                          GuestEntry, &SelfReturnCallRelocs, HasLocalBudget, HasDeferredSyscallR11, &FastMem, false,
-                         &TailProbeRelocs, ActivePrivateGlobalMIC);
+                         &TailProbeRelocs, ActivePrivateGlobalMIC,
+                         SharedHasDynamicExit && !SharedConstExitRIP.has_value());
   }
   if (!ColdRetRelocs.empty()) {
     const uint32_t MemLoadImport = ImportTracker.Map(*SystemImports.MemoryLoad);
