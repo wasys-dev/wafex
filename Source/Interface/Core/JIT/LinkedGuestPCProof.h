@@ -166,11 +166,18 @@ inline std::array<uint32_t, 6> ObserveLinkedPCShape(const IR::IRListView& List,
     Ref OffsetNode {};
     int64_t BlockExitOffset = 0;
     bool Terminated = false;
-    if (BlockCount > 1 && !BlockHeader->GuestBlockBoundary) return Reject(LinkedPCProofStatus::NotSingleBlock);
+    // FEX creates markerless blocks for an edge that exits the decoded
+    // region. Accept only the exact offset/exit wrapper in such blocks.
+    const bool ExitWrapper = BlockCount > 1 && !BlockHeader->EntryPoint && !BlockHeader->GuestBlockBoundary;
+    if (ExitWrapper && BlockHeader->GuestEntryOffset != 0) return Reject(LinkedPCProofStatus::NotSingleBlock);
     for (auto [N, H] : List.GetCode(Blocks[Bi])) {
       CurrentOp = H ? static_cast<uint32_t>(H->Op) + 1 : 0;
       if (!H || ++Nodes > MaxNodes || List.GetID(N).Value >= MaxNodes ||
           (Terminated && H->Op != IROps::OP_ENDBLOCK && H->Op != IROps::OP_DUMMY)) return Reject(LinkedPCProofStatus::UnsupportedIR);
+      if (ExitWrapper && H->Op != IROps::OP_DUMMY && H->Op != IROps::OP_BEGINBLOCK &&
+          H->Op != IROps::OP_ENDBLOCK && H->Op != IROps::OP_CODEBLOCK &&
+          H->Op != IROps::OP_INLINEENTRYPOINTOFFSET && H->Op != IROps::OP_EXITFUNCTION)
+        return Reject(LinkedPCProofStatus::UnsupportedIR);
       switch (H->Op) {
       case IROps::OP_DUMMY:
       case IROps::OP_BEGINBLOCK:
@@ -301,7 +308,7 @@ inline std::array<uint32_t, 6> ObserveLinkedPCShape(const IR::IRListView& List,
         break;
       }
       case IROps::OP_INLINEENTRYPOINTOFFSET: {
-        if (!BlockMarkers || OffsetNode || H->Size != OpSize::i64Bit) return Reject(LinkedPCProofStatus::UnsafeExit);
+        if ((!BlockMarkers && !ExitWrapper) || OffsetNode || H->Size != OpSize::i64Bit) return Reject(LinkedPCProofStatus::UnsafeExit);
         BlockExitOffset = List.GetOp<IROp_InlineEntrypointOffset>(N)->Offset;
         // Restrict the target to the same page and avoid a self-loop. No
         // arithmetic on untrusted signed offsets until they have been bounded.
@@ -328,7 +335,7 @@ inline std::array<uint32_t, 6> ObserveLinkedPCShape(const IR::IRListView& List,
       }
     }
     CurrentOp = 0;
-    if (!BlockMarkers || !Terminated) return Reject(LinkedPCProofStatus::UnsafeExit);
+    if ((!BlockMarkers && !ExitWrapper) || !Terminated) return Reject(LinkedPCProofStatus::UnsafeExit);
   }
   if (!ExitCount || Markers != DecodedInstructions) return Reject(LinkedPCProofStatus::UnsafeExit);
   if (MinExit) *MinExit = LowestExit;
