@@ -9505,6 +9505,72 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   auto& BlockHasLoadContext = Scratch.BlockHasLoadContext;
   BlockHasLoadContext.assign(Blocks.size(), 0);
   bool HasWasmCheckAlign64 = false;
+  // Z2 W528: Replace 70+ chained IROp->Op comparisons per IR op in AllOpsScan with
+  // a single 1-byte table lookup (100% identical semantics, zero extra branches).
+  constexpr uint8_t kScanSSEFloat = 1u << 0;
+  constexpr uint8_t kScanSyscallThunk = 1u << 1;
+  constexpr uint8_t kScanWritesMXCSR = 1u << 2;
+  constexpr uint8_t kScanComplexExit = 1u << 3;
+  constexpr uint8_t kScanTermBreak = 1u << 4;
+  constexpr uint8_t kScanNeedsPostSwitch = 1u << 5;
+  constexpr size_t kScanTableSize = 1024u;
+  static const auto kScanFlags = []() noexcept {
+    std::array<uint8_t, kScanTableSize> T {};
+    auto Set = [&](IR::IROps Op, uint8_t Bits) noexcept {
+      const size_t Idx = static_cast<size_t>(Op);
+      if (Idx < kScanTableSize) T[Idx] |= Bits;
+    };
+    const IR::IROps SSEFloatOps[] = {
+      IR::IROps::OP_VFADDSCALARINSERT, IR::IROps::OP_VFSUBSCALARINSERT,
+      IR::IROps::OP_WASMFLOATMULADD, IR::IROps::OP_VFMULSCALARINSERT,
+      IR::IROps::OP_VFDIVSCALARINSERT, IR::IROps::OP_VFSQRTSCALARINSERT,
+      IR::IROps::OP_VFADD, IR::IROps::OP_VFSUB, IR::IROps::OP_VFMUL,
+      IR::IROps::OP_WASMVECTORFLOATMULADD, IR::IROps::OP_VFDIV, IR::IROps::OP_VFSQRT,
+      IR::IROps::OP_VFMIN, IR::IROps::OP_VFMAX, IR::IROps::OP_VFCMPEQ,
+      IR::IROps::OP_VFCMPNEQ, IR::IROps::OP_VFCMPLT, IR::IROps::OP_VFCMPGT,
+      IR::IROps::OP_VFCMPLE, IR::IROps::OP_VFCMPORD, IR::IROps::OP_VFCMPUNO,
+      IR::IROps::OP_VECTOR_STOF, IR::IROps::OP_FCMP, IR::IROps::OP_VFMINSCALARINSERT,
+      IR::IROps::OP_VFMAXSCALARINSERT, IR::IROps::OP_VFCMPSCALARINSERT,
+      IR::IROps::OP_VECTOR_FTOF, IR::IROps::OP_VFTOFSCALARINSERT,
+      IR::IROps::OP_FLOAT_FTOF, IR::IROps::OP_VECTOR_FTOI,
+      IR::IROps::OP_VFTOISCALARINSERT, IR::IROps::OP_VSTOFGPRINSERT,
+      IR::IROps::OP_FLOAT_TOGPR_ZS, IR::IROps::OP_FLOAT_TOGPR_S,
+      IR::IROps::OP_VFADDP, IR::IROps::OP_VFADDV, IR::IROps::OP_VECTOR_FTOS,
+      IR::IROps::OP_VECTOR_FTOZS, IR::IROps::OP_VECTOR_F64TOI32,
+    };
+    for (auto Op : SSEFloatOps) Set(Op, kScanSSEFloat);
+    for (auto Op : {IR::IROps::OP_STORECONTEXTINDEXED, IR::IROps::OP_CONTEXTCLEAR,
+                    IR::IROps::OP_THUNK, IR::IROps::OP_SYSCALL,
+                    IR::IROps::OP_WASMSYSCALL, IR::IROps::OP_CALLBACKRETURN}) {
+      Set(Op, kScanSyscallThunk | kScanWritesMXCSR);
+    }
+    for (auto Op : {IR::IROps::OP_SETROUNDINGMODE, IR::IROps::OP_PUSHROUNDINGMODE,
+                    IR::IROps::OP_POPROUNDINGMODE, IR::IROps::OP_WASMCHECKMXCSR}) {
+      Set(Op, kScanWritesMXCSR);
+    }
+    for (auto Op : {IR::IROps::OP_SYSCALL, IR::IROps::OP_WASMSYSCALL,
+                    IR::IROps::OP_THUNK, IR::IROps::OP_MEMCPY,
+                    IR::IROps::OP_MEMSET, IR::IROps::OP_WASMREPMEMCPY32,
+                    IR::IROps::OP_WASMREPMEMSET32, IR::IROps::OP_BREAK,
+                    IR::IROps::OP_CPUID, IR::IROps::OP_CALLBACKRETURN}) {
+      Set(Op, kScanComplexExit);
+    }
+    for (auto Op : {IR::IROps::OP_JUMP, IR::IROps::OP_CONDJUMP,
+                    IR::IROps::OP_EXITFUNCTION, IR::IROps::OP_SYSCALL,
+                    IR::IROps::OP_WASMSYSCALL, IR::IROps::OP_BREAK,
+                    IR::IROps::OP_CPUID, IR::IROps::OP_CALLBACKRETURN}) {
+      Set(Op, kScanTermBreak);
+    }
+    for (auto Op : {IR::IROps::OP_WASMSHA256RNDS2, IR::IROps::OP_STOREMEMTSO,
+                    IR::IROps::OP_SPILLREGISTER, IR::IROps::OP_FILLREGISTER}) {
+      Set(Op, kScanNeedsPostSwitch);
+    }
+    return T;
+  }();
+  auto GetScanFlags = [](IR::IROps Op) noexcept -> uint8_t {
+    const size_t Idx = static_cast<size_t>(Op);
+    return Idx < kScanTableSize ? kScanFlags[Idx] : static_cast<uint8_t>(0xFFu);
+  };
   for (uint32_t BlockIdx = 0; BlockIdx < Blocks.size(); ++BlockIdx) {
     auto& Block = Blocks[BlockIdx];
     Block.OpStart = static_cast<uint32_t>(Scratch.AllOps.size());
@@ -9718,39 +9784,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                  SystemImports.FastSyscall && (SystemImports.RawSyscallFlags || SystemImports.RawSyscall0)) {
         HasInlineableSyscall = true;
       }
-      if (IROp->Op == IR::IROps::OP_VFADDSCALARINSERT || IROp->Op == IR::IROps::OP_VFSUBSCALARINSERT ||
-          IROp->Op == IR::IROps::OP_WASMFLOATMULADD ||
-          IROp->Op == IR::IROps::OP_VFMULSCALARINSERT || IROp->Op == IR::IROps::OP_VFDIVSCALARINSERT ||
-          IROp->Op == IR::IROps::OP_VFSQRTSCALARINSERT || IROp->Op == IR::IROps::OP_VFADD ||
-          IROp->Op == IR::IROps::OP_VFSUB || IROp->Op == IR::IROps::OP_VFMUL ||
-          IROp->Op == IR::IROps::OP_WASMVECTORFLOATMULADD ||
-          IROp->Op == IR::IROps::OP_VFDIV || IROp->Op == IR::IROps::OP_VFSQRT ||
-          IROp->Op == IR::IROps::OP_VFMIN || IROp->Op == IR::IROps::OP_VFMAX ||
-          IROp->Op == IR::IROps::OP_VFCMPEQ || IROp->Op == IR::IROps::OP_VFCMPNEQ ||
-          IROp->Op == IR::IROps::OP_VFCMPLT || IROp->Op == IR::IROps::OP_VFCMPGT ||
-          IROp->Op == IR::IROps::OP_VFCMPLE || IROp->Op == IR::IROps::OP_VFCMPORD ||
-          IROp->Op == IR::IROps::OP_VFCMPUNO || IROp->Op == IR::IROps::OP_VECTOR_STOF ||
-          IROp->Op == IR::IROps::OP_FCMP || IROp->Op == IR::IROps::OP_VFMINSCALARINSERT ||
-          IROp->Op == IR::IROps::OP_VFMAXSCALARINSERT || IROp->Op == IR::IROps::OP_VFCMPSCALARINSERT ||
-          IROp->Op == IR::IROps::OP_VECTOR_FTOF || IROp->Op == IR::IROps::OP_VFTOFSCALARINSERT ||
-          IROp->Op == IR::IROps::OP_FLOAT_FTOF || IROp->Op == IR::IROps::OP_VECTOR_FTOI ||
-          IROp->Op == IR::IROps::OP_VFTOISCALARINSERT || IROp->Op == IR::IROps::OP_VSTOFGPRINSERT ||
-          IROp->Op == IR::IROps::OP_FLOAT_TOGPR_ZS || IROp->Op == IR::IROps::OP_FLOAT_TOGPR_S ||
-          IROp->Op == IR::IROps::OP_VFADDP || IROp->Op == IR::IROps::OP_VFADDV ||
-          IROp->Op == IR::IROps::OP_VECTOR_FTOS || IROp->Op == IR::IROps::OP_VECTOR_FTOZS ||
-          IROp->Op == IR::IROps::OP_VECTOR_F64TOI32) {
+      const uint8_t ScanBits = GetScanFlags(IROp->Op);
+      if (ScanBits & kScanSSEFloat) {
         HasSSEFloatFastPathOp = true;
       }
-      if (IROp->Op == IR::IROps::OP_STORECONTEXTINDEXED || IROp->Op == IR::IROps::OP_CONTEXTCLEAR ||
-          IROp->Op == IR::IROps::OP_THUNK || IROp->Op == IR::IROps::OP_SYSCALL ||
-          IROp->Op == IR::IROps::OP_WASMSYSCALL || IROp->Op == IR::IROps::OP_CALLBACKRETURN) {
+      if (ScanBits & kScanSyscallThunk) {
         HasSyscallOrThunk = true;
       }
-      if (IROp->Op == IR::IROps::OP_SETROUNDINGMODE || IROp->Op == IR::IROps::OP_PUSHROUNDINGMODE ||
-          IROp->Op == IR::IROps::OP_POPROUNDINGMODE || IROp->Op == IR::IROps::OP_WASMCHECKMXCSR ||
-          IROp->Op == IR::IROps::OP_STORECONTEXTINDEXED || IROp->Op == IR::IROps::OP_CONTEXTCLEAR ||
-          IROp->Op == IR::IROps::OP_THUNK || IROp->Op == IR::IROps::OP_SYSCALL ||
-          IROp->Op == IR::IROps::OP_WASMSYSCALL || IROp->Op == IR::IROps::OP_CALLBACKRETURN) {
+      if (ScanBits & kScanWritesMXCSR) {
         WritesMXCSR = true;
       }
       if (IROp->Op == IR::IROps::OP_STORECONTEXT) {
@@ -9773,11 +9814,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                  IROp->Op == IR::IROps::OP_THUNK) {
         WritesSystemFlags = true;
       }
-      if (IROp->Op == IR::IROps::OP_SYSCALL || IROp->Op == IR::IROps::OP_WASMSYSCALL ||
-          IROp->Op == IR::IROps::OP_THUNK || IROp->Op == IR::IROps::OP_MEMCPY ||
-          IROp->Op == IR::IROps::OP_MEMSET || IROp->Op == IR::IROps::OP_WASMREPMEMCPY32 ||
-          IROp->Op == IR::IROps::OP_WASMREPMEMSET32 || IROp->Op == IR::IROps::OP_BREAK ||
-          IROp->Op == IR::IROps::OP_CPUID || IROp->Op == IR::IROps::OP_CALLBACKRETURN) {
+      if (ScanBits & kScanComplexExit) {
         HasComplexExitOrString = true;
         AnyBlockHasComplexExit = true;
       }
@@ -10176,11 +10213,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       default: break;
       }
       ConstTracker.Observe(CodeNode, IROp);
-      if (IROp->Op == IR::IROps::OP_JUMP || IROp->Op == IR::IROps::OP_CONDJUMP ||
-          IROp->Op == IR::IROps::OP_EXITFUNCTION || IROp->Op == IR::IROps::OP_SYSCALL ||
-          IROp->Op == IR::IROps::OP_WASMSYSCALL || IROp->Op == IR::IROps::OP_BREAK ||
-          IROp->Op == IR::IROps::OP_CPUID || IROp->Op == IR::IROps::OP_CALLBACKRETURN) {
+      if (ScanBits & kScanTermBreak) {
         break;
+      }
+      if (!(ScanBits & kScanNeedsPostSwitch)) {
+        continue;
       }
 
       if (IROp->Op == IR::IROps::OP_WASMSHA256RNDS2 && !SHA256LocalBase) {
@@ -10242,20 +10279,24 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     AllDirtyRegisters.AF = AllDirtyRegisters.AF || DirtyRegisters.AF;
   }
   const bool CacheExtGPR = CanCacheExtGPR && ((UsedRegisters.ExtGPRMask | AllDirtyRegisters.ExtGPRMask) != 0);
-  if (!CacheExtGPR) {
+  if (!CacheExtGPR && AllDirtyRegisters.ExtGPRMask != 0) {
     UsedRegisters.ExtGPRMask = 0;
     AllDirtyRegisters.ExtGPRMask = 0;
     for (auto& Mask : BlockDirtyRegisters) {
       Mask.ExtGPRMask = 0;
     }
+  } else if (!CacheExtGPR) {
+    UsedRegisters.ExtGPRMask = 0;
   }
   const bool CacheExtVec = CanCacheExtVec && ((UsedRegisters.ExtVecMask | AllDirtyRegisters.ExtVecMask) != 0);
-  if (!CacheExtVec) {
+  if (!CacheExtVec && AllDirtyRegisters.ExtVecMask != 0) {
     UsedRegisters.ExtVecMask = 0;
     AllDirtyRegisters.ExtVecMask = 0;
     for (auto& Mask : BlockDirtyRegisters) {
       Mask.ExtVecMask = 0;
     }
+  } else if (!CacheExtVec) {
+    UsedRegisters.ExtVecMask = 0;
   }
 #if defined(WAFEX_SNAPSHOT_COMPILER)
   if (memory_snapshot() && !isolated_rmw() && HasRepCmpsOrScasInsn) {
@@ -10278,7 +10319,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // Capping at <= 2 sites avoids replacing coalesced exit stores on flag-heavy blocks
   // (e.g. json_encode_ascii_copy, libz_inflate). Non-writing exits and faults preserve
   // the exact incoming sentinel.
-  const bool AnyRawLoop =
+  const bool AnyRawLoop = HasExplicitLoopBackEdge ||
     std::any_of(NeedsLoopBudgetCheck.begin(), NeedsLoopBudgetCheck.end(), [](uint8_t Needed) { return Needed != 0; });
   const bool WriteThroughSafe =
     !CheckTF && !WritesCsIdx && !HasUnexpectedMaterializeOp && !HasSyscallOrThunk && !AnyRawLoop;
@@ -10301,9 +10342,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   DirtyRegisters = AllDirtyRegisters;
   thread_local fextl::vector<uint8_t> RawBackedgeTargets;
   RawBackedgeTargets.assign(NeedsLoopBudgetCheck.begin(), NeedsLoopBudgetCheck.end());
-  const bool AnyRawInteriorBackedge =
+  const bool AnyRawInteriorBackedge = AnyRawLoop &&
     std::any_of(NeedsLoopBudgetCheck.begin() + 1, NeedsLoopBudgetCheck.end(), [](bool Needed) { return Needed; });
-  if (EntryPointTargets.size() <= 4) {
+  if (AnyRawLoop && EntryPointTargets.size() <= 4) {
     for (uint32_t Bi = 0; Bi < Blocks.size(); ++Bi) {
       if (Bi == EntryBlockIndex || !NeedsLoopBudgetCheck[Bi] || !UncondSucc[Bi].has_value()) {
         continue;
@@ -12042,38 +12083,43 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   const bool UseDispatchTable = UseBlockLabels && !LoopStartsAtEntry && !SingleLoopHeaderMultiEntry;
   const bool UseBlock0FastDispatch = UseDispatchTable && (NeedsLoopBudgetCheck[0] || (GuestEntries.size() == 1 && EntryBlockIndex == 0));
   thread_local fextl::vector<uint8_t> DispatchableBlock;
-  DispatchableBlock.assign(RawBackedgeTargets.begin(), RawBackedgeTargets.end());
-  DispatchableBlock[EntryBlockIndex] = true;
-  for (const auto& Target : EntryPointTargets) {
-    DispatchableBlock[Target.BlockIndex] = true;
-  }
-  for (uint32_t Bi = 0; Bi < Blocks.size(); ++Bi) {
-    for (const auto& Target : BlockReturnTargets[Bi]) {
-      DispatchableBlock[Target.BlockIndex] = true;
-    }
-  }
-  if (HasDecodedSyscall) {
-    std::fill(DispatchableBlock.begin(), DispatchableBlock.end(), true);
-  }
   auto& NonZeroDispatchTargets = Scratch.NonZeroDispatchTargets;
   NonZeroDispatchTargets.clear();
   auto& AllDispatchTargets = Scratch.AllDispatchTargets;
   AllDispatchTargets.clear();
   size_t DeadDispatchEntries = 0;
-  for (uint32_t I = 0; I < Blocks.size(); ++I) {
-    if (!DispatchableBlock[I]) {
-      ++DeadDispatchEntries;
+  if (Blocks.size() == 1 && EntryBlockIndex == 0 && !HasDecodedSyscall) {
+    DispatchableBlock.assign(1, true);
+    AllDispatchTargets.push_back(0);
+  } else {
+    DispatchableBlock.assign(RawBackedgeTargets.begin(), RawBackedgeTargets.end());
+    DispatchableBlock[EntryBlockIndex] = true;
+    for (const auto& Target : EntryPointTargets) {
+      DispatchableBlock[Target.BlockIndex] = true;
     }
-  }
-  for (uint32_t Pass = 0; Pass < 2; ++Pass) {
-    const bool WantBackedge = (Pass == 0);
-    for (uint32_t I = 0; I < Blocks.size(); ++I) {
-      if (!DispatchableBlock[I] || RawBackedgeTargets[I] != WantBackedge) {
-        continue;
+    for (uint32_t Bi = 0; Bi < Blocks.size(); ++Bi) {
+      for (const auto& Target : BlockReturnTargets[Bi]) {
+        DispatchableBlock[Target.BlockIndex] = true;
       }
-      AllDispatchTargets.push_back(I);
-      if (I != 0) {
-        NonZeroDispatchTargets.push_back(I);
+    }
+    if (HasDecodedSyscall) {
+      std::fill(DispatchableBlock.begin(), DispatchableBlock.end(), true);
+    }
+    for (uint32_t I = 0; I < Blocks.size(); ++I) {
+      if (!DispatchableBlock[I]) {
+        ++DeadDispatchEntries;
+      }
+    }
+    for (uint32_t Pass = 0; Pass < 2; ++Pass) {
+      const bool WantBackedge = (Pass == 0);
+      for (uint32_t I = 0; I < Blocks.size(); ++I) {
+        if (!DispatchableBlock[I] || RawBackedgeTargets[I] != WantBackedge) {
+          continue;
+        }
+        AllDispatchTargets.push_back(I);
+        if (I != 0) {
+          NonZeroDispatchTargets.push_back(I);
+        }
       }
     }
   }
@@ -12609,25 +12655,26 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     fextl::vector<std::optional<DeferredSelfLoopTail>>().swap(BlockDeferredSelfLoopTails);
   }
   BlockDeferredSelfLoopTails.clear();
-  for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
-    const auto& Block = Blocks[BlockIndex];
-    if (Block.SelfLoopBranch &&
-        (UseDispatchTable || ((LoopStartsAtEntry || SingleLoopHeaderMultiEntry) && BlockIndex == 0)) &&
-        NeedsLoopBudgetCheck[BlockIndex] && !CheckTF && GuestAddressSize == IR::OpSize::i64Bit &&
-        EntryPointTargets.size() <= 64) {
-      const bool AllowMruSingleLoadSubAssign =
-        UseBlockLabels && HasMruPageCache && HasHoistedPageCache &&
-        !CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit &&
-        !HasDeferredSyscallR11 && !SystemImports.DirectFlatGuestMemory &&
-        FastMem.HoistTracker == nullptr && !HasDecodedSyscall &&
-        EntryPointTargets.size() <= 64;
-      auto Matched = MatchDeferredSelfLoopTail(
-        IR, Block.Node, Block.SelfLoopBranch, SnapshotLoopMemory, AllowMruSingleLoadSubAssign);
-      if (Matched.has_value()) {
-        if (BlockDeferredSelfLoopTails.empty()) {
-          BlockDeferredSelfLoopTails.resize(Blocks.size());
+  if (HasExplicitLoopBackEdge && !CheckTF && GuestAddressSize == IR::OpSize::i64Bit && EntryPointTargets.size() <= 64) {
+    for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
+      const auto& Block = Blocks[BlockIndex];
+      if (Block.SelfLoopBranch &&
+          (UseDispatchTable || ((LoopStartsAtEntry || SingleLoopHeaderMultiEntry) && BlockIndex == 0)) &&
+          NeedsLoopBudgetCheck[BlockIndex]) {
+        const bool AllowMruSingleLoadSubAssign =
+          UseBlockLabels && HasMruPageCache && HasHoistedPageCache &&
+          !CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit &&
+          !HasDeferredSyscallR11 && !SystemImports.DirectFlatGuestMemory &&
+          FastMem.HoistTracker == nullptr && !HasDecodedSyscall &&
+          EntryPointTargets.size() <= 64;
+        auto Matched = MatchDeferredSelfLoopTail(
+          IR, Block.Node, Block.SelfLoopBranch, SnapshotLoopMemory, AllowMruSingleLoadSubAssign);
+        if (Matched.has_value()) {
+          if (BlockDeferredSelfLoopTails.empty()) {
+            BlockDeferredSelfLoopTails.resize(Blocks.size());
+          }
+          BlockDeferredSelfLoopTails[BlockIndex] = std::move(Matched);
         }
-        BlockDeferredSelfLoopTails[BlockIndex] = std::move(Matched);
       }
     }
   }
@@ -13910,7 +13957,16 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   if (MruRoDiamondPlans.capacity() > CompileScratch::kVecCapLimit) {
     fextl::vector<std::optional<ZeroCallMruRoDiamondPlan>>().swap(MruRoDiamondPlans);
   }
-  MruRoDiamondPlans.assign(Blocks.size(), std::nullopt);
+  MruRoDiamondPlans.clear();
+  const bool MayPlanMru =
+    UseBlockLabels && HasMruPageCache && HasHoistedPageCache &&
+    !CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit &&
+    !HasDeferredSyscallR11 && !SystemImports.DirectFlatGuestMemory &&
+    FastMem.HoistTracker == nullptr && !HasDecodedSyscall &&
+    EntryPointTargets.size() <= 64;
+  if (MayPlanMru && Blocks.size() >= 4) {
+    MruRoDiamondPlans.assign(Blocks.size(), std::nullopt);
+  }
   auto IsReadOnlyBlockIdempotent = [&](IR::Ref BlockNode, size_t LoadIdx) -> bool {
     size_t Idx = 0;
     bool LiveInOverflow = false;
@@ -13974,11 +14030,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     fextl::vector<std::optional<ZeroCallMruLoopPlan>>().swap(MruPlans);
   }
   MruPlans.clear();
-  if (UseBlockLabels && HasMruPageCache && HasHoistedPageCache &&
-      !CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit &&
-      !HasDeferredSyscallR11 && !SystemImports.DirectFlatGuestMemory &&
-      FastMem.HoistTracker == nullptr && !HasDecodedSyscall &&
-      EntryPointTargets.size() <= 64) {
+  if (MayPlanMru) {
     MruPlans.assign(Blocks.size(), std::nullopt);
     for (uint32_t H = 0; H < Blocks.size(); ++H) {
       if (!BlockInLoop[H] || Blocks[H].TermOp != IR::IROps::OP_CONDJUMP ||
@@ -14200,13 +14252,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   bool MruB0SnapSeenMarker = false;
   bool MruB0SnapPendingCarryInvert = false;
   std::array<uint32_t, 64> MruB0SnapRegBaseLocals {};
-  auto MruB0SnapReadAliases = Function.SaveLocalReadAliases();
+  decltype(Function.SaveLocalReadAliases()) MruB0SnapReadAliases {};
   thread_local fextl::vector<std::pair<IR::Ref, const IR::IROp_Header*>> MruB0SavedOps;
   thread_local fextl::vector<uint8_t> MruB0SavedDeadFlagSkip;
   thread_local fextl::vector<uint8_t> MruB1SavedDeadFlagSkip;
-  MruB0SavedOps.clear();
-  MruB0SavedDeadFlagSkip.clear();
-  MruB1SavedDeadFlagSkip.clear();
+  if (!MruB0SavedOps.empty()) MruB0SavedOps.clear();
+  if (!MruB0SavedDeadFlagSkip.empty()) MruB0SavedDeadFlagSkip.clear();
+  if (!MruB1SavedDeadFlagSkip.empty()) MruB1SavedDeadFlagSkip.clear();
 #ifdef WAFEX_ENABLE_RO_DIAMOND_MRU
   // C3-w163 / H2-w332 Gap 2: immutable pre-hot DeadFlagSkip snapshots for
   // diamond interior blocks H+1, H+2, H+3 (plus H2-w326 reset/restore contract).
@@ -14214,9 +14266,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   thread_local fextl::vector<uint8_t> MruDiamondB1SavedDeadFlagSkip;
   thread_local fextl::vector<uint8_t> MruDiamondB2SavedDeadFlagSkip;
   thread_local fextl::vector<uint8_t> MruDiamondB3SavedDeadFlagSkip;
-  MruDiamondB1SavedDeadFlagSkip.clear();
-  MruDiamondB2SavedDeadFlagSkip.clear();
-  MruDiamondB3SavedDeadFlagSkip.clear();
+  if (!MruDiamondB1SavedDeadFlagSkip.empty()) MruDiamondB1SavedDeadFlagSkip.clear();
+  if (!MruDiamondB2SavedDeadFlagSkip.empty()) MruDiamondB2SavedDeadFlagSkip.clear();
+  if (!MruDiamondB3SavedDeadFlagSkip.empty()) MruDiamondB3SavedDeadFlagSkip.clear();
 #endif
   thread_local fextl::vector<uint8_t> MruB0SavedDeadFlagDowngrade;
   std::optional<DeferredCondJumpTail> MruB0SavedDeferredCondTail;
@@ -14225,12 +14277,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   thread_local fextl::vector<int8_t> MruB0SavedElideExtLoad;
   thread_local fextl::vector<std::optional<Wasm64::LoweringContext::FusedNZCVSelectInfo>> MruB0SavedFusedNZCVSelects;
   thread_local fextl::vector<uint32_t> MruB0SavedLiveAfterGpr;
-  MruB0SavedDeadFlagDowngrade.clear();
-  MruB0SavedColdLoadFlagReplays.clear();
-  MruB0SavedColdEdgeReplayMasks.clear();
-  MruB0SavedElideExtLoad.clear();
-  MruB0SavedFusedNZCVSelects.clear();
-  MruB0SavedLiveAfterGpr.clear();
+  if (!MruB0SavedDeadFlagDowngrade.empty()) MruB0SavedDeadFlagDowngrade.clear();
+  if (!MruB0SavedColdLoadFlagReplays.empty()) MruB0SavedColdLoadFlagReplays.clear();
+  if (!MruB0SavedColdEdgeReplayMasks.empty()) MruB0SavedColdEdgeReplayMasks.clear();
+  if (!MruB0SavedElideExtLoad.empty()) MruB0SavedElideExtLoad.clear();
+  if (!MruB0SavedFusedNZCVSelects.empty()) MruB0SavedFusedNZCVSelects.clear();
+  if (!MruB0SavedLiveAfterGpr.empty()) MruB0SavedLiveAfterGpr.clear();
   uint32_t ActiveMruLoadBlockIndex = UINT32_MAX;
   uint64_t MruB1StartGuestRIP = 0;
   bool MruB1StartPendingRIP = false;
@@ -14243,7 +14295,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   bool MruB1SnapSeenMarker = false;
   bool MruB1SnapPendingCarryInvert = false;
   std::array<uint32_t, 64> MruB1SnapRegBaseLocals {};
-  auto MruB1SnapReadAliases = Function.SaveLocalReadAliases();
+  decltype(Function.SaveLocalReadAliases()) MruB1SnapReadAliases {};
 
   if (RegionDeferredExtRetFlagKinds == 0 && SharedSmcColdExitDepth != 0) {
     uint32_t SubAssignCount = 0;

@@ -987,6 +987,10 @@ int main() {
         size_t Funcs {0};
         size_t Exact {0};
         double TotalMs {0.0};
+        double IrSetupMs {0.0};
+        double AllOpsMs {0.0};
+        double MruPlansMs {0.0};
+        double RefUntouchedMs {0.0}; // deadflagalu + ra_post (runner-speed anchor)
         uint64_t Digest {0};
       };
       auto RunProfile = [&](const char* Tag, uint32_t MaxInsns, bool EnableMB, int Iters) -> ProfileResult {
@@ -1142,7 +1146,10 @@ int main() {
             P.PassLocalCtxNs / 1e6, P.PassDeadFlagALUNs / 1e6, P.PassAlgNs / 1e6,
             P.PassFlagSelNs / 1e6, P.PassCtxAccNs / 1e6);
         CHECK(Exact == OkIdx.size());
-        return ProfileResult {OkIdx.size(), Exact, T / 1e6, Digest};
+        return ProfileResult {
+            OkIdx.size(), Exact, T / 1e6,
+            P.IrSetupAndScanNs / 1e6, P.IrAllOpsScanNs / 1e6, P.IrMruPlansNs / 1e6,
+            (P.PassDeadFlagALUNs + P.AfterPreRAHookNs) / 1e6, Digest};
       };
 
       const ProfileResult Sb = RunProfile("SB32", 32u, false, 5);
@@ -1158,6 +1165,22 @@ int main() {
           SbMatch ? 1 : 0, (unsigned long long)Sb.Digest, (unsigned long long)RefSbDigest,
           MbMatch ? 1 : 0, (unsigned long long)Mb.Digest, (unsigned long long)RefMbDigest);
       CHECK(SbMatch && MbMatch);
+      // W527 baselines (cd85e997c, CI 52328457160):
+      // SB32: ir_setup=3.03, allops_scan=0.96, mru_plans=1.45, deadflagalu+ra_post=0.43+1.09=1.52
+      // MB64: ir_setup=2.96, allops_scan=0.94, mru_plans=1.43, deadflagalu+ra_post=0.42+1.06=1.48
+      const double SbPairRatio = (Sb.AllOpsMs + Sb.MruPlansMs) / std::max(Sb.RefUntouchedMs, 0.01);
+      const double MbPairRatio = (Mb.AllOpsMs + Mb.MruPlansMs) / std::max(Mb.RefUntouchedMs, 0.01);
+      const double SbRefPairRatio = (0.96 + 1.45) / 1.52;
+      const double MbRefPairRatio = (0.94 + 1.43) / 1.48;
+      const double SbNormDeltaPct = 100.0 * (SbPairRatio - SbRefPairRatio) / SbRefPairRatio;
+      const double MbNormDeltaPct = 100.0 * (MbPairRatio - MbRefPairRatio) / MbRefPairRatio;
+      std::printf(
+          "[PASS] Z2 W528 IrSetupOpt: funcs=%zu byte_exact=%zu/%zu "
+          "sb_allops_mru=%.2f+%.2f=%.2fms sb_ref=%.2fms sb_ratio=%.3f(ref=%.3f) sb_norm_pct=%.1f "
+          "mb_allops_mru=%.2f+%.2f=%.2fms mb_ref=%.2fms mb_ratio=%.3f(ref=%.3f) mb_norm_pct=%.1f\n",
+          Sb.Funcs, Sb.Exact, Sb.Funcs,
+          Sb.AllOpsMs, Sb.MruPlansMs, Sb.AllOpsMs + Sb.MruPlansMs, Sb.RefUntouchedMs, SbPairRatio, SbRefPairRatio, SbNormDeltaPct,
+          Mb.AllOpsMs, Mb.MruPlansMs, Mb.AllOpsMs + Mb.MruPlansMs, Mb.RefUntouchedMs, MbPairRatio, MbRefPairRatio, MbNormDeltaPct);
       const double DeltaPct = 100.0 * (Sb.TotalMs - RefSbMs) / RefSbMs;
       const double MbDeltaPct = 100.0 * (Mb.TotalMs - RefMbMs) / RefMbMs;
       std::printf(

@@ -239,8 +239,38 @@ jobs:
         run: |
           set -euo pipefail
           test_log="$RUNNER_TEMP/TestPreRACir3E2E.log"
-          build-fex-ir/TestPreRACir3E2E | tee "$test_log"
+          build-fex-ir/TestPreRACir3E2E 2>&1 | tee "$test_log"
           grep -Eq '^PASS \[Z2_W487_PRERA_CIR3_E2E\]' "$test_log"
+          if grep -q 'REAL_ELF_CRASH' "$test_log"; then
+            echo "=== Z2_W528_SIGILL_DIAG ==="
+            python3 -c '
+          import bisect, re, subprocess, sys
+          log = open(sys.argv[1]).read()
+          nm_out = subprocess.check_output(["nm", "-C", "-n", "--defined-only", "build-fex-ir/TestPreRACir3E2E"], text=True, errors="replace")
+          syms = []
+          for line in nm_out.splitlines():
+              parts = line.split(None, 2)
+              if len(parts) == 3 and parts[1] in ("t", "T", "w", "W"):
+                  try: syms.append((int(parts[0], 16), parts[2]))
+                  except ValueError: pass
+          addrs = [s[0] for s in syms]
+          def sym(off):
+              i = bisect.bisect_right(addrs, off) - 1
+              return f"{syms[i][1]}+{hex(off - syms[i][0])}" if i >= 0 else "?"
+          seen = set()
+          for m in re.finditer(r"build-fex-ir/TestPreRACir3E2E\(\+(0x[0-9a-f]+)\)", log):
+              off = int(m.group(1), 16)
+              if off not in seen:
+                  seen.add(off)
+                  print(f"SYM {hex(off)} => {sym(off)}")
+          for lib, va in [("libzstd.so.1", "0x22eb0"), ("libc.so.6", "0x44120")]:
+              p = f"/lib/x86_64-linux-gnu/{lib}"
+              print(f"--- DISASM {lib}@{va} ---")
+              st = int(va, 16)
+              out = subprocess.check_output(["objdump", "-d", f"--start-address={hex(st)}", f"--stop-address={hex(st+96)}", p], text=True, errors="replace")
+              print("\n".join(out.splitlines()[6:40]))
+          ' "$test_log"
+          fi
 
       - name: Run production scalar FP helper test
         run: |
