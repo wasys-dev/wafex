@@ -21,6 +21,7 @@
 #include <Interface/Context/Context.h>
 
 #include <array>
+#include <csignal>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -846,17 +847,28 @@ int main() {
   {
     const pid_t ElfPid = ::fork();
     if (ElfPid == 0) {
-      struct ElfSeg {
+      std::setvbuf(stdout, nullptr, _IONBF, 0);
+      struct ElfFunc {
         std::vector<uint8_t> Bytes;
         uint64_t BasePC {0};
+        uint64_t OrigVa {0};
         const char* Lib {""};
       };
-      struct ElfFunc {
-        size_t SegIdx {0};
-        uint64_t EntryPC {0};
-        const char* Lib {""};
+      static volatile sig_atomic_t gCurIdx = -1;
+      static volatile uint64_t gCurVa = 0;
+      auto CrashSigHandler = [](int Sig) {
+        char Buf[128];
+        int N = std::snprintf(Buf, sizeof(Buf), "REAL_ELF_CRASH sig=%d idx=%d va=0x%llx\n",
+                              Sig, (int)gCurIdx, (unsigned long long)gCurVa);
+        if (N > 0) (void)::write(2, Buf, static_cast<size_t>(N));
+        ::_exit(128 + Sig);
       };
-      std::vector<ElfSeg> Segs;
+      ::signal(SIGSEGV, CrashSigHandler);
+      ::signal(SIGABRT, CrashSigHandler);
+      ::signal(SIGILL, CrashSigHandler);
+      ::signal(SIGFPE, CrashSigHandler);
+      ::signal(SIGBUS, CrashSigHandler);
+
       auto LoadLib = [&](const char* LibName, const char* Path, size_t MaxFuncs, uint64_t LoadBase,
                          std::vector<ElfFunc>& Out) {
         const int Fd = ::open(Path, O_RDONLY);
@@ -898,17 +910,6 @@ int main() {
         }
         if (RxFileSz == 0 || RxFileOff + RxFileSz > FileSz) return;
 
-        const uint64_t SegBaseVA = RxVAddr & ~4095ULL;
-        const uint64_t Lead = RxVAddr - SegBaseVA;
-        const size_t SegBytes = static_cast<size_t>((Lead + RxFileSz + 4095ULL) & ~4095ULL);
-        ElfSeg Seg;
-        Seg.Bytes.assign(SegBytes, 0U);
-        std::memcpy(Seg.Bytes.data() + Lead, FileBuf.data() + RxFileOff, static_cast<size_t>(RxFileSz));
-        Seg.BasePC = LoadBase;
-        Seg.Lib = LibName;
-        const size_t SegIdx = Segs.size();
-        Segs.push_back(std::move(Seg));
-
         std::vector<std::pair<uint64_t, uint64_t>> Syms;
         for (uint16_t S = 0; S < Eh->e_shnum; ++S) {
           const auto* Sh = reinterpret_cast<const Elf64_Shdr*>(
@@ -940,14 +941,21 @@ int main() {
         for (const auto& [Va, Sz] : Syms) {
           if (Va == Prev) continue;
           Prev = Va;
+          const uint64_t Off = RxFileOff + (Va - RxVAddr);
+          const uint64_t Rem = RxFileSz - (Va - RxVAddr);
+          const size_t CopyLen = static_cast<size_t>(std::min<uint64_t>(Rem, 4096ULL));
+          if (CopyLen < 16U || Off + CopyLen > FileSz) continue;
           ElfFunc F;
-          F.SegIdx = SegIdx;
-          F.EntryPC = LoadBase + (Va - SegBaseVA);
+          F.Bytes.assign(FileBuf.data() + Off, FileBuf.data() + Off + CopyLen);
+          // Unique non-overlapping 64 KiB-aligned page per function avoids
+          // MAP_FIXED_NOREPLACE collisions and avoids 1.6 MiB per-compile memmove.
+          F.BasePC = LoadBase + static_cast<uint64_t>(Added) * 0x10000ULL;
+          F.OrigVa = Va;
           F.Lib = LibName;
-          Out.push_back(F);
+          Out.push_back(std::move(F));
           if (++Added >= MaxFuncs) break;
         }
-        std::printf("REAL_ELF_LOADED lib=%s count=%zu seg_bytes=%zu\n", LibName, Added, SegBytes);
+        std::printf("REAL_ELF_LOADED lib=%s count=%zu\n", LibName, Added);
       };
 
       std::vector<ElfFunc> Funcs;
@@ -979,19 +987,21 @@ int main() {
         size_t Fails = 0;
         for (size_t I = 0; I < Funcs.size(); ++I) {
           const auto& F = Funcs[I];
-          const auto& Seg = Segs[F.SegIdx];
+          gCurIdx = static_cast<sig_atomic_t>(I);
+          gCurVa = F.OrigVa;
           const auto R = Compiler.CompileRegion(
-              FEXCore::GuestArch::X86_64, Seg.Bytes.data(), Seg.Bytes.size(), Seg.BasePC, F.EntryPC,
+              FEXCore::GuestArch::X86_64, F.Bytes.data(), F.Bytes.size(), F.BasePC, F.BasePC,
               MaxInsns, false, 4, /*EnableTailChaining=*/true, {},
               Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false, EnableMB);
           if (R.Success && R.DecodedInstructions > 0u && !R.WasmModuleBytes.empty()) {
             OkIdx.push_back(I);
             WarmHashes.push_back(FnvMix(1469598103934665603ULL, R.WasmModuleBytes));
           } else if (++Fails <= 5) {
-            std::printf("REAL_ELF_FAIL tag=%s lib=%s entry=0x%llx err=%s\n",
-                        Tag, F.Lib, (unsigned long long)F.EntryPC, R.Error.c_str());
+            std::printf("REAL_ELF_FAIL tag=%s lib=%s va=0x%llx err=%s\n",
+                        Tag, F.Lib, (unsigned long long)F.OrigVa, R.Error.c_str());
           }
         }
+        gCurIdx = -1;
         std::printf("REAL_ELF_WARM tag=%s ok=%zu fail=%zu total=%zu\n",
                     Tag, OkIdx.size(), Fails, Funcs.size());
         CHECK(OkIdx.size() >= 200U);
@@ -1006,9 +1016,8 @@ int main() {
         for (int Iter = 0; Iter < Iters; ++Iter) {
           for (size_t K = 0; K < OkIdx.size(); ++K) {
             const auto& F = Funcs[OkIdx[K]];
-            const auto& Seg = Segs[F.SegIdx];
             const auto R = Compiler.CompileRegion(
-                FEXCore::GuestArch::X86_64, Seg.Bytes.data(), Seg.Bytes.size(), Seg.BasePC, F.EntryPC,
+                FEXCore::GuestArch::X86_64, F.Bytes.data(), F.Bytes.size(), F.BasePC, F.BasePC,
                 MaxInsns, false, 4, /*EnableTailChaining=*/true, {},
                 Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false, EnableMB);
             if (R.Success && !R.WasmModuleBytes.empty()) {
@@ -1085,6 +1094,13 @@ int main() {
     CHECK(ElfPid > 0);
     int ElfStatus = 0;
     CHECK(::waitpid(ElfPid, &ElfStatus, 0) == ElfPid);
+    if (!(WIFEXITED(ElfStatus) && WEXITSTATUS(ElfStatus) == 0)) {
+      std::fprintf(stderr, "REAL_ELF_CHILD_STATUS exited=%d code=%d signaled=%d sig=%d\n",
+                   WIFEXITED(ElfStatus) ? 1 : 0,
+                   WIFEXITED(ElfStatus) ? WEXITSTATUS(ElfStatus) : -1,
+                   WIFSIGNALED(ElfStatus) ? 1 : 0,
+                   WIFSIGNALED(ElfStatus) ? WTERMSIG(ElfStatus) : -1);
+    }
     CHECK(WIFEXITED(ElfStatus) && WEXITSTATUS(ElfStatus) == 0);
   }
 
