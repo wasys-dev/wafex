@@ -1177,6 +1177,56 @@ void TestByteBudgetAndAntiThrash4xReplay() {
     assert(ColdFrontendReuseCache::IsKeyViewWellFormed(V));
     V.ProvenPage2SpanBytes = 9U;
     assert(!ColdFrontendReuseCache::IsKeyViewWellFormed(V));
+
+    // W428: explicit (Offset, Span) sub-range bounds checks.
+    V.ProvenPage1Offset = 2U; V.ProvenPage1SpanBytes = 0U; // Offset without Span -> fail closed.
+    V.ProvenPage2Offset = 0U; V.ProvenPage2SpanBytes = 0U;
+    assert(!ColdFrontendReuseCache::IsKeyViewWellFormed(V));
+    V.ProvenPage1Offset = 2U; V.ProvenPage1SpanBytes = 6U; // 2 + 6 == 8 -> valid.
+    assert(ColdFrontendReuseCache::IsKeyViewWellFormed(V));
+    V.ProvenPage1Offset = 3U; V.ProvenPage1SpanBytes = 6U; // 3 + 6 == 9 > 8 -> fail closed.
+    assert(!ColdFrontendReuseCache::IsKeyViewWellFormed(V));
+    V.ProvenPage1Offset = 0U; V.ProvenPage1SpanBytes = 0U;
+    V.ProvenPage2Offset = 5U; V.ProvenPage2SpanBytes = 3U; // 5 + 3 == 8 -> valid.
+    assert(ColdFrontendReuseCache::IsKeyViewWellFormed(V));
+    V.ProvenPage2Offset = 5U; V.ProvenPage2SpanBytes = 4U; // 5 + 4 == 9 > 8 -> fail closed.
+    assert(!ColdFrontendReuseCache::IsKeyViewWellFormed(V));
+    V.ProvenPage2Offset = 2U; V.ProvenPage2SpanBytes = 0U;
+    assert(!ColdFrontendReuseCache::IsKeyViewWellFormed(V));
+    V.HasPage2 = false; V.Page2Base = 0ULL; V.Page2Size = 0U;
+    V.Page2BytesPtr = nullptr; V.Page2BytesSize = 0U;
+    V.ProvenPage2Offset = 1U; V.ProvenPage2SpanBytes = 0U;
+    assert(!ColdFrontendReuseCache::IsKeyViewWellFormed(V));
+
+    // W428: ValidateMatchViewWithBytes sub-range [2, 6) matching.
+    auto SK = MakeBaseKey();
+    SK.RegionCodeSize = 8U; SK.DecodedBytes = 8U;
+    SK.GuestBytes.assign(kB, kB + 8U);
+    uint8_t QueryBuf[8];
+    for (size_t I = 0; I < 8U; ++I) QueryBuf[I] = kB[I];
+    auto QV = MakeKeyView(SK); QV.GuestBytesPtr = QueryBuf; QV.GuestBytesSize = 8U;
+    assert(ColdFrontendReuseCache::ValidateMatchViewWithBytes(
+               SK, kB + 2, 4U, QV, false, nullptr, 0ULL, 0ULL, true, 2U) ==
+           ReuseRejectReason::None);
+    QueryBuf[0] ^= 0xFFU; QueryBuf[7] ^= 0xFFU; // Outside [2, 6) -> ignored.
+    assert(ColdFrontendReuseCache::ValidateMatchViewWithBytes(
+               SK, kB + 2, 4U, QV, false, nullptr, 0ULL, 0ULL, true, 2U) ==
+           ReuseRejectReason::None);
+    QueryBuf[2] ^= 0x01U; // First byte inside [2, 6) -> BytesMismatch.
+    assert(ColdFrontendReuseCache::ValidateMatchViewWithBytes(
+               SK, kB + 2, 4U, QV, false, nullptr, 0ULL, 0ULL, true, 2U) ==
+           ReuseRejectReason::BytesMismatch);
+    QueryBuf[2] ^= 0x01U;
+    QueryBuf[5] ^= 0x01U; // Last byte inside [2, 6) -> BytesMismatch.
+    assert(ColdFrontendReuseCache::ValidateMatchViewWithBytes(
+               SK, kB + 2, 4U, QV, false, nullptr, 0ULL, 0ULL, true, 2U) ==
+           ReuseRejectReason::BytesMismatch);
+    QueryBuf[5] ^= 0x01U;
+    QV.GuestBytesSize = 5U; // Too short for [2, 6) -> BytesMismatch.
+    assert(ColdFrontendReuseCache::ValidateMatchViewWithBytes(
+               SK, kB + 2, 4U, QV, false, nullptr, 0ULL, 0ULL, true, 2U) ==
+           ReuseRejectReason::BytesMismatch);
+    std::cout << "[PASS] Z3 W428 SpanOffsetBoundsCache: well_formed=1 subrange_match=1 outer_ignored=1 inner_tamper_reject=1 short_reject=1\n";
   }
 
   // Byte-budget eviction + oversized fail-closed guard (no existing entry wiped).

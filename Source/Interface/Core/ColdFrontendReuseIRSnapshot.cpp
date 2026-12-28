@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include "Interface/Core/ColdFrontendReuseIRSnapshot.h"
 
+#include "Interface/Core/Frontend.h"
 #include <FEXCore/IR/IR.h>
 #include <Interface/IR/IntrusiveIRList.h>
 
+#include <algorithm>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -71,6 +73,106 @@ bool ValidateBufferGeometry(uintptr_t DataPtr, size_t DataSize,
 }
 
 } // namespace
+
+ExactDecodedPageSpans ComputeExactDecodedPageSpans(
+    const FEXCore::Frontend::Decoder* Decoder,
+    uint64_t Page1BasePC,
+    size_t Page1Size,
+    bool HasPage2,
+    uint64_t Page2BasePC,
+    size_t Page2Size,
+    bool HasTrailingPartialInsn) noexcept {
+  auto FailClosed = [&]() noexcept {
+    ExactDecodedPageSpans Out {};
+    Out.Sound = false;
+    Out.Page1Offset = 0U;
+    Out.Page1SpanBytes = (Page1Size <= std::numeric_limits<uint32_t>::max())
+                             ? static_cast<uint32_t>(Page1Size)
+                             : 0U;
+    Out.HasPage2 = HasPage2;
+    Out.Page2Offset = 0U;
+    Out.Page2SpanBytes = (HasPage2 && Page2Size <= std::numeric_limits<uint32_t>::max())
+                             ? static_cast<uint32_t>(Page2Size)
+                             : 0U;
+    return Out;
+  };
+  if (Decoder == nullptr || HasTrailingPartialInsn || Page1Size == 0U ||
+      Page1Size > std::numeric_limits<uint32_t>::max() ||
+      Page1Size > std::numeric_limits<uint64_t>::max() - Page1BasePC) {
+    return FailClosed();
+  }
+  const uint64_t Page1End = Page1BasePC + Page1Size;
+  uint64_t Page2End = 0ULL;
+  if (HasPage2) {
+    if (Page2Size == 0U ||
+        Page2Size > std::numeric_limits<uint32_t>::max() ||
+        Page2Size > std::numeric_limits<uint64_t>::max() - Page2BasePC) {
+      return FailClosed();
+    }
+    Page2End = Page2BasePC + Page2Size;
+    // Reject overlapping Page1/Page2 ranges to avoid ambiguous block ownership.
+    if (!(Page1End <= Page2BasePC || Page2End <= Page1BasePC)) {
+      return FailClosed();
+    }
+  }
+  const auto* Info = Decoder->GetDecodedBlockInfo();
+  if (Info == nullptr || Info->Blocks.empty()) {
+    return FailClosed();
+  }
+
+  using Status = FEXCore::Frontend::Decoder::DecodedBlockStatus;
+  uint64_t P1Min = std::numeric_limits<uint64_t>::max();
+  uint64_t P1Max = 0ULL;
+  uint64_t P2Min = std::numeric_limits<uint64_t>::max();
+  uint64_t P2Max = 0ULL;
+  bool SawP1 = false;
+  bool SawP2 = false;
+  for (const auto& Block : Info->Blocks) {
+    if (Block.BlockStatus != Status::SUCCESS ||
+        Block.Size == 0ULL ||
+        Block.Size > std::numeric_limits<uint64_t>::max() - Block.Entry) {
+      return FailClosed();
+    }
+    const uint64_t BlockEnd = Block.Entry + Block.Size;
+    if (Block.Entry >= Page1BasePC && BlockEnd <= Page1End) {
+      P1Min = std::min(P1Min, Block.Entry);
+      P1Max = std::max(P1Max, BlockEnd);
+      SawP1 = true;
+    } else if (HasPage2 && Block.Entry >= Page2BasePC && BlockEnd <= Page2End) {
+      P2Min = std::min(P2Min, Block.Entry);
+      P2Max = std::max(P2Max, BlockEnd);
+      SawP2 = true;
+    } else {
+      return FailClosed();
+    }
+  }
+  if (!SawP1 || P1Min >= P1Max) {
+    return FailClosed();
+  }
+  // Every page recorded in CodePages must be covered by Page1 (or Page2 when enabled).
+  const uint64_t P1FirstPage = Page1BasePC & ~4095ULL;
+  const uint64_t P1LastPage = (Page1End - 1ULL) & ~4095ULL;
+  const uint64_t P2FirstPage = HasPage2 ? (Page2BasePC & ~4095ULL) : 0ULL;
+  const uint64_t P2LastPage = HasPage2 ? ((Page2End - 1ULL) & ~4095ULL) : 0ULL;
+  for (const uint64_t Pg : Info->CodePages) {
+    const bool InP1 = (Pg >= P1FirstPage && Pg <= P1LastPage);
+    const bool InP2 = HasPage2 && (Pg >= P2FirstPage && Pg <= P2LastPage);
+    if (!InP1 && !InP2) {
+      return FailClosed();
+    }
+  }
+
+  ExactDecodedPageSpans Out {};
+  Out.Sound = true;
+  Out.Page1Offset = static_cast<uint32_t>(P1Min - Page1BasePC);
+  Out.Page1SpanBytes = static_cast<uint32_t>(P1Max - P1Min);
+  Out.HasPage2 = HasPage2 && SawP2;
+  if (SawP2 && P2Min < P2Max) {
+    Out.Page2Offset = static_cast<uint32_t>(P2Min - Page2BasePC);
+    Out.Page2SpanBytes = static_cast<uint32_t>(P2Max - P2Min);
+  }
+  return Out;
+}
 
 bool CapturedIRListSnapshot::IsValid() const noexcept {
   if (CompactStorage) {
@@ -734,6 +836,8 @@ void ColdProbeFallbackReuseSession::ClearAndRecycleNoRebuild(uint32_t Idx) noexc
       ? (TotalStorageBytes_ - N.Data.Snapshot.CompactUsedBytes) : 0U;
   N.Page1SpanSliced = false;
   N.Page2SpanSliced = false;
+  N.Page1SpanOffset = 0U;
+  N.Page2SpanOffset = 0U;
   N.BytesHash = 0ULL;
   N.Page2BytesHash = 0ULL;
   auto& D = N.Data;
@@ -799,15 +903,17 @@ uint32_t ColdProbeFallbackReuseSession::FindBestCandidate(const ColdFrontendReus
                                                          : D.Key.GuestBytes.size();
       ReuseRejectReason Reason = ColdFrontendReuseCache::ValidateMatchViewWithBytes(
           D.Key, StoredBytes, StoredLen, Query, AllowCommonFrontend, &D.MetaView,
-          Slots_[Idx].BytesHash, 0ULL, Slots_[Idx].Page1SpanSliced);
+          Slots_[Idx].BytesHash, 0ULL, Slots_[Idx].Page1SpanSliced, Slots_[Idx].Page1SpanOffset);
       if (Reason == ReuseRejectReason::None && D.Key.HasPage2 &&
           (D.Snapshot.Page2BytesSize > 0U || Query.Page2BytesSize > 0U)) {
         const uint8_t* StoredP2 = D.Snapshot.Page2BytesPtr();
         const size_t StoredP2Len = D.Snapshot.Page2BytesSize;
         if (Slots_[Idx].Page2SpanSliced) {
-          if (StoredP2Len == 0U || Query.Page2BytesSize < StoredP2Len ||
+          const size_t Off2 = static_cast<size_t>(Slots_[Idx].Page2SpanOffset);
+          if (StoredP2Len == 0U || Off2 > Query.Page2BytesSize ||
+              Query.Page2BytesSize - Off2 < StoredP2Len ||
               StoredP2 == nullptr || Query.Page2BytesPtr == nullptr ||
-              std::memcmp(StoredP2, Query.Page2BytesPtr, StoredP2Len) != 0) {
+              std::memcmp(StoredP2, Query.Page2BytesPtr + Off2, StoredP2Len) != 0) {
             Reason = ReuseRejectReason::BytesMismatch;
           }
         } else if (StoredP2Len != Query.Page2BytesSize ||
@@ -840,7 +946,8 @@ uint32_t ColdProbeFallbackReuseSession::FindBestCandidate(const ColdFrontendReus
                                                          : D.Key.GuestBytes.size();
       OutReason = ColdFrontendReuseCache::ValidateMatchViewWithBytes(
           D.Key, StoredBytes, StoredLen, Query, AllowCommonFrontend, &D.MetaView,
-          Slots_[OtherSessionIdx].BytesHash, 0ULL, Slots_[OtherSessionIdx].Page1SpanSliced);
+          Slots_[OtherSessionIdx].BytesHash, 0ULL, Slots_[OtherSessionIdx].Page1SpanSliced,
+          Slots_[OtherSessionIdx].Page1SpanOffset);
       return kInvalidSlotIdx;
     }
   }
@@ -858,7 +965,7 @@ uint32_t ColdProbeFallbackReuseSession::FindBestCandidate(const ColdFrontendReus
                                                            : D.Key.GuestBytes.size();
         OutReason = ColdFrontendReuseCache::ValidateMatchViewWithBytes(
             D.Key, StoredBytes, StoredLen, Query, AllowCommonFrontend, &D.MetaView,
-            Slots_[Idx].BytesHash, 0ULL, Slots_[Idx].Page1SpanSliced);
+            Slots_[Idx].BytesHash, 0ULL, Slots_[Idx].Page1SpanSliced, Slots_[Idx].Page1SpanOffset);
         return kInvalidSlotIdx;
       }
     }
@@ -921,18 +1028,27 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendView(
     ++SessionStats_.ProducerRejects;
     return false;
   }
-  const bool Page1SpanSliced =
-      (Key.ProvenPage1SpanBytes > 0U &&
-       static_cast<size_t>(Key.ProvenPage1SpanBytes) < Key.GuestBytesSize);
+  const size_t StorePage1Off =
+      (Key.ProvenPage1SpanBytes > 0U) ? static_cast<size_t>(Key.ProvenPage1Offset) : 0U;
   const size_t StorePage1Len =
       (Key.ProvenPage1SpanBytes > 0U) ? static_cast<size_t>(Key.ProvenPage1SpanBytes) : Key.GuestBytesSize;
-  const bool Page2SpanSliced =
-      (Key.HasPage2 && Key.ProvenPage2SpanBytes > 0U &&
-       static_cast<size_t>(Key.ProvenPage2SpanBytes) < Key.Page2BytesSize);
+  const bool Page1SpanSliced =
+      (Key.ProvenPage1SpanBytes > 0U) && (StorePage1Off > 0U || StorePage1Len < Key.GuestBytesSize);
+  const size_t StorePage2Off =
+      (Key.HasPage2 && Key.ProvenPage2SpanBytes > 0U)
+          ? static_cast<size_t>(Key.ProvenPage2Offset)
+          : 0U;
   const size_t StorePage2Len =
       (Key.HasPage2 && Key.ProvenPage2SpanBytes > 0U)
           ? static_cast<size_t>(Key.ProvenPage2SpanBytes)
           : Key.Page2BytesSize;
+  const bool Page2SpanSliced =
+      (Key.HasPage2 && Key.ProvenPage2SpanBytes > 0U) &&
+      (StorePage2Off > 0U || StorePage2Len < Key.Page2BytesSize);
+  const uint8_t* StorePage1Ptr =
+      (StorePage1Len > 0U && Key.GuestBytesPtr != nullptr) ? (Key.GuestBytesPtr + StorePage1Off) : nullptr;
+  const uint8_t* StorePage2Ptr =
+      (StorePage2Len > 0U && Key.Page2BytesPtr != nullptr) ? (Key.Page2BytesPtr + StorePage2Off) : nullptr;
   if (StorePage1Len > CapturedIRListSnapshot::kMaxDataBytes ||
       StorePage2Len > CapturedIRListSnapshot::kMaxDataBytes) {
     ++SessionStats_.ProducerRejects;
@@ -1039,8 +1155,8 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendView(
 
   auto& Dst = Slots_[Target].Data;
   if (!CapturedIRListSnapshot::CaptureIRListViewCompactWithPage2Into(
-          IRView, Meta, Key.GuestBytesPtr, StorePage1Len,
-          Key.Page2BytesPtr, StorePage2Len, Dst.Snapshot)) {
+          IRView, Meta, StorePage1Ptr, StorePage1Len,
+          StorePage2Ptr, StorePage2Len, Dst.Snapshot)) {
     if (ReplacingExisting) {
       ClearAndRecycle(Target, OldEntryPC);
     } else {
@@ -1053,6 +1169,8 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendView(
   TotalStorageBytes_ += Dst.Snapshot.CompactUsedBytes;
   Slots_[Target].Page1SpanSliced = Page1SpanSliced;
   Slots_[Target].Page2SpanSliced = Page2SpanSliced;
+  Slots_[Target].Page1SpanOffset = static_cast<uint32_t>(StorePage1Off);
+  Slots_[Target].Page2SpanOffset = static_cast<uint32_t>(StorePage2Off);
 
   const bool PageShapeChanged = ReplacingExisting &&
       (Dst.Key.RegionCodeSize != Key.RegionCodeSize ||
@@ -1086,9 +1204,9 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendView(
   Dst.Key.CodePageEpoch = Key.CodePageEpoch;
   Dst.Key.PageAuthFlags = Key.PageAuthFlags;
   Dst.Key.SessionId = Key.SessionId;
-  Slots_[Target].BytesHash = ColdFrontendReuseCache::HashGuestBytes64(Key.GuestBytesPtr, StorePage1Len);
+  Slots_[Target].BytesHash = ColdFrontendReuseCache::HashGuestBytes64(StorePage1Ptr, StorePage1Len);
   Slots_[Target].Page2BytesHash = (StorePage2Len > 0U)
-      ? ColdFrontendReuseCache::HashGuestBytes64(Key.Page2BytesPtr, StorePage2Len)
+      ? ColdFrontendReuseCache::HashGuestBytes64(StorePage2Ptr, StorePage2Len)
       : 0ULL;
 
   Dst.MetaView.DecodedInstructions = Dst.Snapshot.DecodedInstructions;

@@ -12,7 +12,7 @@ ColdFrontendReuseCache::ColdFrontendReuseCache(size_t MaxEntries,
 
 bool ColdFrontendReuseCache::IsKeyViewWellFormed(const ColdFrontendReuseKeyView& Key) noexcept {
   if (!Key.HasPage2 && (Key.Page2Base != 0ULL || Key.Page2Size != 0U || Key.Page2BytesSize != 0U ||
-                        Key.ProvenPage2SpanBytes != 0U)) {
+                        Key.ProvenPage2Offset != 0U || Key.ProvenPage2SpanBytes != 0U)) {
     return false;
   }
   if (Key.HasPage2 && Key.Page2Size == 0U) {
@@ -28,12 +28,23 @@ bool ColdFrontendReuseCache::IsKeyViewWellFormed(const ColdFrontendReuseKeyView&
   if (Key.GuestBytesSize > 0U && Key.GuestBytesPtr == nullptr) {
     return false;
   }
+  if (Key.ProvenPage1SpanBytes == 0U && Key.ProvenPage1Offset != 0U) {
+    return false;
+  }
   if (Key.ProvenPage1SpanBytes > 0U &&
-      static_cast<size_t>(Key.ProvenPage1SpanBytes) > Key.GuestBytesSize) {
+      (static_cast<size_t>(Key.ProvenPage1Offset) > Key.GuestBytesSize ||
+       static_cast<size_t>(Key.ProvenPage1SpanBytes) >
+           Key.GuestBytesSize - static_cast<size_t>(Key.ProvenPage1Offset))) {
+    return false;
+  }
+  if (Key.ProvenPage2SpanBytes == 0U && Key.ProvenPage2Offset != 0U) {
     return false;
   }
   if (Key.ProvenPage2SpanBytes > 0U &&
-      (!Key.HasPage2 || static_cast<size_t>(Key.ProvenPage2SpanBytes) > Key.Page2BytesSize)) {
+      (!Key.HasPage2 ||
+       static_cast<size_t>(Key.ProvenPage2Offset) > Key.Page2BytesSize ||
+       static_cast<size_t>(Key.ProvenPage2SpanBytes) >
+           Key.Page2BytesSize - static_cast<size_t>(Key.ProvenPage2Offset))) {
     return false;
   }
   return true;
@@ -80,7 +91,8 @@ ReuseRejectReason ColdFrontendReuseCache::ValidateMatchViewWithBytes(
     const ColdFrontendArtifact* StoredArtifact,
     uint64_t StoredBytesHash,
     uint64_t QueryBytesHash,
-    bool AllowSpanPrefix) noexcept {
+    bool AllowSpanPrefix,
+    size_t StoredBytesOffset) noexcept {
   if (Stored.EntryPC != Query.EntryPC) {
     return (Stored.SessionId != Query.SessionId) ? ReuseRejectReason::SessionMismatch
            : (Stored.GuestArch != Query.GuestArch) ? ReuseRejectReason::ArchMismatch
@@ -169,14 +181,16 @@ ReuseRejectReason ColdFrontendReuseCache::ValidateMatchViewWithBytes(
     return ReuseRejectReason::EpochMismatch;
   }
   if (AllowSpanPrefix) {
-    // Exact decoded-span prefix match: fail-closed unless Query covers the
-    // entire stored decoded span and matches byte-for-byte.
-    if (StoredBytesSize == 0U || Query.GuestBytesSize < StoredBytesSize) {
+    // Exact decoded-span sub-range [StoredBytesOffset, StoredBytesOffset + StoredBytesSize)
+    // match: fail-closed unless Query covers the entire sub-range and matches byte-for-byte.
+    if (StoredBytesSize == 0U ||
+        StoredBytesOffset > Query.GuestBytesSize ||
+        Query.GuestBytesSize - StoredBytesOffset < StoredBytesSize) {
       return ReuseRejectReason::BytesMismatch;
     }
     if (StoredBytesPtr == nullptr || Query.GuestBytesPtr == nullptr ||
         (StoredBytesHash != 0ULL && QueryBytesHash != 0ULL && StoredBytesHash != QueryBytesHash) ||
-        std::memcmp(StoredBytesPtr, Query.GuestBytesPtr, StoredBytesSize) != 0) {
+        std::memcmp(StoredBytesPtr, Query.GuestBytesPtr + StoredBytesOffset, StoredBytesSize) != 0) {
       return ReuseRejectReason::BytesMismatch;
     }
     return ReuseRejectReason::None;

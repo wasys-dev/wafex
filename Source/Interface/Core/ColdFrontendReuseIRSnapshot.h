@@ -10,11 +10,40 @@
 #include <optional>
 #include <vector>
 
+namespace FEXCore::Frontend {
+class Decoder;
+}
 namespace FEXCore::IR {
 class IRListView;
 }
 
 namespace Wafex::GuestIR {
+
+// Exact tight [Offset, Offset + SpanBytes) decoded guest byte bounds relative
+// to Page1BasePC and Page2BasePC. Handles backward branches before EntryPC on
+// Page1 and arbitrary mid-page targets on Page2.
+struct ExactDecodedPageSpans {
+  bool Sound {false};
+  uint32_t Page1Offset {0};
+  uint32_t Page1SpanBytes {0};
+  bool HasPage2 {false};
+  uint32_t Page2Offset {0};
+  uint32_t Page2SpanBytes {0};
+};
+
+// Fail-closed helper computing tight [Offset, Span) across ALL decoded blocks
+// in Decoder->GetDecodedBlockInfo(). On any error (null, empty blocks,
+// BlockStatus != SUCCESS, Size == 0, HasTrailingPartialInsn, overflow, overlap,
+// block or CodePage outside Page1/Page2), fails closed returning Sound=false
+// with full [0, Page1Size) / [0, Page2Size).
+[[nodiscard]] ExactDecodedPageSpans ComputeExactDecodedPageSpans(
+    const FEXCore::Frontend::Decoder* Decoder,
+    uint64_t Page1BasePC,
+    size_t Page1Size,
+    bool HasPage2,
+    uint64_t Page2BasePC,
+    size_t Page2Size,
+    bool HasTrailingPartialInsn = false) noexcept;
 
 struct ColdFrontendSnapshotMeta {
   uint32_t DecodedInstructions {0};
@@ -323,6 +352,8 @@ private:
     bool Active {false};
     bool Page1SpanSliced {false};
     bool Page2SpanSliced {false};
+    uint32_t Page1SpanOffset {0};
+    uint32_t Page2SpanOffset {0};
     uint64_t BytesHash {0};
     uint64_t Page2BytesHash {0};
     DirectSlot Data {};

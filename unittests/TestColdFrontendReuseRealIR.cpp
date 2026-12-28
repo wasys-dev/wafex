@@ -3083,6 +3083,245 @@ int main() {
     munmap(RawPage21, 8192u);
   }
 
+  // Step 22: Z3 W428 — Exact [Offset, Span) decoded bounds for:
+  //   (a) Backward branch BEFORE EntryPC on Page1 (MinPC=0x40 < EntryPC=0x80)
+  //   (b) Mid-page cross-page target on Page2 (Page2Offset=0x300, skipping 768 B prefix)
+  //   + ComputeExactDecodedPageSpans fail-closed guards.
+  std::printf("[STEP] 22 Z3 W428 backward-branch Page1 + mid-page Page2 [Offset, Span] proof\n");
+  std::fflush(stdout);
+  {
+    void* RawPage22 = mmap(nullptr, 8192u, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(RawPage22 != MAP_FAILED);
+    auto* Page22 = static_cast<uint8_t*>(RawPage22);
+    const uint64_t Base22 = reinterpret_cast<uintptr_t>(Page22);
+    const uint64_t P2Base22 = Base22 + 0x1000u;
+    std::memset(Page22, 0x90, 8192u);
+    LocalSysH SysH22; SysH22.Base = Base22; SysH22.Size = 8192ULL;
+
+    FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+    ImportsMbTail.EnableMultiblock = true;
+    ImportsMbTail.InlineExternalTLB = true;
+    ImportsMbTail.HoistFastMemHelpers = true;
+    ImportsMbTail.MemoryLoad = 1U;
+    ImportsMbTail.MemoryStore = 2U;
+    ImportsMbTail.ResolveTailTarget = 100U;
+    ImportsMbTail.TailBlockType = 1U;
+
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    auto MbCtx22 = FEXCore::Context::Context::CreateNewContext(HF);
+    MbCtx22->SetSignalDelegator(&SigDel);
+    MbCtx22->SetSyscallHandler(&SysH22);
+    CHECK(MbCtx22->InitCore());
+    auto* MbImpl22 = static_cast<FEXCore::Context::ContextImpl*>(MbCtx22.get());
+    auto* MbThr22 = MbCtx22->CreateThread();
+    CHECK(MbThr22 && MbThr22->PassManager && MbThr22->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*MbThr22->PassManager);
+    {
+      auto* TF = MbThr22->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    // 22a: Backward-branch multi-block on Page1 (MinPC=0x40 < EntryPC=0x80).
+    // 0x40: add rax, rdi; dec rdi; jne 0x40; ret  (9 bytes: 0x40..0x49)
+    // 0x80: xor eax, eax; test rdi, rdi; jne 0x40; ret (8 bytes: 0x80..0x88)
+    static constexpr uint8_t BackTarget[] = {
+      0x48, 0x01, 0xF8, // 0x40: add rax, rdi
+      0x48, 0xFF, 0xCF, // 0x43: dec rdi
+      0x75, 0xF8,       // 0x46: jne 0x40 (-8)
+      0xC3,             // 0x48: ret
+    };
+    static constexpr uint8_t BackEntry[] = {
+      0x31, 0xC0,       // 0x80: xor eax, eax
+      0x48, 0x85, 0xFF, // 0x82: test rdi, rdi
+      0x75, 0xB9,       // 0x85: jne 0x40 (0x40 - 0x87 = -0x47)
+      0xC3,             // 0x87: ret
+    };
+    std::memcpy(Page22 + 0x40u, BackTarget, sizeof(BackTarget));
+    std::memcpy(Page22 + 0x80u, BackEntry, sizeof(BackEntry));
+    const uint64_t BackEntryPC = Base22 + 0x80u;
+
+    MbThr22->CurrentFrame->State.rip = BackEntryPC;
+    MbThr22->FrontendDecoder->SetupDecodeInstructionsAtEntry(MbThr22, BackEntryPC, 64u);
+    auto GenBack = MbImpl22->GenerateIR(MbThr22, BackEntryPC, false, 64u);
+    CHECK(GenBack.IRView && GenBack.IRView->PostRA() && GenBack.TotalInstructions > 0U);
+    CHECK(GenBack.IRView->GetHeader()->BlockCount >= 3U);
+
+    const auto SpansBack = ComputeExactDecodedPageSpans(
+        MbThr22->FrontendDecoder.get(), Base22, 4096U, false, 0ULL, 0U, false);
+    CHECK(SpansBack.Sound);
+    CHECK(SpansBack.Page1Offset == 0x40U);
+    CHECK(SpansBack.Page1SpanBytes == (0x88U - 0x40U));
+    CHECK(!SpansBack.HasPage2);
+
+    // Fail-closed: HasTrailingPartialInsn=true must return Sound=false + full [0, 4096).
+    const auto SpansPartial = ComputeExactDecodedPageSpans(
+        MbThr22->FrontendDecoder.get(), Base22, 4096U, false, 0ULL, 0U, true);
+    CHECK(!SpansPartial.Sound && SpansPartial.Page1Offset == 0U && SpansPartial.Page1SpanBytes == 4096U);
+
+    const auto FreshBackW = FEXCore::CPU::CompileWasm64IR(
+        *GenBack.IRView, BackEntryPC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+
+    ColdProbeFallbackReuseSession Sess22;
+    ColdFrontendReuseKeyView KBack {};
+    KBack.GuestArch = KeyA.GuestArch;
+    KBack.EntryPC = BackEntryPC;
+    KBack.BasePC = Base22;
+    KBack.RegionCodeSize = 4096U;
+    KBack.DecodedBytes = 4096U;
+    KBack.GuestBytesPtr = Page22;
+    KBack.GuestBytesSize = 4096U;
+    KBack.ProvenPage1Offset = SpansBack.Page1Offset;
+    KBack.ProvenPage1SpanBytes = SpansBack.Page1SpanBytes;
+    KBack.MaxInstructions = 64U;
+    KBack.BudgetContextSafe = true;
+    KBack.BudgetMemoryPages = 16ULL;
+    KBack.EnableMultiblock = true;
+    KBack.EnableTailChaining = true;
+    KBack.HoistFastMemHelpers = true;
+    KBack.InlineExternalTLB = true;
+    KBack.RegionKind = FrontendRegionKind::MultiBlockJIT;
+    KBack.CodePageEpoch = 7ULL;
+    KBack.PageAuthFlags = 0x5ULL;
+    KBack.SessionId = 428ULL;
+
+    ColdFrontendSnapshotMeta MBack {};
+    MBack.DecodedInstructions = static_cast<uint32_t>(GenBack.TotalInstructions);
+    MBack.DecodedBytes = 4096U;
+    MBack.ExactExceptionBoundaryPC = BackEntryPC + sizeof(BackEntry);
+    MBack.PageAuthFlags = 0x5ULL; MBack.CodePageEpoch = 7ULL; MBack.SessionId = 428ULL;
+    CHECK(Sess22.RecordExactFrontendView(KBack, *GenBack.IRView, MBack));
+    {
+      ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+      const auto* SP = Sess22.LookupReusableSnapshotView(KBack, OM, RR, false);
+      CHECK(SP != nullptr && RR == ReuseRejectReason::None && SP->GuestBytesSize == SpansBack.Page1SpanBytes);
+    }
+
+    // 4x repeatable hits on backward-branch entry (byte-exact Wasm).
+    for (int Exec = 0; Exec < 4; ++Exec) {
+      std::optional<FEXCore::IR::IRListView> V; ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::None;
+      CHECK(Sess22.TryReuseExactRepeatableView(KBack, V, OM, RR) && V.has_value() && RR == ReuseRejectReason::None);
+      const auto W = FEXCore::CPU::CompileWasm64IR(
+          *V, BackEntryPC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+      CHECK(BytesEqual(W.FunctionBody, FreshBackW.FunctionBody));
+    }
+
+    // Tamper 1 byte at Page1Base + 0x40 (BEFORE EntryPC!) -> BytesMismatch!
+    // Tamper unused bytes at 0x00 and 0x200 -> STILL HIT!
+    {
+      std::vector<uint8_t> Buf(Page22, Page22 + 4096U);
+      Buf[0x40U] ^= 0x01U;
+      auto Q = KBack; Q.GuestBytesPtr = Buf.data();
+      std::optional<FEXCore::IR::IRListView> V; ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::None;
+      CHECK(!Sess22.TryReuseExactRepeatableView(Q, V, OM, RR) && RR == ReuseRejectReason::BytesMismatch);
+      Buf[0x40U] ^= 0x01U;
+      Buf[0x00U] ^= 0xFFU;
+      Buf[0x200U] ^= 0xFFU;
+      CHECK(Sess22.TryReuseExactRepeatableView(Q, V, OM, RR) && RR == ReuseRejectReason::None);
+    }
+
+    // 22b: Mid-page Page2 multi-block (cross-page branch landing at Page2Base + 0x300).
+    // Page1 0xFF4: test edi, edi; je 0x1300 (rel32 = 0x1300 - 0xFFC = 0x304); ret
+    // Page2 0x300 (0x1300): mov eax, 42; ret
+    static constexpr uint8_t MidP1[] = {
+      0x85, 0xFF,                         // 0xFF4: test edi, edi
+      0x0F, 0x84, 0x04, 0x03, 0x00, 0x00, // 0xFF6: je +0x304 -> 0x1300
+      0xC3,                               // 0xFFC: ret
+    };
+    static constexpr uint8_t MidP2[] = {
+      0xB8, 0x2A, 0x00, 0x00, 0x00,       // 0x1300: mov eax, 42
+      0xC3,                               // 0x1305: ret
+    };
+    std::memcpy(Page22 + 0xFF4u, MidP1, sizeof(MidP1));
+    std::memcpy(Page22 + 0x1300u, MidP2, sizeof(MidP2));
+    const uint64_t MidEntryPC = Base22 + 0xFF4u;
+
+    MbThr22->CurrentFrame->State.rip = MidEntryPC;
+    MbThr22->FrontendDecoder->SetupDecodeInstructionsAtEntry(MbThr22, MidEntryPC, 64u);
+    auto GenMid = MbImpl22->GenerateIR(MbThr22, MidEntryPC, false, 64u);
+    CHECK(GenMid.IRView && GenMid.IRView->PostRA() && GenMid.TotalInstructions > 0U);
+
+    // Fail-closed: omitting HasPage2 on a cross-page decode must return Sound=false!
+    const auto SpansNoP2 = ComputeExactDecodedPageSpans(
+        MbThr22->FrontendDecoder.get(), Base22, 4096U, false, 0ULL, 0U, false);
+    CHECK(!SpansNoP2.Sound && SpansNoP2.Page1Offset == 0U && SpansNoP2.Page1SpanBytes == 4096U);
+
+    const auto SpansMid = ComputeExactDecodedPageSpans(
+        MbThr22->FrontendDecoder.get(), Base22, 4096U, true, P2Base22, 4096U, false);
+    CHECK(SpansMid.Sound && SpansMid.HasPage2);
+    CHECK(SpansMid.Page1Offset == 0xFF4U && SpansMid.Page1SpanBytes == sizeof(MidP1));
+    CHECK(SpansMid.Page2Offset == 0x300U && SpansMid.Page2SpanBytes == sizeof(MidP2));
+
+    const auto FreshMidW = FEXCore::CPU::CompileWasm64IR(
+        *GenMid.IRView, MidEntryPC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+
+    ColdFrontendReuseKeyView KMid = KBack;
+    KMid.EntryPC = MidEntryPC;
+    KMid.BasePC = Base22;
+    KMid.ProvenPage1Offset = SpansMid.Page1Offset;
+    KMid.ProvenPage1SpanBytes = SpansMid.Page1SpanBytes;
+    KMid.HasPage2 = true;
+    KMid.Page2Base = P2Base22;
+    KMid.Page2Size = 4096U;
+    KMid.Page2BytesPtr = Page22 + 0x1000u;
+    KMid.Page2BytesSize = 4096U;
+    KMid.ProvenPage2Offset = SpansMid.Page2Offset;
+    KMid.ProvenPage2SpanBytes = SpansMid.Page2SpanBytes;
+    ColdFrontendSnapshotMeta MMid = MBack;
+    MMid.DecodedInstructions = static_cast<uint32_t>(GenMid.TotalInstructions);
+    MMid.ExactExceptionBoundaryPC = MidEntryPC + sizeof(MidP1);
+    CHECK(Sess22.RecordExactFrontendView(KMid, *GenMid.IRView, MMid));
+    {
+      ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+      const auto* SP = Sess22.LookupReusableSnapshotView(KMid, OM, RR, false);
+      CHECK(SP != nullptr && RR == ReuseRejectReason::None);
+      CHECK(SP->GuestBytesSize == sizeof(MidP1) && SP->Page2BytesSize == sizeof(MidP2));
+    }
+
+    // 4x repeatable hits on mid-page Page2 entry (byte-exact Wasm).
+    for (int Exec = 0; Exec < 4; ++Exec) {
+      std::optional<FEXCore::IR::IRListView> V; ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::None;
+      CHECK(Sess22.TryReuseExactRepeatableView(KMid, V, OM, RR) && V.has_value() && RR == ReuseRejectReason::None);
+      const auto W = FEXCore::CPU::CompileWasm64IR(
+          *V, MidEntryPC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+      CHECK(BytesEqual(W.FunctionBody, FreshMidW.FunctionBody));
+    }
+
+    // Tamper 1 byte at Page2Base + 0x300 -> BytesMismatch!
+    // Tamper unused Page2 prefix (0x00) and tail (0x800) -> STILL HIT!
+    {
+      std::vector<uint8_t> P2Buf(Page22 + 0x1000u, Page22 + 0x2000u);
+      P2Buf[0x300U] ^= 0x01U;
+      auto Q = KMid; Q.Page2BytesPtr = P2Buf.data();
+      std::optional<FEXCore::IR::IRListView> V; ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::None;
+      CHECK(!Sess22.TryReuseExactRepeatableView(Q, V, OM, RR) && RR == ReuseRejectReason::BytesMismatch);
+      P2Buf[0x300U] ^= 0x01U;
+      P2Buf[0x00U] ^= 0xFFU;
+      P2Buf[0x800U] ^= 0xFFU;
+      CHECK(Sess22.TryReuseExactRepeatableView(Q, V, OM, RR) && RR == ReuseRejectReason::None);
+    }
+
+    // InvalidateByPageRange on the mid-page Page2 target evicts the entry.
+    CHECK(Sess22.InvalidateByPageRange(P2Base22 + 0x300u, 1ULL) == 1U);
+    {
+      std::optional<FEXCore::IR::IRListView> V; ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::None;
+      CHECK(!Sess22.TryReuseExactRepeatableView(KMid, V, OM, RR) && RR == ReuseRejectReason::CacheMiss);
+    }
+
+    std::printf("[PASS] Z3 W428 BackwardP1MidP2SpansRealIR: p1_off=0x%x p1_span=%u p1_4x=1 p1_back_tamper_reject=1 p1_outer_ignored=1 p2_off=0x%x p2_span=%u p2_4x=1 p2_mid_tamper_reject=1 p2_outer_ignored=1 fail_closed=1\n",
+                SpansBack.Page1Offset, SpansBack.Page1SpanBytes,
+                SpansMid.Page2Offset, SpansMid.Page2SpanBytes);
+    std::fflush(stdout);
+
+    MbCtx22->DestroyThread(MbThr22);
+    MbCtx22.reset();
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    munmap(RawPage22, 8192u);
+  }
+
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
               FreshWasmA.FunctionBody.size(), FreshWasmB.FunctionBody.size(), TakenArt.Payload.size());
 

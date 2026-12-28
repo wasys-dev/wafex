@@ -95,12 +95,17 @@ struct ColdFrontendReuseKeyView {
   const uint8_t* Page2BytesPtr {nullptr};
   size_t Page2BytesSize {0};
 
-  // Optional exact decoded guest byte span lengths covering every decoded
-  // instruction byte (including any trailing partial-decode check).
-  // 0 means "store/match full GuestBytesSize / Page2BytesSize".
-  // Strictly fail-closed: must satisfy ProvenSpan <= BytesSize, and lookup
-  // must satisfy Query.BytesSize >= Slot.StoredBytesSize.
+  // Optional exact decoded guest byte sub-ranges [Offset, Offset + Span)
+  // relative to BasePC (Page1) and Page2Base (Page2).
+  // Supports backward branches before EntryPC (Page1Offset < EntryPC - BasePC)
+  // and mid-page cross-page targets (Page2Offset > 0).
+  // Span == 0 means "store/match full GuestBytesSize / Page2BytesSize".
+  // Strictly fail-closed: when Span == 0, Offset MUST be 0; when Span > 0,
+  // Offset <= BytesSize && Span <= BytesSize - Offset; lookup requires
+  // Query.BytesSize >= StoredOffset + StoredSpan and checks the exact sub-range.
+  uint32_t ProvenPage1Offset {0};
   uint32_t ProvenPage1SpanBytes {0};
+  uint32_t ProvenPage2Offset {0};
   uint32_t ProvenPage2SpanBytes {0};
 
   uint32_t MaxInstructions {0};
@@ -329,7 +334,8 @@ public:
       const ColdFrontendArtifact* StoredArtifact = nullptr,
       uint64_t StoredBytesHash = 0ULL,
       uint64_t QueryBytesHash = 0ULL,
-      bool AllowSpanPrefix = false) noexcept;
+      bool AllowSpanPrefix = false,
+      size_t StoredBytesOffset = 0U) noexcept;
   [[nodiscard]] static bool RangesOverlap(uint64_t ABase, uint64_t ASize,
                                           uint64_t BBase, uint64_t BSize) noexcept;
   [[nodiscard]] static bool PointInRange(uint64_t Point, uint64_t Base, uint64_t Size) noexcept;
