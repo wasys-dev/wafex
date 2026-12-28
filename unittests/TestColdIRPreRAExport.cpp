@@ -879,6 +879,31 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   const uint8_t LahfCode[] = {0x9fu, 0xebu, 0x20u};
   // 43. Negative real-FEX: jrcxz +0x20 (must reject condjump_non_nzcv)
   const uint8_t JrcxzNegCode[] = {0xe3u, 0x20u};
+  // 44. test dil, sil; setz al; setp cl; sets dl; jmp +0x20 (real 8-bit AndWithFlags/PF/SF/ZF/CF=0)
+  const uint8_t TestByteFlagsCode[] = {
+      0x40u, 0x84u, 0xf7u,
+      0x0fu, 0x94u, 0xc0u,
+      0x0fu, 0x9au, 0xc1u,
+      0x0fu, 0x98u, 0xc2u,
+      0xebu, 0x20u};
+  // 45. test di, si; sets al; setz cl; jmp +0x20 (real 16-bit AndWithFlags)
+  const uint8_t TestWordFlagsCode[] = {
+      0x66u, 0x85u, 0xf7u,
+      0x0fu, 0x98u, 0xc0u,
+      0x0fu, 0x94u, 0xc1u,
+      0xebu, 0x20u};
+  // 46. test dil, dil; adc rsi, rdx; mov rax, rsi; jmp +0x20 (CF=0 polarity into ADC)
+  const uint8_t TestByteAdcCode[] = {
+      0x40u, 0x84u, 0xffu,
+      0x48u, 0x11u, 0xd6u,
+      0x48u, 0x89u, 0xf0u,
+      0xebu, 0x20u};
+  // 47. test dil, dil; sbb rsi, rdx; mov rax, rsi; jmp +0x20 (CF=0 polarity into SBB)
+  const uint8_t TestByteSbbCode[] = {
+      0x40u, 0x84u, 0xffu,
+      0x48u, 0x19u, 0xd6u,
+      0x48u, 0x89u, 0xf0u,
+      0xebu, 0x20u};
 
   std::memcpy(CodePage + 0x000u, MovCopyCode, sizeof(MovCopyCode));
   std::memcpy(CodePage + 0x040u, ZeroExtConstCode, sizeof(ZeroExtConstCode));
@@ -923,6 +948,10 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   std::memcpy(CodePage + 0xb40u, CmpSbbRaxCode, sizeof(CmpSbbRaxCode));
   std::memcpy(CodePage + 0xb80u, LahfCode, sizeof(LahfCode));
   std::memcpy(CodePage + 0xbc0u, JrcxzNegCode, sizeof(JrcxzNegCode));
+  std::memcpy(CodePage + 0xc00u, TestByteFlagsCode, sizeof(TestByteFlagsCode));
+  std::memcpy(CodePage + 0xc40u, TestWordFlagsCode, sizeof(TestWordFlagsCode));
+  std::memcpy(CodePage + 0xc80u, TestByteAdcCode, sizeof(TestByteAdcCode));
+  std::memcpy(CodePage + 0xcc0u, TestByteSbbCode, sizeof(TestByteSbbCode));
   const uint64_t RipMagic1 = 0x1122334455667788ULL;
   Wr64(CodePage + 0x527u, RipMagic1);
 
@@ -1679,16 +1708,41 @@ void TestRealFEXPreRAAndDifferentialOracle() {
     CHECK(OutS.Gpr[0] == 0ULL);
   }
 
-  // Case 41: lahf; jmp +0x20 (OP_LOADPF + OP_LOADAF + OP_LOADNZCV)
+  // Case 41: lahf; jmp +0x20 (OP_PARITY + OP_LOADPF + OP_LOADAF + OP_LOADNZCV)
+  // Post-RA ColdIR2BExport (untouched) lacks OP_PARITY, so verify Pre-RA
+  // directly against the exact x86-64 LAHF architectural oracle.
   {
     const uint64_t Entry = CodeBase + 0xb80u;
     const auto Both = CaptureBoth("Lahf", Entry, sizeof(LahfCode), 2u);
-    ExecState InS {}, OutS {};
-    InS.Nzcv = 0x4000'0000u; // ZF=1, CF=1 (inverted)
-    InS.PfRaw = 0x0fu;
-    InS.AfRaw = 0x10u;
-    AssertPreRAPostRADiffMatch("Lahf", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
-                               1, Entry + sizeof(LahfCode) + 0x20ULL, 2u, OutS);
+    CHECK(Both.Pre.Success);
+    CHECK(!Both.Post.Success && Both.Post.RejectOpName == "Parity");
+    auto RunLahf = [&](uint32_t Nzcv, uint8_t PfRaw, uint8_t AfRaw, uint8_t ExpectAH) {
+      ExecState InS {}, OutS {};
+      InS.Gpr[0] = 0x1122'3344'5566'0077ULL;
+      InS.Nzcv = Nzcv;
+      InS.PfRaw = PfRaw;
+      InS.AfRaw = AfRaw;
+      WafexColdIR2BResult Er {};
+      CHECK(RunCir3Raw(Both.Pre, Entry, InS, nullptr, OutS, Er) == 1);
+      CHECK(Er.next_rip == Entry + sizeof(LahfCode) + 0x20ULL);
+      CHECK(Er.completed_insns == 2u);
+      const uint8_t GotAH = static_cast<uint8_t>((OutS.Gpr[0] >> 8) & 0xffu);
+      if (GotAH != ExpectAH) {
+        std::fprintf(stderr, "[FAIL] Lahf nzcv=0x%x pf_raw=0x%x af_raw=0x%x got_ah=0x%x exp_ah=0x%x\n",
+                     Nzcv, PfRaw, AfRaw, GotAH, ExpectAH);
+        std::fflush(stderr);
+        std::exit(1);
+      }
+      CHECK((OutS.Gpr[0] & 0xffu) == 0x77u);
+    };
+    // SF=0, ZF=1, AF=0 (af_raw=0x10 ^ (pf_raw&0x10=0) -> AF=1), PF=1 (popcnt(0x0f)=4 even), CF=1 (nzcv.29=0)
+    RunLahf(0x4000'0000u, 0x0fu, 0x10u, 0x57u);
+    // SF=1, ZF=0, AF=0 (af_raw=0 ^ 0 -> AF=0), PF=0 (popcnt(0x07)=3 odd), CF=0 (nzcv.29=1)
+    RunLahf(0xa000'0000u, 0x07u, 0x00u, 0x82u);
+    // SF=0, ZF=0, AF=0, PF=1 (pf_raw=0x00, popcnt=0 even), CF=0 (nzcv.29=1)
+    RunLahf(0x2000'0000u, 0x00u, 0x00u, 0x06u);
+    // SF=0, ZF=0, AF=1 (af_raw=0x00 ^ (pf_raw&0x10=0x10) -> AF=1), PF=0 (popcnt(0x10)=1 odd), CF=1 (nzcv.29=0)
+    RunLahf(0x0000'0000u, 0x10u, 0x00u, 0x13u);
   }
 
   // Case 42: Negative real-FEX: jrcxz +0x20 MUST reject condjump_non_nzcv
@@ -1698,13 +1752,91 @@ void TestRealFEXPreRAAndDifferentialOracle() {
     CHECK(!Both.Pre.Success && Both.Pre.RejectReason == "condjump_non_nzcv");
   }
 
+  // Case 43: real 8-bit test dil, sil; setz al; setp cl; sets dl; jmp +0x20
+  {
+    const uint64_t Entry = CodeBase + 0xc00u;
+    const auto Both = CaptureBoth("TestByteFlags", Entry, sizeof(TestByteFlagsCode), 5u);
+    CHECK(Both.Pre.Success);
+    const uint8_t Edges[][2] = {
+        {0x00u, 0x00u}, {0x80u, 0x80u}, {0x7fu, 0x7fu},
+        {0xffu, 0xffu}, {0x03u, 0x03u}, {0x07u, 0x07u},
+        {0xf0u, 0x0fu}, {0x81u, 0xffu},
+    };
+    for (const auto& E : Edges) {
+      const uint8_t R = static_cast<uint8_t>(E[0] & E[1]);
+      const uint8_t ExpZ = (R == 0u) ? 1u : 0u;
+      const uint8_t ExpS = (R & 0x80u) ? 1u : 0u;
+      const uint8_t ExpP = (__builtin_popcount(R) & 1) == 0 ? 1u : 0u;
+      ExecState InS {}, OutS {};
+      InS.Gpr[7] = E[0] | 0xaa00ULL;
+      InS.Gpr[6] = E[1] | 0x5500ULL;
+      InS.Nzcv = 0x1000'0000u; // pre-set OF=1, CF=1 (nzcv.29=0) -> test MUST clear both!
+      WafexColdIR2BResult Er {};
+      CHECK(RunCir3Raw(Both.Pre, Entry, InS, nullptr, OutS, Er) == 1);
+      CHECK(Er.next_rip == Entry + sizeof(TestByteFlagsCode) + 0x20ULL);
+      CHECK((OutS.Gpr[0] & 0xffu) == ExpZ);
+      CHECK((OutS.Gpr[1] & 0xffu) == ExpP);
+      CHECK((OutS.Gpr[2] & 0xffu) == ExpS);
+      // Verify architectural CF=0 (nzcv.29==1) and OF=0 (nzcv.28==0)!
+      CHECK(((OutS.Nzcv >> 29) & 1u) == 1u);
+      CHECK(((OutS.Nzcv >> 28) & 1u) == 0u);
+    }
+  }
+
+  // Case 44: real 16-bit test di, si; sets al; setz cl; jmp +0x20
+  {
+    const uint64_t Entry = CodeBase + 0xc40u;
+    const auto Both = CaptureBoth("TestWordFlags", Entry, sizeof(TestWordFlagsCode), 4u);
+    CHECK(Both.Pre.Success);
+    const uint16_t Edges[][2] = {{0x0000u, 0xffffu}, {0x8000u, 0x8000u}, {0x7fffu, 0x7fffu}, {0x00ffu, 0xff00u}};
+    for (const auto& E : Edges) {
+      const uint16_t R = static_cast<uint16_t>(E[0] & E[1]);
+      ExecState InS {}, OutS {};
+      InS.Gpr[7] = E[0] | 0xffff0000ULL;
+      InS.Gpr[6] = E[1] | 0x12340000ULL;
+      InS.Nzcv = 0x1000'0000u; // OF=1, CF=1
+      WafexColdIR2BResult Er {};
+      CHECK(RunCir3Raw(Both.Pre, Entry, InS, nullptr, OutS, Er) == 1);
+      CHECK((OutS.Gpr[0] & 0xffu) == ((R & 0x8000u) ? 1u : 0u));
+      CHECK((OutS.Gpr[1] & 0xffu) == ((R == 0u) ? 1u : 0u));
+      CHECK(((OutS.Nzcv >> 29) & 1u) == 1u);
+      CHECK(((OutS.Nzcv >> 28) & 1u) == 0u);
+    }
+  }
+
+  // Case 45: test dil, dil; adc rsi, rdx; mov rax, rsi; jmp +0x20 (CF=0 polarity into ADC)
+  {
+    const uint64_t Entry = CodeBase + 0xc80u;
+    const auto Both = CaptureBoth("TestByteAdc", Entry, sizeof(TestByteAdcCode), 4u);
+    CHECK(Both.Pre.Success);
+    ExecState InS {}, OutS {};
+    InS.Gpr[7] = 0xffu; InS.Gpr[6] = 10ULL; InS.Gpr[2] = 20ULL;
+    InS.Nzcv = 0x0000'0000u; // pre-set CF=1 (nzcv.29=0) -> test MUST clear CF to 0!
+    WafexColdIR2BResult Er {};
+    CHECK(RunCir3Raw(Both.Pre, Entry, InS, nullptr, OutS, Er) == 1);
+    CHECK(OutS.Gpr[0] == 30ULL); // 10 + 20 + 0 (NOT 31!)
+  }
+
+  // Case 46: test dil, dil; sbb rsi, rdx; mov rax, rsi; jmp +0x20 (CF=0 polarity into SBB)
+  {
+    const uint64_t Entry = CodeBase + 0xcc0u;
+    const auto Both = CaptureBoth("TestByteSbb", Entry, sizeof(TestByteSbbCode), 4u);
+    CHECK(Both.Pre.Success);
+    ExecState InS {}, OutS {};
+    InS.Gpr[7] = 0x80u; InS.Gpr[6] = 50ULL; InS.Gpr[2] = 20ULL;
+    InS.Nzcv = 0x0000'0000u; // pre-set CF=1 (nzcv.29=0) -> test MUST clear CF to 0!
+    WafexColdIR2BResult Er {};
+    CHECK(RunCir3Raw(Both.Pre, Entry, InS, nullptr, OutS, Er) == 1);
+    CHECK(OutS.Gpr[0] == 30ULL); // 50 - 20 - 0 (NOT 29!)
+  }
+
   Ctx->DestroyThread(Thread);
   Ctx.reset();
   FEXCore::Config::Shutdown();
   munmap(CP, 4096u);
   munmap(DP1, 4096u);
   munmap(DP2, 4096u);
-  std::printf("[PASS] TestColdIRPreRAExport real-FEX Pre-RA vs Post-RA diff oracle (42 groups)\n");
+  std::printf("[PASS] TestColdIRPreRAExport real-FEX Pre-RA vs Post-RA diff oracle (46 groups)\n");
   std::fflush(stdout);
 }
 
