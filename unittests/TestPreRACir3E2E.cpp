@@ -1000,6 +1000,7 @@ int main() {
         double RaEpiFinMs {0.0};
         double SetupPlusBlkPreAnchorMs {0.0}; // untouched W533 runner-speed anchor
         double AllOpsAnchorMs {0.0}; // untouched W534 runner-speed anchor (mru_plans + ir_blkpre)
+        double MruAnchorMs {0.0}; // untouched W535 runner-speed anchor (ir_blkpre + op_loop)
         uint64_t Digest {0};
       };
       auto RunProfile = [&](const char* Tag, uint32_t MaxInsns, bool EnableMB, int Iters) -> ProfileResult {
@@ -1180,6 +1181,7 @@ int main() {
             (P.AfterPreRAHookNs + P.IrEmitEpilogueNs + P.FinalizeNs) / 1e6,
             (P.IrSetupAndScanNs + P.IrBlockPrePassNs) / 1e6,
             (P.IrMruPlansNs + P.IrBlockPrePassNs) / 1e6,
+            (P.IrBlockPrePassNs + P.IrEmitOpLoopNs) / 1e6,
             Digest};
       };
 
@@ -1290,6 +1292,21 @@ int main() {
       const double W534Ratio = Sb.AllOpsMs / std::max(Sb.AllOpsAnchorMs, 0.01);
       const double W534RefRatio = 1.30 / 3.18;
       const double W534NormPct = 100.0 * (W534Ratio - W534RefRatio) / W534RefRatio;
+      // W534 baseline (4b8f3e9f8, CI 52366527761):
+      // SB32: mru_plans=1.32ms, untouched ir_blkpre+op_loop=1.00+2.68=3.68ms
+      // MB64: mru_plans=1.37ms, untouched ir_blkpre+op_loop=1.00+2.74=3.74ms
+      const double W535SbRatio = Sb.MruPlansMs / std::max(Sb.MruAnchorMs, 0.01);
+      const double W535RefSbRatio = 1.32 / 3.68;
+      const double W535SbNormPct = 100.0 * (W535SbRatio - W535RefSbRatio) / W535RefSbRatio;
+      const double W535MbRatio = Mb.MruPlansMs / std::max(Mb.MruAnchorMs, 0.01);
+      const double W535RefMbRatio = 1.37 / 3.74;
+      const double W535MbNormPct = 100.0 * (W535MbRatio - W535RefMbRatio) / W535RefMbRatio;
+      std::printf(
+          "[PASS] Z2 W535 MruPlansOpt: funcs=%zu byte_exact=%zu/%zu "
+          "sb_before_ms=1.32 sb_after_ms=%.2f sb_norm_pct=%.1f "
+          "mb_before_ms=1.37 mb_after_ms=%.2f mb_norm_pct=%.1f h3_w500_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.MruPlansMs, W535SbNormPct, Mb.MruPlansMs, W535MbNormPct);
       std::printf(
           "[PASS] Z2 W534 Opt: funcs=%zu byte_exact=%zu/%zu "
           "target=allops_scan before_ms=1.30 after_ms=%.2f norm_pct=%.1f\n",

@@ -7127,6 +7127,11 @@ void ComputeFlagsLiveIn(
     bool SawTerminator = false;
     for (size_t Rev = Ops.size(); Rev-- > 0;) {
       const auto [Node, Header] = Ops[Rev];
+      if (Header->Op == IR::IROps::OP_BEGINBLOCK || Header->Op == IR::IROps::OP_ENDBLOCK ||
+          Header->Op == IR::IROps::OP_INVALIDATEFLAGS || Header->Op == IR::IROps::OP_GUESTOPCODE ||
+          Header->Op == IR::IROps::OP_INLINECONSTANT || Header->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+        continue;
+      }
       uint8_t ReadMask = 0;
       uint8_t DefMask = 0;
       switch (Header->Op) {
@@ -7339,11 +7344,54 @@ uint32_t TempGPRMaskForWrapper(const IR::IRListView& IR, IR::OrderedNodeWrapper 
   return TempGPRBit(Reg);
 }
 
+// Z2 W535: Shared L1-resident op classification table for TempGPR/Flags liveness.
+enum TempGprOpFlag : uint8_t {
+  kTgpSkipMarker = 1u << 0,
+  kTgpReadExtra = 1u << 1,
+  kTgpDefExtra = 1u << 2,
+  kTgpTerm = 1u << 3,
+};
+inline constexpr size_t kTgpTableSize = static_cast<size_t>(IR::IROps::OP_LAST) + 1;
+inline constexpr auto kTempGprOpFlags = []() constexpr {
+  std::array<uint8_t, kTgpTableSize> T {};
+  auto Set = [&](IR::IROps Op, uint8_t F) constexpr {
+    const size_t Idx = static_cast<size_t>(Op);
+    if (Idx < kTgpTableSize) {
+      T[Idx] |= F;
+    }
+  };
+  for (auto Op : {IR::IROps::OP_BEGINBLOCK, IR::IROps::OP_ENDBLOCK,
+                  IR::IROps::OP_INVALIDATEFLAGS, IR::IROps::OP_GUESTOPCODE,
+                  IR::IROps::OP_INLINECONSTANT, IR::IROps::OP_INLINEENTRYPOINTOFFSET}) {
+    Set(Op, kTgpSkipMarker);
+  }
+  for (auto Op : {IR::IROps::OP_PUSHTWO, IR::IROps::OP_POP, IR::IROps::OP_POPTWO,
+                  IR::IROps::OP_LOADMEMPAIR, IR::IROps::OP_STOREMEMPAIR,
+                  IR::IROps::OP_STORECONTEXTPAIR}) {
+    Set(Op, kTgpReadExtra);
+  }
+  for (auto Op : {IR::IROps::OP_PUSHTWO, IR::IROps::OP_POP, IR::IROps::OP_POPTWO,
+                  IR::IROps::OP_CASPAIR, IR::IROps::OP_LOADMEMPAIR,
+                  IR::IROps::OP_LOADCONTEXTPAIR, IR::IROps::OP_DIV, IR::IROps::OP_UDIV,
+                  IR::IROps::OP_XGETBV, IR::IROps::OP_F64SINCOS, IR::IROps::OP_F80SINCOS}) {
+    Set(Op, kTgpDefExtra);
+  }
+  for (auto Op : {IR::IROps::OP_JUMP, IR::IROps::OP_CONDJUMP, IR::IROps::OP_EXITFUNCTION,
+                  IR::IROps::OP_BREAK, IR::IROps::OP_CPUID, IR::IROps::OP_CALLBACKRETURN,
+                  IR::IROps::OP_SYSCALL, IR::IROps::OP_WASMSYSCALL, IR::IROps::OP_THUNK}) {
+    Set(Op, kTgpTerm);
+  }
+  return T;
+}();
+
 uint32_t ReadTempGPRMask(const IR::IRListView& IR, IR::Ref Node, const IR::IROp_Header* Header) noexcept {
   uint32_t Mask = 0u;
   const uint8_t NumArgs = IR::GetRAArgs(Header->Op);
   for (uint8_t i = 0; i < NumArgs; ++i) {
     Mask |= TempGPRMaskForWrapper(IR, Header->Args[i]);
+  }
+  if ((kTempGprOpFlags[static_cast<size_t>(Header->Op)] & kTgpReadExtra) == 0u) {
+    return Mask;
   }
   switch (Header->Op) {
   case IR::IROps::OP_PUSHTWO:
@@ -7381,6 +7429,9 @@ uint32_t DefTempGPRMask(const IR::IRListView& IR, IR::Ref Node, const IR::IROp_H
   uint32_t Mask = 0u;
   if (IR::GetHasDest(Header->Op)) {
     Mask |= TempGPRBit(IR::PhysicalRegister(Node));
+  }
+  if ((kTempGprOpFlags[static_cast<size_t>(Header->Op)] & kTgpDefExtra) == 0u) {
+    return Mask;
   }
   switch (Header->Op) {
   case IR::IROps::OP_PUSHTWO:
@@ -7484,6 +7535,11 @@ void ComputeTempGPRLiveOut(
     bool SawTerminator = false;
     for (size_t Rev = Ops.size(); Rev-- > 0;) {
       const auto [Node, Header] = Ops[Rev];
+      const uint8_t TgpF = kTempGprOpFlags[static_cast<size_t>(Header->Op)];
+      if (TgpF & kTgpSkipMarker) {
+        continue;
+      }
+      if (TgpF & kTgpTerm) {
       switch (Header->Op) {
       case IR::IROps::OP_JUMP: {
         const auto* Jump = IR.GetOp<IR::IROp_Jump>(Node);
@@ -7525,6 +7581,7 @@ void ComputeTempGPRLiveOut(
         break;
       default:
         break;
+      }
       }
       const uint32_t DefMask = DefTempGPRMask(IR, Node, Header);
       const uint32_t ReadMask = ReadTempGPRMask(IR, Node, Header);
@@ -10788,76 +10845,73 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     PhaseProf->IrFnCtorOnlyNs += ProfFnCtorEnd - ProfT3;
   }
 
-  // These operations have no exit edge and cannot observe the active RIP.
-  const auto IsRegisterOnlyOp = [](IR::IROps Op) noexcept -> bool {
-    switch (Op) {
-    case IR::IROps::OP_CONSTANT:
-    case IR::IROps::OP_INLINECONSTANT:
-    case IR::IROps::OP_INLINEENTRYPOINTOFFSET:
-    case IR::IROps::OP_ENTRYPOINTOFFSET:
-    case IR::IROps::OP_ADD:
-    case IR::IROps::OP_SUB:
-    case IR::IROps::OP_ADDWITHFLAGS:
-    case IR::IROps::OP_SUBWITHFLAGS:
-    case IR::IROps::OP_ADDNZCV:
-    case IR::IROps::OP_SUBNZCV:
-    case IR::IROps::OP_ADDSHIFT:
-    case IR::IROps::OP_SUBSHIFT:
-    case IR::IROps::OP_AND:
-    case IR::IROps::OP_OR:
-    case IR::IROps::OP_XOR:
-    case IR::IROps::OP_ANDN:
-    case IR::IROps::OP_ANDWITHFLAGS:
-    case IR::IROps::OP_TESTNZ:
-    case IR::IROps::OP_TESTZ:
-    case IR::IROps::OP_LSHL:
-    case IR::IROps::OP_LSHR:
-    case IR::IROps::OP_ASHR:
-    case IR::IROps::OP_ROR:
-    case IR::IROps::OP_NEG:
-    case IR::IROps::OP_NOT:
-    case IR::IROps::OP_MUL:
-    case IR::IROps::OP_UMUL:
-    case IR::IROps::OP_WASMMADD:
-    case IR::IROps::OP_WASMADDRSCALEADD:
-    case IR::IROps::OP_WASMBITFIELDANDSHIFT:
-    case IR::IROps::OP_WASMROTXOR:
-    case IR::IROps::OP_WASMXORMUL:
-    case IR::IROps::OP_WASMMASKALU:
-    case IR::IROps::OP_WASMSHIFTALU:
-    case IR::IROps::OP_WASMBITSELECT:
-    case IR::IROps::OP_WASMEXTENDALU:
-    case IR::IROps::OP_WASMMINMAX:
-    case IR::IROps::OP_WASMABS:
-    case IR::IROps::OP_WASMTHREEWAYCMP:
-    case IR::IROps::OP_BFE:
-    case IR::IROps::OP_SBFE:
-    case IR::IROps::OP_BFI:
-    case IR::IROps::OP_SELECT:
-    case IR::IROps::OP_NZCVSELECT:
-    case IR::IROps::OP_LOADREGISTER:
-    case IR::IROps::OP_STOREREGISTER:
-    case IR::IROps::OP_LOADPF:
-    case IR::IROps::OP_STOREPF:
-    case IR::IROps::OP_LOADAF:
-    case IR::IROps::OP_STOREAF:
-    case IR::IROps::OP_LOADNZCV:
-    case IR::IROps::OP_STORENZCV:
-    case IR::IROps::OP_ADC:
-    case IR::IROps::OP_SBB:
-    case IR::IROps::OP_ADCZERO:
-    case IR::IROps::OP_ADCWITHFLAGS:
-    case IR::IROps::OP_SBBWITHFLAGS:
-    case IR::IROps::OP_ADCZEROWITHFLAGS:
-    case IR::IROps::OP_ADCNZCV:
-    case IR::IROps::OP_SBBNZCV:
-    case IR::IROps::OP_SHIFTFLAGS:
-    case IR::IROps::OP_ROTATEFLAGS:
-    case IR::IROps::OP_RMWHANDLE:
-      return true;
-    default:
-      return false;
+  // Z2 W535: Single L1-resident op classification table replacing 4 switches
+  // (IsRegisterOnlyOp 66 cases, IsPureReadLoadOp 4 cases, ReadsNZCV 13 cases, WritesNZCV 9 cases).
+  enum DefUseOpFlag : uint8_t {
+    kDuRegOnly = 1u << 0,
+    kDuPureLoad = 1u << 1,
+    kDuReadNZCV = 1u << 2,
+    kDuWriteNZCV = 1u << 3,
+    kDuMetaSkip = 1u << 4,
+  };
+  static constexpr auto kDefUseOpFlags = []() constexpr {
+    std::array<uint8_t, kTgpTableSize> T {};
+    auto Set = [&](IR::IROps Op, uint8_t F) constexpr {
+      const size_t Idx = static_cast<size_t>(Op);
+      if (Idx < kTgpTableSize) {
+        T[Idx] |= F;
+      }
+    };
+    const IR::IROps RegOnlyOps[] = {
+      IR::IROps::OP_CONSTANT, IR::IROps::OP_INLINECONSTANT, IR::IROps::OP_INLINEENTRYPOINTOFFSET,
+      IR::IROps::OP_ENTRYPOINTOFFSET, IR::IROps::OP_ADD, IR::IROps::OP_SUB,
+      IR::IROps::OP_ADDWITHFLAGS, IR::IROps::OP_SUBWITHFLAGS, IR::IROps::OP_ADDNZCV,
+      IR::IROps::OP_SUBNZCV, IR::IROps::OP_ADDSHIFT, IR::IROps::OP_SUBSHIFT,
+      IR::IROps::OP_AND, IR::IROps::OP_OR, IR::IROps::OP_XOR,
+      IR::IROps::OP_ANDN, IR::IROps::OP_ANDWITHFLAGS, IR::IROps::OP_TESTNZ,
+      IR::IROps::OP_TESTZ, IR::IROps::OP_LSHL, IR::IROps::OP_LSHR,
+      IR::IROps::OP_ASHR, IR::IROps::OP_ROR, IR::IROps::OP_NEG,
+      IR::IROps::OP_NOT, IR::IROps::OP_MUL, IR::IROps::OP_UMUL,
+      IR::IROps::OP_WASMMADD, IR::IROps::OP_WASMADDRSCALEADD, IR::IROps::OP_WASMBITFIELDANDSHIFT,
+      IR::IROps::OP_WASMROTXOR, IR::IROps::OP_WASMXORMUL, IR::IROps::OP_WASMMASKALU,
+      IR::IROps::OP_WASMSHIFTALU, IR::IROps::OP_WASMBITSELECT, IR::IROps::OP_WASMEXTENDALU,
+      IR::IROps::OP_WASMMINMAX, IR::IROps::OP_WASMABS, IR::IROps::OP_WASMTHREEWAYCMP,
+      IR::IROps::OP_BFE, IR::IROps::OP_SBFE, IR::IROps::OP_BFI,
+      IR::IROps::OP_SELECT, IR::IROps::OP_NZCVSELECT, IR::IROps::OP_LOADREGISTER,
+      IR::IROps::OP_STOREREGISTER, IR::IROps::OP_LOADPF, IR::IROps::OP_STOREPF,
+      IR::IROps::OP_LOADAF, IR::IROps::OP_STOREAF, IR::IROps::OP_LOADNZCV,
+      IR::IROps::OP_STORENZCV, IR::IROps::OP_ADC, IR::IROps::OP_SBB,
+      IR::IROps::OP_ADCZERO, IR::IROps::OP_ADCWITHFLAGS, IR::IROps::OP_SBBWITHFLAGS,
+      IR::IROps::OP_ADCZEROWITHFLAGS, IR::IROps::OP_ADCNZCV, IR::IROps::OP_SBBNZCV,
+      IR::IROps::OP_SHIFTFLAGS, IR::IROps::OP_ROTATEFLAGS, IR::IROps::OP_RMWHANDLE,
+    };
+    for (auto Op : RegOnlyOps) Set(Op, kDuRegOnly);
+    for (auto Op : {IR::IROps::OP_LOADMEM, IR::IROps::OP_LOADMEMTSO,
+                    IR::IROps::OP_WASMLOADMEM, IR::IROps::OP_WASMLOADMEMTSO}) {
+      Set(Op, kDuPureLoad);
     }
+    for (auto Op : {IR::IROps::OP_LOADNZCV, IR::IROps::OP_SELECT, IR::IROps::OP_NZCVSELECT,
+                    IR::IROps::OP_ADC, IR::IROps::OP_SBB, IR::IROps::OP_ADCZERO,
+                    IR::IROps::OP_ADCWITHFLAGS, IR::IROps::OP_SBBWITHFLAGS,
+                    IR::IROps::OP_ADCZEROWITHFLAGS, IR::IROps::OP_ADCNZCV,
+                    IR::IROps::OP_SBBNZCV, IR::IROps::OP_SHIFTFLAGS,
+                    IR::IROps::OP_ROTATEFLAGS}) {
+      Set(Op, kDuReadNZCV);
+    }
+    for (auto Op : {IR::IROps::OP_STORENZCV, IR::IROps::OP_ADDWITHFLAGS, IR::IROps::OP_SUBWITHFLAGS,
+                    IR::IROps::OP_ADDNZCV, IR::IROps::OP_SUBNZCV, IR::IROps::OP_ANDWITHFLAGS,
+                    IR::IROps::OP_TESTNZ, IR::IROps::OP_TESTZ}) {
+      Set(Op, kDuWriteNZCV);
+    }
+    for (auto Op : {IR::IROps::OP_BEGINBLOCK, IR::IROps::OP_GUESTOPCODE,
+                    IR::IROps::OP_INVALIDATEFLAGS}) {
+      Set(Op, kDuMetaSkip);
+    }
+    return T;
+  }();
+  // Keep IsRegisterOnlyOp callable by MruPlans matching below.
+  const auto IsRegisterOnlyOp = [](IR::IROps Op) noexcept -> bool {
+    return (kDefUseOpFlags[static_cast<size_t>(Op)] & kDuRegOnly) != 0u;
   };
 
   // Prune dead prologue loads for single-entry functions: any register or flag
@@ -10870,10 +10924,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     GuestRegisterMask SeenRead {0u, false, false, false, 0u};
     GuestRegisterMask DefBeforeUse {0u, false, false, false, 0u};
     bool PassedPureReadLoad = false;
-    auto IsPureReadLoadOp = [](IR::IROps Op) noexcept -> bool {
-      return Op == IR::IROps::OP_LOADMEM || Op == IR::IROps::OP_LOADMEMTSO ||
-             Op == IR::IROps::OP_WASMLOADMEM || Op == IR::IROps::OP_WASMLOADMEMTSO;
-    };
     auto MarkDefIfUnread = [&](IR::PhysicalRegister Reg, IR::OpSize Size) {
       if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < GuestGPRCount) {
         // Only full 32-bit (zero-extending) or 64-bit writes kill all 64 bits of a GPR.
@@ -10902,11 +10952,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
     };
     for (auto [CodeNode, IROp] : BlockFullOps(EntryBlockIndex)) {
+      const uint8_t DuF = kDefUseOpFlags[static_cast<size_t>(IROp->Op)];
       // H2-w283 / H3-w206: Skip pure metadata markers that previously caused
       // this loop to break on iteration 0 (OP_GUESTOPCODE) of every guest block.
-      if (IROp->Op == IR::IROps::OP_BEGINBLOCK ||
-          IROp->Op == IR::IROps::OP_GUESTOPCODE ||
-          IROp->Op == IR::IROps::OP_INVALIDATEFLAGS) {
+      if (DuF & kDuMetaSkip) {
         continue;
       }
       if (IROp->Op == IR::IROps::OP_RMWHANDLE) {
@@ -10931,8 +10980,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           ExtVecStoreIdx = TryGetExtVecIndex(Store->Offset, IROp->Size);
         }
       }
-      const bool IsPureLoad = IsPureReadLoadOp(IROp->Op);
-      if (!IsRegisterOnlyOp(IROp->Op) && IROp->Op != IR::IROps::OP_COPY &&
+      const bool IsPureLoad = (DuF & kDuPureLoad) != 0u;
+      if (!(DuF & kDuRegOnly) && IROp->Op != IR::IROps::OP_COPY &&
           !IsPureLoad &&
           !ExtLoadIdx.has_value() && !ExtStoreIdx.has_value() &&
           !ExtVecLoadIdx.has_value() && !ExtVecStoreIdx.has_value()) {
@@ -10965,34 +11014,19 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       if (ExtVecLoadIdx.has_value()) {
         SeenRead.ExtVecMask |= static_cast<uint16_t>(1u << *ExtVecLoadIdx);
       }
-      switch (IROp->Op) {
-      case IR::IROps::OP_LOADREGISTER: {
+      if (IROp->Op == IR::IROps::OP_LOADREGISTER) {
         const auto* Op = IR.GetOp<IR::IROp_LoadRegister>(CodeNode);
         if (Op->Class == IR::RegClass::GPR && Op->Reg < GuestGPRCount) {
           SeenRead.GPRMask |= (1u << Op->Reg);
         } else if ((Op->Class == IR::RegClass::FPR || Op->Class == IR::RegClass::FPRFixed) && Op->Reg < XMMRegisterCount) {
           SeenRead.XMMMask |= (1u << Op->Reg);
         }
-        break;
-      }
-      case IR::IROps::OP_LOADPF: SeenRead.PF = true; break;
-      case IR::IROps::OP_LOADAF: SeenRead.AF = true; break;
-      case IR::IROps::OP_LOADNZCV:
-      case IR::IROps::OP_SELECT:
-      case IR::IROps::OP_NZCVSELECT:
-      case IR::IROps::OP_ADC:
-      case IR::IROps::OP_SBB:
-      case IR::IROps::OP_ADCZERO:
-      case IR::IROps::OP_ADCWITHFLAGS:
-      case IR::IROps::OP_SBBWITHFLAGS:
-      case IR::IROps::OP_ADCZEROWITHFLAGS:
-      case IR::IROps::OP_ADCNZCV:
-      case IR::IROps::OP_SBBNZCV:
-      case IR::IROps::OP_SHIFTFLAGS:
-      case IR::IROps::OP_ROTATEFLAGS:
+      } else if (IROp->Op == IR::IROps::OP_LOADPF) {
+        SeenRead.PF = true;
+      } else if (IROp->Op == IR::IROps::OP_LOADAF) {
+        SeenRead.AF = true;
+      } else if (DuF & kDuReadNZCV) {
         SeenRead.NZCV = true;
-        break;
-      default: break;
       }
       // Then mark unconditional definitions that have not yet been read.
       if (IR::GetHasDest(IROp->Op) || IROp->Op == IR::IROps::OP_STOREREGISTER) {
@@ -11013,24 +11047,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           DefBeforeUse.ExtVecMask |= Bit;
         }
       }
-      switch (IROp->Op) {
-      case IR::IROps::OP_STOREPF:
+      if (IROp->Op == IR::IROps::OP_STOREPF) {
         if (!SeenRead.PF) DefBeforeUse.PF = true;
-        break;
-      case IR::IROps::OP_STOREAF:
+      } else if (IROp->Op == IR::IROps::OP_STOREAF) {
         if (!SeenRead.AF) DefBeforeUse.AF = true;
-        break;
-      case IR::IROps::OP_STORENZCV:
-      case IR::IROps::OP_ADDWITHFLAGS:
-      case IR::IROps::OP_SUBWITHFLAGS:
-      case IR::IROps::OP_ADDNZCV:
-      case IR::IROps::OP_SUBNZCV:
-      case IR::IROps::OP_ANDWITHFLAGS:
-      case IR::IROps::OP_TESTNZ:
-      case IR::IROps::OP_TESTZ:
+      } else if (DuF & kDuWriteNZCV) {
         if (!SeenRead.NZCV) DefBeforeUse.NZCV = true;
-        break;
-      default: break;
       }
     }
     RestoreRegisters.GPRMask &= ~DefBeforeUse.GPRMask;

@@ -898,6 +898,7 @@ uint64_t pre_ra_cold_stats(uint32_t metric) {
   case 14u: return cur.DiffPCHits - pre_ra_stats_base.DiffPCHits;
   case 15u: return cur.DiffPCRejects - pre_ra_stats_base.DiffPCRejects;
   case 16u: return cur.DiffPCPageCrossRejects - pre_ra_stats_base.DiffPCPageCrossRejects;
+  case 17u: return pre_ra_reuse_session.TotalStorageBytes();
   default: return 0u;
   }
 }

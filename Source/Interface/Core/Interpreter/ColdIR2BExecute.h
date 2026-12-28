@@ -154,6 +154,8 @@ enum WafexColdIR2BOp {
   WAFEX_CIR3_OP_CRC32 = 75u,            // fm=0: CRC32C(w=1|2|4|8,dst,src,src2); fm=1: OP_RBIT(w=4|8,dst,src,src2=0); zero flags
   WAFEX_CIR3_OP_CAS_PAIR = 76u,         // FEX OP_CASPAIR: 2-rec protocol; fm=0 stage(dst=0,src=desLo,src2=desHi,rsv=0), fm=1 exec(dst=outLo,src=addr,src2=outHi,rsv=(expLo<<8)|expHi); zero flags
   WAFEX_CIR3_OP_CHECK_ALIGN = 77u,      // Read-only alignment check: w=4|8, fm=0, dst=src2=rsv=0, imm=align(pow2>=2); misaligned -> ERR_MEM_PROBE_FAULT
+  WAFEX_CIR3_OP_SCALAR_FCMP = 78u,      // FEX OP_FCMP: w=4|8, dst=0, src=vec1(0..23), src2=vec2(0..23), fm=0, rsv=0, imm=0; writes NZCV only (N=lt,Z=eq,!C=!lt,V=unord)
+  WAFEX_CIR3_OP_SCALAR_FALU_INSERT = 79u, // FEX OP_VF{ADD,SUB,MUL,DIV}SCALARINSERT: w=4|8, dst/src/src2=vec(0..23), fm=0(add)|1(sub)|2(mul)|3(div), rsv=0, imm=0; preserves upper XMM bytes
 };
 
 enum WafexColdIR2BStatus {
