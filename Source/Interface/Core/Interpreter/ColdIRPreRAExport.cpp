@@ -7,6 +7,7 @@
 #include "Interface/IR/RegisterAllocationData.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -89,161 +90,218 @@ struct SmallNodeMap {
   }
 };
 
-[[nodiscard]] bool IsSupportedPreRAOp(FEXCore::IR::IROps Op) noexcept {
-  switch (Op) {
-  case FEXCore::IR::IROps::OP_DUMMY:
-  case FEXCore::IR::IROps::OP_BEGINBLOCK:
-  case FEXCore::IR::IROps::OP_ENDBLOCK:
-  case FEXCore::IR::IROps::OP_CODEBLOCK:
-  case FEXCore::IR::IROps::OP_INLINECONSTANT:
-  case FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET:
-  case FEXCore::IR::IROps::OP_CONSTANT:
-  case FEXCore::IR::IROps::OP_ENTRYPOINTOFFSET:
-  case FEXCore::IR::IROps::OP_INVALIDATEFLAGS:
-  case FEXCore::IR::IROps::OP_PREFETCH:
-  case FEXCore::IR::IROps::OP_GUESTOPCODE:
-  case FEXCore::IR::IROps::OP_LOADREGISTER:
-  case FEXCore::IR::IROps::OP_LOADCONTEXT:
-  case FEXCore::IR::IROps::OP_STOREREGISTER:
-  case FEXCore::IR::IROps::OP_STORECONTEXT:
-  case FEXCore::IR::IROps::OP_COPY:
-  case FEXCore::IR::IROps::OP_SBFE:
-  case FEXCore::IR::IROps::OP_BFE:
-  case FEXCore::IR::IROps::OP_BFI:
-  case FEXCore::IR::IROps::OP_NOT:
-  case FEXCore::IR::IROps::OP_NEG:
-  case FEXCore::IR::IROps::OP_LSHL:
-  case FEXCore::IR::IROps::OP_LSHR:
-  case FEXCore::IR::IROps::OP_ASHR:
-  case FEXCore::IR::IROps::OP_NZCVSELECT:
-  case FEXCore::IR::IROps::OP_SELECT:
-  case FEXCore::IR::IROps::OP_LOADMEM:
-  case FEXCore::IR::IROps::OP_LOADMEMTSO:
-  case FEXCore::IR::IROps::OP_WASMLOADMEM:
-  case FEXCore::IR::IROps::OP_WASMLOADMEMTSO:
-  case FEXCore::IR::IROps::OP_PUSH:
-  case FEXCore::IR::IROps::OP_ALLOCATEGPR:
-  case FEXCore::IR::IROps::OP_RMWHANDLE:
-  case FEXCore::IR::IROps::OP_POP:
-  case FEXCore::IR::IROps::OP_ADD:
-  case FEXCore::IR::IROps::OP_SUB:
-  case FEXCore::IR::IROps::OP_AND:
-  case FEXCore::IR::IROps::OP_OR:
-  case FEXCore::IR::IROps::OP_XOR:
-  case FEXCore::IR::IROps::OP_ADDSHIFT:
-  case FEXCore::IR::IROps::OP_SUBSHIFT:
-  case FEXCore::IR::IROps::OP_MUL:
-  case FEXCore::IR::IROps::OP_UMUL:
-  case FEXCore::IR::IROps::OP_UMULH:
-  case FEXCore::IR::IROps::OP_MULH:
-  case FEXCore::IR::IROps::OP_UMULL:
-  case FEXCore::IR::IROps::OP_SMULL:
-  case FEXCore::IR::IROps::OP_REV:
-  case FEXCore::IR::IROps::OP_FINDLSB:
-  case FEXCore::IR::IROps::OP_FINDTRAILINGZEROES:
-  case FEXCore::IR::IROps::OP_COUNTLEADINGZEROES:
-  case FEXCore::IR::IROps::OP_FINDMSB:
-  case FEXCore::IR::IROps::OP_POPCOUNT:
-  case FEXCore::IR::IROps::OP_ROR:
-  case FEXCore::IR::IROps::OP_EXTR:
-  case FEXCore::IR::IROps::OP_STOREMEM:
-  case FEXCore::IR::IROps::OP_STOREMEMTSO:
-  case FEXCore::IR::IROps::OP_ADDWITHFLAGS:
-  case FEXCore::IR::IROps::OP_SUBWITHFLAGS:
-  case FEXCore::IR::IROps::OP_ANDWITHFLAGS:
-  case FEXCore::IR::IROps::OP_ADC:
-  case FEXCore::IR::IROps::OP_SBB:
-  case FEXCore::IR::IROps::OP_ADCWITHFLAGS:
-  case FEXCore::IR::IROps::OP_SBBWITHFLAGS:
-  case FEXCore::IR::IROps::OP_ADDNZCV:
-  case FEXCore::IR::IROps::OP_SUBNZCV:
-  case FEXCore::IR::IROps::OP_TESTNZ:
-  case FEXCore::IR::IROps::OP_CARRYINVERT:
-  case FEXCore::IR::IROps::OP_LOADNZCV:
-  case FEXCore::IR::IROps::OP_CONDSUBNZCV:
-  case FEXCore::IR::IROps::OP_CONDADDNZCV:
-  case FEXCore::IR::IROps::OP_SHIFTFLAGS:
-  case FEXCore::IR::IROps::OP_RMIFNZCV:
-  case FEXCore::IR::IROps::OP_ROTATEFLAGS:
-  case FEXCore::IR::IROps::OP_STORENZCV:
-  case FEXCore::IR::IROps::OP_STOREPF:
-  case FEXCore::IR::IROps::OP_STOREAF:
-  case FEXCore::IR::IROps::OP_LOADNAMEDVECTORCONSTANT:
-  case FEXCore::IR::IROps::OP_VMOV:
-  case FEXCore::IR::IROps::OP_VXOR:
-  case FEXCore::IR::IROps::OP_VAND:
-  case FEXCore::IR::IROps::OP_VOR:
-  case FEXCore::IR::IROps::OP_VCASTFROMGPR:
-  case FEXCore::IR::IROps::OP_VEXTRACTTOGPR:
-  case FEXCore::IR::IROps::OP_WASMVEXTRACTTOGPR:
-  case FEXCore::IR::IROps::OP_TESTZ:
-  case FEXCore::IR::IROps::OP_ANDN:
-  case FEXCore::IR::IROps::OP_ANDSHIFT:
-  case FEXCore::IR::IROps::OP_XORSHIFT:
-  case FEXCore::IR::IROps::OP_XORNSHIFT:
-  case FEXCore::IR::IROps::OP_ORLSHL:
-  case FEXCore::IR::IROps::OP_ORLSHR:
-  case FEXCore::IR::IROps::OP_ORNROR:
-  case FEXCore::IR::IROps::OP_ADCNZCV:
-  case FEXCore::IR::IROps::OP_SBBNZCV:
-  case FEXCore::IR::IROps::OP_ADCZERO:
-  case FEXCore::IR::IROps::OP_ADCZEROWITHFLAGS:
-  case FEXCore::IR::IROps::OP_LOADPF:
-  case FEXCore::IR::IROps::OP_LOADAF:
-  case FEXCore::IR::IROps::OP_LOADDF:
-  case FEXCore::IR::IROps::OP_PARITY:
-  case FEXCore::IR::IROps::OP_VADD:
-  case FEXCore::IR::IROps::OP_VSUB:
-  case FEXCore::IR::IROps::OP_VANDN:
-  case FEXCore::IR::IROps::OP_VORN:
-  case FEXCore::IR::IROps::OP_VCMPEQ:
-  case FEXCore::IR::IROps::OP_VCMPGT:
-  case FEXCore::IR::IROps::OP_VCMPGTZ:
-  case FEXCore::IR::IROps::OP_VCMPLTZ:
-  case FEXCore::IR::IROps::OP_VINSGPR:
-  case FEXCore::IR::IROps::OP_VZIP:
-  case FEXCore::IR::IROps::OP_VZIP2:
-  case FEXCore::IR::IROps::OP_VNOT:
-  case FEXCore::IR::IROps::OP_VNEG:
-  case FEXCore::IR::IROps::OP_VABS:
-  case FEXCore::IR::IROps::OP_VBSL:
-  case FEXCore::IR::IROps::OP_VUMIN:
-  case FEXCore::IR::IROps::OP_VUMAX:
-  case FEXCore::IR::IROps::OP_VSMIN:
-  case FEXCore::IR::IROps::OP_VSMAX:
-  case FEXCore::IR::IROps::OP_VCMPEQZ:
-  case FEXCore::IR::IROps::OP_VDUPFROMGPR:
-  case FEXCore::IR::IROps::OP_VSHLI:
-  case FEXCore::IR::IROps::OP_VUSHRI:
-  case FEXCore::IR::IROps::OP_VSSHRI:
-  case FEXCore::IR::IROps::OP_VEXTR:
-  case FEXCore::IR::IROps::OP_RBIT:
-  case FEXCore::IR::IROps::OP_BFXIL:
-  case FEXCore::IR::IROps::OP_NZCVSELECTINCREMENT:
-  case FEXCore::IR::IROps::OP_VUNZIP:
-  case FEXCore::IR::IROps::OP_VUNZIP2:
-  case FEXCore::IR::IROps::OP_VTRN:
-  case FEXCore::IR::IROps::OP_VTRN2:
-  case FEXCore::IR::IROps::OP_VMUL:
-  case FEXCore::IR::IROps::OP_VUQADD:
-  case FEXCore::IR::IROps::OP_VUQSUB:
-  case FEXCore::IR::IROps::OP_VSQADD:
-  case FEXCore::IR::IROps::OP_VSQSUB:
-  case FEXCore::IR::IROps::OP_VUSHL:
-  case FEXCore::IR::IROps::OP_VUSHR:
-  case FEXCore::IR::IROps::OP_VSSHR:
-  case FEXCore::IR::IROps::OP_VUSHLSWIDE:
-  case FEXCore::IR::IROps::OP_VUSHRSWIDE:
-  case FEXCore::IR::IROps::OP_VSSHRSWIDE:
-  case FEXCore::IR::IROps::OP_VDUPELEMENT:
-  case FEXCore::IR::IROps::OP_VINSELEMENT:
-  case FEXCore::IR::IROps::OP_VSIGNBITMASK:
-  case FEXCore::IR::IROps::OP_CONDJUMP:
-  case FEXCore::IR::IROps::OP_EXITFUNCTION:
-    return true;
-  default:
-    return false;
+constexpr size_t kPreRAOpBitWords = 8u; // 512 IROps (64 B = 1 cache line)
+inline constexpr FEXCore::IR::IROps kPreRASupportedOps[] = {
+  FEXCore::IR::IROps::OP_DUMMY,
+  FEXCore::IR::IROps::OP_BEGINBLOCK,
+  FEXCore::IR::IROps::OP_ENDBLOCK,
+  FEXCore::IR::IROps::OP_CODEBLOCK,
+  FEXCore::IR::IROps::OP_INLINECONSTANT,
+  FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET,
+  FEXCore::IR::IROps::OP_CONSTANT,
+  FEXCore::IR::IROps::OP_ENTRYPOINTOFFSET,
+  FEXCore::IR::IROps::OP_INVALIDATEFLAGS,
+  FEXCore::IR::IROps::OP_PREFETCH,
+  FEXCore::IR::IROps::OP_GUESTOPCODE,
+  FEXCore::IR::IROps::OP_LOADREGISTER,
+  FEXCore::IR::IROps::OP_LOADCONTEXT,
+  FEXCore::IR::IROps::OP_STOREREGISTER,
+  FEXCore::IR::IROps::OP_STORECONTEXT,
+  FEXCore::IR::IROps::OP_COPY,
+  FEXCore::IR::IROps::OP_SBFE,
+  FEXCore::IR::IROps::OP_BFE,
+  FEXCore::IR::IROps::OP_BFI,
+  FEXCore::IR::IROps::OP_NOT,
+  FEXCore::IR::IROps::OP_NEG,
+  FEXCore::IR::IROps::OP_LSHL,
+  FEXCore::IR::IROps::OP_LSHR,
+  FEXCore::IR::IROps::OP_ASHR,
+  FEXCore::IR::IROps::OP_NZCVSELECT,
+  FEXCore::IR::IROps::OP_SELECT,
+  FEXCore::IR::IROps::OP_LOADMEM,
+  FEXCore::IR::IROps::OP_LOADMEMTSO,
+  FEXCore::IR::IROps::OP_WASMLOADMEM,
+  FEXCore::IR::IROps::OP_WASMLOADMEMTSO,
+  FEXCore::IR::IROps::OP_PUSH,
+  FEXCore::IR::IROps::OP_ALLOCATEGPR,
+  FEXCore::IR::IROps::OP_RMWHANDLE,
+  FEXCore::IR::IROps::OP_POP,
+  FEXCore::IR::IROps::OP_ADD,
+  FEXCore::IR::IROps::OP_SUB,
+  FEXCore::IR::IROps::OP_AND,
+  FEXCore::IR::IROps::OP_OR,
+  FEXCore::IR::IROps::OP_XOR,
+  FEXCore::IR::IROps::OP_ADDSHIFT,
+  FEXCore::IR::IROps::OP_SUBSHIFT,
+  FEXCore::IR::IROps::OP_MUL,
+  FEXCore::IR::IROps::OP_UMUL,
+  FEXCore::IR::IROps::OP_UMULH,
+  FEXCore::IR::IROps::OP_MULH,
+  FEXCore::IR::IROps::OP_UMULL,
+  FEXCore::IR::IROps::OP_SMULL,
+  FEXCore::IR::IROps::OP_REV,
+  FEXCore::IR::IROps::OP_FINDLSB,
+  FEXCore::IR::IROps::OP_FINDTRAILINGZEROES,
+  FEXCore::IR::IROps::OP_COUNTLEADINGZEROES,
+  FEXCore::IR::IROps::OP_FINDMSB,
+  FEXCore::IR::IROps::OP_POPCOUNT,
+  FEXCore::IR::IROps::OP_ROR,
+  FEXCore::IR::IROps::OP_EXTR,
+  FEXCore::IR::IROps::OP_STOREMEM,
+  FEXCore::IR::IROps::OP_STOREMEMTSO,
+  FEXCore::IR::IROps::OP_ADDWITHFLAGS,
+  FEXCore::IR::IROps::OP_SUBWITHFLAGS,
+  FEXCore::IR::IROps::OP_ANDWITHFLAGS,
+  FEXCore::IR::IROps::OP_ADC,
+  FEXCore::IR::IROps::OP_SBB,
+  FEXCore::IR::IROps::OP_ADCWITHFLAGS,
+  FEXCore::IR::IROps::OP_SBBWITHFLAGS,
+  FEXCore::IR::IROps::OP_ADDNZCV,
+  FEXCore::IR::IROps::OP_SUBNZCV,
+  FEXCore::IR::IROps::OP_TESTNZ,
+  FEXCore::IR::IROps::OP_CARRYINVERT,
+  FEXCore::IR::IROps::OP_LOADNZCV,
+  FEXCore::IR::IROps::OP_CONDSUBNZCV,
+  FEXCore::IR::IROps::OP_CONDADDNZCV,
+  FEXCore::IR::IROps::OP_SHIFTFLAGS,
+  FEXCore::IR::IROps::OP_RMIFNZCV,
+  FEXCore::IR::IROps::OP_ROTATEFLAGS,
+  FEXCore::IR::IROps::OP_STORENZCV,
+  FEXCore::IR::IROps::OP_STOREPF,
+  FEXCore::IR::IROps::OP_STOREAF,
+  FEXCore::IR::IROps::OP_LOADNAMEDVECTORCONSTANT,
+  FEXCore::IR::IROps::OP_VMOV,
+  FEXCore::IR::IROps::OP_VXOR,
+  FEXCore::IR::IROps::OP_VAND,
+  FEXCore::IR::IROps::OP_VOR,
+  FEXCore::IR::IROps::OP_VCASTFROMGPR,
+  FEXCore::IR::IROps::OP_VEXTRACTTOGPR,
+  FEXCore::IR::IROps::OP_WASMVEXTRACTTOGPR,
+  FEXCore::IR::IROps::OP_TESTZ,
+  FEXCore::IR::IROps::OP_ANDN,
+  FEXCore::IR::IROps::OP_ANDSHIFT,
+  FEXCore::IR::IROps::OP_XORSHIFT,
+  FEXCore::IR::IROps::OP_XORNSHIFT,
+  FEXCore::IR::IROps::OP_ORLSHL,
+  FEXCore::IR::IROps::OP_ORLSHR,
+  FEXCore::IR::IROps::OP_ORNROR,
+  FEXCore::IR::IROps::OP_ADCNZCV,
+  FEXCore::IR::IROps::OP_SBBNZCV,
+  FEXCore::IR::IROps::OP_ADCZERO,
+  FEXCore::IR::IROps::OP_ADCZEROWITHFLAGS,
+  FEXCore::IR::IROps::OP_LOADPF,
+  FEXCore::IR::IROps::OP_LOADAF,
+  FEXCore::IR::IROps::OP_LOADDF,
+  FEXCore::IR::IROps::OP_PARITY,
+  FEXCore::IR::IROps::OP_VADD,
+  FEXCore::IR::IROps::OP_VSUB,
+  FEXCore::IR::IROps::OP_VANDN,
+  FEXCore::IR::IROps::OP_VORN,
+  FEXCore::IR::IROps::OP_VCMPEQ,
+  FEXCore::IR::IROps::OP_VCMPGT,
+  FEXCore::IR::IROps::OP_VCMPGTZ,
+  FEXCore::IR::IROps::OP_VCMPLTZ,
+  FEXCore::IR::IROps::OP_VINSGPR,
+  FEXCore::IR::IROps::OP_VZIP,
+  FEXCore::IR::IROps::OP_VZIP2,
+  FEXCore::IR::IROps::OP_VNOT,
+  FEXCore::IR::IROps::OP_VNEG,
+  FEXCore::IR::IROps::OP_VABS,
+  FEXCore::IR::IROps::OP_VBSL,
+  FEXCore::IR::IROps::OP_VUMIN,
+  FEXCore::IR::IROps::OP_VUMAX,
+  FEXCore::IR::IROps::OP_VSMIN,
+  FEXCore::IR::IROps::OP_VSMAX,
+  FEXCore::IR::IROps::OP_VCMPEQZ,
+  FEXCore::IR::IROps::OP_VDUPFROMGPR,
+  FEXCore::IR::IROps::OP_VSHLI,
+  FEXCore::IR::IROps::OP_VUSHRI,
+  FEXCore::IR::IROps::OP_VSSHRI,
+  FEXCore::IR::IROps::OP_VEXTR,
+  FEXCore::IR::IROps::OP_RBIT,
+  FEXCore::IR::IROps::OP_BFXIL,
+  FEXCore::IR::IROps::OP_NZCVSELECTINCREMENT,
+  FEXCore::IR::IROps::OP_VUNZIP,
+  FEXCore::IR::IROps::OP_VUNZIP2,
+  FEXCore::IR::IROps::OP_VTRN,
+  FEXCore::IR::IROps::OP_VTRN2,
+  FEXCore::IR::IROps::OP_VMUL,
+  FEXCore::IR::IROps::OP_VUQADD,
+  FEXCore::IR::IROps::OP_VUQSUB,
+  FEXCore::IR::IROps::OP_VSQADD,
+  FEXCore::IR::IROps::OP_VSQSUB,
+  FEXCore::IR::IROps::OP_VUSHL,
+  FEXCore::IR::IROps::OP_VUSHR,
+  FEXCore::IR::IROps::OP_VSSHR,
+  FEXCore::IR::IROps::OP_VUSHLSWIDE,
+  FEXCore::IR::IROps::OP_VUSHRSWIDE,
+  FEXCore::IR::IROps::OP_VSSHRSWIDE,
+  FEXCore::IR::IROps::OP_VDUPELEMENT,
+  FEXCore::IR::IROps::OP_VINSELEMENT,
+  FEXCore::IR::IROps::OP_VSIGNBITMASK,
+  FEXCore::IR::IROps::OP_MASKGENERATEFROMBITWIDTH,
+  FEXCore::IR::IROps::OP_CRC32,
+  FEXCore::IR::IROps::OP_WASMVPSHUFB,
+  FEXCore::IR::IROps::OP_VTBL1,
+  FEXCore::IR::IROps::OP_VSQXTNPAIR,
+  FEXCore::IR::IROps::OP_VSQXTUNPAIR,
+  FEXCore::IR::IROps::OP_VUQXTNPAIR,
+  FEXCore::IR::IROps::OP_VSMULH,
+  FEXCore::IR::IROps::OP_VUMULH,
+  FEXCore::IR::IROps::OP_VURAVG,
+  FEXCore::IR::IROps::OP_VREV32,
+  FEXCore::IR::IROps::OP_VREV64,
+  FEXCore::IR::IROps::OP_VSXTL,
+  FEXCore::IR::IROps::OP_VSXTL2,
+  FEXCore::IR::IROps::OP_VUXTL,
+  FEXCore::IR::IROps::OP_VUXTL2,
+  FEXCore::IR::IROps::OP_VSMULL,
+  FEXCore::IR::IROps::OP_VSMULL2,
+  FEXCore::IR::IROps::OP_VUMULL,
+  FEXCore::IR::IROps::OP_VUMULL2,
+  FEXCore::IR::IROps::OP_VUABDL,
+  FEXCore::IR::IROps::OP_VUABDL2,
+  FEXCore::IR::IROps::OP_VUCMPGT,
+  FEXCore::IR::IROps::OP_VADDV,
+  FEXCore::IR::IROps::OP_VUMINV,
+  FEXCore::IR::IROps::OP_VUMAXV,
+  FEXCore::IR::IROps::OP_VPOPCOUNT,
+  FEXCore::IR::IROps::OP_VADDP,
+  FEXCore::IR::IROps::OP_PCLMUL,
+  FEXCore::IR::IROps::OP_NZCVSELECTV,
+  FEXCore::IR::IROps::OP_VECTORIMM,
+  FEXCore::IR::IROps::OP_WASMVPMULHRSW,
+  FEXCore::IR::IROps::OP_WASMVHORIZONTALSATWORD,
+  FEXCore::IR::IROps::OP_CONDJUMP,
+  FEXCore::IR::IROps::OP_EXITFUNCTION,
+};
+
+constexpr bool ValidatePreRASupportedOps() noexcept {
+  for (size_t i = 0u; i < std::size(kPreRASupportedOps); ++i) {
+    const uint32_t V = static_cast<uint32_t>(kPreRASupportedOps[i]);
+    if (V >= kPreRAOpBitWords * 64u) return false;
+    for (size_t j = i + 1u; j < std::size(kPreRASupportedOps); ++j) {
+      if (kPreRASupportedOps[i] == kPreRASupportedOps[j]) return false;
+    }
   }
+  return true;
+}
+static_assert(ValidatePreRASupportedOps(), "kPreRASupportedOps exceeds bitset or contains duplicates");
+
+constexpr std::array<uint64_t, kPreRAOpBitWords> BuildPreRASupportedOpBits() noexcept {
+  std::array<uint64_t, kPreRAOpBitWords> Bits{};
+  for (FEXCore::IR::IROps Op : kPreRASupportedOps) {
+    const uint32_t V = static_cast<uint32_t>(Op);
+    Bits[V >> 6] |= (1ULL << (V & 63u));
+  }
+  return Bits;
+}
+inline constexpr std::array<uint64_t, kPreRAOpBitWords> kPreRASupportedOpBits = BuildPreRASupportedOpBits();
+
+[[nodiscard]] constexpr bool IsSupportedPreRAOp(FEXCore::IR::IROps Op) noexcept {
+  const uint32_t Idx = static_cast<uint32_t>(Op);
+  return Idx < (kPreRAOpBitWords * 64u) &&
+         ((kPreRASupportedOpBits[Idx >> 6] >> (Idx & 63u)) & 1ULL) != 0ULL;
 }
 
 [[nodiscard]] bool IsCanonicalRIP(uint64_t RIP) noexcept {
@@ -695,7 +753,13 @@ ColdIR2BExportResult ExportPreRAToCIR3(
                Op == Cir3Op::VecBsl || Op == Cir3Op::VecElem) {
       if (Width != 1u && Width != 2u && Width != 4u && Width != 8u && Width != 16u) return "invalid_vec_width";
     } else if (Op == Cir3Op::Crc32) {
-      if (Width != 4u && Width != 8u) return "invalid_rbit_width";
+      if (FlagsMode == 0u) {
+        if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_crc32_width";
+      } else if (FlagsMode == 1u) {
+        if (Width != 4u && Width != 8u) return "invalid_rbit_width";
+      } else {
+        return "invalid_crc32_mode";
+      }
     } else if (Width != 4u && Width != 8u) {
       return "invalid_width";
     }
@@ -3823,6 +3887,387 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", "VInsElement");
       if (const char* E = Emit(Cir3Op::VecElem, *EW, *Dst, *DstVec, *SrcVec, 1u, V->DestIdx, static_cast<uint16_t>(V->SrcIdx)); E) {
         return Reject(Input.EntryRIP, E, "VInsElement");
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_MASKGENERATEFROMBITWIDTH: {
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_MaskGenerateFromBitWidth>(CN);
+      if (IROp->Size != FEXCore::IR::OpSize::i64Bit) {
+        return Reject(Input.EntryRIP, "unsupported_maskgen_operand", "MaskGenerateFromBitWidth");
+      }
+      const auto BW = TryResolveConst(IR, P->BitWidth, Input.EntryRIP);
+      if (!BW) {
+        return Reject(Input.EntryRIP, "dynamic_maskgen_unsupported", "MaskGenerateFromBitWidth");
+      }
+      const auto Dst = AllocSsaTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "temp_slot_overflow", "MaskGenerateFromBitWidth");
+      const uint64_t Mask = (BW->Value == 0u) ? ~0ULL : ((~0ULL << (BW->Value & 63u)) ^ ~0ULL);
+      if (const char* E = Emit(Cir3Op::Const, 8u, *Dst, 0u, 0u, kCir3FlagImmMode, Mask); E) {
+        return Reject(Input.EntryRIP, E, "MaskGenerateFromBitWidth");
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_CRC32: {
+      const auto* Crc = IR.GetOp<FEXCore::IR::IROp_CRC32>(CN);
+      const auto SW = MemSizeToWidth(Crc->SrcSize);
+      if (IROp->Size != FEXCore::IR::OpSize::i32Bit || !SW) {
+        return Reject(Input.EntryRIP, "unsupported_crc32", "CRC32");
+      }
+      const auto Dst = AllocSsaTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "temp_slot_overflow", "CRC32");
+      std::optional<uint8_t> Src1 = ResolveSsaSlot(Crc->Src1);
+      if (!Src1) {
+        const auto C1 = TryResolveConst(IR, Crc->Src1, Input.EntryRIP);
+        if (!C1) return Reject(Input.EntryRIP, "unsupported_crc32_src1", "CRC32");
+        Src1 = AllocRawTemp();
+        if (!Src1) return Reject(Input.EntryRIP, "temp_slot_overflow", "CRC32");
+        if (const char* E = Emit(Cir3Op::Const, 4u, *Src1, 0u, 0u, kCir3FlagImmMode, C1->Value & 0xffff'ffffULL); E) {
+          return Reject(Input.EntryRIP, E, "CRC32");
+        }
+      }
+      std::optional<uint8_t> Src2 = ResolveSsaSlot(Crc->Src2);
+      if (!Src2) {
+        const auto C2 = TryResolveConst(IR, Crc->Src2, Input.EntryRIP);
+        if (!C2) return Reject(Input.EntryRIP, "unsupported_crc32_src2", "CRC32");
+        const uint8_t CW = (*SW < 4u) ? uint8_t{4u} : *SW;
+        Src2 = AllocRawTemp();
+        if (!Src2) return Reject(Input.EntryRIP, "temp_slot_overflow", "CRC32");
+        if (const char* E = Emit(Cir3Op::Const, CW, *Src2, 0u, 0u, kCir3FlagImmMode, C2->Value & WidthMask(*SW)); E) {
+          return Reject(Input.EntryRIP, E, "CRC32");
+        }
+      }
+      if (const char* E = Emit(Cir3Op::Crc32, *SW, *Dst, *Src1, *Src2, 0u, 0u); E) {
+        return Reject(Input.EntryRIP, E, "CRC32");
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_WASMVPSHUFB:
+    case FEXCore::IR::IROps::OP_VTBL1: {
+      const bool IsPShufB = (IROp->Op == FEXCore::IR::IROps::OP_WASMVPSHUFB);
+      const char* OpName = IsPShufB ? "WasmVPShufB" : "VTBL1";
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) {
+        return Reject(Input.EntryRIP, "unsupported_vec_shufb", OpName);
+      }
+      const auto Tbl = IsPShufB ? IR.GetOp<FEXCore::IR::IROp_WasmVPShufB>(CN)->VectorTable
+                                : IR.GetOp<FEXCore::IR::IROp_VTBL1>(CN)->VectorTable;
+      const auto Idx = IsPShufB ? IR.GetOp<FEXCore::IR::IROp_WasmVPShufB>(CN)->VectorIndices
+                                : IR.GetOp<FEXCore::IR::IROp_VTBL1>(CN)->VectorIndices;
+      const auto Src1 = ResolveVecSlot(Tbl);
+      const auto Src2 = ResolveVecSlot(Idx);
+      if (!Src1 || !Src2) return Reject(Input.EntryRIP, "undef_vec_operand", OpName);
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", OpName);
+      if (const char* E = Emit(Cir3Op::VecAluExt, 16u, *Dst, *Src1, *Src2, IsPShufB ? 27u : 28u, 0u); E) {
+        return Reject(Input.EntryRIP, E, OpName);
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_VSQXTNPAIR:
+    case FEXCore::IR::IROps::OP_VSQXTUNPAIR:
+    case FEXCore::IR::IROps::OP_VUQXTNPAIR: {
+      const auto EW = VecMemSizeToWidth(IROp->ElementSize);
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || !EW || *EW > 4u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_narrow", "VNarrowPair");
+      }
+      uint8_t Fm = 32u;
+      FEXCore::IR::OrderedNodeWrapper Lo {}, Hi {};
+      const char* OpName = "VSQXTNPair";
+      if (IROp->Op == FEXCore::IR::IROps::OP_VSQXTNPAIR) {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VSQXTNPair>(CN); Lo = V->VectorLower; Hi = V->VectorUpper; Fm = 32u; OpName = "VSQXTNPair";
+      } else if (IROp->Op == FEXCore::IR::IROps::OP_VSQXTUNPAIR) {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VSQXTUNPair>(CN); Lo = V->VectorLower; Hi = V->VectorUpper; Fm = 33u; OpName = "VSQXTUNPair";
+      } else {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VUQXTNPair>(CN); Lo = V->VectorLower; Hi = V->VectorUpper; Fm = 34u; OpName = "VUQXTNPair";
+      }
+      const auto Src1 = ResolveVecSlot(Lo);
+      const auto Src2 = ResolveVecSlot(Hi);
+      if (!Src1 || !Src2) return Reject(Input.EntryRIP, "undef_vec_operand", OpName);
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", OpName);
+      if (const char* E = Emit(Cir3Op::VecAluExt, *EW, *Dst, *Src1, *Src2, Fm, 0u); E) {
+        return Reject(Input.EntryRIP, E, OpName);
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_VSMULH:
+    case FEXCore::IR::IROps::OP_VUMULH: {
+      const bool Signed = (IROp->Op == FEXCore::IR::IROps::OP_VSMULH);
+      const char* OpName = Signed ? "VSMulH" : "VUMulH";
+      const auto EW = VecMemSizeToWidth(IROp->ElementSize);
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || !EW || *EW > 4u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_mulh", OpName);
+      }
+      const auto V1 = Signed ? IR.GetOp<FEXCore::IR::IROp_VSMulH>(CN)->Vector1
+                             : IR.GetOp<FEXCore::IR::IROp_VUMulH>(CN)->Vector1;
+      const auto V2 = Signed ? IR.GetOp<FEXCore::IR::IROp_VSMulH>(CN)->Vector2
+                             : IR.GetOp<FEXCore::IR::IROp_VUMulH>(CN)->Vector2;
+      const auto Src1 = ResolveVecSlot(V1);
+      const auto Src2 = ResolveVecSlot(V2);
+      if (!Src1 || !Src2) return Reject(Input.EntryRIP, "undef_vec_operand", OpName);
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", OpName);
+      if (const char* E = Emit(Cir3Op::VecAluExt, *EW, *Dst, *Src1, *Src2, Signed ? 35u : 36u, 0u); E) {
+        return Reject(Input.EntryRIP, E, OpName);
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_VURAVG: {
+      const auto EW = VecMemSizeToWidth(IROp->ElementSize);
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || !EW || *EW > 2u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_avg", "VURAvg");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VURAvg>(CN);
+      const auto Src1 = ResolveVecSlot(V->Vector1);
+      const auto Src2 = ResolveVecSlot(V->Vector2);
+      if (!Src1 || !Src2) return Reject(Input.EntryRIP, "undef_vec_operand", "VURAvg");
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", "VURAvg");
+      if (const char* E = Emit(Cir3Op::VecAluExt, *EW, *Dst, *Src1, *Src2, 37u, 0u); E) {
+        return Reject(Input.EntryRIP, E, "VURAvg");
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_VREV32:
+    case FEXCore::IR::IROps::OP_VREV64: {
+      const bool Is64 = (IROp->Op == FEXCore::IR::IROps::OP_VREV64);
+      const char* OpName = Is64 ? "VRev64" : "VRev32";
+      const auto EW = VecMemSizeToWidth(IROp->ElementSize);
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || !EW || *EW > (Is64 ? 4u : 2u)) {
+        return Reject(Input.EntryRIP, "unsupported_vec_rev", OpName);
+      }
+      const auto Vec = Is64 ? IR.GetOp<FEXCore::IR::IROp_VRev64>(CN)->Vector
+                            : IR.GetOp<FEXCore::IR::IROp_VRev32>(CN)->Vector;
+      const auto Src = ResolveVecSlot(Vec);
+      if (!Src) return Reject(Input.EntryRIP, "undef_vec_operand", OpName);
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", OpName);
+      if (const char* E = Emit(Cir3Op::VecAluExt, *EW, *Dst, *Src, 0u, Is64 ? 39u : 38u, 0u); E) {
+        return Reject(Input.EntryRIP, E, OpName);
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_VSXTL:
+    case FEXCore::IR::IROps::OP_VSXTL2:
+    case FEXCore::IR::IROps::OP_VUXTL:
+    case FEXCore::IR::IROps::OP_VUXTL2: {
+      const auto EW = VecMemSizeToWidth(IROp->ElementSize);
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || !EW || *EW < 2u || *EW == 16u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_widen", "VXTL");
+      }
+      uint8_t Fm = 40u;
+      FEXCore::IR::OrderedNodeWrapper Vec {};
+      const char* OpName = "VSXTL";
+      if (IROp->Op == FEXCore::IR::IROps::OP_VSXTL) { Vec = IR.GetOp<FEXCore::IR::IROp_VSXTL>(CN)->Vector; Fm = 40u; OpName = "VSXTL"; }
+      else if (IROp->Op == FEXCore::IR::IROps::OP_VSXTL2) { Vec = IR.GetOp<FEXCore::IR::IROp_VSXTL2>(CN)->Vector; Fm = 41u; OpName = "VSXTL2"; }
+      else if (IROp->Op == FEXCore::IR::IROps::OP_VUXTL) { Vec = IR.GetOp<FEXCore::IR::IROp_VUXTL>(CN)->Vector; Fm = 42u; OpName = "VUXTL"; }
+      else { Vec = IR.GetOp<FEXCore::IR::IROp_VUXTL2>(CN)->Vector; Fm = 43u; OpName = "VUXTL2"; }
+      const auto Src = ResolveVecSlot(Vec);
+      if (!Src) return Reject(Input.EntryRIP, "undef_vec_operand", OpName);
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", OpName);
+      if (const char* E = Emit(Cir3Op::VecAluExt, *EW, *Dst, *Src, 0u, Fm, 0u); E) {
+        return Reject(Input.EntryRIP, E, OpName);
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_VSMULL:
+    case FEXCore::IR::IROps::OP_VSMULL2:
+    case FEXCore::IR::IROps::OP_VUMULL:
+    case FEXCore::IR::IROps::OP_VUMULL2:
+    case FEXCore::IR::IROps::OP_VUABDL:
+    case FEXCore::IR::IROps::OP_VUABDL2: {
+      const auto EW = VecMemSizeToWidth(IROp->ElementSize);
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || !EW || *EW < 2u || *EW == 16u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_widen_bin", "VWidenBin");
+      }
+      uint8_t Fm = 44u;
+      FEXCore::IR::OrderedNodeWrapper V1 {}, V2 {};
+      const char* OpName = "VSMull";
+      switch (IROp->Op) {
+      case FEXCore::IR::IROps::OP_VSMULL:  { const auto* V = IR.GetOp<FEXCore::IR::IROp_VSMull>(CN);  V1 = V->Vector1; V2 = V->Vector2; Fm = 44u; OpName = "VSMull"; break; }
+      case FEXCore::IR::IROps::OP_VSMULL2: { const auto* V = IR.GetOp<FEXCore::IR::IROp_VSMull2>(CN); V1 = V->Vector1; V2 = V->Vector2; Fm = 45u; OpName = "VSMull2"; break; }
+      case FEXCore::IR::IROps::OP_VUMULL:  { const auto* V = IR.GetOp<FEXCore::IR::IROp_VUMull>(CN);  V1 = V->Vector1; V2 = V->Vector2; Fm = 46u; OpName = "VUMull"; break; }
+      case FEXCore::IR::IROps::OP_VUMULL2: { const auto* V = IR.GetOp<FEXCore::IR::IROp_VUMull2>(CN); V1 = V->Vector1; V2 = V->Vector2; Fm = 47u; OpName = "VUMull2"; break; }
+      case FEXCore::IR::IROps::OP_VUABDL:  { const auto* V = IR.GetOp<FEXCore::IR::IROp_VUABDL>(CN);  V1 = V->Vector1; V2 = V->Vector2; Fm = 48u; OpName = "VUABDL"; break; }
+      default:                              { const auto* V = IR.GetOp<FEXCore::IR::IROp_VUABDL2>(CN); V1 = V->Vector1; V2 = V->Vector2; Fm = 49u; OpName = "VUABDL2"; break; }
+      }
+      const auto Src1 = ResolveVecSlot(V1);
+      const auto Src2 = ResolveVecSlot(V2);
+      if (!Src1 || !Src2) return Reject(Input.EntryRIP, "undef_vec_operand", OpName);
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", OpName);
+      if (const char* E = Emit(Cir3Op::VecAluExt, *EW, *Dst, *Src1, *Src2, Fm, 0u); E) {
+        return Reject(Input.EntryRIP, E, OpName);
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_VUCMPGT: {
+      const auto EW = VecMemSizeToWidth(IROp->ElementSize);
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || !EW || *EW == 16u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_ucmpgt", "VUCMPGT");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VUCMPGT>(CN);
+      const auto Src1 = ResolveVecSlot(V->Vector1);
+      const auto Src2 = ResolveVecSlot(V->Vector2);
+      if (!Src1 || !Src2) return Reject(Input.EntryRIP, "undef_vec_operand", "VUCMPGT");
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", "VUCMPGT");
+      if (const char* E = Emit(Cir3Op::VecAluExt, *EW, *Dst, *Src1, *Src2, 53u, 0u); E) {
+        return Reject(Input.EntryRIP, E, "VUCMPGT");
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_VADDV:
+    case FEXCore::IR::IROps::OP_VUMINV:
+    case FEXCore::IR::IROps::OP_VUMAXV:
+    case FEXCore::IR::IROps::OP_VPOPCOUNT: {
+      const auto EW = VecMemSizeToWidth(IROp->ElementSize);
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || !EW || *EW == 16u ||
+          (IROp->Op == FEXCore::IR::IROps::OP_VPOPCOUNT && *EW != 1u)) {
+        return Reject(Input.EntryRIP, "unsupported_vec_reduction", "VReduction");
+      }
+      uint8_t Fm = 54u;
+      FEXCore::IR::OrderedNodeWrapper Vec {};
+      const char* OpName = "VAddV";
+      if (IROp->Op == FEXCore::IR::IROps::OP_VADDV) { Vec = IR.GetOp<FEXCore::IR::IROp_VAddV>(CN)->Vector; Fm = 54u; OpName = "VAddV"; }
+      else if (IROp->Op == FEXCore::IR::IROps::OP_VUMINV) { Vec = IR.GetOp<FEXCore::IR::IROp_VUMinV>(CN)->Vector; Fm = 55u; OpName = "VUMinV"; }
+      else if (IROp->Op == FEXCore::IR::IROps::OP_VUMAXV) { Vec = IR.GetOp<FEXCore::IR::IROp_VUMaxV>(CN)->Vector; Fm = 56u; OpName = "VUMaxV"; }
+      else { Vec = IR.GetOp<FEXCore::IR::IROp_VPopcount>(CN)->Vector; Fm = 57u; OpName = "VPopcount"; }
+      const auto Src = ResolveVecSlot(Vec);
+      if (!Src) return Reject(Input.EntryRIP, "undef_vec_operand", OpName);
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", OpName);
+      if (const char* E = Emit(Cir3Op::VecAluExt, *EW, *Dst, *Src, 0u, Fm, 0u); E) {
+        return Reject(Input.EntryRIP, E, OpName);
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_VADDP: {
+      const auto EW = VecMemSizeToWidth(IROp->ElementSize);
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || !EW || *EW == 16u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_pairwise", "VAddP");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VAddP>(CN);
+      const auto Src1 = ResolveVecSlot(V->VectorLower);
+      const auto Src2 = ResolveVecSlot(V->VectorUpper);
+      if (!Src1 || !Src2) return Reject(Input.EntryRIP, "undef_vec_operand", "VAddP");
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", "VAddP");
+      if (const char* E = Emit(Cir3Op::VecAluExt, *EW, *Dst, *Src1, *Src2, 58u, 0u); E) {
+        return Reject(Input.EntryRIP, E, "VAddP");
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_PCLMUL: {
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) {
+        return Reject(Input.EntryRIP, "unsupported_pclmul", "PCLMUL");
+      }
+      const auto* Pm = IR.GetOp<FEXCore::IR::IROp_PCLMUL>(CN);
+      const uint8_t Fm = static_cast<uint8_t>(60u | (Pm->Selector & 1u) | (((Pm->Selector >> 4) & 1u) << 1));
+      const auto Src1 = ResolveVecSlot(Pm->Src1);
+      const auto Src2 = ResolveVecSlot(Pm->Src2);
+      if (!Src1 || !Src2) return Reject(Input.EntryRIP, "undef_vec_operand", "PCLMUL");
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", "PCLMUL");
+      if (const char* E = Emit(Cir3Op::VecAluExt, 16u, *Dst, *Src1, *Src2, Fm, 0u); E) {
+        return Reject(Input.EntryRIP, E, "PCLMUL");
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_NZCVSELECTV: {
+      const uint8_t W = static_cast<uint8_t>(IROp->Size);
+      const auto* Sel = IR.GetOp<FEXCore::IR::IROp_NZCVSelectV>(CN);
+      const auto Jcc = MapCondClassToX86Jcc(Sel->Cond);
+      if ((W != 4u && W != 8u && W != 16u) || !Jcc) {
+        return Reject(Input.EntryRIP, "unsupported_nzcvselectv", "NZCVSelectV");
+      }
+      const auto SrcT = ResolveVecSlot(Sel->TrueVal);
+      const auto SrcF = ResolveVecSlot(Sel->FalseVal);
+      if (!SrcT || !SrcF) return Reject(Input.EntryRIP, "undef_vec_operand", "NZCVSelectV");
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", "NZCVSelectV");
+      if (const char* E = Emit(Cir3Op::VecAluExt, W, *Dst, *SrcT, *SrcF, static_cast<uint8_t>(70u + *Jcc), 0u); E) {
+        return Reject(Input.EntryRIP, E, "NZCVSelectV");
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_VECTORIMM: {
+      const auto EW = VecMemSizeToWidth(IROp->ElementSize);
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VectorImm>(CN);
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || !EW || *EW == 16u ||
+          V->ShiftAmount >= static_cast<uint32_t>(*EW) * 8u) {
+        return Reject(Input.EntryRIP, "unsupported_vector_imm", "VectorImm");
+      }
+      const uint32_t EBits = static_cast<uint32_t>(*EW) * 8u;
+      uint64_t Elem = 0u;
+      if (V->Do64BitExpansion) {
+        if (*EW != 8u) return Reject(Input.EntryRIP, "unsupported_vector_imm", "VectorImm");
+        for (uint32_t Bit = 0u; Bit < 8u; ++Bit) {
+          if ((V->Immediate >> Bit) & 1u) Elem |= (uint64_t{0xffu} << (Bit * 8u));
+        }
+        Elem <<= V->ShiftAmount;
+      } else {
+        Elem = static_cast<uint64_t>(V->Immediate) << V->ShiftAmount;
+        if (EBits < 64u) Elem &= (uint64_t{1u} << EBits) - 1u;
+      }
+      uint64_t Pattern64 = 0u;
+      for (uint32_t i = 0u; i < (8u / *EW); ++i) Pattern64 |= (Elem << (i * EBits));
+      const auto PatT = AllocRawTemp();
+      const auto Dst = AllocVecTemp(CN);
+      if (!PatT || !Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", "VectorImm");
+      if (const char* E = Emit(Cir3Op::Const, 8u, *PatT, 0u, 0u, kCir3FlagImmMode, Pattern64); E) {
+        return Reject(Input.EntryRIP, E, "VectorImm");
+      }
+      if (const char* E = Emit(Cir3Op::VecAluExt, 8u, *Dst, *PatT, 0u, 6u, 0u); E) {
+        return Reject(Input.EntryRIP, E, "VectorImm");
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_WASMVPMULHRSW: {
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) {
+        return Reject(Input.EntryRIP, "unsupported_vec_pmulhrsw", "WasmVPMulHRSW");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_WasmVPMulHRSW>(CN);
+      const auto Src1 = ResolveVecSlot(V->Vector1);
+      const auto Src2 = ResolveVecSlot(V->Vector2);
+      if (!Src1 || !Src2) return Reject(Input.EntryRIP, "undef_vec_operand", "WasmVPMulHRSW");
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", "WasmVPMulHRSW");
+      if (const char* E = Emit(Cir3Op::VecAluExt, 16u, *Dst, *Src1, *Src2, 92u, 0u); E) {
+        return Reject(Input.EntryRIP, E, "WasmVPMulHRSW");
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_WASMVHORIZONTALSATWORD: {
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) {
+        return Reject(Input.EntryRIP, "unsupported_vec_hsatword", "WasmVHorizontalSatWord");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_WasmVHorizontalSatWord>(CN);
+      const auto Src1 = ResolveVecSlot(V->Vector1);
+      const auto Src2 = ResolveVecSlot(V->Vector2);
+      if (!Src1 || !Src2) return Reject(Input.EntryRIP, "undef_vec_operand", "WasmVHorizontalSatWord");
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", "WasmVHorizontalSatWord");
+      const uint8_t Fm = V->Subtract ? uint8_t{94u} : uint8_t{93u};
+      if (const char* E = Emit(Cir3Op::VecAluExt, 16u, *Dst, *Src1, *Src2, Fm, 0u); E) {
+        return Reject(Input.EntryRIP, E, "WasmVHorizontalSatWord");
       }
       break;
     }
