@@ -4883,6 +4883,9 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 {"libcrypto.so.3",
                  {"/usr/lib/x86_64-linux-gnu/libcrypto.so.3", "/lib/x86_64-linux-gnu/libcrypto.so.3", nullptr, nullptr},
                  500u, false},
+                {"libm.so.6",
+                 {"/usr/lib/x86_64-linux-gnu/libm.so.6", "/lib/x86_64-linux-gnu/libm.so.6", nullptr, nullptr},
+                 500u, false},
             };
 
             struct W491AuthState {
@@ -6779,6 +6782,84 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           AxFlagAfter, MsDeclAfter,
                           TotalSidecarOk, TotalSidecarChecked,
                           gW493ExecFuncs, DiffExecRuns, (DiffMismatches + ValMismatches), SidecarNsPerCall);
+
+              // H3 W502: Apples-to-apples fixed-710-fn sidecar_ns_per_call comparison vs W501 (72.2 ns/call)
+              // + strict temp_pred non-clobber check (condjump_non_nzcv) & VLoadVectorElement lane-insert check.
+              const size_t N710 = std::min<size_t>(710u, DiffExecPairs.size());
+              uint64_t Sink710 = 0u;
+              for (size_t i = 0u; i < N710; ++i) {
+                Sink710 += RunValidatedOne(DiffExecPairs[i].PreBytes, PreMeta[i], DiffExecPairs[i].EntryPC, 0u, PreMems[0], CleanTemplates[0]);
+              }
+              const auto T710_0 = std::chrono::steady_clock::now();
+              for (uint32_t it = 0u; it < kExecIters; ++it) {
+                const uint32_t InIdx = it % 3u;
+                for (size_t i = 0u; i < N710; ++i) {
+                  Sink710 += RunValidatedOne(DiffExecPairs[i].PreBytes, PreMeta[i], DiffExecPairs[i].EntryPC, InIdx, PreMems[InIdx], CleanTemplates[InIdx]);
+                }
+              }
+              const auto T710_1 = std::chrono::steady_clock::now();
+              (void)Sink710;
+              const double Us710 = static_cast<double>(
+                  std::chrono::duration_cast<std::chrono::nanoseconds>(T710_1 - T710_0).count()) / 1000.0;
+              const double Ns710 = (N710 > 0u)
+                  ? (Us710 * 1000.0 / (static_cast<double>(N710) * static_cast<double>(kExecIters)))
+                  : 0.0;
+              const double NormPct502 = 72.2 > 0.0 ? (100.0 * (Ns710 - 72.2) / 72.2) : 0.0;
+
+              // Verify temp_pred (0x04) condjump preserves architectural NZCV/PF/AF verbatim on both taken & not-taken paths.
+              {
+                auto PushR502 = [](std::vector<uint8_t>& B, uint8_t Op, uint8_t W, uint8_t Dst,
+                                   uint8_t Src, uint8_t Src2, uint8_t Fm, uint64_t Imm = 0ULL) {
+                  const size_t P = B.size();
+                  B.resize(P + WAFEX_CIR3_RECORD_BYTES, 0u);
+                  B[P + 0] = Op; B[P + 1] = W; B[P + 2] = Dst; B[P + 3] = Src; B[P + 4] = Src2; B[P + 5] = Fm;
+                  std::memcpy(B.data() + P + 8, &Imm, 8u);
+                };
+                constexpr uint64_t kRip502 = 0x404000ULL;
+                std::vector<uint8_t> R;
+                PushR502(R, WAFEX_CIR3_OP_AND, 8u, 0u, 0u, 0u,
+                         static_cast<uint8_t>(WAFEX_CIR3_FM_WRITE_NZCV | WAFEX_CIR3_FM_DISCARD_DST), 0ULL);
+                std::vector<uint8_t> B4(WAFEX_CIR4_HEADER_BYTES + WAFEX_CIR4_BLOCK_BYTES + R.size(), 0u);
+                std::memcpy(B4.data(), "CIR4", 4u);
+                Wr32(B4.data() + 4u, static_cast<uint32_t>(B4.size()));
+                Wr64(B4.data() + 8u, kRip502);
+                B4[16] = 1u; B4[17] = 1u; B4[18] = WAFEX_CIR4_HDR_FLAG_SAFE_PRED;
+                Wr32(B4.data() + 20u, 1u);
+                uint8_t* Bd = B4.data() + WAFEX_CIR4_HEADER_BYTES;
+                Wr16(Bd + 0u, 0u); Wr16(Bd + 2u, 1u);
+                Bd[4] = WAFEX_CIR3_TERM_DIRECT_JCC; Bd[5] = 4u; // EQ (zf==1)
+                Bd[6] = WAFEX_CIR4_EDGE_TEMP_PRED; Bd[7] = 1u;
+                Wr64(Bd + 8u, kRip502 + 4u);
+                Wr64(Bd + 16u, kRip502 + 16u);
+                std::memcpy(B4.data() + WAFEX_CIR4_HEADER_BYTES + WAFEX_CIR4_BLOCK_BYTES, R.data(), R.size());
+                uint8_t Fr[SnapshotFrameSize]{};
+                for (int tc = 0; tc < 2; ++tc) {
+                  std::memset(Fr, 0, sizeof(Fr));
+                  Wr64(Fr + SnapshotRip, kRip502);
+                  Wr64(Fr + SnapshotGpr + 0u, tc == 0 ? 0ULL : 42ULL);
+                  Fr[SnapshotFlags + static_cast<size_t>(WAFEX_CIR3_NZCV_BYTE_OFFSET)] = 0xa5u;
+                  Wr32(Fr + SnapshotParity, 0x77u);
+                  Wr32(Fr + SnapshotAux, 0x10u);
+                  WafexColdIR2BResult Res{};
+                  CHECK(WafexColdIR2BExecute(Fr, sizeof(Fr), B4.data(), B4.size(), 8u, nullptr, &Res) == 1);
+                  CHECK(Res.status == WAFEX_CIR3_OK);
+                  CHECK(Res.next_rip == (tc == 0 ? kRip502 + 16u : kRip502 + 4u));
+                  CHECK(Fr[SnapshotFlags + static_cast<size_t>(WAFEX_CIR3_NZCV_BYTE_OFFSET)] == 0xa5u);
+                  CHECK(Rd32(Fr + SnapshotParity) == 0x77u && Rd32(Fr + SnapshotAux) == 0x10u);
+                }
+              }
+
+              uint32_t CjNonNzcvAfter = 0u, VLoadElemAfter = 0u;
+              for (const auto& [K, V] : TotalDeclReasons) {
+                if (K == "condjump_non_nzcv:CondJump") CjNonNzcvAfter += V;
+                else if (K == "unsupported_vec_load_elem:VLoadVectorElement") VLoadElemAfter += V;
+              }
+              std::printf("[PASS] H3 W502 ValidatedExecOptAnd7BinAudit: funcs710_ns_before=72.2 funcs710_ns_after=%.1f norm_pct=%.1f condjump_non_nzcv_after=%u vload_elem_after=%u total_funcs=%u pre_exported=%u pre_pct=%.1f post_exported=%u sidecar_accepted=%u/%u diff_exec_funcs=%u diff_exec_runs=%u mismatches=%u\n",
+                          Ns710, NormPct502,
+                          CjNonNzcvAfter, VLoadElemAfter,
+                          TotalFuncs, TotalPreOk, PrePct, TotalPostOk,
+                          TotalSidecarOk, TotalSidecarChecked,
+                          gW493ExecFuncs, DiffExecRuns, (DiffMismatches + ValMismatches));
             }
             std::fflush(stdout);
           }

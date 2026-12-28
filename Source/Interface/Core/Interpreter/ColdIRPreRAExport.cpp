@@ -6589,9 +6589,18 @@ template<bool AllowMultiBlock>
       const auto Addr   = IsW ? IR.GetOp<FEXCore::IR::IROp_WasmVLoadVectorElement>(CN)->Addr   : IR.GetOp<FEXCore::IR::IROp_VLoadVectorElement>(CN)->Addr;
       const uint8_t Idx = IsW ? IR.GetOp<FEXCore::IR::IROp_WasmVLoadVectorElement>(CN)->Index  : IR.GetOp<FEXCore::IR::IROp_VLoadVectorElement>(CN)->Index;
       const auto SrcV = ResolveVecSlot(DstSrc);
-      const auto Base = ResolveSsaSlot(Addr);
-      if (!SrcV || !Base || Idx >= (16u / *EW)) {
+      if (!SrcV || Idx >= (16u / *EW)) {
         return Reject(Input.EntryRIP, "unsupported_vec_load_elem", "VLoadVectorElement");
+      }
+      std::optional<uint8_t> Base = ResolveSsaSlot(Addr);
+      if (!Base) {
+        const auto AddrC = TryResolveConst(IR, Addr, Input.EntryRIP);
+        if (!AddrC) return Reject(Input.EntryRIP, "unsupported_vec_load_elem", "VLoadVectorElement");
+        Base = AllocRawTemp();
+        if (!Base) return Reject(Input.EntryRIP, "temp_slot_overflow", "VLoadVectorElement");
+        if (const char* E = Emit(Cir3Op::Const, 8u, *Base, 0u, 0u, kCir3FlagImmMode, AddrC->Value); E) {
+          return Reject(Input.EntryRIP, E, "VLoadVectorElement");
+        }
       }
       const auto Tmp = AllocRawTemp();
       const auto Dst = AllocVecTemp(CN);
@@ -6805,17 +6814,38 @@ template<bool AllowMultiBlock>
       if (CJ->FromNZCV && CJ->Cmp1.IsInvalid() && CJ->Cmp2.IsInvalid()) {
         Jcc = MapCondClassToX86Jcc(CJ->Cond);
       } else if (AllowMultiBlock && !CJ->FromNZCV && !CJ->Cmp1.IsInvalid() && !CJ->Cmp2.IsInvalid()) {
-        const auto CmpReg = ResolveSsaSlot(CJ->Cmp1);
+        std::optional<uint8_t> CmpReg = ResolveSsaSlot(CJ->Cmp1);
         const auto CmpConst = TryResolveConst(IR, CJ->Cmp2, Input.EntryRIP);
         const auto CmpReg2 = CmpConst ? std::optional<uint8_t>{} : ResolveSsaSlot(CJ->Cmp2);
         const auto CW = AluSizeToWidth(CJ->CompareSize);
-        if (!CmpReg || (!CmpConst && !CmpReg2) || !CW) {
+        if (!CW || (!CmpConst && !CmpReg2)) {
           return Reject(Input.EntryRIP, "condjump_non_nzcv", "CondJump");
+        }
+        if (!CmpReg) {
+          const auto C1C = TryResolveConst(IR, CJ->Cmp1, Input.EntryRIP);
+          if (!C1C) return Reject(Input.EntryRIP, "condjump_non_nzcv", "CondJump");
+          CmpReg = AllocRawTemp();
+          if (!CmpReg) return Reject(Input.EntryRIP, "temp_slot_overflow", "CondJump");
+          const uint8_t CwEmit = (*CW < 4u) ? uint8_t{4u} : *CW;
+          if (const char* E = Emit(Cir3Op::Const, CwEmit, *CmpReg, 0u, 0u, kCir3FlagImmMode,
+                                   C1C->Value & WidthMask(*CW)); E) {
+            return Reject(Input.EntryRIP, E, "CondJump");
+          }
         }
         const uint8_t BaseFlags = static_cast<uint8_t>(kCir3FlagWriteNZCV | kCir3FlagDiscardDst);
         if (CmpConst && (CJ->Cond == FEXCore::IR::CondClass::EQ || CJ->Cond == FEXCore::IR::CondClass::NEQ) &&
-            CmpConst->Value == 0u && (*CW == 4u || *CW == 8u)) {
-          if (const char* E = Emit(Cir3Op::And, *CW, 0u, *CmpReg, *CmpReg, BaseFlags, 0u); E) {
+            CmpConst->Value == 0u && (*CW == 1u || *CW == 2u || *CW == 4u || *CW == 8u)) {
+          uint8_t UseReg = *CmpReg;
+          const uint8_t EmitW = (*CW < 4u) ? uint8_t{4u} : *CW;
+          if (*CW < 4u) {
+            const auto MT = AllocRawTemp();
+            if (!MT) return Reject(Input.EntryRIP, "temp_slot_overflow", "CondJump");
+            if (const char* E = Emit(Cir3Op::And, 4u, *MT, *CmpReg, 0u, kCir3FlagImmMode, WidthMask(*CW)); E) {
+              return Reject(Input.EntryRIP, E, "CondJump");
+            }
+            UseReg = *MT;
+          }
+          if (const char* E = Emit(Cir3Op::And, EmitW, 0u, UseReg, UseReg, BaseFlags, 0u); E) {
             return Reject(Input.EntryRIP, E, "CondJump");
           }
           Jcc = (CJ->Cond == FEXCore::IR::CondClass::EQ) ? uint8_t{4u} : uint8_t{5u};
@@ -6824,6 +6854,14 @@ template<bool AllowMultiBlock>
                    CmpConst->Value < 64u) {
           if (const char* E = Emit(Cir3Op::And, 8u, 0u, *CmpReg, 0u,
                                    static_cast<uint8_t>(BaseFlags | kCir3FlagImmMode), 1ULL << CmpConst->Value); E) {
+            return Reject(Input.EntryRIP, E, "CondJump");
+          }
+          Jcc = (CJ->Cond == FEXCore::IR::CondClass::TSTZ) ? uint8_t{4u} : uint8_t{5u};
+          IsTempPred = true;
+        } else if (!CmpConst && CmpReg2 &&
+                   (CJ->Cond == FEXCore::IR::CondClass::TSTZ || CJ->Cond == FEXCore::IR::CondClass::TSTNZ) &&
+                   (*CW == 4u || *CW == 8u)) {
+          if (const char* E = Emit(Cir3Op::And, *CW, 0u, *CmpReg, *CmpReg2, BaseFlags, 0u); E) {
             return Reject(Input.EntryRIP, E, "CondJump");
           }
           Jcc = (CJ->Cond == FEXCore::IR::CondClass::TSTZ) ? uint8_t{4u} : uint8_t{5u};

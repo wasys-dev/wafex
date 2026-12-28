@@ -404,7 +404,7 @@ static uint32_t vec_ensure_loaded(Cir3ShadowState *st, uint8_t idx) {
   return (uint32_t)WAFEX_CIR3_OK;
 }
 
-static void init_shadow_state(Cir3ShadowState *st, const uint8_t *frame) {
+WAFEX_CIR_INLINE void init_shadow_state(Cir3ShadowState *st, const uint8_t *frame) {
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
   __builtin_memcpy(st->slots, frame + SnapshotGpr, (size_t)WAFEX_CIR3_GPR_COUNT * 8u);
 #else
@@ -3986,13 +3986,13 @@ WAFEX_CIR_INLINE uint32_t exec_cir3_record(Cir3ShadowState *st,
   }
 }
 
-static int commit_cir3_phase3(Cir3ShadowState *st,
-                              uint8_t *frame,
-                              const WafexColdIRMemOps *mem_ops,
-                              uint32_t completed_insns,
-                              uint64_t next_rip,
-                              uint32_t taken,
-                              WafexColdIR2BResult *out_result) {
+WAFEX_CIR_NOINLINE static int commit_cir3_phase3_slow(Cir3ShadowState *st,
+                                                     uint8_t *frame,
+                                                     const WafexColdIRMemOps *mem_ops,
+                                                     uint32_t completed_insns,
+                                                     uint64_t next_rip,
+                                                     uint32_t taken,
+                                                     WafexColdIR2BResult *out_result) {
   if (st->pending_store_count != 0u) {
     if (st->pending_store_count > 1u) {
       if (!mem_ops || !mem_ops->read) {
@@ -4076,6 +4076,32 @@ static int commit_cir3_phase3(Cir3ShadowState *st,
   out_result->taken = taken;
   out_result->committed_store = st->pending_store_count;
   return 1;
+}
+
+WAFEX_CIR_INLINE int commit_cir3_phase3(Cir3ShadowState *st,
+                                        uint8_t *frame,
+                                        const WafexColdIRMemOps *mem_ops,
+                                        uint32_t completed_insns,
+                                        uint64_t next_rip,
+                                        uint32_t taken,
+                                        WafexColdIR2BResult *out_result) {
+  if (st->pending_store_count == 0u && st->vec_dirty_mask == 0u && st->dirty_flags == 0u) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    __builtin_memcpy(frame + SnapshotGpr, st->slots, (size_t)WAFEX_CIR3_GPR_COUNT * 8u);
+#else
+    for (uint32_t i = 0; i < (uint32_t)WAFEX_CIR3_GPR_COUNT; ++i) {
+      write_u64_le(frame + SnapshotGpr + (size_t)i * 8u, st->slots[i]);
+    }
+#endif
+    write_u64_le(frame + SnapshotRip, next_rip);
+    out_result->status = WAFEX_CIR3_OK;
+    out_result->completed_insns = completed_insns;
+    out_result->next_rip = next_rip;
+    out_result->taken = taken;
+    out_result->committed_store = 0u;
+    return 1;
+  }
+  return commit_cir3_phase3_slow(st, frame, mem_ops, completed_insns, next_rip, taken, out_result);
 }
 
 typedef struct Cir4BlkInfo {
@@ -4449,8 +4475,8 @@ static int validate_cir3_blob(const uint8_t *buf, size_t buf_len,
   return 1;
 }
 
-static int check_mem_ops_for_meta(uint8_t meta, const WafexColdIRMemOps *mem_ops,
-                                  WafexColdIR2BResult *out_result) {
+WAFEX_CIR_INLINE int check_mem_ops_for_meta(uint8_t meta, const WafexColdIRMemOps *mem_ops,
+                                             WafexColdIR2BResult *out_result) {
   const int needs_read = (meta & (uint8_t)WAFEX_CIR3_META_NEEDS_READ) != 0;
   const int needs_write = (meta & (uint8_t)WAFEX_CIR3_META_NEEDS_WRITE) != 0;
   const int multi_store = (meta & (uint8_t)WAFEX_CIR3_META_MULTI_STORE) != 0;
@@ -4473,10 +4499,16 @@ WAFEX_CIR_NOINLINE static uint32_t exec_cir3_record_slow(
   return exec_cir3_record(st, rec, mem_ops);
 }
 
-static uint32_t exec_cir_records_fast(Cir3ShadowState *st,
-                                      const uint8_t *rec,
-                                      uint32_t count,
-                                      const WafexColdIRMemOps *mem_ops) {
+#if defined(__GNUC__) || defined(__clang__)
+#define WAFEX_CIR_INLINE_HOT static inline __attribute__((always_inline))
+#else
+#define WAFEX_CIR_INLINE_HOT WAFEX_CIR_INLINE
+#endif
+
+WAFEX_CIR_INLINE_HOT uint32_t exec_cir_records_fast(Cir3ShadowState *st,
+                                                     const uint8_t *rec,
+                                                     uint32_t count,
+                                                     const WafexColdIRMemOps *mem_ops) {
   static const uint64_t kFastMasks[9] = {
       0ULL, 0xffULL, 0xffffULL, 0ULL, 0xffffffffULL, 0ULL, 0ULL, 0ULL,
       0xffffffffffffffffULL};
