@@ -125,10 +125,12 @@ public:
 // Locate a load/store pair in one guest instruction before reporting or
 // lowering the block. FEX can discard a preceding flag producer if the
 // arithmetic overwrites its flags. Regenerate the prefix to make it live.
-uint32_t SnapshotLimit(const FEXCore::IR::IRListView& View, uint32_t Count, bool AllowAlignedFaultInMultiblock = false) {
+uint32_t SnapshotLimit(const FEXCore::IR::IRListView& View, uint32_t Count, bool AllowAlignedFaultInMultiblock = false, bool DryRun = false) {
   using namespace FEXCore::IR;
   uint32_t Position = 0;
-  const IROp_WasmLoadMemTSO* Load = nullptr;
+  bool HasLoad = false;
+  RegClass LoadClass = RegClass::Invalid;
+  OpSize LoadSize = OpSize::i8Bit;
   Ref LoadBlock = nullptr;
   bool PlainLoad = false;
   uint32_t StoreMemCount = 0;
@@ -138,14 +140,18 @@ uint32_t SnapshotLimit(const FEXCore::IR::IRListView& View, uint32_t Count, bool
   bool HasCheckAlignment = false;
   bool SawRmwInInsn = false;
   bool SawOtherMemInInsn = false;
-  set_isolated_split_store(false);
+  if (!DryRun) {
+    set_isolated_split_store(false);
+  }
   for (auto [Block, Header] : View.GetBlocks()) {
     (void)Header;
     for (auto [Node, Op] : View.GetCode(Block)) {
       switch (Op->Op) {
       case OP_GUESTOPCODE:
         ++Position;
-        Load = nullptr;
+        HasLoad = false;
+        LoadClass = RegClass::Invalid;
+        LoadSize = OpSize::i8Bit;
         LoadBlock = nullptr;
         PlainLoad = false;
         StoreMemCount = 0;
@@ -203,7 +209,7 @@ uint32_t SnapshotLimit(const FEXCore::IR::IRListView& View, uint32_t Count, bool
       case OP_PUSH:
         // Indirect memory CALL reads its target before pushing the return
         // address. Neither fault may commit a new RSP.
-        if ((Load || SawRmwInInsn) && Count > 1) return Position <= 1 ? 1 : Position - 1;
+        if ((HasLoad || SawRmwInInsn) && Count > 1) return Position <= 1 ? 1 : Position - 1;
         SawOtherMemInInsn = true;
         break;
       case OP_MEMSET:
@@ -228,18 +234,34 @@ uint32_t SnapshotLimit(const FEXCore::IR::IRListView& View, uint32_t Count, bool
         // preceding state live and committed even if the op would kill flags.
         if (Count > 1) return Position <= 1 ? 1 : Position - 1;
         break;
+      case OP_LOADMEMTSO:
+        if (!DryRun) break;
+        if ((HasLoad || SawRmwInInsn) && Count > 1) return Position <= 1 ? 1 : Position - 1;
+        {
+          const auto* L = View.GetOp<IROp_LoadMemTSO>(Node);
+          HasLoad = true;
+          LoadClass = L->Class;
+          LoadSize = L->Header.Size;
+          LoadBlock = Block;
+        }
+        break;
       case OP_WASMLOADMEMTSO:
-        if ((Load || SawRmwInInsn) && Count > 1) return Position <= 1 ? 1 : Position - 1;
-        Load = View.GetOp<IROp_WasmLoadMemTSO>(Node);
-        LoadBlock = Block;
+        if ((HasLoad || SawRmwInInsn) && Count > 1) return Position <= 1 ? 1 : Position - 1;
+        {
+          const auto* L = View.GetOp<IROp_WasmLoadMemTSO>(Node);
+          HasLoad = true;
+          LoadClass = L->Class;
+          LoadSize = L->Header.Size;
+          LoadBlock = Block;
+        }
         break;
       case OP_STOREMEMTSO: {
         if (SawRmwInInsn && Count > 1) return Position <= 1 ? 1 : Position - 1;
-        if (!Load || !Position) break;
+        if (!HasLoad || !Position) break;
         const auto* Store = View.GetOp<IROp_StoreMemTSO>(Node);
         const bool IsScalarGprRmw =
-          Load->Class == RegClass::GPR && Store->Class == RegClass::GPR &&
-          Load->Header.Size == Op->Size &&
+          LoadClass == RegClass::GPR && Store->Class == RegClass::GPR &&
+          LoadSize == Op->Size &&
           (Op->Size == OpSize::i8Bit || Op->Size == OpSize::i16Bit ||
            Op->Size == OpSize::i32Bit || Op->Size == OpSize::i64Bit);
         if (AllowAlignedFaultInMultiblock && Count > 1 && Position >= 1 && IsScalarGprRmw &&
@@ -253,14 +275,18 @@ uint32_t SnapshotLimit(const FEXCore::IR::IRListView& View, uint32_t Count, bool
           // fast path, ReadForWrite cold fallback with err_code|=2) before any
           // register/flag mutation, and StoreMemTSO triggers SharedSmcColdExit on
           // any self-modifying code page.
-          Load = nullptr;
+          HasLoad = false;
+          LoadClass = RegClass::Invalid;
+          LoadSize = OpSize::i8Bit;
           LoadBlock = nullptr;
           SawRmwInInsn = true;
           break;
         }
         if (Count > 1) return Position == 1 ? 1 : Position - 1;
         if (!IsScalarGprRmw) return 0;
-        set_isolated_rmw(true);
+        if (!DryRun) {
+          set_isolated_rmw(true);
+        }
         break;
       }
       default: break;
@@ -271,7 +297,7 @@ uint32_t SnapshotLimit(const FEXCore::IR::IRListView& View, uint32_t Count, bool
   // isolated instruction is exactly an 8B + 2B StoreMem pair (never FXSAVE,
   // whose leading FCW/FSW/FTW/FOP 2B stores would read uninitialized
   // SnapshotRmwAddress + 8 == 0x8).
-  if (Count == 1 && !PlainLoad && StoreMemCount == 2 &&
+  if (!DryRun && Count == 1 && !PlainLoad && StoreMemCount == 2 &&
       FirstStoreSize == OpSize::i64Bit && SecondStoreSize == OpSize::i16Bit &&
       !HasStoreMemPair && !HasCheckAlignment) {
     set_isolated_split_store(true);
@@ -829,6 +855,7 @@ struct GuestIRCompiler::Impl {
           const uint64_t EntryPC = Ctx->Region->EntryPC;
           const uint64_t EntryPage = EntryPC & ~4095ULL;
           const uint64_t EntryPageEnd = EntryPage + 4096ULL;
+          uint32_t BlockInsns = 0u;
           for (const auto& Block : BlockInfo->Blocks) {
             if (Block.BlockStatus == Status::NOEXEC_INST ||
                 Block.BlockStatus == Status::PARTIAL_DECODE_INST) {
@@ -841,7 +868,15 @@ struct GuestIRCompiler::Impl {
                 Block.Entry + Block.Size > EntryPageEnd) {
               return false;
             }
+            BlockInsns += static_cast<uint32_t>(Block.NumInstructions);
           }
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+          if (memory_snapshot() &&
+              (BlockInsns == 0u || SnapshotLimit(View, BlockInsns, false, /*DryRun=*/true) != BlockInsns)) {
+            return false;
+          }
+#endif
+          (void)BlockInsns;
           const uint32_t ProvenSpan = Ctx->ComputeSpan ? Ctx->ComputeSpan(Ctx->SpanCtx) : 0u;
           if (ProvenSpan == 0u ||
               ProvenSpan > Ctx->Region->CodeSize ||
