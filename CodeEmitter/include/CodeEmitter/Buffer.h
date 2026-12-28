@@ -79,6 +79,75 @@ public:
     Append(Tmp, N);
   }
 
+  void EmitMemArg(uint32_t AlignLog2, uint64_t Offset) {
+    if (__builtin_expect(AlignLog2 < 0x80u && Offset < 0x80u, 1)) {
+      const size_t Old = Data.size();
+      if (__builtin_expect(Old + 2 <= Data.capacity(), 1)) {
+        Data.resize(Old + 2);
+        Data[Old] = static_cast<uint8_t>(AlignLog2);
+        Data[Old + 1] = static_cast<uint8_t>(Offset);
+        return;
+      }
+      const uint8_t Pair[2] = {static_cast<uint8_t>(AlignLog2), static_cast<uint8_t>(Offset)};
+      Append(Pair, 2);
+      return;
+    }
+    if (__builtin_expect(AlignLog2 < 0x80u, 1)) {
+      uint8_t Tmp[11];
+      Tmp[0] = static_cast<uint8_t>(AlignLog2);
+      size_t N = 1;
+      uint64_t V = Offset;
+      do {
+        uint8_t Byte = static_cast<uint8_t>(V & 0x7Fu);
+        V >>= 7;
+        if (V != 0) {
+          Byte |= 0x80u;
+        }
+        Tmp[N++] = Byte;
+      } while (V != 0);
+      Append(Tmp, N);
+      return;
+    }
+    EmitULEB128(AlignLog2);
+    EmitULEB128(Offset);
+  }
+
+  void EmitOpcodeAndMemArg(uint8_t Op, uint32_t AlignLog2, uint64_t Offset) {
+    if (__builtin_expect(AlignLog2 < 0x80u && Offset < 0x80u, 1)) {
+      const size_t Old = Data.size();
+      if (__builtin_expect(Old + 3 <= Data.capacity(), 1)) {
+        Data.resize(Old + 3);
+        Data[Old] = Op;
+        Data[Old + 1] = static_cast<uint8_t>(AlignLog2);
+        Data[Old + 2] = static_cast<uint8_t>(Offset);
+        return;
+      }
+      const uint8_t Triple[3] = {Op, static_cast<uint8_t>(AlignLog2), static_cast<uint8_t>(Offset)};
+      Append(Triple, 3);
+      return;
+    }
+    if (__builtin_expect(AlignLog2 < 0x80u, 1)) {
+      uint8_t Tmp[12];
+      Tmp[0] = Op;
+      Tmp[1] = static_cast<uint8_t>(AlignLog2);
+      size_t N = 2;
+      uint64_t V = Offset;
+      do {
+        uint8_t Byte = static_cast<uint8_t>(V & 0x7Fu);
+        V >>= 7;
+        if (V != 0) {
+          Byte |= 0x80u;
+        }
+        Tmp[N++] = Byte;
+      } while (V != 0);
+      Append(Tmp, N);
+      return;
+    }
+    Emit8(Op);
+    EmitULEB128(AlignLog2);
+    EmitULEB128(Offset);
+  }
+
   void EmitOpcodeAndULEB128(uint8_t Op, uint64_t V) {
     if (__builtin_expect(V < 0x80, 1)) {
       const size_t Old = Data.size();

@@ -2029,8 +2029,7 @@ public:
     RecordZExtBranchExit(Depth);
     ZExt32Locals = 0;
     ZExt32Reachable = false;
-    Body.Emit8(Wasm::Br);
-    Body.EmitULEB128(Depth);
+    Body.EmitOpcodeAndULEB128(Wasm::Br, Depth);
     return true;
   }
   bool BrIf(uint32_t Depth) {
@@ -2040,8 +2039,7 @@ public:
     ResetConstI64Local();
     ResetPeepholeTrackers();
     RecordZExtBranchExit(Depth);
-    Body.Emit8(Wasm::BrIf);
-    Body.EmitULEB128(Depth);
+    Body.EmitOpcodeAndULEB128(Wasm::BrIf, Depth);
     return true;
   }
   bool BrIf(uint32_t Depth, BranchHintKind Hint) {
@@ -2052,8 +2050,7 @@ public:
     ResetPeepholeTrackers();
     RecordZExtBranchExit(Depth);
     BranchHints.push_back(BranchHint{static_cast<uint32_t>(Body.Size()), static_cast<uint8_t>(Hint)});
-    Body.Emit8(Wasm::BrIf);
-    Body.EmitULEB128(Depth);
+    Body.EmitOpcodeAndULEB128(Wasm::BrIf, Depth);
     return true;
   }
   bool BrIfLikely(uint32_t Depth) {
@@ -2205,8 +2202,7 @@ public:
   void Call(uint32_t FuncIndex) {
     ResetConstI64Local();
     ResetPeepholeTrackers();
-    Body.Emit8(Wasm::Call);
-    Body.EmitULEB128(FuncIndex);
+    Body.EmitOpcodeAndULEB128(Wasm::Call, FuncIndex);
   }
   // Reserve a fixed-width u32 LEB so patching preserves all later call and
   // branch-hint offsets. Wasm permits zero padding up to five bytes.
@@ -2398,8 +2394,12 @@ private:
         break;
       }
     }
-    Body.Emit8(Opcode);
-    EmitMemoryArgument(Offset, AlignLog2, MemoryIndex);
+    if (__builtin_expect(MemoryIndex == 0, 1)) {
+      Body.EmitOpcodeAndMemArg(Opcode, AlignLog2, Offset);
+    } else {
+      Body.Emit8(Opcode);
+      EmitMemoryArgument(Offset, AlignLog2, MemoryIndex);
+    }
     return true;
   }
 
@@ -2423,8 +2423,7 @@ private:
         WrapOneValueStoreAddr(ValType::I64, ScratchI64A);
       }
     }
-    Body.Emit8(Wasm::Atomic::Prefix);
-    Body.EmitULEB128(Subopcode);
+    Body.EmitOpcodeAndULEB128(Wasm::Atomic::Prefix, Subopcode);
     EmitMemoryArgument(Offset, NaturalAlignLog2, MemoryIndex);
     return true;
   }
@@ -2441,8 +2440,7 @@ private:
         I32WrapI64();
       }
     }
-    Body.Emit8(Wasm::SIMD::Prefix);
-    Body.EmitULEB128(Subopcode);
+    Body.EmitOpcodeAndULEB128(Wasm::SIMD::Prefix, Subopcode);
     EmitMemoryArgument(Offset, AlignLog2, MemoryIndex);
     return true;
   }
@@ -2456,8 +2454,7 @@ private:
     if (WrapMem32Addresses) {
       WrapOneValueStoreAddr(ValType::V128, ScratchV128);
     }
-    Body.Emit8(Wasm::SIMD::Prefix);
-    Body.EmitULEB128(Subopcode);
+    Body.EmitOpcodeAndULEB128(Wasm::SIMD::Prefix, Subopcode);
     EmitMemoryArgument(Offset, AlignLog2, MemoryIndex);
     Body.Emit8(Lane);
     return true;
@@ -2466,11 +2463,13 @@ private:
   void EmitMemoryArgument(uint64_t Offset, uint32_t AlignLog2, uint32_t MemoryIndex) {
     // Multi-memory sets bit 6 and inserts the memory index before the offset.
     // Keep index 0 in the legacy form so existing memory0 bodies are unchanged.
-    constexpr uint32_t MemoryIndexPresentFlag = 0x40;
-    Body.EmitULEB128(AlignLog2 | (MemoryIndex == 0 ? 0 : MemoryIndexPresentFlag));
-    if (MemoryIndex != 0) {
-      Body.EmitULEB128(MemoryIndex);
+    if (__builtin_expect(MemoryIndex == 0, 1)) {
+      Body.EmitMemArg(AlignLog2, Offset);
+      return;
     }
+    constexpr uint32_t MemoryIndexPresentFlag = 0x40;
+    Body.EmitULEB128(AlignLog2 | MemoryIndexPresentFlag);
+    Body.EmitULEB128(MemoryIndex);
     Body.EmitULEB128(Offset);
   }
 

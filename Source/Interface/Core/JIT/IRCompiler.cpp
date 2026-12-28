@@ -15092,7 +15092,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       // scalar GPR RMW pairs (OP_WASMLOADMEMTSO + OP_STOREMEMTSO). Keep prior
       // flags live across RMW loads so #PF at RMW_PC commits exact prefix flags.
 #if defined(WAFEX_SNAPSHOT_COMPILER)
-      if (memory_snapshot() && !isolated_rmw()) {
+      if (memory_snapshot() && !isolated_rmw() && BlockMemOpCount[BlockIndex] >= 2u) {
         std::optional<size_t> PendingLoadIdx;
         IR::OpSize PendingLoadSize = IR::OpSize::i8Bit;
         bool InsnHasOtherMem = false;
