@@ -11739,9 +11739,9 @@ int main() {
               const double DeserLZ2KMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TDLZ).count() / 1e6;
               CHECK(ProcB2KLZ.Size() == SessLZ2K.Size());
 
-              // Verify 12/12 adversarial hardening (9 BlobPool + 3 BlobPoolLZ).
+              // Verify 13/13 adversarial hardening (9 BlobPool + 4 BlobPoolLZ).
               size_t AdvLZOk = AdvOk;
-              constexpr size_t kAdvLZTotal = 12U;
+              constexpr size_t kAdvLZTotal = 13U;
               auto CheckAdvLZFail = [&](const char* Name, std::vector<uint8_t> Bad) {
                 ColdProbeFallbackReuseSession Neg(kMaxE2000, kMaxB2000);
                 Neg.SetEnableInMemoryLZ(true);
@@ -11772,6 +11772,22 @@ int main() {
                 B[61U] = 0x01U;
                 ReCkBP(B); CheckAdvLZFail("bplz_bad_pad", std::move(B));
               }
+              // (13) BlobPoolLZ corrupted 4-way Huffman lane length (re-checksummed).
+              {
+                auto B = BPLZ2K;
+                uint32_t BCo = 0U, HCo = 0U;
+                std::memcpy(&BCo, B.data() + 40U, 4U);
+                std::memcpy(&HCo, B.data() + 48U, 4U);
+                const size_t IRStart = 64U + BCo + HCo;
+                uint16_t NS = 0U;
+                std::memcpy(&NS, B.data() + IRStart, 2U);
+                const size_t Lane0Off = IRStart + 2U + static_cast<size_t>(NS) * 2U;
+                uint32_t L0 = 0U;
+                std::memcpy(&L0, B.data() + Lane0Off, 4U);
+                L0 += 17U;
+                std::memcpy(B.data() + Lane0Off, &L0, 4U);
+                ReCkBP(B); CheckAdvLZFail("bplz_bad_lane_len", std::move(B));
+              }
 
               // Mixed 5-format compatibility: raw + ZeroSkip8 + LZ77 + BlobPool + BlobPoolLZ into ONE cache!
               bool Mixed5Ok = false;
@@ -11793,7 +11809,7 @@ int main() {
 
               // Verify ProcB2KLZ hits + byte-exact Wasm64 + steady-state zero-alloc rebind timing across ALL 2,152 funcs!
               size_t LZ2KHits = 0U, LZ2KExact = 0U, SteadyAllocs58 = 0U;
-              double RebindNs58 = 0.0;
+              double RebindNs58 = 0.0, RawRebindNs58 = 0.0;
               CapturedIRListSnapshot Scr58;
               auto VerifyBPLZ = [&](const std::string& Path, uint64_t RxFileOff, uint64_t RxFileSz,
                                     uint64_t SegLead, size_t MapLen, const std::vector<uint64_t>& Offs) {
@@ -11878,6 +11894,10 @@ int main() {
                       Scr58.DataCapacity != DC58 || Scr58.ListCapacity != LC58) {
                     ++SteadyAllocs58;
                   }
+                  auto KRaw = KE; KRaw.SessionId = 4562ULL;
+                  auto TRR0 = Clock54::now();
+                  CHECK(SessRaw2K.TryReuseByContentBlindDifferentPCView(KRaw, Scr58, OM, RR, &PiePol54));
+                  RawRebindNs58 += static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TRR0).count());
                 }
                 Ctx58->DestroyThread(Thr58); Ctx58.reset();
                 FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
@@ -11892,8 +11912,11 @@ int main() {
                 VerifyBPLZ(EX.Path, EX.RxFileOff, EX.RxFileSz, EX.SegLead, EX.MapLen, EX.AccOffs);
               }
               const double RebindUs58 = (LZ2KExact > 0U) ? ((RebindNs58 / 1000.0) / static_cast<double>(LZ2KExact)) : 0.0;
+              const double RawRebindUs58 = (LZ2KExact > 0U) ? ((RawRebindNs58 / 1000.0) / static_cast<double>(LZ2KExact)) : 0.0;
               const double WireRatio58 = (BPLZ2K.size() > 0U)
                   ? (static_cast<double>(MemBefore2K) / static_cast<double>(BPLZ2K.size())) : 0.0;
+              std::printf("[AUDIT-W458-REBIND-COMPARE] funcs=%zu raw_us_per_fn=%.2f split_lz_us_per_fn=%.2f lz_overhead_us=%.2f\n",
+                          LZ2KExact, RawRebindUs58, RebindUs58, RebindUs58 - RawRebindUs58);
               std::printf("[PASS] Z3 W458 CompactBlobPoolAndFastRebind: total_funcs=%zu accepted=%zu exact=%zu/%zu wire_before_bytes=%zu wire_after_bytes=%zu wire_ratio=%.2fx ser_ms=%.2f deser_ms=%.2f rebind_us_per_fn=%.2f steady_allocs=%zu adv_cases=%zu/%zu mixed_format_ok=%d\n",
                           TotalFuncs2K, Accepted2K, LZ2KExact, Accepted2K,
                           BP2K.size(), BPLZ2K.size(), WireRatio58,
