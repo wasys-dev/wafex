@@ -1670,7 +1670,8 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       thread_local std::vector<IR::Ref> BlkW3;
       BlkW3.clear();
       for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
-        if (IsWalk3Op(Header->Op)) {
+        if (static_cast<size_t>(Header->Op) < kAlgOpTableSize &&
+            (kAlgOpFlags[static_cast<size_t>(Header->Op)] & kAlgWalk3) != 0u) {
           BlkW3.push_back(Node);
         }
       }
