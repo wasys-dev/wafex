@@ -358,7 +358,7 @@ bool LoweringContext::TryResolveConstantValue(IR::OrderedNodeWrapper Value, uint
   // compilation address is known. Never fold it into an absolute constant.
   if (SystemImports && SystemImports->RelocatableGuestPC && !Value.IsInvalid() && !Value.IsImmediate()) {
     const auto Op = IR.GetOp<IR::IROp_Header>(Value)->Op;
-    if (Op == IR::IROps::OP_ENTRYPOINTOFFSET || Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) return false;
+    if (Op == IR::IROps::OP_ENTRYPOINTOFFSET) return false;
   }
   if (TryGetRIPConstant(IR, Value, GuestEntry, Out)) {
     return true;
