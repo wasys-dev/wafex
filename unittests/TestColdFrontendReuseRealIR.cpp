@@ -580,6 +580,24 @@ int main() {
       if (Closed != TC.ExpectClosed) {
         std::fprintf(stderr, "[FAIL] IsIRViewMultiblockClosed(%s) got=%d expected=%d\n",
                      TC.Name, Closed ? 1 : 0, TC.ExpectClosed ? 1 : 0);
+        for (auto [BN, BH] : GenS.IRView->GetBlocks()) {
+          (void)BH;
+          for (auto [CN, CH] : GenS.IRView->GetCode(BN)) {
+            const auto OpName = FEXCore::IR::GetName(CH->Op);
+            std::fprintf(stderr, "  [DIAG] op=%.*s", static_cast<int>(OpName.size()), OpName.data());
+            if (CH->Op == FEXCore::IR::IROps::OP_EXITFUNCTION) {
+              const auto* EX = GenS.IRView->GetOp<FEXCore::IR::IROp_ExitFunction>(CN);
+              std::fprintf(stderr, " hint=%u", static_cast<unsigned>(EX->Hint));
+              if (!EX->NewRIP.IsInvalid() && !EX->NewRIP.IsImmediate()) {
+                const auto* RH = GenS.IRView->GetOp<FEXCore::IR::IROp_Header>(EX->NewRIP);
+                const auto RName = FEXCore::IR::GetName(RH->Op);
+                std::fprintf(stderr, " newrip=%.*s", static_cast<int>(RName.size()), RName.data());
+              }
+            }
+            std::fprintf(stderr, "\n");
+          }
+        }
+        std::fflush(stderr);
         std::abort();
       }
 
@@ -641,6 +659,130 @@ int main() {
     MbCtx2->DestroyThread(MbThread2);
     MbCtx2.reset();
     FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+  }
+
+  // Step 9: Real-FEX MaxInstructions 32 -> 64 sound equivalence proof +
+  // negative 32-instruction cutoff (32 NOPs + ret decoded at limit=32).
+  std::printf("[STEP] 9 real-FEX MaxInstructions 32->64 equivalence & cutoff\n");
+  std::fflush(stdout);
+  {
+    FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+    ImportsMbTail.EnableMultiblock = true;
+    ImportsMbTail.InlineExternalTLB = true;
+    ImportsMbTail.HoistFastMemHelpers = true;
+    ImportsMbTail.MemoryLoad = 1U;
+    ImportsMbTail.MemoryStore = 2U;
+    ImportsMbTail.ResolveTailTarget = 100U;
+    ImportsMbTail.TailBlockType = 1U;
+
+    // Positive: closed 4-insn BlockA decoded at MaxInstructions=32 ->
+    // reused by (MultiBlockJIT, EnableMultiblock=true, TailChaining=true, MaxInstructions=64).
+    Thread->CurrentFrame->State.rip = EntryA;
+    Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, EntryA, 32u);
+    auto GenA32 = CtxImpl->GenerateIR(Thread, EntryA, false, 32u);
+    CHECK(GenA32.IRView && GenA32.IRView->PostRA());
+    CHECK(GenA32.TotalInstructions > 0u && GenA32.TotalInstructions < 32u);
+    CHECK(CapturedIRListSnapshot::IsIRViewMultiblockClosed(*GenA32.IRView, EntryA, sizeof(BlockACode), false));
+
+    ColdFrontendReuseKey K32 = KeyA;
+    K32.MaxInstructions = 32U;
+    K32.EnableMultiblock = false;
+    K32.MultiblockClosed = true;
+    K32.EnableTailChaining = false;
+    ColdFrontendSnapshotMeta M32 = MetaA;
+    M32.DecodedInstructions = static_cast<uint32_t>(GenA32.TotalInstructions);
+    M32.HasTrailingPartialInsn = false;
+    M32.MultiblockClosed = true;
+
+    ColdProbeFallbackReuseSession Sess32;
+    CHECK(Sess32.RecordDeclinedColdProbe(K32, *GenA32.IRView, M32));
+
+    auto Q64 = K32;
+    Q64.RegionKind = FrontendRegionKind::MultiBlockJIT;
+    Q64.EnableMultiblock = true;
+    Q64.EnableTailChaining = true;
+    Q64.MaxInstructions = 64U;
+    CapturedIRListSnapshot Snap32;
+    ColdFrontendSnapshotMeta OutM32 {};
+    CHECK(Sess32.TryConsumeCommonFrontendForJitFallback(Q64, Snap32, OutM32, Reason));
+    CHECK(Reason == ReuseRejectReason::None);
+
+    // Compare bit-for-bit against fresh (multiblock=true, MaxInstructions=64, tail_chaining=true).
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    auto MbCtx64 = FEXCore::Context::Context::CreateNewContext(HF);
+    MbCtx64->SetSignalDelegator(&SigDel);
+    MbCtx64->SetSyscallHandler(&SysH);
+    CHECK(MbCtx64->InitCore());
+    auto* MbImpl64 = static_cast<FEXCore::Context::ContextImpl*>(MbCtx64.get());
+    auto* MbThr64 = MbCtx64->CreateThread();
+    CHECK(MbThr64 && MbThr64->PassManager && MbThr64->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*MbThr64->PassManager);
+    {
+      auto* TF = MbThr64->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+    MbThr64->CurrentFrame->State.rip = EntryA;
+    MbThr64->FrontendDecoder->SetupDecodeInstructionsAtEntry(MbThr64, EntryA, 64u);
+    auto GenA64Fresh = MbImpl64->GenerateIR(MbThr64, EntryA, false, 64u);
+    CHECK(GenA64Fresh.IRView && GenA64Fresh.IRView->PostRA());
+    const auto FreshWasm64 = FEXCore::CPU::CompileWasm64IR(
+        *GenA64Fresh.IRView, EntryA, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+    const auto ReusedWasm64 = FEXCore::CPU::CompileWasm64IR(
+        Snap32.RestoreIRListView(), EntryA, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+    CHECK(BytesEqual(ReusedWasm64.FunctionBody, FreshWasm64.FunctionBody));
+    MbCtx64->DestroyThread(MbThr64);
+    MbCtx64.reset();
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+
+    // Negative: 34 NOPs + ret decoded at MaxInstructions=32 hits the 32-insn cutoff
+    // and MUST be rejected with OptionsMismatch when queried at MaxInstructions=64.
+    uint8_t CutoffCode[35];
+    std::memset(CutoffCode, 0x90, 34);
+    CutoffCode[34] = 0xC3;
+    const uint64_t EntryCut = CodeBase + 0x700u;
+    std::memcpy(CodePage + 0x700u, CutoffCode, sizeof(CutoffCode));
+    Thread->CurrentFrame->State.rip = EntryCut;
+    Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, EntryCut, 32u);
+    auto GenCut = CtxImpl->GenerateIR(Thread, EntryCut, false, 32u);
+    CHECK(GenCut.IRView && GenCut.IRView->PostRA());
+    CHECK(GenCut.TotalInstructions == 32u);
+
+    ColdFrontendReuseKey KCut {};
+    KCut.GuestArch = KeyA.GuestArch;
+    KCut.EntryPC = EntryCut;
+    KCut.BasePC = EntryCut;
+    KCut.RegionCodeSize = static_cast<uint32_t>(sizeof(CutoffCode));
+    KCut.DecodedBytes = 32U;
+    KCut.GuestBytes.assign(CutoffCode, CutoffCode + sizeof(CutoffCode));
+    KCut.MaxInstructions = 32U;
+    KCut.EnableMultiblock = false;
+    KCut.MultiblockClosed = true;
+    KCut.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
+    KCut.CodePageEpoch = 11ULL;
+    KCut.PageAuthFlags = 0x5ULL;
+    KCut.SessionId = 101ULL;
+    ColdFrontendSnapshotMeta MCut {};
+    MCut.DecodedInstructions = static_cast<uint32_t>(GenCut.TotalInstructions);
+    MCut.DecodedBytes = 32U;
+    MCut.ExactExceptionBoundaryPC = EntryCut + 31ULL;
+    MCut.PageAuthFlags = 0x5ULL;
+    MCut.CodePageEpoch = 11ULL;
+    MCut.SessionId = 101ULL;
+    MCut.MultiblockClosed = true;
+    CHECK(Sess32.RecordDeclinedColdProbe(KCut, *GenCut.IRView, MCut));
+
+    auto QCut64 = KCut;
+    QCut64.RegionKind = FrontendRegionKind::MultiBlockJIT;
+    QCut64.EnableMultiblock = true;
+    QCut64.EnableTailChaining = true;
+    QCut64.MaxInstructions = 64U;
+    CHECK(!Sess32.TryConsumeCommonFrontendForJitFallback(QCut64, Snap32, OutM32, Reason));
+    CHECK(Reason == ReuseRejectReason::OptionsMismatch);
+    std::printf("[PASS] Z3 W410 MaxInstructionsEquivRealIR: 32_to_64_exact=1 cutoff_32_reject=1\n");
+    std::fflush(stdout);
   }
 
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",

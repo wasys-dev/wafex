@@ -260,7 +260,7 @@ void TestCommonFrontendCrossModeReuse() {
   { auto Q = MakeCFQ(); Q.GuestArch ^= 1U; AssertCFReject(S, Q, ReuseRejectReason::ArchMismatch); }
   { auto Q = MakeCFQ(); Q.EntryPC += 1ULL; AssertCFReject(S, Q, ReuseRejectReason::BoundaryMismatch); }
   { auto Q = MakeCFQ(); Q.BasePC += 0x1000ULL; AssertCFReject(S, Q, ReuseRejectReason::BoundaryMismatch); }
-  { auto Q = MakeCFQ(); Q.MaxInstructions += 1U; AssertCFReject(S, Q, ReuseRejectReason::OptionsMismatch); }
+  { auto SCut = S; SCut.MaxInstructions = 3U; auto Q = MakeCFQ(); Q.MaxInstructions = 64U; AssertCFReject(SCut, Q, ReuseRejectReason::OptionsMismatch); }
   { auto Q = MakeCFQ(); Q.Compat32 = !Q.Compat32; AssertCFReject(S, Q, ReuseRejectReason::OptionsMismatch); }
   { auto Q = MakeCFQ(); Q.ReadOnlyMemory = !Q.ReadOnlyMemory; AssertCFReject(S, Q, ReuseRejectReason::OptionsMismatch); }
   { auto Q = MakeCFQ(); Q.TrapFlagOrSingleStep = !Q.TrapFlagOrSingleStep; AssertCFReject(S, Q, ReuseRejectReason::OptionsMismatch); }
@@ -467,6 +467,106 @@ void TestAuthEpochSessionAndInvalidation() {
   }
 }
 
+void TestMaxInstructionsEquivalence() {
+  auto Make32Key = []() {
+    auto K = MakeBaseKey();
+    K.MaxInstructions = 32U;
+    K.EnableMultiblock = false;
+    K.MultiblockClosed = true;
+    K.EnableTailChaining = false;
+    return K;
+  };
+  auto Make64Query = [](const ColdFrontendReuseKey& S) {
+    auto Q = S;
+    Q.RegionKind = FrontendRegionKind::MultiBlockJIT;
+    Q.EnableMultiblock = true;
+    Q.EnableTailChaining = true;
+    Q.MaxInstructions = 64U;
+    return Q;
+  };
+
+  // Positive: closed, non-truncated, 3 < min(32, 64) hits common-frontend reuse;
+  // strict Take MUST still reject.
+  {
+    ColdFrontendReuseCache Cache;
+    const auto S = Make32Key();
+    auto A = MakeBaseArtifact();
+    A.DecodedInstructions = 3U;
+    A.HasTrailingPartialInsn = false;
+    assert(Cache.Store(S, A));
+    const auto Q = Make64Query(S);
+    ColdFrontendArtifact Out {};
+    ReuseRejectReason R = ReuseRejectReason::None;
+    assert(!Cache.Take(Q, Out, R));
+    assert(R == ReuseRejectReason::MultiblockMismatch);
+    // Even same-mode SingleBlockJIT strict Take rejects MaxInstructions 32 vs 64.
+    auto QSameMode = S;
+    QSameMode.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    QSameMode.MaxInstructions = 64U;
+    assert(!Cache.Take(QSameMode, Out, R));
+    assert(R == ReuseRejectReason::OptionsMismatch);
+    // Common-frontend reuse succeeds and consumes one-shot.
+    assert(Cache.TakeCommonFrontend(Q, Out, R));
+    assert(R == ReuseRejectReason::None);
+    assert(Cache.Size() == 0U);
+  }
+
+  // Negative: 32-insn cutoff (DecodedInstructions == 32) MUST reject 32 -> 64.
+  {
+    ColdFrontendReuseCache Cache;
+    const auto S = Make32Key();
+    auto A = MakeBaseArtifact();
+    A.DecodedInstructions = 32U;
+    A.HasTrailingPartialInsn = false;
+    assert(Cache.Store(S, A));
+    ColdFrontendArtifact Out {};
+    ReuseRejectReason R = ReuseRejectReason::None;
+    assert(!Cache.TakeCommonFrontend(Make64Query(S), Out, R));
+    assert(R == ReuseRejectReason::OptionsMismatch);
+  }
+
+  // Negative: trailing partial instruction MUST reject 32 -> 64.
+  {
+    ColdFrontendReuseCache Cache;
+    const auto S = Make32Key();
+    auto A = MakeBaseArtifact();
+    A.DecodedInstructions = 3U;
+    A.HasTrailingPartialInsn = true;
+    assert(Cache.Store(S, A));
+    ColdFrontendArtifact Out {};
+    ReuseRejectReason R = ReuseRejectReason::None;
+    assert(!Cache.TakeCommonFrontend(Make64Query(S), Out, R));
+    assert(R == ReuseRejectReason::OptionsMismatch);
+  }
+
+  // Negative: DecodedInstructions == 0 MUST reject 32 -> 64.
+  {
+    ColdFrontendReuseCache Cache;
+    const auto S = Make32Key();
+    auto A = MakeBaseArtifact();
+    A.DecodedInstructions = 0U;
+    assert(Cache.Store(S, A));
+    ColdFrontendArtifact Out {};
+    ReuseRejectReason R = ReuseRejectReason::None;
+    assert(!Cache.TakeCommonFrontend(Make64Query(S), Out, R));
+    assert(R == ReuseRejectReason::OptionsMismatch);
+  }
+
+  // Negative: open block (!MultiblockClosed) MUST reject 32 -> 64.
+  {
+    ColdFrontendReuseCache Cache;
+    auto S = Make32Key();
+    S.MultiblockClosed = false;
+    auto A = MakeBaseArtifact();
+    A.DecodedInstructions = 3U;
+    assert(Cache.Store(S, A));
+    ColdFrontendArtifact Out {};
+    ReuseRejectReason R = ReuseRejectReason::None;
+    assert(!Cache.TakeCommonFrontend(Make64Query(S), Out, R));
+    assert(R == ReuseRejectReason::MultiblockMismatch);
+  }
+}
+
 void TestLruEvictionAndStress() {
   ColdFrontendReuseCache Cache(4U);
   for (uint64_t I = 0; I < 64ULL; ++I) {
@@ -512,6 +612,7 @@ int main() {
   TestPositiveOneShotFallback();
   TestAntiMasqueradeMultiblock();
   TestCommonFrontendCrossModeReuse();
+  TestMaxInstructionsEquivalence();
   TestByteTamper();
   TestBoundaryAndOptionMismatches();
   TestAuthEpochSessionAndInvalidation();

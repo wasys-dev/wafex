@@ -282,29 +282,41 @@ bool CapturedIRListSnapshot::IsIRViewMultiblockClosed(const FEXCore::IR::IRListV
             !Exit->CallReturnBlock.IsInvalid()) {
           return false;
         }
-        if (Exit->NewRIP.IsImmediate()) {
-          return false;
+        FEXCore::IR::OrderedNodeWrapper TargetRef = Exit->NewRIP;
+        const FEXCore::IR::IROp_Header* RipHdr = nullptr;
+        for (int Hop = 0; Hop < 8; ++Hop) {
+          if (TargetRef.IsInvalid() || TargetRef.IsImmediate()) {
+            return false;
+          }
+          RipHdr = IRView.GetOp<FEXCore::IR::IROp_Header>(TargetRef);
+          if (!RipHdr) {
+            return false;
+          }
+          if (RipHdr->Op == FEXCore::IR::IROps::OP_COPY) {
+            TargetRef = IRView.GetOp<FEXCore::IR::IROp_Copy>(TargetRef)->Source;
+            continue;
+          }
+          break;
         }
-        const auto* RipHdr = IRView.GetOp<FEXCore::IR::IROp_Header>(Exit->NewRIP);
-        if (!RipHdr) {
+        if (!RipHdr || RipHdr->Op == FEXCore::IR::IROps::OP_COPY) {
           return false;
         }
         switch (RipHdr->Op) {
         case FEXCore::IR::IROps::OP_INLINECONSTANT: {
           const uint64_t Target = static_cast<uint64_t>(
-              IRView.GetOp<FEXCore::IR::IROp_InlineConstant>(Exit->NewRIP)->Constant);
+              IRView.GetOp<FEXCore::IR::IROp_InlineConstant>(TargetRef)->Constant);
           ClosedExit = !PointInRegionClosed(Target, BasePC, RegionSize);
           break;
         }
         case FEXCore::IR::IROps::OP_CONSTANT: {
           const uint64_t Target = static_cast<uint64_t>(
-              IRView.GetOp<FEXCore::IR::IROp_Constant>(Exit->NewRIP)->Constant);
+              IRView.GetOp<FEXCore::IR::IROp_Constant>(TargetRef)->Constant);
           ClosedExit = !PointInRegionClosed(Target, BasePC, RegionSize);
           break;
         }
         case FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET: {
           const int64_t SOff = static_cast<int64_t>(
-              IRView.GetOp<FEXCore::IR::IROp_InlineEntrypointOffset>(Exit->NewRIP)->Offset);
+              IRView.GetOp<FEXCore::IR::IROp_InlineEntrypointOffset>(TargetRef)->Offset);
           if (SOff < 0 || static_cast<uint64_t>(SOff) > (std::numeric_limits<uint64_t>::max() - BasePC)) {
             return false;
           }
@@ -313,7 +325,7 @@ bool CapturedIRListSnapshot::IsIRViewMultiblockClosed(const FEXCore::IR::IRListV
         }
         case FEXCore::IR::IROps::OP_ENTRYPOINTOFFSET: {
           const int64_t SOff = static_cast<int64_t>(
-              IRView.GetOp<FEXCore::IR::IROp_EntrypointOffset>(Exit->NewRIP)->Offset);
+              IRView.GetOp<FEXCore::IR::IROp_EntrypointOffset>(TargetRef)->Offset);
           if (SOff < 0 || static_cast<uint64_t>(SOff) > (std::numeric_limits<uint64_t>::max() - BasePC)) {
             return false;
           }
@@ -322,8 +334,11 @@ bool CapturedIRListSnapshot::IsIRViewMultiblockClosed(const FEXCore::IR::IRListV
         }
         case FEXCore::IR::IROps::OP_LOADCONTEXT:
         case FEXCore::IR::IROps::OP_LOADREGISTER:
+        case FEXCore::IR::IROps::OP_ALLOCATEGPR:
         case FEXCore::IR::IROps::OP_LOADMEM:
+        case FEXCore::IR::IROps::OP_LOADMEMTSO:
         case FEXCore::IR::IROps::OP_WASMLOADMEM:
+        case FEXCore::IR::IROps::OP_WASMLOADMEMTSO:
           ClosedExit = true;
           break;
         default:

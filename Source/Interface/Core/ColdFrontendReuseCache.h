@@ -179,7 +179,8 @@ private:
   [[nodiscard]] static bool IsKeyWellFormed(const ColdFrontendReuseKey& Key) noexcept;
   [[nodiscard]] static ReuseRejectReason ValidateMatch(const ColdFrontendReuseKey& Stored,
                                                        const ColdFrontendReuseKey& Query,
-                                                       bool AllowCommonFrontend = false) noexcept;
+                                                       bool AllowCommonFrontend = false,
+                                                       const ColdFrontendArtifact* StoredArtifact = nullptr) noexcept;
   [[nodiscard]] static bool RangesOverlap(uint64_t ABase, uint64_t ASize,
                                           uint64_t BBase, uint64_t BSize) noexcept;
   [[nodiscard]] static bool PointInRange(uint64_t Point, uint64_t Base, uint64_t Size) noexcept;

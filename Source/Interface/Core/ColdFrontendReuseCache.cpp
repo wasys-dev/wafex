@@ -51,7 +51,8 @@ bool ColdFrontendReuseCache::IsRegionKindCompatible(FrontendRegionKind StoredKin
 
 ReuseRejectReason ColdFrontendReuseCache::ValidateMatch(const ColdFrontendReuseKey& Stored,
                                                         const ColdFrontendReuseKey& Query,
-                                                        bool AllowCommonFrontend) noexcept {
+                                                        bool AllowCommonFrontend,
+                                                        const ColdFrontendArtifact* StoredArtifact) noexcept {
   if (Stored.SessionId != Query.SessionId) {
     return ReuseRejectReason::SessionMismatch;
   }
@@ -72,7 +73,19 @@ ReuseRejectReason ColdFrontendReuseCache::ValidateMatch(const ColdFrontendReuseK
       Stored.Page2Size != Query.Page2Size) {
     return ReuseRejectReason::BoundaryMismatch;
   }
-  if (Stored.MaxInstructions != Query.MaxInstructions ||
+  // MaxInstructions equivalence (e.g. 32 -> 64) is sound in common-frontend
+  // mode ONLY for a fully terminated, closed, non-truncated block strictly
+  // shorter than BOTH limits. Cutoff blocks (DecodedInstructions >= limit)
+  // MUST fail closed with OptionsMismatch.
+  bool MaxInstructionsCompatible = (Stored.MaxInstructions == Query.MaxInstructions);
+  if (!MaxInstructionsCompatible && AllowCommonFrontend && StoredArtifact != nullptr &&
+      Stored.MultiblockClosed && !StoredArtifact->HasTrailingPartialInsn &&
+      StoredArtifact->DecodedInstructions > 0U &&
+      StoredArtifact->DecodedInstructions < Stored.MaxInstructions &&
+      StoredArtifact->DecodedInstructions < Query.MaxInstructions) {
+    MaxInstructionsCompatible = true;
+  }
+  if (!MaxInstructionsCompatible ||
       Stored.Compat32 != Query.Compat32 ||
       Stored.ReadOnlyMemory != Query.ReadOnlyMemory ||
       Stored.TrapFlagOrSingleStep != Query.TrapFlagOrSingleStep) {
@@ -198,7 +211,7 @@ ColdFrontendReuseCache::FindBestCandidate(const ColdFrontendReuseKey& Query,
     if (It->Key.SessionId != Query.SessionId) {
       continue;
     }
-    const ReuseRejectReason Reason = ValidateMatch(It->Key, Query, AllowCommonFrontend);
+    const ReuseRejectReason Reason = ValidateMatch(It->Key, Query, AllowCommonFrontend, &It->Artifact);
     if (Reason == ReuseRejectReason::None) {
       OutReason = ReuseRejectReason::None;
       return It;
@@ -218,7 +231,7 @@ ColdFrontendReuseCache::FindBestCandidate(const ColdFrontendReuseKey& Query,
   // EntryPC exists in another session (or any other mismatched EntryPC entry).
   for (auto It = Entries_.cbegin(); It != Entries_.cend(); ++It) {
     if (It->Key.EntryPC == Query.EntryPC) {
-      OutReason = ValidateMatch(It->Key, Query, AllowCommonFrontend);
+      OutReason = ValidateMatch(It->Key, Query, AllowCommonFrontend, &It->Artifact);
       return Entries_.end();
     }
   }
