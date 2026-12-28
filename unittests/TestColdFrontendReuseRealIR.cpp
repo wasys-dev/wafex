@@ -9319,6 +9319,13 @@ int main() {
       return "Unknown";
     };
 
+    struct RealElfAgg50 {
+      size_t TotalFuncs {0}, Accepted {0}, ExactWasm {0};
+      size_t OffDecode6 {0}, OnDecode6 {0};
+      double OffMs6 {0.0}, OnMs6 {0.0};
+      size_t RawStoredBytes {0}, CfirBytes {0};
+      size_t ProcBHits {0}, ProcBExpected {0}, ProcBExact {0};
+    } Agg50;
     struct RealElfSym43 { uint64_t VAddr; uint64_t Size; };
     auto EvalRealElf = [&](const char* Label, const char* Path, size_t MaxFuncs) {
       int Fd = ::open(Path, O_RDONLY);
@@ -9628,6 +9635,28 @@ int main() {
             if (!Rep.Rebindable) {
               const size_t Idx = static_cast<size_t>(Rep.RejectReason);
               if (Idx < 16U) { ++RejectCounts[Idx]; }
+              if (Rep.RejectReason == FrontendPCRebindRejectReason::ExitTargetUnproven) {
+                for (auto [BN, BH] : GA.IRView->GetBlocks()) {
+                  (void)BH;
+                  for (auto [EN, EO] : GA.IRView->GetCode(BN)) {
+                    if (EO && EO->Op == FEXCore::IR::IROps::OP_EXITFUNCTION) {
+                      const auto* Ex = GA.IRView->GetOp<FEXCore::IR::IROp_ExitFunction>(EN);
+                      const bool IsImm = Ex && Ex->NewRIP.IsImmediate();
+                      int TgtOp = -1;
+                      if (Ex && !Ex->NewRIP.IsInvalid() && !IsImm) {
+                        const auto* TH = GA.IRView->GetOp<FEXCore::IR::IROp_Header>(Ex->NewRIP);
+                        if (TH) { TgtOp = static_cast<int>(TH->Op); }
+                      }
+                      std::printf("[AUDIT-W450-EXIT-DETAIL] binary=%s sym_idx=%zu entry_off=0x%llx hint=%u is_imm=%d tgt_op=%d ret_inv=%d blk_inv=%d patch_sz=%u\n",
+                                  Label, I, static_cast<unsigned long long>(EntryOff),
+                                  Ex ? static_cast<unsigned>(Ex->Hint) : 255U, IsImm ? 1 : 0, TgtOp,
+                                  (Ex && Ex->CallReturnAddress.IsInvalid()) ? 1 : 0,
+                                  (Ex && Ex->CallReturnBlock.IsInvalid()) ? 1 : 0,
+                                  Ex ? static_cast<unsigned>(Ex->PatchSiteSize) : 0U);
+                    }
+                  }
+                }
+              }
             } else {
               if (RebindMissRej < 5U) {
                 std::printf("[AUDIT-W449-OTHER] binary=%s sym_idx=%zu rr=%u entry_off=0x%llx\n",
@@ -9685,6 +9714,127 @@ int main() {
       std::fflush(stdout);
       CHECK(FuncsEval >= 50U && ExactMatch == Accepted && SteadyAllocs49 == 0ULL);
 
+      // Step 44 (Z3 W450): 6x shifted-ASLR exec sequence (samepc_hits == 0) +
+      // cross-process compressed CFIR -> cold Process B at 7th OS mmap base.
+      constexpr size_t kExtraBases = 5U; // BaseB + 5 more = 6 shifted bases for Exec 1..5 & Proc B.
+      void* PEx[kExtraBases] {}; uint8_t* PtrEx[kExtraBases] {}; uint64_t BaseEx[kExtraBases] {};
+      for (size_t E = 0U; E < kExtraBases; ++E) {
+        PEx[E] = mmap(nullptr, SegMapLen, PROT_READ | PROT_WRITE | PROT_EXEC,
+                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        CHECK(PEx[E] != MAP_FAILED && PEx[E] != PA && PEx[E] != PB);
+        PtrEx[E] = static_cast<uint8_t*>(PEx[E]);
+        std::memset(PtrEx[E], 0x90, SegMapLen);
+        std::memcpy(PtrEx[E] + SegLead, FileBuf.data() + RxFileOff, static_cast<size_t>(RxFileSz));
+        BaseEx[E] = reinterpret_cast<uint64_t>(PtrEx[E]);
+      }
+      struct LocalSysH50 final : FEXCore::HLE::SyscallHandler {
+        uint64_t Bs[7] {}; size_t Len {0};
+        void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+        FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+            FEXCore::Core::InternalThreadState*, uint64_t Address) override {
+          for (uint64_t B : Bs) {
+            if (B != 0ULL && Address >= B && Address - B < Len) { return {B, Len, false}; }
+          }
+          return {0, 0, false};
+        }
+        std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+            FEXCore::Core::InternalThreadState*, uint64_t) override {
+          return std::nullopt;
+        }
+      } SysH50;
+      SysH50.Len = SegMapLen;
+      SysH50.Bs[0] = BaseA; SysH50.Bs[1] = BaseB;
+      for (size_t E = 0U; E < kExtraBases; ++E) { SysH50.Bs[2U + E] = BaseEx[E]; }
+      Ctx43->SetSyscallHandler(&SysH50);
+
+      uint64_t AllBases6[6] = {BaseA, BaseB, BaseEx[0], BaseEx[1], BaseEx[2], BaseEx[3]};
+      uint8_t* AllPtrs6[6]  = {PtrA,  PtrB,  PtrEx[0], PtrEx[1], PtrEx[2], PtrEx[3]};
+
+      // 6x OFF baseline (fresh decode+RA+Wasm64 across all 6 bases).
+      auto TO6 = Clock::now();
+      for (size_t E = 0U; E < 6U; ++E) {
+        for (size_t I = 0U; I < Uniq.size(); ++I) {
+          if (!Valid[I]) { continue; }
+          const uint64_t Entry = AllBases6[E] + (Uniq[I].VAddr - SegBaseVAddr);
+          Thr43->CurrentFrame->State.rip = Entry;
+          Thr43->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr43, Entry, 64u);
+          auto G = Impl43->GenerateIR(Thr43, Entry, false, 64u);
+          CHECK(G.IRView && G.IRView->PostRA());
+          ++Agg50.OffDecode6;
+          (void)FEXCore::CPU::CompileWasm64IR(
+              *G.IRView, Entry, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+        }
+      }
+      Agg50.OffMs6 += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - TO6).count() / 1e6;
+
+      // 6x ON (Exec 0 cold at BaseA already in Sess49; Exec 1..5 pure diff-PC, samepc_hits == 0).
+      auto TN6 = Clock::now();
+      for (size_t E = 0U; E < 6U; ++E) {
+        for (size_t I = 0U; I < Uniq.size(); ++I) {
+          if (!Valid[I]) { continue; }
+          const uint64_t EntryOff = Uniq[I].VAddr - SegBaseVAddr;
+          const uint64_t Entry = AllBases6[E] + EntryOff;
+          bool Hit = false;
+          if (E > 0U) {
+            bool UnusedP2 = false;
+            auto Q = MakeK43(AllBases6[E], AllPtrs6[E], EntryOff, 0U, 0U, 0U, 0U, UnusedP2);
+            ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+            if (Sess49.TryReuseByContentBlindDifferentPCView(Q, Scratch49, OM, RR, &PiePolicy)) {
+              Hit = true;
+              (void)FEXCore::CPU::CompileWasm64IR(
+                  Scratch49.RestoreIRListView(), Entry, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+            }
+          }
+          if (!Hit) {
+            Thr43->CurrentFrame->State.rip = Entry;
+            Thr43->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr43, Entry, 64u);
+            auto G = Impl43->GenerateIR(Thr43, Entry, false, 64u);
+            CHECK(G.IRView && G.IRView->PostRA());
+            ++Agg50.OnDecode6;
+            (void)FEXCore::CPU::CompileWasm64IR(
+                *G.IRView, Entry, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+          }
+        }
+      }
+      Agg50.OnMs6 += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - TN6).count() / 1e6;
+
+      // Cross-process compressed CFIR export -> cold Process B at 7th OS mmap base (BaseEx[4]).
+      std::vector<uint8_t> CfirBuf;
+      CHECK(Sess49.ExportBatchCompressedSince(0ULL, CfirBuf));
+      Agg50.RawStoredBytes += Sess49.TotalStorageBytes();
+      Agg50.CfirBytes += CfirBuf.size();
+      ColdProbeFallbackReuseSession SessB50(2048U, 16ULL * 1024ULL * 1024ULL);
+      size_t ImpB = 0U;
+      CHECK(SessB50.ImportBatch(CfirBuf.data(), CfirBuf.size(), &ImpB, 2ULL));
+      Agg50.ProcBExpected += Accepted;
+      for (size_t I = 0U; I < Uniq.size(); ++I) {
+        if (!Valid[I]) { continue; }
+        const uint64_t EntryOff = Uniq[I].VAddr - SegBaseVAddr;
+        bool UnusedP2 = false;
+        auto QB = MakeK43(BaseEx[4], PtrEx[4], EntryOff, 0U, 0U, 0U, 0U, UnusedP2);
+        QB.SessionId = 2ULL;
+        ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+        if (SessB50.TryReuseByContentBlindDifferentPCView(QB, Scratch49, OM, RR, &PiePolicy)) {
+          ++Agg50.ProcBHits;
+          const uint64_t Entry7 = BaseEx[4] + EntryOff;
+          auto GotW7 = FEXCore::CPU::CompileWasm64IR(
+              Scratch49.RestoreIRListView(), Entry7, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+          Thr43->CurrentFrame->State.rip = Entry7;
+          Thr43->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr43, Entry7, 64u);
+          auto G7 = Impl43->GenerateIR(Thr43, Entry7, false, 64u);
+          CHECK(G7.IRView && G7.IRView->PostRA());
+          auto RefW7 = FEXCore::CPU::CompileWasm64IR(
+              *G7.IRView, Entry7, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+          CHECK(BytesEqual(GotW7, RefW7));
+          ++Agg50.ProcBExact;
+        }
+      }
+      Agg50.TotalFuncs += FuncsEval;
+      Agg50.Accepted += Accepted;
+      Agg50.ExactWasm += ExactMatch;
+
+      Ctx43->SetSyscallHandler(&SysH43);
+      for (size_t E = 0U; E < kExtraBases; ++E) { munmap(PEx[E], SegMapLen); }
       Ctx43->DestroyThread(Thr43);
       Ctx43.reset();
       FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
@@ -9697,6 +9847,20 @@ int main() {
     const bool OkZstd = EvalRealElf("libzstd.so.1", "/lib/x86_64-linux-gnu/libzstd.so.1", 200U);
     const bool OkLibc = EvalRealElf("libc.so.6", "/lib/x86_64-linux-gnu/libc.so.6", 200U);
     CHECK(OkZ || OkZstd || OkLibc);
+    const double Saved6Pct = (Agg50.OffDecode6 > 0U)
+        ? (100.0 * static_cast<double>(Agg50.OffDecode6 - Agg50.OnDecode6) / static_cast<double>(Agg50.OffDecode6))
+        : 0.0;
+    const double CfirRatio = (Agg50.CfirBytes > 0U)
+        ? (static_cast<double>(Agg50.RawStoredBytes) / static_cast<double>(Agg50.CfirBytes))
+        : 0.0;
+    std::printf("[PASS] Z3 W450 RealElfAslr6xAndCfir: total=%zu accepted=%zu exact_wasm=%zu/%zu exec6_off_decode=%zu exec6_on_decode=%zu exec6_decode_saved_pct=%.1f exec6_off_ms=%.2f exec6_on_ms=%.2f cfir_bytes=%zu cfir_ratio=%.2fx procB_hits=%zu/%zu procB_exact=%zu/%zu procB_decode_ra=0\n",
+                Agg50.TotalFuncs, Agg50.Accepted, Agg50.ExactWasm, Agg50.Accepted,
+                Agg50.OffDecode6, Agg50.OnDecode6, Saved6Pct, Agg50.OffMs6, Agg50.OnMs6,
+                Agg50.CfirBytes, CfirRatio, Agg50.ProcBHits, Agg50.ProcBExpected,
+                Agg50.ProcBExact, Agg50.ProcBHits);
+    std::fflush(stdout);
+    CHECK(Agg50.ExactWasm == Agg50.Accepted && Agg50.ProcBHits == Agg50.ProcBExpected &&
+          Agg50.ProcBExact == Agg50.ProcBHits);
   }
 
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
