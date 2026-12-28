@@ -2849,62 +2849,127 @@ void TestRealFEXPreRAAndDifferentialOracle() {
     CHECK(!RoExp.Pre.Success && RoExp.Pre.RejectReason == "memory_write_unavailable");
   }
 
-  // Case 80: CIR4 if/else diamond (test rdi,rdi; jz +7; mov eax,1; jmp +5; mov eax,2; jmp +0x20)
+  // Real-FEX multiblock CIR4 context (Cases 80-82), matching TestGuestIR.cpp.
   {
-    const uint64_t Entry = CodeBase2 + 0x4c0u;
-    const auto Both = CaptureBoth("IfElseDiamond", Entry, sizeof(IfElseDiamondCode), 0u);
-    CHECK(Both.Pre.Success && Both.Post.Success);
-    CHECK(std::memcmp(Both.Pre.Cir3Bytes.data(), "CIR4", 4u) == 0);
-    ExecState InS {}, OutS {};
-    InS.Gpr[7] = 0ULL;
-    AssertPreRAPostRADiffMatch("IfElseDiamond-Zero", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
-                               1, Entry + sizeof(IfElseDiamondCode) + 0x20ULL, 4u, OutS);
-    CHECK(OutS.Gpr[0] == 2ULL);
-    InS.Gpr[7] = 7ULL;
-    AssertPreRAPostRADiffMatch("IfElseDiamond-NonZero", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
-                               1, Entry + sizeof(IfElseDiamondCode) + 0x20ULL, 5u, OutS);
-    CHECK(OutS.Gpr[0] == 1ULL);
-  }
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    FEXCore::HostFeatures HF4 = FEX::FetchHostFeatures();
+    FEX::ApplyWasmHostFeatures(HF4);
+    HF4.SupportsCodeByteValidation = false;
+    auto Cir4Ctx = FEXCore::Context::Context::CreateNewContext(HF4);
+    Cir4Ctx->SetSignalDelegator(&SigDel);
+    Cir4Ctx->SetSyscallHandler(&SysH);
+    CHECK(Cir4Ctx->InitCore());
+    auto* Cir4Impl = static_cast<FEXCore::Context::ContextImpl*>(Cir4Ctx.get());
+    auto* Cir4Thread = Cir4Ctx->CreateThread();
+    CHECK(Cir4Thread && Cir4Thread->PassManager && Cir4Thread->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*Cir4Thread->PassManager);
+    CHECK(Cir4Thread->PassManager->InsertPassBefore(
+              fextl::make_unique<CapturePreRAPass>(&Cap), "RA") != nullptr);
+    {
+      auto* TF = Cir4Thread->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      auto* CS = FEXCore::Core::CPUState::GetSegmentFromIndex(TF->State, TF->State.cs_idx);
+      FEXCore::Core::CPUState::SetGDTBase(CS, 0);
+      FEXCore::Core::CPUState::SetGDTLimit(CS, 0xfffffu);
+      TF->State.cs_cached = FEXCore::Core::CPUState::CalculateGDTBase(*CS);
+      CS->L = 1;
+      CS->D = 0;
+    }
+    auto CaptureBothCir4 = [&](const char* Label, uint64_t EntryPC, uint32_t CodeLen) -> DualExport {
+      std::printf("[STEP] capture %s @ 0x%llx\n", Label, (unsigned long long)EntryPC);
+      std::fflush(stdout);
+      Cap = PreRACaptureState{};
+      Cap.Active = true;
+      Cap.Input.EntryRIP = EntryPC;
+      Cap.Input.GuestCodeBytes = CodeLen;
+      Cap.Input.CodePageWritable = false;
+      Cap.Input.HasTrapFlag = false;
+      Cir4Thread->CurrentFrame->State.rip = EntryPC;
+      Cir4Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Cir4Thread, EntryPC, 16u);
+      if (const auto* DecInfo = Cir4Thread->FrontendDecoder->GetDecodedBlockInfo()) {
+        for (const auto& DB : DecInfo->Blocks) {
+          if (DB.NumInstructions > 0u) {
+            Cap.Input.BlockGuestInsns.emplace_back(DB.Entry, DB.NumInstructions);
+          }
+        }
+      }
+      auto Gen = Cir4Impl->GenerateIR(Cir4Thread, EntryPC, false, 16u);
+      CHECK(Cap.Invoked && !Cap.SawPostRA);
+      CHECK(Gen.IRView && Gen.IRView->PostRA());
+      Wafex::ColdIR::ColdIR2BExportInput PostIn = Cap.Input;
+      PostIn.ExpectedGuestInsns = static_cast<uint32_t>(Gen.TotalInstructions);
+      PostIn.BlockGuestInsns.clear();
+      if (const auto* DecInfo = Cir4Thread->FrontendDecoder->GetDecodedBlockInfo()) {
+        for (const auto& DB : DecInfo->Blocks) {
+          if (DB.NumInstructions > 0u) {
+            PostIn.BlockGuestInsns.emplace_back(DB.Entry, DB.NumInstructions);
+          }
+        }
+      }
+      PostIn.NamedVectorConstants = Cir4Thread->CurrentFrame->Pointers.NamedVectorConstants;
+      return {std::move(Cap.Result), Wafex::ColdIR::ExportPostRAToCIR2B(*Gen.IRView, PostIn)};
+    };
 
-  // Case 81: CIR4 jecxz +0x20 (32-bit ecx==0 via kCir4EdgeTempPred=0x04, flags preserved)
-  {
-    const uint64_t Entry = CodeBase2 + 0x500u;
-    const auto Both = CaptureBoth("Jecxz32", Entry, sizeof(Jecxz32Code), 1u);
-    CHECK(Both.Pre.Success && Both.Post.Success);
-    CHECK(std::memcmp(Both.Pre.Cir3Bytes.data(), "CIR4", 4u) == 0);
-    ExecState InS {}, OutS {};
-    InS.Nzcv = 0x9000'0000u;
-    InS.PfRaw = 0x05u;
-    InS.AfRaw = 0x10u;
-    InS.Gpr[1] = 0x1234'0000'0000'0000ULL;
-    AssertPreRAPostRADiffMatch("Jecxz32-Taken", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
-                               1, Entry + sizeof(Jecxz32Code) + 0x20ULL, 1u, OutS);
-    CHECK(OutS.Nzcv == InS.Nzcv && OutS.PfRaw == InS.PfRaw && OutS.AfRaw == InS.AfRaw);
-    InS.Gpr[1] = 0x1234'0000'0000'0005ULL;
-    AssertPreRAPostRADiffMatch("Jecxz32-FT", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
-                               1, Entry + sizeof(Jecxz32Code), 1u, OutS);
-    CHECK(OutS.Nzcv == InS.Nzcv && OutS.PfRaw == InS.PfRaw && OutS.AfRaw == InS.AfRaw);
-  }
+    // Case 80: CIR4 if/else diamond (test rdi,rdi; jz +7; mov eax,1; jmp +5; mov eax,2; jmp +0x20)
+    {
+      const uint64_t Entry = CodeBase2 + 0x4c0u;
+      const auto Both = CaptureBothCir4("IfElseDiamond", Entry, sizeof(IfElseDiamondCode));
+      CHECK(Both.Pre.Success && Both.Post.Success);
+      CHECK(std::memcmp(Both.Pre.Cir3Bytes.data(), "CIR4", 4u) == 0);
+      ExecState InS {}, OutS {};
+      InS.Gpr[7] = 0ULL;
+      AssertPreRAPostRADiffMatch("IfElseDiamond-Zero", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                                 1, Entry + sizeof(IfElseDiamondCode) + 0x20ULL, 4u, OutS);
+      CHECK(OutS.Gpr[0] == 2ULL);
+      InS.Gpr[7] = 7ULL;
+      AssertPreRAPostRADiffMatch("IfElseDiamond-NonZero", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                                 1, Entry + sizeof(IfElseDiamondCode) + 0x20ULL, 5u, OutS);
+      CHECK(OutS.Gpr[0] == 1ULL);
+    }
 
-  // Case 82: CIR4 cmp/je chain with shared exit arm
-  {
-    const uint64_t Entry = CodeBase2 + 0x540u;
-    const auto Both = CaptureBoth("CmpChainExit", Entry, sizeof(CmpChainExitCode), 0u);
-    CHECK(Both.Pre.Success && Both.Post.Success);
-    CHECK(std::memcmp(Both.Pre.Cir3Bytes.data(), "CIR4", 4u) == 0);
-    ExecState InS {}, OutS {};
-    InS.Gpr[7] = 1ULL;
-    AssertPreRAPostRADiffMatch("CmpChainExit-1", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
-                               1, Entry + sizeof(CmpChainExitCode) + 0x20ULL, 4u, OutS);
-    CHECK(OutS.Gpr[0] == 7ULL);
-    InS.Gpr[7] = 2ULL;
-    AssertPreRAPostRADiffMatch("CmpChainExit-2", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
-                               1, Entry + sizeof(CmpChainExitCode) + 0x20ULL, 6u, OutS);
-    CHECK(OutS.Gpr[0] == 7ULL);
-    InS.Gpr[7] = 3ULL;
-    AssertPreRAPostRADiffMatch("CmpChainExit-3", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
-                               1, Entry + 19u + 0x20ULL, 6u, OutS);
-    CHECK(OutS.Gpr[0] == 9ULL);
+    // Case 81: CIR4 jecxz +0x20 (32-bit ecx==0 via kCir4EdgeTempPred=0x04, flags preserved)
+    {
+      const uint64_t Entry = CodeBase2 + 0x500u;
+      const auto Both = CaptureBothCir4("Jecxz32", Entry, sizeof(Jecxz32Code));
+      CHECK(Both.Pre.Success && Both.Post.Success);
+      CHECK(std::memcmp(Both.Pre.Cir3Bytes.data(), "CIR4", 4u) == 0);
+      ExecState InS {}, OutS {};
+      InS.Nzcv = 0x9000'0000u;
+      InS.PfRaw = 0x05u;
+      InS.AfRaw = 0x10u;
+      InS.Gpr[1] = 0x1234'0000'0000'0000ULL;
+      AssertPreRAPostRADiffMatch("Jecxz32-Taken", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                                 1, Entry + sizeof(Jecxz32Code) + 0x20ULL, 1u, OutS);
+      CHECK(OutS.Nzcv == InS.Nzcv && OutS.PfRaw == InS.PfRaw && OutS.AfRaw == InS.AfRaw);
+      InS.Gpr[1] = 0x1234'0000'0000'0005ULL;
+      AssertPreRAPostRADiffMatch("Jecxz32-FT", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                                 1, Entry + sizeof(Jecxz32Code), 1u, OutS);
+      CHECK(OutS.Nzcv == InS.Nzcv && OutS.PfRaw == InS.PfRaw && OutS.AfRaw == InS.AfRaw);
+    }
+
+    // Case 82: CIR4 cmp/je chain with shared exit arm
+    {
+      const uint64_t Entry = CodeBase2 + 0x540u;
+      const auto Both = CaptureBothCir4("CmpChainExit", Entry, sizeof(CmpChainExitCode));
+      CHECK(Both.Pre.Success && Both.Post.Success);
+      CHECK(std::memcmp(Both.Pre.Cir3Bytes.data(), "CIR4", 4u) == 0);
+      ExecState InS {}, OutS {};
+      InS.Gpr[7] = 1ULL;
+      AssertPreRAPostRADiffMatch("CmpChainExit-1", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                                 1, Entry + sizeof(CmpChainExitCode) + 0x20ULL, 4u, OutS);
+      CHECK(OutS.Gpr[0] == 7ULL);
+      InS.Gpr[7] = 2ULL;
+      AssertPreRAPostRADiffMatch("CmpChainExit-2", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                                 1, Entry + sizeof(CmpChainExitCode) + 0x20ULL, 6u, OutS);
+      CHECK(OutS.Gpr[0] == 7ULL);
+      InS.Gpr[7] = 3ULL;
+      AssertPreRAPostRADiffMatch("CmpChainExit-3", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                                 1, Entry + 19u + 0x20ULL, 6u, OutS);
+      CHECK(OutS.Gpr[0] == 9ULL);
+    }
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
   }
 
   // Part B deterministic n=500 export hit latency audit (Pre-RA vs Post-RA).
