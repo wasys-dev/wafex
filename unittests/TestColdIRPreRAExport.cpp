@@ -7612,7 +7612,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   };
                   Bad(4u, 0u, 0u, 1u, 14u, 0u);      // fm > 13
                   Bad(2u, 0u, 0u, 1u, 0u, 0u);       // bad width
-                  Bad(4u, 0u, 0u, 1u, 0u, 1u);       // rsv != 0
+                  Bad(4u, 0u, 0u, 1u, 0u, 2u);       // rsv > 1
                   Bad(8u, 0u, 0u, 1u, 0u, 0u, 1ULL); // imm != 0
                   Bad(4u, 24u, 0u, 1u, 0u, 0u);      // dst oob
                   Bad(8u, 0u, 0u, 24u, 7u, 0u);      // src2 oob
