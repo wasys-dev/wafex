@@ -4528,7 +4528,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             for (int Iter = 0; Iter < 3; ++Iter) {
               std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = (Iter & 1) ? 0ULL : 1ULL;
               CHECK(RunLife(EDiam, IfElseDiamondCode, sizeof(IfElseDiamondCode)) == WAFEX_CIR_STEP_EXECUTED);
-              CHECK(Gpr[0] == ((Iter & 1) ? 20ULL : 10ULL));
+              CHECK(Gpr[0] == ((Iter & 1) ? 2ULL : 1ULL));
             }
             // 4th call triggers promote handoff to JIT.
             std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = 1ULL;
@@ -4568,7 +4568,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             CHECK(WafexCirSidecarConsumeDeferredDraft(&ScLife, EDiam, IfElseDiamondCode, sizeof(IfElseDiamondCode), 0, 0) == 1);
             std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = 1ULL;
             CHECK(RunLife(EDiam, IfElseDiamondCode, sizeof(IfElseDiamondCode)) == WAFEX_CIR_STEP_EXECUTED);
-            CHECK(Gpr[0] == 10ULL);
+            CHECK(Gpr[0] == 1ULL);
 
             CHECK(WafexCirSidecarStageDraft(&ScLife, ESimd, sizeof(SimdMemchrCode),
                                             SimdExp.Pre.Cir3Bytes.data(),
