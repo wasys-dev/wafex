@@ -159,7 +159,7 @@ bool ColdFrontendReuseCache::PointInRange(uint64_t Point, uint64_t Base, uint64_
 }
 
 bool ColdFrontendReuseCache::HasEntryForGuestPC(uint64_t EntryPC) const noexcept {
-  if (Entries_.empty()) {
+  if (ActiveCount_ == 0U) {
     return false;
   }
   const uint32_t Bit = GuestPCBloomBit(EntryPC);
@@ -175,9 +175,59 @@ void ColdFrontendReuseCache::RebuildPcBloom() noexcept {
   for (auto& W : PcBloom_) {
     W = 0ULL;
   }
-  for (const auto& E : Entries_) {
-    SetPcBloomBit(E.Key.EntryPC);
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
+    SetPcBloomBit(Slots_[Idx].Data.Key.EntryPC);
   }
+}
+
+void ColdFrontendReuseCache::UnlinkActive(uint32_t Idx) noexcept {
+  auto& N = Slots_[Idx];
+  if (N.Prev != kInvalidSlotIdx) {
+    Slots_[N.Prev].Next = N.Next;
+  } else {
+    Head_ = N.Next;
+  }
+  if (N.Next != kInvalidSlotIdx) {
+    Slots_[N.Next].Prev = N.Prev;
+  } else {
+    Tail_ = N.Prev;
+  }
+  N.Prev = kInvalidSlotIdx;
+  N.Next = kInvalidSlotIdx;
+}
+
+void ColdFrontendReuseCache::PushFrontActive(uint32_t Idx) noexcept {
+  auto& N = Slots_[Idx];
+  N.Prev = kInvalidSlotIdx;
+  N.Next = Head_;
+  if (Head_ != kInvalidSlotIdx) {
+    Slots_[Head_].Prev = Idx;
+  } else {
+    Tail_ = Idx;
+  }
+  Head_ = Idx;
+}
+
+void ColdFrontendReuseCache::MoveToFront(uint32_t Idx) noexcept {
+  if (Idx == Head_) {
+    return;
+  }
+  UnlinkActive(Idx);
+  PushFrontActive(Idx);
+}
+
+void ColdFrontendReuseCache::FreeActiveSlotNoBloom(uint32_t Idx) noexcept {
+  auto& N = Slots_[Idx];
+  if (!N.Active) {
+    return;
+  }
+  UnlinkActive(Idx);
+  N.Active = false;
+  --ActiveCount_;
+  N.Data.Key.GuestBytes.clear();
+  N.Data.Artifact.Payload.clear();
+  N.Next = FreeHead_;
+  FreeHead_ = Idx;
 }
 
 void ColdFrontendReuseCache::RecordReject(ReuseRejectReason Reason) noexcept {
@@ -235,25 +285,58 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
     return false;
   }
 
-  for (auto It = Entries_.begin(); It != Entries_.end(); ++It) {
-    if (It->Key.EntryPC == Key.EntryPC &&
-        It->Key.BasePC == Key.BasePC &&
-        It->Key.SessionId == Key.SessionId &&
-        It->Key.RegionKind == Key.RegionKind) {
-      It->Key = Key;
-      It->Artifact = Artifact;
-      Entries_.splice(Entries_.begin(), Entries_, It);
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
+    auto& E = Slots_[Idx].Data;
+    if (E.Key.EntryPC == Key.EntryPC &&
+        E.Key.BasePC == Key.BasePC &&
+        E.Key.SessionId == Key.SessionId &&
+        E.Key.RegionKind == Key.RegionKind) {
+      auto SavedBytes = std::move(E.Key.GuestBytes);
+      E.Key = Key;
+      SavedBytes.assign(Key.GuestBytes.begin(), Key.GuestBytes.end());
+      E.Key.GuestBytes = std::move(SavedBytes);
+      auto SavedPayload = std::move(E.Artifact.Payload);
+      E.Artifact = Artifact;
+      SavedPayload.assign(Artifact.Payload.begin(), Artifact.Payload.end());
+      E.Artifact.Payload = std::move(SavedPayload);
+      MoveToFront(Idx);
       return true;
     }
   }
 
   bool Evicted = false;
-  while (Entries_.size() >= MaxEntries_) {
-    Entries_.pop_back();
+  uint32_t Target = kInvalidSlotIdx;
+  if (ActiveCount_ >= MaxEntries_) {
+    Target = Tail_;
+    MoveToFront(Target);
     ++Stats_.Evictions;
     Evicted = true;
+  } else {
+    if (FreeHead_ != kInvalidSlotIdx) {
+      Target = FreeHead_;
+      FreeHead_ = Slots_[Target].Next;
+    } else {
+      if (Slots_.size() >= kInvalidSlotIdx) {
+        return false;
+      }
+      Target = static_cast<uint32_t>(Slots_.size());
+      Slots_.emplace_back();
+    }
+    Slots_[Target].Active = true;
+    ++ActiveCount_;
+    PushFrontActive(Target);
   }
-  Entries_.push_front(Entry{Key, Artifact});
+
+  auto& Dst = Slots_[Target].Data;
+  auto SavedBytes = std::move(Dst.Key.GuestBytes);
+  Dst.Key = Key;
+  SavedBytes.assign(Key.GuestBytes.begin(), Key.GuestBytes.end());
+  Dst.Key.GuestBytes = std::move(SavedBytes);
+  auto SavedPayload = std::move(Dst.Artifact.Payload);
+  Dst.Artifact = Artifact;
+  SavedPayload.assign(Artifact.Payload.begin(), Artifact.Payload.end());
+  Dst.Artifact.Payload = std::move(SavedPayload);
+
   if (Evicted) {
     RebuildPcBloom();
   } else {
@@ -262,48 +345,49 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
   return true;
 }
 
-ColdFrontendReuseCache::EntryList::const_iterator
-ColdFrontendReuseCache::FindBestCandidate(const ColdFrontendReuseKey& Query,
-                                          ReuseRejectReason& OutReason,
-                                          bool AllowCommonFrontend) const noexcept {
+uint32_t ColdFrontendReuseCache::FindBestCandidate(const ColdFrontendReuseKey& Query,
+                                                   ReuseRejectReason& OutReason,
+                                                   bool AllowCommonFrontend) const noexcept {
   OutReason = ReuseRejectReason::CacheMiss;
-  if (Entries_.empty() || (!HasEntryForGuestPC(Query.EntryPC) && !HasEntryForGuestPC(Query.BasePC))) {
-    return Entries_.end();
+  if (ActiveCount_ == 0U || (!HasEntryForGuestPC(Query.EntryPC) && !HasEntryForGuestPC(Query.BasePC))) {
+    return kInvalidSlotIdx;
   }
 
   // Pass 1: prefer exact same-session match (MRU -> LRU).
   bool SawSameSessionMismatch = false;
   ReuseRejectReason SameSessionReason = ReuseRejectReason::CacheMiss;
-  for (auto It = Entries_.cbegin(); It != Entries_.cend(); ++It) {
-    if (It->Key.SessionId != Query.SessionId) {
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
+    const auto& E = Slots_[Idx].Data;
+    if (E.Key.SessionId != Query.SessionId) {
       continue;
     }
-    const ReuseRejectReason Reason = ValidateMatch(It->Key, Query, AllowCommonFrontend, &It->Artifact);
+    const ReuseRejectReason Reason = ValidateMatch(E.Key, Query, AllowCommonFrontend, &E.Artifact);
     if (Reason == ReuseRejectReason::None) {
       OutReason = ReuseRejectReason::None;
-      return It;
+      return Idx;
     }
     if (!SawSameSessionMismatch &&
-        (It->Key.EntryPC == Query.EntryPC || It->Key.BasePC == Query.BasePC)) {
+        (E.Key.EntryPC == Query.EntryPC || E.Key.BasePC == Query.BasePC)) {
       SawSameSessionMismatch = true;
       SameSessionReason = Reason;
     }
   }
   if (SawSameSessionMismatch) {
     OutReason = SameSessionReason;
-    return Entries_.end();
+    return kInvalidSlotIdx;
   }
 
   // Pass 2: if no same-session entry at EntryPC existed, check if an entry at
   // EntryPC exists in another session (or any other mismatched EntryPC entry).
-  for (auto It = Entries_.cbegin(); It != Entries_.cend(); ++It) {
-    if (It->Key.EntryPC == Query.EntryPC) {
-      OutReason = ValidateMatch(It->Key, Query, AllowCommonFrontend, &It->Artifact);
-      return Entries_.end();
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
+    const auto& E = Slots_[Idx].Data;
+    if (E.Key.EntryPC == Query.EntryPC) {
+      OutReason = ValidateMatch(E.Key, Query, AllowCommonFrontend, &E.Artifact);
+      return kInvalidSlotIdx;
     }
   }
 
-  return Entries_.end();
+  return kInvalidSlotIdx;
 }
 
 bool ColdFrontendReuseCache::Take(const ColdFrontendReuseKey& Key,
@@ -315,17 +399,14 @@ bool ColdFrontendReuseCache::Take(const ColdFrontendReuseKey& Key,
     return false;
   }
 
-  const auto ConstIt = FindBestCandidate(Key, OutReason);
-  if (ConstIt == Entries_.cend()) {
+  const uint32_t Idx = FindBestCandidate(Key, OutReason);
+  if (Idx == kInvalidSlotIdx) {
     RecordReject(OutReason);
     return false;
   }
 
-  // Convert const_iterator to mutable iterator cleanly and consume entry.
-  auto It = Entries_.begin();
-  std::advance(It, std::distance(Entries_.cbegin(), ConstIt));
-  OutArtifact = std::move(It->Artifact);
-  Entries_.erase(It);
+  std::swap(OutArtifact, Slots_[Idx].Data.Artifact);
+  FreeActiveSlotNoBloom(Idx);
   RebuildPcBloom();
   ++Stats_.Hits;
   OutReason = ReuseRejectReason::None;
@@ -340,12 +421,12 @@ bool ColdFrontendReuseCache::Peek(const ColdFrontendReuseKey& Key,
     return false;
   }
 
-  const auto It = FindBestCandidate(Key, OutReason);
-  if (It == Entries_.cend()) {
+  const uint32_t Idx = FindBestCandidate(Key, OutReason);
+  if (Idx == kInvalidSlotIdx) {
     return false;
   }
 
-  OutArtifact = It->Artifact;
+  OutArtifact = Slots_[Idx].Data.Artifact;
   OutReason = ReuseRejectReason::None;
   return true;
 }
@@ -359,16 +440,14 @@ bool ColdFrontendReuseCache::TakeCommonFrontend(const ColdFrontendReuseKey& Key,
     return false;
   }
 
-  const auto ConstIt = FindBestCandidate(Key, OutReason, true);
-  if (ConstIt == Entries_.cend()) {
+  const uint32_t Idx = FindBestCandidate(Key, OutReason, true);
+  if (Idx == kInvalidSlotIdx) {
     RecordReject(OutReason);
     return false;
   }
 
-  auto It = Entries_.begin();
-  std::advance(It, std::distance(Entries_.cbegin(), ConstIt));
-  OutArtifact = std::move(It->Artifact);
-  Entries_.erase(It);
+  std::swap(OutArtifact, Slots_[Idx].Data.Artifact);
+  FreeActiveSlotNoBloom(Idx);
   RebuildPcBloom();
   ++Stats_.Hits;
   OutReason = ReuseRejectReason::None;
@@ -383,19 +462,24 @@ bool ColdFrontendReuseCache::PeekCommonFrontend(const ColdFrontendReuseKey& Key,
     return false;
   }
 
-  const auto It = FindBestCandidate(Key, OutReason, true);
-  if (It == Entries_.cend()) {
+  const uint32_t Idx = FindBestCandidate(Key, OutReason, true);
+  if (Idx == kInvalidSlotIdx) {
     return false;
   }
 
-  OutArtifact = It->Artifact;
+  OutArtifact = Slots_[Idx].Data.Artifact;
   OutReason = ReuseRejectReason::None;
   return true;
 }
 
 size_t ColdFrontendReuseCache::InvalidateAll() noexcept {
-  const size_t Removed = Entries_.size();
-  Entries_.clear();
+  size_t Removed = 0;
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx;) {
+    const uint32_t Next = Slots_[Idx].Next;
+    FreeActiveSlotNoBloom(Idx);
+    ++Removed;
+    Idx = Next;
+  }
   if (Removed > 0U) {
     RebuildPcBloom();
   }
@@ -405,18 +489,18 @@ size_t ColdFrontendReuseCache::InvalidateAll() noexcept {
 
 size_t ColdFrontendReuseCache::InvalidateByPC(uint64_t PC) noexcept {
   size_t Removed = 0;
-  for (auto It = Entries_.begin(); It != Entries_.end();) {
-    const auto& K = It->Key;
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx;) {
+    const uint32_t Next = Slots_[Idx].Next;
+    const auto& K = Slots_[Idx].Data.Key;
     const bool Match =
         (K.EntryPC == PC) ||
         PointInRange(PC, K.BasePC, K.RegionCodeSize) ||
         (K.HasPage2 && PointInRange(PC, K.Page2Base, K.Page2Size));
     if (Match) {
-      It = Entries_.erase(It);
+      FreeActiveSlotNoBloom(Idx);
       ++Removed;
-    } else {
-      ++It;
     }
+    Idx = Next;
   }
   if (Removed > 0U) {
     RebuildPcBloom();
@@ -430,18 +514,18 @@ size_t ColdFrontendReuseCache::InvalidateByPageRange(uint64_t Base, uint64_t Siz
     return 0;
   }
   size_t Removed = 0;
-  for (auto It = Entries_.begin(); It != Entries_.end();) {
-    const auto& K = It->Key;
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx;) {
+    const uint32_t Next = Slots_[Idx].Next;
+    const auto& K = Slots_[Idx].Data.Key;
     const bool Match =
         PointInRange(K.EntryPC, Base, Size) ||
         RangesOverlap(K.BasePC, K.RegionCodeSize, Base, Size) ||
         (K.HasPage2 && RangesOverlap(K.Page2Base, K.Page2Size, Base, Size));
     if (Match) {
-      It = Entries_.erase(It);
+      FreeActiveSlotNoBloom(Idx);
       ++Removed;
-    } else {
-      ++It;
     }
+    Idx = Next;
   }
   if (Removed > 0U) {
     RebuildPcBloom();
@@ -452,13 +536,13 @@ size_t ColdFrontendReuseCache::InvalidateByPageRange(uint64_t Base, uint64_t Siz
 
 size_t ColdFrontendReuseCache::InvalidateBeforeEpoch(uint64_t MinEpoch) noexcept {
   size_t Removed = 0;
-  for (auto It = Entries_.begin(); It != Entries_.end();) {
-    if (It->Key.CodePageEpoch < MinEpoch) {
-      It = Entries_.erase(It);
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx;) {
+    const uint32_t Next = Slots_[Idx].Next;
+    if (Slots_[Idx].Data.Key.CodePageEpoch < MinEpoch) {
+      FreeActiveSlotNoBloom(Idx);
       ++Removed;
-    } else {
-      ++It;
     }
+    Idx = Next;
   }
   if (Removed > 0U) {
     RebuildPcBloom();
@@ -469,13 +553,13 @@ size_t ColdFrontendReuseCache::InvalidateBeforeEpoch(uint64_t MinEpoch) noexcept
 
 size_t ColdFrontendReuseCache::InvalidateSession(uint64_t SessionId) noexcept {
   size_t Removed = 0;
-  for (auto It = Entries_.begin(); It != Entries_.end();) {
-    if (It->Key.SessionId == SessionId) {
-      It = Entries_.erase(It);
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx;) {
+    const uint32_t Next = Slots_[Idx].Next;
+    if (Slots_[Idx].Data.Key.SessionId == SessionId) {
+      FreeActiveSlotNoBloom(Idx);
       ++Removed;
-    } else {
-      ++It;
     }
+    Idx = Next;
   }
   if (Removed > 0U) {
     RebuildPcBloom();

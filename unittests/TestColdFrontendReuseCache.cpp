@@ -641,6 +641,7 @@ void TestDefaultCapacityNoSelfEvictionAnd64To64() {
   static_assert(ColdFrontendReuseCache::kDefaultMaxEntries >= 512U);
   ColdFrontendReuseCache Cache;
   assert(Cache.Size() == 0U);
+  assert(Cache.SlotStorageSize() == 0U);
   assert(Cache.Capacity() == ColdFrontendReuseCache::kDefaultMaxEntries);
 
   // Store 380 distinct entries (Alpine boot filtered-store count) and confirm
@@ -698,6 +699,7 @@ void TestDefaultCapacityNoSelfEvictionAnd64To64() {
            Out.Payload[1] == static_cast<uint8_t>((I >> 8) & 0xFFU));
   }
   assert(Cache.Size() == 0U);
+  assert(Cache.SlotStorageSize() == kCount); // Flat intrusive slots recycled with zero node heap allocs.
   assert(Cache.Stats().Hits == kCount);
   assert(!Cache.HasEntryForGuestPC(0x400000ULL));
 
@@ -773,6 +775,7 @@ void TestLruEvictionAndStress() {
     assert(Cache.Size() <= 4U);
   }
   assert(Cache.Size() == 4U);
+  assert(Cache.SlotStorageSize() == 4U); // Bounded flat intrusive LRU never grows past capacity.
   assert(Cache.Stats().Evictions == 60ULL);
 
   // Oldest (I=0) must be evicted; newest (I=60..63) must remain.

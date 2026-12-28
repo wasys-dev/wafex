@@ -260,6 +260,67 @@ bool CapturedIRListSnapshot::DeserializePayload(const std::vector<uint8_t>& Payl
   return true;
 }
 
+namespace {
+bool IsValidTerminalExitNode(const FEXCore::IR::IRListView& IRView,
+                             FEXCore::IR::OrderedNode* Node) noexcept {
+  const auto* Exit = IRView.GetOp<FEXCore::IR::IROp_ExitFunction>(Node);
+  if (!Exit || Exit->NewRIP.IsInvalid() || !Exit->CallReturnBlock.IsInvalid()) {
+    return false;
+  }
+  if (Exit->Hint == FEXCore::IR::BranchHint::Return) {
+    return true;
+  }
+  // Strictly reject ALL BranchHint::Call exits (direct AND indirect):
+  // Z3 W420 proved FEX multiblock=true decodes the return-site fallthrough
+  // continuation block after indirect CALL (m_dblk=2, ir_eq=0/0, wasm_eq=0).
+  if (Exit->Hint != FEXCore::IR::BranchHint::None) {
+    return false;
+  }
+  FEXCore::IR::OrderedNodeWrapper Ref = Exit->NewRIP;
+  for (int Hop = 0; Hop < 8; ++Hop) {
+    if (Ref.IsInvalid()) {
+      return false;
+    }
+    if (Ref.IsImmediate()) {
+      return IRView.PostRA();
+    }
+    const auto* Target = IRView.GetOp<FEXCore::IR::IROp_Header>(Ref);
+    if (!Target) {
+      return false;
+    }
+    if (Target->Op == FEXCore::IR::IROps::OP_COPY) {
+      Ref = IRView.GetOp<FEXCore::IR::IROp_Copy>(Ref)->Source;
+      continue;
+    }
+    switch (Target->Op) {
+    case FEXCore::IR::IROps::OP_LOADREGISTER:
+    case FEXCore::IR::IROps::OP_LOADCONTEXT:
+    case FEXCore::IR::IROps::OP_ALLOCATEGPR:
+    case FEXCore::IR::IROps::OP_LOADMEM:
+    case FEXCore::IR::IROps::OP_LOADMEMTSO:
+    case FEXCore::IR::IROps::OP_WASMLOADMEM:
+    case FEXCore::IR::IROps::OP_WASMLOADMEMTSO:
+    case FEXCore::IR::IROps::OP_POP:
+      return true;
+    default:
+      return false;
+    }
+  }
+  return false;
+}
+} // namespace
+
+CapturedIRListSnapshot::ClosedBlockClassification
+CapturedIRListSnapshot::ClassifyClosedBlockForReuse(const FEXCore::IR::IRListView& IRView,
+                                                    uint64_t BasePC,
+                                                    size_t CodeSize,
+                                                    bool HasPage2) noexcept {
+  (void)BasePC;
+  const bool TermOk = IsTerminalExitForBudgetProof(IRView);
+  const bool ClosedOk = TermOk && !HasPage2 && CodeSize > 0U;
+  return ClosedBlockClassification{ClosedOk, TermOk};
+}
+
 bool CapturedIRListSnapshot::IsIRViewMultiblockClosed(const FEXCore::IR::IRListView& IRView,
                                                       uint64_t BasePC,
                                                       size_t CodeSize,
@@ -276,18 +337,26 @@ bool CapturedIRListSnapshot::IsIRViewMultiblockClosed(const FEXCore::IR::IRListV
 
 bool CapturedIRListSnapshot::IsTerminalExitForBudgetProof(
     const FEXCore::IR::IRListView& IRView) noexcept {
-  if (IRView.GetHeader() == nullptr) {
-    return false;
+  const auto* Hdr = IRView.GetHeader();
+  if (Hdr == nullptr || Hdr->BlockCount != 1U) {
+    return false; // O(1) multi-block rejection without scanning ops.
   }
-  size_t BlockCount = 0;
-  size_t ExitCount = 0;
-  bool HasTerminal = false;
   for (auto [BlockNode, BlockHeader] : IRView.GetBlocks()) {
     (void)BlockHeader;
-    ++BlockCount;
-    if (BlockCount > 1U) {
+    // O(1) tail-first check: reject any block whose last op is not a valid
+    // Return or indirect dynamic jump exit before scanning the block body.
+    const auto* Block = IRView.GetOp<FEXCore::IR::IROp_CodeBlock>(BlockNode);
+    if (!Block || Block->Last.IsInvalid()) {
       return false;
     }
+    auto CodeLast = IRView.at(Block->Last);
+    --CodeLast;
+    auto [TailNode, TailOp] = CodeLast();
+    if (!TailOp || TailOp->Op != FEXCore::IR::IROps::OP_EXITFUNCTION ||
+        !IsValidTerminalExitNode(IRView, TailNode)) {
+      return false;
+    }
+    size_t ExitCount = 0;
     for (auto [Node, Op] : IRView.GetCode(BlockNode)) {
       if (!Op || Op->Op == FEXCore::IR::IROps::OP_DUMMY ||
           Op->Op == FEXCore::IR::IROps::OP_CONDJUMP ||
@@ -296,67 +365,16 @@ bool CapturedIRListSnapshot::IsTerminalExitForBudgetProof(
           Op->Op == FEXCore::IR::IROps::OP_WASMSYSCALL) {
         return false;
       }
-      if (Op->Op != FEXCore::IR::IROps::OP_EXITFUNCTION) {
-        continue;
-      }
-      ++ExitCount;
-      if (ExitCount > 1U) {
-        return false;
-      }
-      const auto* Exit = IRView.GetOp<FEXCore::IR::IROp_ExitFunction>(Node);
-      if (!Exit || Exit->NewRIP.IsInvalid() || !Exit->CallReturnBlock.IsInvalid()) {
-        return false;
-      }
-      if (Exit->Hint == FEXCore::IR::BranchHint::Return) {
-        HasTerminal = true;
-        continue;
-      }
-      // Strictly reject ALL BranchHint::Call exits (direct AND indirect):
-      // Z3 W420 proved FEX multiblock=true decodes the return-site fallthrough
-      // continuation block after indirect CALL (m_dblk=2, ir_eq=0/0, wasm_eq=0).
-      if (Exit->Hint != FEXCore::IR::BranchHint::None) {
-        return false;
-      }
-      FEXCore::IR::OrderedNodeWrapper Ref = Exit->NewRIP;
-      const FEXCore::IR::IROp_Header* Target = nullptr;
-      for (int Hop = 0; Hop < 8; ++Hop) {
-        if (Ref.IsInvalid()) {
+      if (Op->Op == FEXCore::IR::IROps::OP_EXITFUNCTION) {
+        ++ExitCount;
+        if (ExitCount > 1U || Node != TailNode) {
           return false;
         }
-        if (Ref.IsImmediate()) {
-          if (!IRView.PostRA()) {
-            return false;
-          }
-          HasTerminal = true;
-          break;
-        }
-        Target = IRView.GetOp<FEXCore::IR::IROp_Header>(Ref);
-        if (!Target) {
-          return false;
-        }
-        if (Target->Op == FEXCore::IR::IROps::OP_COPY) {
-          Ref = IRView.GetOp<FEXCore::IR::IROp_Copy>(Ref)->Source;
-          continue;
-        }
-        switch (Target->Op) {
-        case FEXCore::IR::IROps::OP_LOADREGISTER:
-        case FEXCore::IR::IROps::OP_LOADCONTEXT:
-        case FEXCore::IR::IROps::OP_ALLOCATEGPR:
-        case FEXCore::IR::IROps::OP_LOADMEM:
-        case FEXCore::IR::IROps::OP_LOADMEMTSO:
-        case FEXCore::IR::IROps::OP_WASMLOADMEM:
-        case FEXCore::IR::IROps::OP_WASMLOADMEMTSO:
-        case FEXCore::IR::IROps::OP_POP:
-          HasTerminal = true;
-          break;
-        default:
-          return false;
-        }
-        break;
       }
     }
+    return ExitCount == 1U;
   }
-  return BlockCount == 1U && ExitCount == 1U && HasTerminal;
+  return false;
 }
 
 bool CapturedIRListSnapshot::CaptureToArtifact(const FEXCore::IR::IRListView& IRView,
@@ -421,7 +439,7 @@ void ColdProbeFallbackReuseSession::RecordReject(ReuseRejectReason Reason) noexc
 }
 
 bool ColdProbeFallbackReuseSession::HasEntryForGuestPC(uint64_t EntryPC) const noexcept {
-  if (Entries_.empty()) {
+  if (ActiveCount_ == 0U) {
     return false;
   }
   const uint32_t Bit = ColdFrontendReuseCache::GuestPCBloomBit(EntryPC);
@@ -437,65 +455,111 @@ void ColdProbeFallbackReuseSession::RebuildPcBloom() noexcept {
   for (auto& W : PcBloom_) {
     W = 0ULL;
   }
-  for (const auto& E : Entries_) {
-    SetPcBloomBit(E.Key.EntryPC);
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
+    SetPcBloomBit(Slots_[Idx].Data.Key.EntryPC);
   }
 }
 
-void ColdProbeFallbackReuseSession::ClearAndRecycleNoBloom(SlotList::iterator It) noexcept {
-  It->Key.GuestBytes.clear();
-  It->MetaView = {};
-  It->Snapshot.DataSize = 0;
-  It->Snapshot.ListSize = 0;
-  It->Snapshot.WasPostRA = false;
-  It->Snapshot.MultiblockClosed = false;
-  It->Snapshot.ProducerMaxInstructions = 0;
-  FreeSlots_.splice(FreeSlots_.begin(), Entries_, It);
+void ColdProbeFallbackReuseSession::UnlinkActive(uint32_t Idx) noexcept {
+  auto& N = Slots_[Idx];
+  if (N.Prev != kInvalidSlotIdx) {
+    Slots_[N.Prev].Next = N.Next;
+  } else {
+    Head_ = N.Next;
+  }
+  if (N.Next != kInvalidSlotIdx) {
+    Slots_[N.Next].Prev = N.Prev;
+  } else {
+    Tail_ = N.Prev;
+  }
+  N.Prev = kInvalidSlotIdx;
+  N.Next = kInvalidSlotIdx;
 }
 
-void ColdProbeFallbackReuseSession::ClearAndRecycle(SlotList::iterator It) noexcept {
-  ClearAndRecycleNoBloom(It);
+void ColdProbeFallbackReuseSession::PushFrontActive(uint32_t Idx) noexcept {
+  auto& N = Slots_[Idx];
+  N.Prev = kInvalidSlotIdx;
+  N.Next = Head_;
+  if (Head_ != kInvalidSlotIdx) {
+    Slots_[Head_].Prev = Idx;
+  } else {
+    Tail_ = Idx;
+  }
+  Head_ = Idx;
+}
+
+void ColdProbeFallbackReuseSession::MoveToFront(uint32_t Idx) noexcept {
+  if (Idx == Head_) {
+    return;
+  }
+  UnlinkActive(Idx);
+  PushFrontActive(Idx);
+}
+
+void ColdProbeFallbackReuseSession::ClearAndRecycleNoBloom(uint32_t Idx) noexcept {
+  auto& N = Slots_[Idx];
+  if (!N.Active) {
+    return;
+  }
+  UnlinkActive(Idx);
+  N.Active = false;
+  --ActiveCount_;
+  auto& D = N.Data;
+  D.Key.GuestBytes.clear();
+  D.MetaView = {};
+  D.Snapshot.DataSize = 0;
+  D.Snapshot.ListSize = 0;
+  D.Snapshot.WasPostRA = false;
+  D.Snapshot.MultiblockClosed = false;
+  D.Snapshot.ProducerMaxInstructions = 0;
+  N.Next = FreeHead_;
+  FreeHead_ = Idx;
+}
+
+void ColdProbeFallbackReuseSession::ClearAndRecycle(uint32_t Idx) noexcept {
+  ClearAndRecycleNoBloom(Idx);
   RebuildPcBloom();
 }
 
-ColdProbeFallbackReuseSession::SlotList::const_iterator
-ColdProbeFallbackReuseSession::FindBestCandidate(const ColdFrontendReuseKey& Query,
-                                                 ReuseRejectReason& OutReason,
-                                                 bool AllowCommonFrontend) const noexcept {
+uint32_t ColdProbeFallbackReuseSession::FindBestCandidate(const ColdFrontendReuseKey& Query,
+                                                          ReuseRejectReason& OutReason,
+                                                          bool AllowCommonFrontend) const noexcept {
   OutReason = ReuseRejectReason::CacheMiss;
-  if (Entries_.empty() || (!HasEntryForGuestPC(Query.EntryPC) && !HasEntryForGuestPC(Query.BasePC))) {
-    return Entries_.end();
+  if (ActiveCount_ == 0U || (!HasEntryForGuestPC(Query.EntryPC) && !HasEntryForGuestPC(Query.BasePC))) {
+    return kInvalidSlotIdx;
   }
   bool SawSameSessionMismatch = false;
   ReuseRejectReason SameSessionReason = ReuseRejectReason::CacheMiss;
-  for (auto It = Entries_.cbegin(); It != Entries_.cend(); ++It) {
-    if (It->Key.SessionId != Query.SessionId) {
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
+    const auto& D = Slots_[Idx].Data;
+    if (D.Key.SessionId != Query.SessionId) {
       continue;
     }
     const ReuseRejectReason Reason = ColdFrontendReuseCache::ValidateMatch(
-        It->Key, Query, AllowCommonFrontend, &It->MetaView);
+        D.Key, Query, AllowCommonFrontend, &D.MetaView);
     if (Reason == ReuseRejectReason::None) {
       OutReason = ReuseRejectReason::None;
-      return It;
+      return Idx;
     }
     if (!SawSameSessionMismatch &&
-        (It->Key.EntryPC == Query.EntryPC || It->Key.BasePC == Query.BasePC)) {
+        (D.Key.EntryPC == Query.EntryPC || D.Key.BasePC == Query.BasePC)) {
       SawSameSessionMismatch = true;
       SameSessionReason = Reason;
     }
   }
   if (SawSameSessionMismatch) {
     OutReason = SameSessionReason;
-    return Entries_.end();
+    return kInvalidSlotIdx;
   }
-  for (auto It = Entries_.cbegin(); It != Entries_.cend(); ++It) {
-    if (It->Key.EntryPC == Query.EntryPC) {
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
+    const auto& D = Slots_[Idx].Data;
+    if (D.Key.EntryPC == Query.EntryPC) {
       OutReason = ColdFrontendReuseCache::ValidateMatch(
-          It->Key, Query, AllowCommonFrontend, &It->MetaView);
-      return Entries_.end();
+          D.Key, Query, AllowCommonFrontend, &D.MetaView);
+      return kInvalidSlotIdx;
     }
   }
-  return Entries_.end();
+  return kInvalidSlotIdx;
 }
 
 bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
@@ -542,59 +606,70 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
     return false;
   }
 
-  // Reuse an existing matching slot, or recycle a free/LRU slot so steady-state
-  // declined cold probes do ONE memcpy per buffer and ZERO serialization/alloc churn.
-  SlotList::iterator Target = Entries_.end();
+  // Reuse an existing matching slot, or recycle a free/LRU flat slot so steady-state
+  // declined cold probes do ONE memcpy per buffer and ZERO node/alloc churn.
+  uint32_t Target = kInvalidSlotIdx;
   bool ReplacingExisting = false;
-  for (auto It = Entries_.begin(); It != Entries_.end(); ++It) {
-    if (It->Key.EntryPC == Key.EntryPC &&
-        It->Key.BasePC == Key.BasePC &&
-        It->Key.SessionId == Key.SessionId &&
-        It->Key.RegionKind == Key.RegionKind) {
-      Target = It;
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
+    const auto& K = Slots_[Idx].Data.Key;
+    if (K.EntryPC == Key.EntryPC &&
+        K.BasePC == Key.BasePC &&
+        K.SessionId == Key.SessionId &&
+        K.RegionKind == Key.RegionKind) {
+      Target = Idx;
       ReplacingExisting = true;
       break;
     }
   }
   bool Evicted = false;
-  if (Target == Entries_.end()) {
-    if (Entries_.size() >= MaxEntries_) {
-      Target = std::prev(Entries_.end());
+  if (Target == kInvalidSlotIdx) {
+    if (ActiveCount_ >= MaxEntries_) {
+      Target = Tail_;
       ++CacheStats_.Evictions;
       Evicted = true;
-      Entries_.splice(Entries_.begin(), Entries_, Target);
-    } else if (!FreeSlots_.empty()) {
-      Target = FreeSlots_.begin();
-      Entries_.splice(Entries_.begin(), FreeSlots_, Target);
+      MoveToFront(Target);
     } else {
-      Entries_.emplace_front();
-      Target = Entries_.begin();
+      if (FreeHead_ != kInvalidSlotIdx) {
+        Target = FreeHead_;
+        FreeHead_ = Slots_[Target].Next;
+      } else {
+        if (Slots_.size() >= kInvalidSlotIdx) {
+          ++SessionStats_.ProducerRejects;
+          return false;
+        }
+        Target = static_cast<uint32_t>(Slots_.size());
+        Slots_.emplace_back();
+      }
+      Slots_[Target].Active = true;
+      ++ActiveCount_;
+      PushFrontActive(Target);
     }
-  } else if (Target != Entries_.begin()) {
-    Entries_.splice(Entries_.begin(), Entries_, Target);
+  } else {
+    MoveToFront(Target);
   }
 
-  if (!CapturedIRListSnapshot::CaptureIRListViewInto(IRView, Meta, Target->Snapshot)) {
+  auto& Dst = Slots_[Target].Data;
+  if (!CapturedIRListSnapshot::CaptureIRListViewInto(IRView, Meta, Dst.Snapshot)) {
     ClearAndRecycle(Target);
     ++SessionStats_.ProducerRejects;
     return false;
   }
 
   // Preserve GuestBytes vector capacity across recycled slots.
-  auto SavedBytes = std::move(Target->Key.GuestBytes);
-  Target->Key = Key;
+  auto SavedBytes = std::move(Dst.Key.GuestBytes);
+  Dst.Key = Key;
   SavedBytes.assign(Key.GuestBytes.begin(), Key.GuestBytes.end());
-  Target->Key.GuestBytes = std::move(SavedBytes);
+  Dst.Key.GuestBytes = std::move(SavedBytes);
 
-  Target->MetaView.DecodedInstructions = Target->Snapshot.DecodedInstructions;
-  Target->MetaView.DecodedBytes = Target->Snapshot.DecodedBytes;
-  Target->MetaView.ExactExceptionBoundaryPC = Target->Snapshot.ExactExceptionBoundaryPC;
-  Target->MetaView.PageAuthFlags = Target->Snapshot.PageAuthFlags;
-  Target->MetaView.HasTrailingPartialInsn = Target->Snapshot.HasTrailingPartialInsn;
-  Target->MetaView.WasPostRA = Target->Snapshot.WasPostRA;
-  Target->MetaView.MultiblockClosed = Target->Snapshot.MultiblockClosed;
-  Target->MetaView.ProducerMaxInstructions = Target->Snapshot.ProducerMaxInstructions;
-  Target->MetaView.Payload.clear();
+  Dst.MetaView.DecodedInstructions = Dst.Snapshot.DecodedInstructions;
+  Dst.MetaView.DecodedBytes = Dst.Snapshot.DecodedBytes;
+  Dst.MetaView.ExactExceptionBoundaryPC = Dst.Snapshot.ExactExceptionBoundaryPC;
+  Dst.MetaView.PageAuthFlags = Dst.Snapshot.PageAuthFlags;
+  Dst.MetaView.HasTrailingPartialInsn = Dst.Snapshot.HasTrailingPartialInsn;
+  Dst.MetaView.WasPostRA = Dst.Snapshot.WasPostRA;
+  Dst.MetaView.MultiblockClosed = Dst.Snapshot.MultiblockClosed;
+  Dst.MetaView.ProducerMaxInstructions = Dst.Snapshot.ProducerMaxInstructions;
+  Dst.MetaView.Payload.clear();
 
   if (Evicted) {
     RebuildPcBloom();
@@ -623,8 +698,8 @@ bool ColdProbeFallbackReuseSession::TryConsumeImpl(
     ++SessionStats_.ConsumerMisses;
     return false;
   }
-  const auto ConstIt = FindBestCandidate(QueryKey, OutReason, AllowCommonFrontend);
-  if (ConstIt == Entries_.cend()) {
+  const uint32_t Idx = FindBestCandidate(QueryKey, OutReason, AllowCommonFrontend);
+  if (Idx == kInvalidSlotIdx) {
     RecordReject(OutReason);
     if (OutReason == ReuseRejectReason::CacheMiss) {
       ++SessionStats_.ConsumerMisses;
@@ -633,16 +708,15 @@ bool ColdProbeFallbackReuseSession::TryConsumeImpl(
     }
     return false;
   }
-  auto It = Entries_.begin();
-  std::advance(It, std::distance(Entries_.cbegin(), ConstIt));
-  if (!It->Snapshot.IsValid()) {
-    ClearAndRecycle(It);
+  auto& D = Slots_[Idx].Data;
+  if (!D.Snapshot.IsValid()) {
+    ClearAndRecycle(Idx);
     OutReason = ReuseRejectReason::BytesMismatch;
     RecordReject(OutReason);
     ++SessionStats_.ConsumerRejects;
     return false;
   }
-  const auto& S = It->Snapshot;
+  const auto& S = D.Snapshot;
   OutMeta.DecodedInstructions = S.DecodedInstructions;
   OutMeta.DecodedBytes = S.DecodedBytes;
   OutMeta.ExactExceptionBoundaryPC = S.ExactExceptionBoundaryPC;
@@ -657,8 +731,8 @@ bool ColdProbeFallbackReuseSession::TryConsumeImpl(
 
   // Swap caller's OutSnapshot with the slot so repeated consumers recycle
   // aligned Data/ListData buffers with zero malloc/free churn.
-  std::swap(OutSnapshot, It->Snapshot);
-  ClearAndRecycle(It);
+  std::swap(OutSnapshot, D.Snapshot);
+  ClearAndRecycle(Idx);
 
   OutReason = ReuseRejectReason::None;
   ++CacheStats_.Hits;
@@ -684,9 +758,11 @@ bool ColdProbeFallbackReuseSession::TryConsumeCommonFrontendForJitFallback(
 
 size_t ColdProbeFallbackReuseSession::InvalidateAll() noexcept {
   size_t Removed = 0;
-  while (!Entries_.empty()) {
-    ClearAndRecycleNoBloom(Entries_.begin());
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx;) {
+    const uint32_t Next = Slots_[Idx].Next;
+    ClearAndRecycleNoBloom(Idx);
     ++Removed;
+    Idx = Next;
   }
   if (Removed > 0U) {
     RebuildPcBloom();
@@ -698,20 +774,18 @@ size_t ColdProbeFallbackReuseSession::InvalidateAll() noexcept {
 
 size_t ColdProbeFallbackReuseSession::InvalidateByPC(uint64_t PC) noexcept {
   size_t Removed = 0;
-  for (auto It = Entries_.begin(); It != Entries_.end();) {
-    const auto& K = It->Key;
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx;) {
+    const uint32_t Next = Slots_[Idx].Next;
+    const auto& K = Slots_[Idx].Data.Key;
     const bool Match =
         (K.EntryPC == PC) ||
         ColdFrontendReuseCache::PointInRange(PC, K.BasePC, K.RegionCodeSize) ||
         (K.HasPage2 && ColdFrontendReuseCache::PointInRange(PC, K.Page2Base, K.Page2Size));
     if (Match) {
-      auto Next = std::next(It);
-      ClearAndRecycleNoBloom(It);
-      It = Next;
+      ClearAndRecycleNoBloom(Idx);
       ++Removed;
-    } else {
-      ++It;
     }
+    Idx = Next;
   }
   if (Removed > 0U) {
     RebuildPcBloom();
@@ -726,20 +800,18 @@ size_t ColdProbeFallbackReuseSession::InvalidateByPageRange(uint64_t Base, uint6
     return 0;
   }
   size_t Removed = 0;
-  for (auto It = Entries_.begin(); It != Entries_.end();) {
-    const auto& K = It->Key;
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx;) {
+    const uint32_t Next = Slots_[Idx].Next;
+    const auto& K = Slots_[Idx].Data.Key;
     const bool Match =
         ColdFrontendReuseCache::PointInRange(K.EntryPC, Base, Size) ||
         ColdFrontendReuseCache::RangesOverlap(K.BasePC, K.RegionCodeSize, Base, Size) ||
         (K.HasPage2 && ColdFrontendReuseCache::RangesOverlap(K.Page2Base, K.Page2Size, Base, Size));
     if (Match) {
-      auto Next = std::next(It);
-      ClearAndRecycleNoBloom(It);
-      It = Next;
+      ClearAndRecycleNoBloom(Idx);
       ++Removed;
-    } else {
-      ++It;
     }
+    Idx = Next;
   }
   if (Removed > 0U) {
     RebuildPcBloom();
@@ -751,15 +823,13 @@ size_t ColdProbeFallbackReuseSession::InvalidateByPageRange(uint64_t Base, uint6
 
 size_t ColdProbeFallbackReuseSession::InvalidateBeforeEpoch(uint64_t MinEpoch) noexcept {
   size_t Removed = 0;
-  for (auto It = Entries_.begin(); It != Entries_.end();) {
-    if (It->Key.CodePageEpoch < MinEpoch) {
-      auto Next = std::next(It);
-      ClearAndRecycleNoBloom(It);
-      It = Next;
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx;) {
+    const uint32_t Next = Slots_[Idx].Next;
+    if (Slots_[Idx].Data.Key.CodePageEpoch < MinEpoch) {
+      ClearAndRecycleNoBloom(Idx);
       ++Removed;
-    } else {
-      ++It;
     }
+    Idx = Next;
   }
   if (Removed > 0U) {
     RebuildPcBloom();
@@ -771,15 +841,13 @@ size_t ColdProbeFallbackReuseSession::InvalidateBeforeEpoch(uint64_t MinEpoch) n
 
 size_t ColdProbeFallbackReuseSession::InvalidateSession(uint64_t SessionId) noexcept {
   size_t Removed = 0;
-  for (auto It = Entries_.begin(); It != Entries_.end();) {
-    if (It->Key.SessionId == SessionId) {
-      auto Next = std::next(It);
-      ClearAndRecycleNoBloom(It);
-      It = Next;
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx;) {
+    const uint32_t Next = Slots_[Idx].Next;
+    if (Slots_[Idx].Data.Key.SessionId == SessionId) {
+      ClearAndRecycleNoBloom(Idx);
       ++Removed;
-    } else {
-      ++It;
     }
+    Idx = Next;
   }
   if (Removed > 0U) {
     RebuildPcBloom();

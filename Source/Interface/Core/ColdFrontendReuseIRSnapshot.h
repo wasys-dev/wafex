@@ -5,7 +5,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <list>
 #include <memory>
 #include <new>
 #include <vector>
@@ -103,6 +102,19 @@ struct CapturedIRListSnapshot {
   [[nodiscard]] static bool RestoreFromArtifact(const ColdFrontendArtifact& Artifact,
                                                 CapturedIRListSnapshot& OutSnapshot);
 
+  // Single-pass fused tail-first classifier returning both reuse predicates.
+  // Rejects multi-block (BlockCount != 1) and non-terminal tail ops in O(1)
+  // before scanning the block body.
+  struct ClosedBlockClassification {
+    bool MultiblockClosed {false};
+    bool TerminalExitForBudgetProof {false};
+  };
+  [[nodiscard]] static ClosedBlockClassification ClassifyClosedBlockForReuse(
+      const FEXCore::IR::IRListView& IRView,
+      uint64_t BasePC,
+      size_t CodeSize,
+      bool HasPage2) noexcept;
+
   // Strictly fail-closed check authorizing cross-mode common-frontend reuse
   // from a single-block cold probe into MultiBlockJIT. Returns true ONLY
   // when !HasPage2, CodeSize > 0, BlockCount == 1, no OP_CONDJUMP/OP_JUMP,
@@ -181,25 +193,35 @@ public:
   [[nodiscard]] const ColdFrontendReuseStats& CacheStats() const noexcept { return CacheStats_; }
   // O(1) zero-hash PC filter for non-matching JIT lookups (never false-negative).
   [[nodiscard]] bool HasEntryForGuestPC(uint64_t EntryPC) const noexcept;
-  [[nodiscard]] size_t Size() const noexcept { return Entries_.size(); }
+  [[nodiscard]] size_t Size() const noexcept { return ActiveCount_; }
+  [[nodiscard]] size_t SlotStorageSize() const noexcept { return Slots_.size(); }
   [[nodiscard]] size_t Capacity() const noexcept { return MaxEntries_; }
 
 private:
+  static constexpr uint32_t kInvalidSlotIdx = 0xFFFFFFFFU;
   struct DirectSlot {
     ColdFrontendReuseKey Key {};
     ColdFrontendArtifact MetaView {}; // Metadata only (Payload stays empty).
     CapturedIRListSnapshot Snapshot {};
   };
-  using SlotList = std::list<DirectSlot>;
+  struct SlotNode {
+    uint32_t Prev {kInvalidSlotIdx};
+    uint32_t Next {kInvalidSlotIdx};
+    bool Active {false};
+    DirectSlot Data {};
+  };
 
   void RecordReject(ReuseRejectReason Reason) noexcept;
   void SetPcBloomBit(uint64_t EntryPC) noexcept;
   void RebuildPcBloom() noexcept;
-  void ClearAndRecycleNoBloom(SlotList::iterator It) noexcept;
-  void ClearAndRecycle(SlotList::iterator It) noexcept;
-  SlotList::const_iterator FindBestCandidate(const ColdFrontendReuseKey& Query,
-                                             ReuseRejectReason& OutReason,
-                                             bool AllowCommonFrontend) const noexcept;
+  void UnlinkActive(uint32_t Idx) noexcept;
+  void PushFrontActive(uint32_t Idx) noexcept;
+  void MoveToFront(uint32_t Idx) noexcept;
+  void ClearAndRecycleNoBloom(uint32_t Idx) noexcept;
+  void ClearAndRecycle(uint32_t Idx) noexcept;
+  uint32_t FindBestCandidate(const ColdFrontendReuseKey& Query,
+                             ReuseRejectReason& OutReason,
+                             bool AllowCommonFrontend) const noexcept;
   [[nodiscard]] bool TryConsumeImpl(const ColdFrontendReuseKey& QueryKey,
                                     bool AllowCommonFrontend,
                                     CapturedIRListSnapshot& OutSnapshot,
@@ -208,9 +230,12 @@ private:
 
   size_t MaxEntries_ {ColdFrontendReuseCache::kDefaultMaxEntries};
   bool StoreOnlyBudgetProofEligible_ {false};
-  uint64_t PcBloom_[32] {}; // 2048-bit PC bloom filter (keeps FP low at 512 entries).
-  SlotList Entries_ {};   // Front = MRU, Back = LRU (zero serialize/deserialize).
-  SlotList FreeSlots_ {}; // Recycled slots preserving buffer capacities.
+  uint64_t PcBloom_[32] {};        // 2048-bit PC bloom filter (keeps FP low at 512 entries).
+  std::vector<SlotNode> Slots_ {}; // Flat intrusive LRU (zero per-entry node heap allocs).
+  uint32_t Head_ {kInvalidSlotIdx}; // MRU
+  uint32_t Tail_ {kInvalidSlotIdx}; // LRU
+  uint32_t FreeHead_ {kInvalidSlotIdx};
+  size_t ActiveCount_ {0};
   ColdFrontendReuseStats CacheStats_ {};
   ColdProbeFallbackStats SessionStats_ {};
 };

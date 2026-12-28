@@ -2008,6 +2008,135 @@ int main() {
     munmap(RawPage15, 8192u);
   }
 
+  // Step 16: Live-fallthrough audit of common Alpine/GCC/musl epilogues
+  // (repz ret, endbr64; mov; ret, endbr64; jmp *%rax, bnd ret, bnd jmp *%rax)
+  // + single-pass ClassifyClosedBlockForReuse parity verification.
+  std::printf("[STEP] 16 live-fallthrough Alpine epilogue audit + ClassifyClosedBlockForReuse\n");
+  std::fflush(stdout);
+  {
+    void* RawPage16 = mmap(nullptr, 8192u, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(RawPage16 != MAP_FAILED);
+    auto* Page16 = static_cast<uint8_t*>(RawPage16);
+    const uint64_t Base16 = reinterpret_cast<uintptr_t>(Page16);
+    std::memset(Page16, 0x90, 8192u);
+
+    LocalSysH SysH16;
+    SysH16.Base = Base16;
+    SysH16.Size = 8192ULL;
+
+    auto S16Ctx = FEXCore::Context::Context::CreateNewContext(HF);
+    S16Ctx->SetSignalDelegator(&SigDel);
+    S16Ctx->SetSyscallHandler(&SysH16);
+    CHECK(S16Ctx->InitCore());
+    auto* S16Impl = static_cast<FEXCore::Context::ContextImpl*>(S16Ctx.get());
+    auto* S16Thr = S16Ctx->CreateThread();
+    CHECK(S16Thr && S16Thr->PassManager && S16Thr->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*S16Thr->PassManager);
+    {
+      auto* TF = S16Thr->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+    ImportsMbTail.EnableMultiblock = true;
+    ImportsMbTail.InlineExternalTLB = true;
+    ImportsMbTail.HoistFastMemHelpers = true;
+    ImportsMbTail.MemoryLoad = 1U;
+    ImportsMbTail.MemoryStore = 2U;
+    ImportsMbTail.ResolveTailTarget = 100U;
+    ImportsMbTail.TailBlockType = 1U;
+
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    auto M16Ctx = FEXCore::Context::Context::CreateNewContext(HF);
+    M16Ctx->SetSignalDelegator(&SigDel);
+    M16Ctx->SetSyscallHandler(&SysH16);
+    CHECK(M16Ctx->InitCore());
+    auto* M16Impl = static_cast<FEXCore::Context::ContextImpl*>(M16Ctx.get());
+    auto* M16Thr = M16Ctx->CreateThread();
+    CHECK(M16Thr && M16Thr->PassManager && M16Thr->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*M16Thr->PassManager);
+    {
+      auto* TF = M16Thr->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    static constexpr uint8_t Cont16[] = {
+      0xB8, 0x2A, 0x00, 0x00, 0x00,
+      0x48, 0x83, 0xC0, 0x01,
+      0xC3,
+    };
+    static constexpr uint8_t E_RepzRet[]       = {0xF3, 0xC3};
+    static constexpr uint8_t E_EndbrMovRet[]   = {0xF3, 0x0F, 0x1E, 0xFA, 0xB8, 0x07, 0x00, 0x00, 0x00, 0xC3};
+    static constexpr uint8_t E_EndbrJmpReg[]   = {0xF3, 0x0F, 0x1E, 0xFA, 0xFF, 0xE0};
+    static constexpr uint8_t E_BndRet[]        = {0xF2, 0xC3};
+    static constexpr uint8_t E_BndJmpReg[]     = {0xF2, 0xFF, 0xE0};
+
+    struct W421Case { const char* Name; const uint8_t* Code; size_t Size; size_t Off; };
+    const W421Case Cases[] = {
+      {"repz_ret_cont",       E_RepzRet,     sizeof(E_RepzRet),     0x040u},
+      {"endbr64_mov_ret_cont",E_EndbrMovRet, sizeof(E_EndbrMovRet), 0x080u},
+      {"endbr64_jmpreg_cont", E_EndbrJmpReg, sizeof(E_EndbrJmpReg), 0x0C0u},
+      {"bnd_ret_cont",        E_BndRet,      sizeof(E_BndRet),      0x100u},
+      {"bnd_jmpreg_cont",     E_BndJmpReg,   sizeof(E_BndJmpReg),   0x140u},
+    };
+    for (const auto& C : Cases) {
+      std::memcpy(Page16 + C.Off, C.Code, C.Size);
+      std::memcpy(Page16 + C.Off + C.Size, Cont16, sizeof(Cont16));
+      const uint64_t PC = Base16 + C.Off;
+      S16Thr->CurrentFrame->State.rip = PC;
+      S16Thr->FrontendDecoder->SetupDecodeInstructionsAtEntry(S16Thr, PC, 32u);
+      auto GenS = S16Impl->GenerateIR(S16Thr, PC, false, 32u);
+      CHECK(GenS.IRView && GenS.IRView->PostRA() && GenS.TotalInstructions > 0U);
+      const auto* SInfo = S16Thr->FrontendDecoder->GetDecodedBlockInfo();
+      const size_t SDBlks = SInfo ? SInfo->Blocks.size() : 0U;
+      const auto Cls = CapturedIRListSnapshot::ClassifyClosedBlockForReuse(*GenS.IRView, PC, C.Size, false);
+      const bool TermOk = CapturedIRListSnapshot::IsTerminalExitForBudgetProof(*GenS.IRView);
+      const bool ClosedOk = CapturedIRListSnapshot::IsIRViewMultiblockClosed(*GenS.IRView, PC, C.Size, false);
+      CHECK(Cls.TerminalExitForBudgetProof == TermOk && Cls.MultiblockClosed == ClosedOk);
+      const auto SD = GenS.IRView->GetDataSize();
+      const auto SL = GenS.IRView->GetListSize();
+      std::vector<uint8_t> SDC(SD), SLC(SL);
+      std::memcpy(SDC.data(), reinterpret_cast<const void*>(GenS.IRView->GetData()), SD);
+      std::memcpy(SLC.data(), reinterpret_cast<const void*>(GenS.IRView->GetListData()), SL);
+      const auto SW = FEXCore::CPU::CompileWasm64IR(
+          *GenS.IRView, PC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+
+      M16Thr->CurrentFrame->State.rip = PC;
+      M16Thr->FrontendDecoder->SetupDecodeInstructionsAtEntry(M16Thr, PC, 64u);
+      auto GenM = M16Impl->GenerateIR(M16Thr, PC, false, 64u);
+      CHECK(GenM.IRView && GenM.IRView->PostRA() && GenM.TotalInstructions > 0U);
+      const auto* MInfo = M16Thr->FrontendDecoder->GetDecodedBlockInfo();
+      const size_t MDBlks = MInfo ? MInfo->Blocks.size() : 0U;
+      const auto MD = GenM.IRView->GetDataSize();
+      const auto ML = GenM.IRView->GetListSize();
+      const bool DataEq = (SD == MD) && (std::memcmp(SDC.data(), reinterpret_cast<const void*>(GenM.IRView->GetData()), SD) == 0);
+      const bool ListEq = (SL == ML) && (std::memcmp(SLC.data(), reinterpret_cast<const void*>(GenM.IRView->GetListData()), SL) == 0);
+      const auto MW = FEXCore::CPU::CompileWasm64IR(
+          *GenM.IRView, PC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+      const bool WasmEq = BytesEqual(SW.FunctionBody, MW.FunctionBody);
+      std::printf("[AUDIT] Z3 W421 %s: ir_eq=%d/%d wasm_eq=%d sw=%zu mw=%zu s_ins=%zu m_ins=%zu s_dblk=%zu m_dblk=%zu term=%d closed=%d\n",
+                  C.Name, DataEq ? 1 : 0, ListEq ? 1 : 0, WasmEq ? 1 : 0,
+                  SW.FunctionBody.size(), MW.FunctionBody.size(),
+                  GenS.TotalInstructions, GenM.TotalInstructions,
+                  SDBlks, MDBlks, TermOk ? 1 : 0, ClosedOk ? 1 : 0);
+      std::fflush(stdout);
+    }
+
+    M16Ctx->DestroyThread(M16Thr);
+    M16Ctx.reset();
+    S16Ctx->DestroyThread(S16Thr);
+    S16Ctx.reset();
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    munmap(RawPage16, 8192u);
+  }
+
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
               FreshWasmA.FunctionBody.size(), FreshWasmB.FunctionBody.size(), TakenArt.Payload.size());
 

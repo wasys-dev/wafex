@@ -3,7 +3,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <list>
 #include <vector>
 
 namespace Wafex::GuestIR {
@@ -169,7 +168,8 @@ public:
 
   // O(1) zero-hash PC filter (never false-negative; true may still miss/reject).
   [[nodiscard]] bool HasEntryForGuestPC(uint64_t EntryPC) const noexcept;
-  [[nodiscard]] size_t Size() const noexcept { return Entries_.size(); }
+  [[nodiscard]] size_t Size() const noexcept { return ActiveCount_; }
+  [[nodiscard]] size_t SlotStorageSize() const noexcept { return Slots_.size(); }
   [[nodiscard]] size_t Capacity() const noexcept { return MaxEntries_; }
   [[nodiscard]] const ColdFrontendReuseStats& Stats() const noexcept { return Stats_; }
   void ResetStats() noexcept { Stats_ = {}; }
@@ -195,22 +195,36 @@ public:
   }
 
 private:
+  static constexpr uint32_t kInvalidSlotIdx = 0xFFFFFFFFU;
   struct Entry {
     ColdFrontendReuseKey Key;
     ColdFrontendArtifact Artifact;
   };
+  struct SlotNode {
+    uint32_t Prev {kInvalidSlotIdx};
+    uint32_t Next {kInvalidSlotIdx};
+    bool Active {false};
+    Entry Data {};
+  };
 
-  using EntryList = std::list<Entry>;
   void RecordReject(ReuseRejectReason Reason) noexcept;
   void SetPcBloomBit(uint64_t EntryPC) noexcept;
   void RebuildPcBloom() noexcept;
-  EntryList::const_iterator FindBestCandidate(const ColdFrontendReuseKey& Query,
-                                              ReuseRejectReason& OutReason,
-                                              bool AllowCommonFrontend = false) const noexcept;
+  void UnlinkActive(uint32_t Idx) noexcept;
+  void PushFrontActive(uint32_t Idx) noexcept;
+  void MoveToFront(uint32_t Idx) noexcept;
+  void FreeActiveSlotNoBloom(uint32_t Idx) noexcept;
+  uint32_t FindBestCandidate(const ColdFrontendReuseKey& Query,
+                             ReuseRejectReason& OutReason,
+                             bool AllowCommonFrontend = false) const noexcept;
 
   size_t MaxEntries_ {kDefaultMaxEntries};
-  uint64_t PcBloom_[32] {}; // 2048-bit PC bloom filter (keeps FP low at 512 entries).
-  EntryList Entries_ {};   // Front = MRU, Back = LRU
+  uint64_t PcBloom_[32] {};      // 2048-bit PC bloom filter (keeps FP low at 512 entries).
+  std::vector<SlotNode> Slots_ {}; // Flat intrusive LRU (zero per-entry node heap allocs).
+  uint32_t Head_ {kInvalidSlotIdx}; // MRU
+  uint32_t Tail_ {kInvalidSlotIdx}; // LRU
+  uint32_t FreeHead_ {kInvalidSlotIdx};
+  size_t ActiveCount_ {0};
   ColdFrontendReuseStats Stats_ {};
 };
 
