@@ -317,6 +317,16 @@ struct FrontendPCRebindReport {
     CapturedIRListSnapshot& OutRebound,
     FrontendPCRebindReport* OutReport = nullptr);
 
+// Zero-alloc reusable-scratch variant: reuses OutRebound.Data/ListData
+// capacity when large enough (0 steady-state allocs; Source stays immutable).
+[[nodiscard]] bool TryRebindFrontendIRToPCInto(
+    const CapturedIRListSnapshot& Source,
+    uint64_t SourceEntryPC,
+    uint64_t TargetEntryPC,
+    const FrontendPCRebindPolicy& Policy,
+    CapturedIRListSnapshot& OutRebound,
+    FrontendPCRebindReport* OutReport = nullptr);
+
 // Producer/consumer helper coupling ColdFrontendReuseCache with deep-copied
 // CapturedIRListSnapshot for immediate cold-probe-decline -> JIT-fallback reuse.
 class ColdProbeFallbackReuseSession {
@@ -489,6 +499,29 @@ public:
   [[nodiscard]] bool HasEntryForGuestPC(uint64_t EntryPC) const noexcept {
     return MayContainEntryPC(EntryPC);
   }
+  // Inline O(1) mode-independent pre-filter on first 4 guest bytes (or 1st byte
+  // for <4-byte entries): zero KeyView construction, zero allocs, never false-negative.
+  [[nodiscard]] bool MayContainContentPrefix4(const uint8_t* Bytes, size_t Avail) const noexcept {
+    if (ActiveCount_ == 0U || Bytes == nullptr || Avail == 0U) {
+      return false;
+    }
+    if (Avail >= 4U) {
+      uint32_t P4 = 0U;
+      for (size_t I = 0U; I < 4U; ++I) {
+        P4 |= static_cast<uint32_t>(Bytes[I]) << (I * 8U);
+      }
+      const uint32_t Bit = static_cast<uint32_t>(
+          (ColdFrontendReuseCache::MixPC64(P4) >> 52) & 4095U);
+      if (((RawPrefix4Bloom_[Bit >> 6] >> (Bit & 63U)) & 1ULL) != 0ULL) {
+        return true;
+      }
+    }
+    if (ShortRebindableCount_ > 0U) {
+      const uint8_t B0 = Bytes[0];
+      return ((ShortFirstByteMask_[B0 >> 6] >> (B0 & 63U)) & 1ULL) != 0ULL;
+    }
+    return false;
+  }
   [[nodiscard]] bool HasEntryOnPage(uint64_t Address) const noexcept;
   [[nodiscard]] size_t IndexTableSize() const noexcept { return PcIndex_.size(); }
   [[nodiscard]] size_t Size() const noexcept { return ActiveCount_; }
@@ -568,6 +601,7 @@ private:
   uint64_t PcBloom_[64] {};          // 4096-bit PC bloom filter.
   uint64_t PageBloom_[4] {};         // 256-bit 4 KiB page bloom filter.
   uint64_t Prefix4Bloom_[64] {};     // 4096-bit 4-byte prefix bloom filter for blind diff-PC miss.
+  uint64_t RawPrefix4Bloom_[64] {};  // 4096-bit mode-independent inline prefix pre-filter.
   uint64_t ShortFirstByteMask_[4] {}; // 256-bit first-byte filter for <4-byte rebindable entries.
   uint32_t ShortRebindableCount_ {0};
   bool PageBloomSaturated_ {false};
