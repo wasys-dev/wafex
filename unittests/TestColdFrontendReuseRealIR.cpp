@@ -5434,6 +5434,20 @@ int main() {
         if (!Rep.Rebindable) {
           std::printf("[FAIL] W437 PIE corpus=%s rejected reason=%u\n",
                       C.Name, static_cast<unsigned>(Rep.RejectReason));
+          for (auto [BN, BH] : GenA.IRView->GetBlocks()) {
+            (void)BH;
+            for (auto [ND, OP] : GenA.IRView->GetCode(BN)) {
+              if (OP && OP->Op == FEXCore::IR::IROps::OP_EXITFUNCTION) {
+                const auto* EX = GenA.IRView->GetOp<FEXCore::IR::IROp_ExitFunction>(ND);
+                std::printf("  exit hint=%u tgt_imm=%d ret_inv=%d ret_imm=%d blk_inv=%d\n",
+                            static_cast<unsigned>(EX->Hint),
+                            EX->NewRIP.IsImmediate() ? 1 : 0,
+                            EX->CallReturnAddress.IsInvalid() ? 1 : 0,
+                            EX->CallReturnAddress.IsImmediate() ? 1 : 0,
+                            EX->CallReturnBlock.IsInvalid() ? 1 : 0);
+              }
+            }
+          }
           std::fflush(stdout);
         }
         CHECK(Rep.Rebindable);
