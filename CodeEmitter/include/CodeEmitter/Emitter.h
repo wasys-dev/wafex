@@ -3424,7 +3424,25 @@ public:
     return FinalizeWithGlobals({});
   }
 
+  std::span<const uint8_t> FinalizeWithGlobalsView(std::span<const GlobalDef> ExtraGlobals) {
+    thread_local CodeBuffer FinalizeOut;
+    if (FinalizeOut.Capacity() > 262144u) {
+      CodeBuffer Fresh;
+      FinalizeOut = std::move(Fresh);
+    }
+    FinalizeOut.Clear();
+    FinalizeWithGlobalsInto(ExtraGlobals, FinalizeOut);
+    return {FinalizeOut.Ptr(), FinalizeOut.Size()};
+  }
+
   fextl::vector<uint8_t> FinalizeWithGlobals(std::span<const GlobalDef> ExtraGlobals) {
+    CodeBuffer Out;
+    FinalizeWithGlobalsInto(ExtraGlobals, Out);
+    return Out.TakeData();
+  }
+
+private:
+  void FinalizeWithGlobalsInto(std::span<const GlobalDef> ExtraGlobals, CodeBuffer& Out) {
     size_t CodeSecSize = 0;
     size_t FunctionSecSize = 0;
     if (!FunctionTypeIndices.empty()) {
@@ -3438,7 +3456,6 @@ public:
       }
     }
 
-    CodeBuffer Out;
     // Include both function and code payloads: many small or empty functions
     // can make the function section large even when CodeSecSize is modest.
     Out.Reserve(512 + CodeSecSize + FunctionSecSize +
@@ -3460,20 +3477,28 @@ public:
     // The standardized dynamic-linking marker is required to be the first
     // section, so emit it before the ordinary type/import/... sections.
     if (HasDylinkInfo) {
-      CodeBuffer Payload;
-      Payload.Reserve(20);
-      Payload.EmitULEB128(Dylink.MemorySize);
-      Payload.EmitULEB128(Dylink.MemoryAlignmentLog2);
-      Payload.EmitULEB128(Dylink.TableSize);
-      Payload.EmitULEB128(Dylink.TableAlignmentLog2);
+      auto EmitULEB = [](uint8_t* Dst, size_t& Pos, uint64_t V) noexcept {
+        do {
+          uint8_t B = static_cast<uint8_t>(V & 0x7Fu);
+          V >>= 7;
+          if (V != 0) B |= 0x80u;
+          Dst[Pos++] = B;
+        } while (V != 0);
+      };
+      uint8_t PayloadBuf[40];
+      size_t PayloadLen = 0;
+      EmitULEB(PayloadBuf, PayloadLen, Dylink.MemorySize);
+      EmitULEB(PayloadBuf, PayloadLen, Dylink.MemoryAlignmentLog2);
+      EmitULEB(PayloadBuf, PayloadLen, Dylink.TableSize);
+      EmitULEB(PayloadBuf, PayloadLen, Dylink.TableAlignmentLog2);
 
       Sec.Clear();
       static constexpr char DylinkSectionName[] = "dylink.0";
       Sec.EmitULEB128(sizeof(DylinkSectionName) - 1);
       Sec.Append(DylinkSectionName, sizeof(DylinkSectionName) - 1);
       Sec.Emit8(1); // WASM_DYLINK_MEM_INFO
-      Sec.EmitULEB128(Payload.Size());
-      Sec.Append(Payload);
+      Sec.EmitULEB128(PayloadLen);
+      Sec.Append(PayloadBuf, PayloadLen);
       Out.Emit8(0); // custom section
       Out.EmitULEB128(Sec.Size());
       Out.Append(Sec);
@@ -3781,8 +3806,6 @@ public:
         }
       }
     }
-
-    return Out.TakeData();
   }
 
 private:

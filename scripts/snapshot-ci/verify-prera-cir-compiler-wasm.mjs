@@ -947,6 +947,47 @@ try {
     `PASS [DIFF_PC_WASM_ASLR] funcs=${DIFF_PC_FUNCS.length} shifts=${ASLR_BASES.length} off_decode=${dpOff.decodes} on19_decode=${dpOn19.decodes} on19_ra=${dpOn19.ra} diff_pc_hits=${dpOn19.diffHits} wasm_byte_exact=1 false_const_safe=1 pie_rip_rel_ok=1 pie_ext4_ok=1 adv_const_call_reject=1 exact64_call_guard=1 page_cross_reject=1 prologue_tier_ok=1 page2_aslr_ok=1 mode3_diff_pc_hits=${dpMode3.diffHits}`
   );
 
+  // 4c-ter. Closed SingleBlockColdProbe(32) -> shifted MultiBlock(64) Diff-PC under bit 4 (0x10).
+  {
+    const C32_CLOSED_FP = Uint8Array.from([0x48, 0x89, 0xf8, 0xf2, 0x0f, 0x58, 0xc1, 0xc3]); // mov rax, rdi; addsd xmm0, xmm1; ret
+    const C32_SYSCALL = Uint8Array.from([0x0f, 0x05, 0xc3]);
+    const C32_OPEN = Uint8Array.from([0x48, 0x85, 0xff, 0x74, 0x02, 0x90, 0x90, 0xc3]);
+    const C32_CUTOFF = new Uint8Array(38);
+    C32_CUTOFF.set([0xf2, 0x0f, 0x58, 0xc1], 0);
+    C32_CUTOFF.fill(0x90, 4, 37);
+    C32_CUTOFF[37] = 0xc3;
+    assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, 0n), 0n);
+    const c32Base = compiler.compile(0x800e00n, C32_CLOSED_FP, 64, 8192, { multiblock: true, tailChaining: true, branchPage: true });
+    assert(c32Base.block && WebAssembly.validate(c32Base.block));
+    assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+    compiler.preRAColdControl(CTRL_RESET, 0n);
+    const p32 = compiler.compile(0x700e00n, C32_CLOSED_FP, 32, 8192, { coldTrial: true, coldProbe: true, coldReadOnly: true });
+    assert.equal(p32.coldDeclined, true, "expected closed addsd cold probe to decline Pre-RA");
+    const c32HitsBefore = stat(STAT_DIFF_PC_HITS);
+    const c32DecBefore = stat(STAT_TOTAL_DECODES);
+    const c32RaBefore = stat(STAT_TOTAL_RA_RUNS);
+    const c32Reused = compiler.compile(0x800e00n, C32_CLOSED_FP, 64, 8192, { multiblock: true, tailChaining: true, branchPage: true });
+    assert(c32Reused.block && WebAssembly.validate(c32Reused.block));
+    assert.equal(Buffer.compare(Buffer.from(c32Reused.block), Buffer.from(c32Base.block)), 0, "closed 32->64 diff-PC Wasm mismatch");
+    assert.equal(stat(STAT_DIFF_PC_HITS) - c32HitsBefore, 1, "expected 1 closed 32->64 diff-PC hit");
+    assert.equal(stat(STAT_TOTAL_DECODES) - c32DecBefore, 0, "expected 0 decodes on closed 32->64 diff-PC hit");
+    assert.equal(stat(STAT_TOTAL_RA_RUNS) - c32RaBefore, 0, "expected 0 RA on closed 32->64 diff-PC hit");
+    // Negative 32->64 diff-PC rejects: syscall, open forward jcc, cutoff32.
+    for (const [negPc0, negPc1, negCode, negName] of [
+      [0x700e40n, 0x800e40n, C32_SYSCALL, "syscall"],
+      [0x700e80n, 0x800e80n, C32_OPEN, "open_jcc"],
+      [0x700ec0n, 0x800ec0n, C32_CUTOFF, "cutoff32"],
+    ]) {
+      compiler.compile(negPc0, negCode, 32, 8192, { coldTrial: true, coldProbe: true, coldReadOnly: true });
+      const nh = stat(STAT_DIFF_PC_HITS);
+      const nd = stat(STAT_TOTAL_DECODES);
+      compiler.compile(negPc1, negCode, 64, 8192, { multiblock: true, tailChaining: true, branchPage: true });
+      assert.equal(stat(STAT_DIFF_PC_HITS) - nh, 0, `closed 32->64 diff-PC must reject ${negName}`);
+      assert.equal(stat(STAT_TOTAL_DECODES) - nd, 1, `closed 32->64 diff-PC must re-decode ${negName}`);
+    }
+    console.log("PASS [CLOSED_32TO64_DIFFPC] closed_32to64_diffpc_ok=1 neg_reject=3/3 wasm_byte_exact=1 mode3_diff_pc_hits=0");
+  }
+
   // 4c-bis. Real 2-Wasm-Instance Cross-Process ASLR Transfer:
   // Instance A compiles our 14 PIE funcs at BaseA (0x700000) -> exports compressed CFIR.
   // Fresh Instance B imports (overrideSessionId=2) and compiles at shifted BaseB (0xB00000)

@@ -1020,8 +1020,19 @@ void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
 
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     Nodes.clear();
+    bool BlockHasDeadCand = false;
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
+      const IR::IROps Op = Header->Op;
+      if (Op == IR::OP_ADDWITHFLAGS || Op == IR::OP_SUBWITHFLAGS ||
+          Op == IR::OP_ANDWITHFLAGS || Op == IR::OP_SUBNZCV ||
+          Op == IR::OP_ADDNZCV || Op == IR::OP_TESTNZ ||
+          Op == IR::OP_TESTZ || Op == IR::OP_CARRYINVERT) {
+        BlockHasDeadCand = true;
+      }
       Nodes.push_back(Node);
+    }
+    if (!BlockHasDeadCand) {
+      continue;
     }
     bool NZCVDeadAfter = false;
     bool SawStoreMemTSOInInsn = false;

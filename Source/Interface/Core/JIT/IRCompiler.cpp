@@ -11284,8 +11284,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // C3-w237: Reuse cyclic budget-header scratch across cold compiles.
   thread_local fextl::vector<uint8_t> IsBudgetHeader;
   thread_local fextl::vector<uint32_t> MaxPathFromHeader;
-  CompileScratch::ResetVec(IsBudgetHeader);
-  CompileScratch::ResetVec(MaxPathFromHeader);
   if (!HoistAcyclicMaxPathBudget && ExactInsnBudgetMode && !CheckTF &&
       Blocks.size() > 1 && !HasStringMemOp) {
     IsBudgetHeader.assign(Blocks.size(), 0);

@@ -2371,14 +2371,14 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   // a sentinel forbidden by SnapshotDispatch.c:307, ExternalCodeCacheFreestanding.c:293,
   // and TailCache.h, so hot MIC hit paths can drop the redundant `i64.eqz; br_if` epoch check.
   if (Compilation.PrivateGlobalCount == 0u) {
-    const auto ModuleVec = Builder.Finalize();
-    Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
+    const auto ModuleView = Builder.FinalizeWithGlobalsView({});
+    Result.WasmModuleBytes.assign(ModuleView.begin(), ModuleView.end());
   } else {
     thread_local std::vector<CodeEmitter::ModuleBuilder::GlobalDef> PrivateGlobals;
     PrivateGlobals.assign(
         Compilation.PrivateGlobalCount, {CodeEmitter::ValType::I64, UINT64_C(0x100000000)});
-    const auto ModuleVec = Builder.FinalizeWithGlobals(PrivateGlobals);
-    Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
+    const auto ModuleView = Builder.FinalizeWithGlobalsView(PrivateGlobals);
+    Result.WasmModuleBytes.assign(ModuleView.begin(), ModuleView.end());
   }
   if (CacheActive) {
     (void)BlockCache.Store(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(Arch), Result.WasmModuleBytes);
