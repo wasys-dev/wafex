@@ -904,6 +904,48 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       0x48u, 0x19u, 0xd6u,
       0x48u, 0x89u, 0xf0u,
       0xebu, 0x20u};
+  // 48. add dil, sil; setz al; setc cl; seto dl; setp r8b; jmp +0x20
+  const uint8_t AddByteFlagsCode[] = {
+      0x40u, 0x00u, 0xf7u,
+      0x0fu, 0x94u, 0xc0u,
+      0x0fu, 0x92u, 0xc1u,
+      0x0fu, 0x90u, 0xc2u,
+      0x41u, 0x0fu, 0x9au, 0xc0u,
+      0xebu, 0x20u};
+  // 49. sub dil, sil; setz al; setc cl; seto dl; sets r8b; jmp +0x20
+  const uint8_t SubByteFlagsCode[] = {
+      0x40u, 0x28u, 0xf7u,
+      0x0fu, 0x94u, 0xc0u,
+      0x0fu, 0x92u, 0xc1u,
+      0x0fu, 0x90u, 0xc2u,
+      0x41u, 0x0fu, 0x98u, 0xc0u,
+      0xebu, 0x20u};
+  // 50. cmp dil, 0x41; setz al; cmp si, 0x100; setc cl; jmp +0x20
+  const uint8_t CmpByteWordCode[] = {
+      0x40u, 0x80u, 0xffu, 0x41u,
+      0x0fu, 0x94u, 0xc0u,
+      0x66u, 0x81u, 0xfeu, 0x00u, 0x01u,
+      0x0fu, 0x92u, 0xc1u,
+      0xebu, 0x20u};
+  // 51. add di, si; setc al; seto cl; jmp +0x20
+  const uint8_t AddWordFlagsCode[] = {
+      0x66u, 0x01u, 0xf7u,
+      0x0fu, 0x92u, 0xc0u,
+      0x0fu, 0x90u, 0xc1u,
+      0xebu, 0x20u};
+  // 52. pminub xmm0, xmm1; pmaxub xmm2, xmm1; jmp +0x20
+  const uint8_t PminubPmaxubCode[] = {
+      0x66u, 0x0fu, 0xdau, 0xc1u,
+      0x66u, 0x0fu, 0xdeu, 0xd1u,
+      0xebu, 0x20u};
+  // 53. pslld xmm0, 3; psrld xmm1, 2; psrad xmm2, 1; jmp +0x20
+  const uint8_t PslldPsrldCode[] = {
+      0x66u, 0x0fu, 0x72u, 0xf0u, 0x03u,
+      0x66u, 0x0fu, 0x72u, 0xd1u, 0x02u,
+      0x66u, 0x0fu, 0x72u, 0xe2u, 0x01u,
+      0xebu, 0x20u};
+  // 54. psrldq xmm0, 4; jmp +0x20
+  const uint8_t PsrldqCode[] = {0x66u, 0x0fu, 0x73u, 0xd8u, 0x04u, 0xebu, 0x20u};
 
   std::memcpy(CodePage + 0x000u, MovCopyCode, sizeof(MovCopyCode));
   std::memcpy(CodePage + 0x040u, ZeroExtConstCode, sizeof(ZeroExtConstCode));
@@ -952,6 +994,13 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   std::memcpy(CodePage + 0xc40u, TestWordFlagsCode, sizeof(TestWordFlagsCode));
   std::memcpy(CodePage + 0xc80u, TestByteAdcCode, sizeof(TestByteAdcCode));
   std::memcpy(CodePage + 0xcc0u, TestByteSbbCode, sizeof(TestByteSbbCode));
+  std::memcpy(CodePage + 0xd00u, AddByteFlagsCode, sizeof(AddByteFlagsCode));
+  std::memcpy(CodePage + 0xd40u, SubByteFlagsCode, sizeof(SubByteFlagsCode));
+  std::memcpy(CodePage + 0xd80u, CmpByteWordCode, sizeof(CmpByteWordCode));
+  std::memcpy(CodePage + 0xdc0u, AddWordFlagsCode, sizeof(AddWordFlagsCode));
+  std::memcpy(CodePage + 0xe00u, PminubPmaxubCode, sizeof(PminubPmaxubCode));
+  std::memcpy(CodePage + 0xe40u, PslldPsrldCode, sizeof(PslldPsrldCode));
+  std::memcpy(CodePage + 0xe80u, PsrldqCode, sizeof(PsrldqCode));
   const uint64_t RipMagic1 = 0x1122334455667788ULL;
   Wr64(CodePage + 0x527u, RipMagic1);
 
@@ -1830,13 +1879,128 @@ void TestRealFEXPreRAAndDifferentialOracle() {
     CHECK(OutS.Gpr[0] == 30ULL); // 50 - 20 - 0 (NOT 29!)
   }
 
+  // Case 47: add dil, sil; setz/setc/seto/setp; jmp +0x20 (narrow 8-bit AddWithFlags)
+  {
+    const uint64_t Entry = CodeBase + 0xd00u;
+    const auto Both = CaptureBoth("AddByteFlags", Entry, sizeof(AddByteFlagsCode), 6u);
+    CHECK(Both.Pre.Success);
+    const uint8_t Edges[][2] = {{0x80u, 0x80u}, {0x7fu, 0x01u}, {0x00u, 0x00u}, {0xffu, 0x02u}};
+    for (const auto& E : Edges) {
+      const uint16_t Sum = static_cast<uint16_t>(E[0]) + static_cast<uint16_t>(E[1]);
+      const uint8_t R = static_cast<uint8_t>(Sum & 0xffu);
+      const uint8_t ExpZ = (R == 0u) ? 1u : 0u;
+      const uint8_t ExpC = (Sum > 0xffu) ? 1u : 0u;
+      const uint8_t ExpO = (((~(E[0] ^ E[1])) & (E[0] ^ R)) & 0x80u) ? 1u : 0u;
+      const uint8_t ExpP = (__builtin_popcount(R) & 1) == 0 ? 1u : 0u;
+      ExecState InS {}, OutS {};
+      InS.Gpr[7] = E[0] | 0xaa00ULL; InS.Gpr[6] = E[1] | 0x5500ULL;
+      WafexColdIR2BResult Er {};
+      CHECK(RunCir3Raw(Both.Pre, Entry, InS, nullptr, OutS, Er) == 1);
+      CHECK((OutS.Gpr[7] & 0xffu) == R);
+      CHECK((OutS.Gpr[0] & 0xffu) == ExpZ);
+      CHECK((OutS.Gpr[1] & 0xffu) == ExpC);
+      CHECK((OutS.Gpr[2] & 0xffu) == ExpO);
+      CHECK((OutS.Gpr[8] & 0xffu) == ExpP);
+    }
+  }
+
+  // Case 48: sub dil, sil; setz/setc/seto/sets; jmp +0x20 (narrow 8-bit SubWithFlags)
+  {
+    const uint64_t Entry = CodeBase + 0xd40u;
+    const auto Both = CaptureBoth("SubByteFlags", Entry, sizeof(SubByteFlagsCode), 6u);
+    CHECK(Both.Pre.Success);
+    const uint8_t Edges[][2] = {{0x00u, 0x01u}, {0x80u, 0x01u}, {0x05u, 0x05u}, {0x7fu, 0xffu}};
+    for (const auto& E : Edges) {
+      const uint8_t R = static_cast<uint8_t>(E[0] - E[1]);
+      const uint8_t ExpZ = (R == 0u) ? 1u : 0u;
+      const uint8_t ExpC = (E[0] < E[1]) ? 1u : 0u;
+      const uint8_t ExpO = (((E[0] ^ E[1]) & (E[0] ^ R)) & 0x80u) ? 1u : 0u;
+      const uint8_t ExpS = (R & 0x80u) ? 1u : 0u;
+      ExecState InS {}, OutS {};
+      InS.Gpr[7] = E[0] | 0xbb00ULL; InS.Gpr[6] = E[1] | 0x4400ULL;
+      WafexColdIR2BResult Er {};
+      CHECK(RunCir3Raw(Both.Pre, Entry, InS, nullptr, OutS, Er) == 1);
+      CHECK((OutS.Gpr[7] & 0xffu) == R);
+      CHECK((OutS.Gpr[0] & 0xffu) == ExpZ);
+      CHECK((OutS.Gpr[1] & 0xffu) == ExpC);
+      CHECK((OutS.Gpr[2] & 0xffu) == ExpO);
+      CHECK((OutS.Gpr[8] & 0xffu) == ExpS);
+    }
+  }
+
+  // Case 49: cmp dil, 0x41; setz al; cmp si, 0x100; setc cl; jmp +0x20
+  {
+    const uint64_t Entry = CodeBase + 0xd80u;
+    const auto Both = CaptureBoth("CmpByteWord", Entry, sizeof(CmpByteWordCode), 5u);
+    CHECK(Both.Pre.Success);
+    ExecState InS {}, OutS {};
+    InS.Gpr[7] = 0x1241ULL; InS.Gpr[6] = 0xaa00ffULL;
+    WafexColdIR2BResult Er {};
+    CHECK(RunCir3Raw(Both.Pre, Entry, InS, nullptr, OutS, Er) == 1);
+    CHECK((OutS.Gpr[0] & 0xffu) == 1u && (OutS.Gpr[1] & 0xffu) == 1u);
+    InS.Gpr[7] = 0x1242ULL; InS.Gpr[6] = 0xaa0100ULL;
+    CHECK(RunCir3Raw(Both.Pre, Entry, InS, nullptr, OutS, Er) == 1);
+    CHECK((OutS.Gpr[0] & 0xffu) == 0u && (OutS.Gpr[1] & 0xffu) == 0u);
+  }
+
+  // Case 50: add di, si; setc al; seto cl; jmp +0x20 (narrow 16-bit AddWithFlags)
+  {
+    const uint64_t Entry = CodeBase + 0xdc0u;
+    const auto Both = CaptureBoth("AddWordFlags", Entry, sizeof(AddWordFlagsCode), 4u);
+    CHECK(Both.Pre.Success);
+    ExecState InS {}, OutS {};
+    InS.Gpr[7] = 0x8000ULL; InS.Gpr[6] = 0x8000ULL;
+    WafexColdIR2BResult Er {};
+    CHECK(RunCir3Raw(Both.Pre, Entry, InS, nullptr, OutS, Er) == 1);
+    CHECK((OutS.Gpr[7] & 0xffffu) == 0u && (OutS.Gpr[0] & 0xffu) == 1u && (OutS.Gpr[1] & 0xffu) == 1u);
+  }
+
+  // Case 51: pminub xmm0, xmm1; pmaxub xmm2, xmm1; jmp +0x20
+  {
+    const uint64_t Entry = CodeBase + 0xe00u;
+    const auto Both = CaptureBoth("PminubPmaxub", Entry, sizeof(PminubPmaxubCode), 3u);
+    ExecState InS {}, OutS {};
+    for (size_t i = 0; i < 16u; ++i) {
+      InS.Xmm[0][i] = static_cast<uint8_t>(i * 17u);
+      InS.Xmm[1][i] = static_cast<uint8_t>(0x80u);
+      InS.Xmm[2][i] = static_cast<uint8_t>(0xffu - i * 17u);
+    }
+    AssertPreRAPostRADiffMatch("PminubPmaxub", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                               1, Entry + sizeof(PminubPmaxubCode) + 0x20ULL, 3u, OutS);
+  }
+
+  // Case 52: pslld xmm0, 3; psrld xmm1, 2; psrad xmm2, 1; jmp +0x20
+  {
+    const uint64_t Entry = CodeBase + 0xe40u;
+    const auto Both = CaptureBoth("PslldPsrld", Entry, sizeof(PslldPsrldCode), 4u);
+    ExecState InS {}, OutS {};
+    for (size_t i = 0; i < 4u; ++i) {
+      Wr32(InS.Xmm[0].data() + i * 4u, 0x0102'0304u + static_cast<uint32_t>(i));
+      Wr32(InS.Xmm[1].data() + i * 4u, 0x8000'0010u + static_cast<uint32_t>(i * 4u));
+      Wr32(InS.Xmm[2].data() + i * 4u, 0x8000'0004u);
+    }
+    AssertPreRAPostRADiffMatch("PslldPsrld", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                               1, Entry + sizeof(PslldPsrldCode) + 0x20ULL, 4u, OutS);
+  }
+
+  // Case 53: psrldq xmm0, 4; jmp +0x20 (OP_VEXTR)
+  {
+    const uint64_t Entry = CodeBase + 0xe80u;
+    const auto Both = CaptureBoth("Psrldq", Entry, sizeof(PsrldqCode), 2u);
+    ExecState InS {}, OutS {};
+    for (size_t i = 0; i < 16u; ++i) InS.Xmm[0][i] = static_cast<uint8_t>(0x10u + i);
+    AssertPreRAPostRADiffMatch("Psrldq", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                               1, Entry + sizeof(PsrldqCode) + 0x20ULL, 2u, OutS);
+    CHECK(OutS.Xmm[0][0] == 0x14u && OutS.Xmm[0][15] == 0x00u);
+  }
+
   Ctx->DestroyThread(Thread);
   Ctx.reset();
   FEXCore::Config::Shutdown();
   munmap(CP, 4096u);
   munmap(DP1, 4096u);
   munmap(DP2, 4096u);
-  std::printf("[PASS] TestColdIRPreRAExport real-FEX Pre-RA vs Post-RA diff oracle (46 groups)\n");
+  std::printf("[PASS] TestColdIRPreRAExport real-FEX Pre-RA vs Post-RA diff oracle (53 groups)\n");
   std::fflush(stdout);
 }
 
