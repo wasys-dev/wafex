@@ -9320,7 +9320,7 @@ int main() {
     };
 
     struct RealElfAgg50 {
-      size_t TotalFuncs {0}, Accepted {0}, ExactWasm {0};
+      size_t TotalFuncs {0}, Accepted {0}, ExactWasm {0}, ExitUnprovenAfter {0};
       size_t OffDecode6 {0}, OnDecode6 {0};
       double OffMs6 {0.0}, OnMs6 {0.0};
       size_t RawStoredBytes {0}, CfirBytes {0};
@@ -9636,40 +9636,7 @@ int main() {
               const size_t Idx = static_cast<size_t>(Rep.RejectReason);
               if (Idx < 16U) { ++RejectCounts[Idx]; }
               if (Rep.RejectReason == FrontendPCRebindRejectReason::ExitTargetUnproven) {
-                for (auto [BN, BH] : GA.IRView->GetBlocks()) {
-                  (void)BH;
-                  for (auto [EN, EO] : GA.IRView->GetCode(BN)) {
-                    if (EO && EO->Op == FEXCore::IR::IROps::OP_EXITFUNCTION) {
-                      const auto* Ex = GA.IRView->GetOp<FEXCore::IR::IROp_ExitFunction>(EN);
-                      const bool IsImm = Ex && Ex->NewRIP.IsImmediate();
-                      int TgtOp = -1;
-                      if (Ex && !Ex->NewRIP.IsInvalid() && !IsImm) {
-                        const auto* TH = GA.IRView->GetOp<FEXCore::IR::IROp_Header>(Ex->NewRIP);
-                        if (TH) { TgtOp = static_cast<int>(TH->Op); }
-                      }
-                      std::printf("[AUDIT-W450-EXIT-DETAIL] binary=%s sym_idx=%zu entry_off=0x%llx hint=%u is_imm=%d tgt_op=%d ret_inv=%d blk_inv=%d patch_sz=%u\n",
-                                  Label, I, static_cast<unsigned long long>(EntryOff),
-                                  Ex ? static_cast<unsigned>(Ex->Hint) : 255U, IsImm ? 1 : 0, TgtOp,
-                                  (Ex && Ex->CallReturnAddress.IsInvalid()) ? 1 : 0,
-                                  (Ex && Ex->CallReturnBlock.IsInvalid()) ? 1 : 0,
-                                  Ex ? static_cast<unsigned>(Ex->PatchSiteSize) : 0U);
-                      if (std::strcmp(Label, "libz.so.1") == 0 && I == 44U && Ex) {
-                        const auto PR = FEXCore::IR::PhysicalRegister(Ex->NewRIP);
-                        std::printf("[AUDIT-W450-EXIT-PHYS] cls=%u reg=%u\n",
-                                    static_cast<unsigned>(PR.AsRegClass()), static_cast<unsigned>(PR.Reg));
-                        unsigned Seq44 = 0U;
-                        for (auto [ON, OO] : GA.IRView->GetCode(BN)) {
-                          if (!OO) { continue; }
-                          const auto DP = FEXCore::IR::PhysicalRegister(ON);
-                          std::printf("[AUDIT-W450-IR] seq=%u op=%u cls=%u reg=%u\n",
-                                      Seq44++, static_cast<unsigned>(OO->Op),
-                                      static_cast<unsigned>(DP.AsRegClass()),
-                                      static_cast<unsigned>(DP.Reg));
-                        }
-                      }
-                    }
-                  }
-                }
+                ++Agg50.ExitUnprovenAfter;
               }
             } else {
               if (RebindMissRej < 5U) {
@@ -9867,13 +9834,77 @@ int main() {
     const double CfirRatio = (Agg50.CfirBytes > 0U)
         ? (static_cast<double>(Agg50.RawStoredBytes) / static_cast<double>(Agg50.CfirBytes))
         : 0.0;
+    // Negative controls: real FEX-decoded adv_const_jmp, adv_const_call, and
+    // adv_syscall MUST still fail closed after closing ret_stale_regconst_alias (Z3 W450).
+    {
+      void* PN = mmap(nullptr, 4096U, PROT_READ | PROT_WRITE | PROT_EXEC,
+                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      CHECK(PN != MAP_FAILED);
+      auto* PtrN = static_cast<uint8_t*>(PN);
+      std::memset(PtrN, 0x90, 4096U);
+      const uint64_t BN = reinterpret_cast<uint64_t>(PtrN);
+      static constexpr uint8_t NegJmp[]  = {0x48,0xB8,0x00,0x10,0x40,0x00,0x00,0x00,0x00,0x00,0xFF,0xE0};
+      static constexpr uint8_t NegCall[] = {0x48,0xB8,0x00,0x10,0x40,0x00,0x00,0x00,0x00,0x00,0xFF,0xD0,0xC3};
+      static constexpr uint8_t NegSysc[] = {0x0F,0x05,0xC3};
+      std::memcpy(PtrN + 0x000U, NegJmp, sizeof(NegJmp));
+      std::memcpy(PtrN + 0x040U, NegCall, sizeof(NegCall));
+      std::memcpy(PtrN + 0x080U, NegSysc, sizeof(NegSysc));
+      struct LocalSysHN final : FEXCore::HLE::SyscallHandler {
+        uint64_t B {0};
+        void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+        FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+            FEXCore::Core::InternalThreadState*, uint64_t A) override {
+          return (A >= B && A - B < 4096U) ? FEXCore::HLE::ExecutableRangeInfo{B, 4096U, false}
+                                           : FEXCore::HLE::ExecutableRangeInfo{0, 0, false};
+        }
+        std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+            FEXCore::Core::InternalThreadState*, uint64_t) override { return std::nullopt; }
+      } SysHN;
+      SysHN.B = BN;
+      FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+      auto CtxN = FEXCore::Context::Context::CreateNewContext(HF);
+      CtxN->SetSignalDelegator(&SigDel);
+      CtxN->SetSyscallHandler(&SysHN);
+      CHECK(CtxN->InitCore());
+      auto* ImplN = static_cast<FEXCore::Context::ContextImpl*>(CtxN.get());
+      auto* ThrN = CtxN->CreateThread();
+      CHECK(ThrN && ThrN->PassManager && ThrN->CurrentFrame);
+      FEXCore::CPU::Wasm64::ConfigureWasmPasses(*ThrN->PassManager);
+      {
+        auto* TF = ThrN->CurrentFrame;
+        TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+        TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+        TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+        TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+      }
+      const FrontendPCRebindPolicy NegPie{true, true, false};
+      auto CheckNeg = [&](uint64_t Off, FrontendPCRebindRejectReason Expect) {
+        const uint64_t PC = BN + Off;
+        ThrN->CurrentFrame->State.rip = PC;
+        ThrN->FrontendDecoder->SetupDecodeInstructionsAtEntry(ThrN, PC, 64u);
+        auto G = ImplN->GenerateIR(ThrN, PC, false, 64u);
+        CHECK(G.IRView && G.IRView->PostRA());
+        const auto R = AnalyzeFrontendPCRebindabilityWithPolicy(*G.IRView, PC, NegPie);
+        CHECK(!R.Rebindable && R.RejectReason == Expect);
+      };
+      CheckNeg(0x000U, FrontendPCRebindRejectReason::ExitTargetUnproven);
+      CheckNeg(0x040U, FrontendPCRebindRejectReason::CallExitDisallowed);
+      CheckNeg(0x080U, FrontendPCRebindRejectReason::SyscallOrThunk);
+      CtxN->DestroyThread(ThrN);
+      CtxN.reset();
+      FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+      munmap(PN, 4096U);
+    }
+    std::printf("[AUDIT-W450-EXIT-UNPROVEN] before=14 after=%zu closed_shapes=ret_stale_regconst_alias still_rejected_shapes=const_jmp+const_call+direct_const_ret\n",
+                Agg50.ExitUnprovenAfter);
     std::printf("[PASS] Z3 W450 RealElfAslr6xAndCfir: total=%zu accepted=%zu exact_wasm=%zu/%zu exec6_off_decode=%zu exec6_on_decode=%zu exec6_decode_saved_pct=%.1f exec6_off_ms=%.2f exec6_on_ms=%.2f cfir_bytes=%zu cfir_ratio=%.2fx procB_hits=%zu/%zu procB_exact=%zu/%zu procB_decode_ra=0\n",
                 Agg50.TotalFuncs, Agg50.Accepted, Agg50.ExactWasm, Agg50.Accepted,
                 Agg50.OffDecode6, Agg50.OnDecode6, Saved6Pct, Agg50.OffMs6, Agg50.OnMs6,
                 Agg50.CfirBytes, CfirRatio, Agg50.ProcBHits, Agg50.ProcBExpected,
                 Agg50.ProcBExact, Agg50.ProcBHits);
     std::fflush(stdout);
-    CHECK(Agg50.ExactWasm == Agg50.Accepted && Agg50.ProcBHits == Agg50.ProcBExpected &&
+    CHECK(Agg50.ExitUnprovenAfter == 0U && Agg50.Accepted >= 447U &&
+          Agg50.ExactWasm == Agg50.Accepted && Agg50.ProcBHits == Agg50.ProcBExpected &&
           Agg50.ProcBExact == Agg50.ProcBHits);
   }
 

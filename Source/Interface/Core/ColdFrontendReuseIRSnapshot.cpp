@@ -1171,13 +1171,27 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
             continue;
           }
         }
+        // A real x86 `ret` (BranchHint::Return) pops its target from guest stack
+        // memory [rsp]. In Post-RA IR, PhysicalRegister(Node) returns Invalid
+        // for LoadMem, so an earlier OP_CONSTANT (e.g. `movl $1, (%rdx); ret`)
+        // that shared the same physical register ID leaves a stale IsConst bit
+        // in RegConsts (Z3 W450: 14/14 real-ELF ExitTargetUnproven rejects).
+        // Still fail closed if `ret`'s target chases directly to a constant op.
+        if (Exit->Hint == FEXCore::IR::BranchHint::Return) {
+          if (!TargetRef.IsImmediate()) {
+            const auto* TH = IRView.GetOp<FEXCore::IR::IROp_Header>(TargetRef);
+            if (!TH || IsConstantOp(TH->Op)) {
+              return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
+            }
+          }
+          ++Rep.NumReturnExits;
+          continue;
+        }
         // Fail closed on ANY constant-proven exit target (e.g., movabs rax, imm; jmp rax).
         if (WrapperIsKnownConst(Exit->NewRIP)) {
           return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
         }
-        if (Exit->Hint == FEXCore::IR::BranchHint::Return) {
-          ++Rep.NumReturnExits;
-        } else if (Exit->Hint == FEXCore::IR::BranchHint::None) {
+        if (Exit->Hint == FEXCore::IR::BranchHint::None) {
           ++Rep.NumIndirectExits;
         } else {
           return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
