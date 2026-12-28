@@ -4006,7 +4006,10 @@ template<bool AllowMultiBlock>
     case FEXCore::IR::IROps::OP_VFSUBSCALARINSERT:
     case FEXCore::IR::IROps::OP_VFMULSCALARINSERT:
     case FEXCore::IR::IROps::OP_VFDIVSCALARINSERT: {
-      const char* OpName = FEXCore::IR::GetName(IROp->Op);
+      const char* OpName = (IROp->Op == FEXCore::IR::IROps::OP_VFADDSCALARINSERT) ? "VFAddScalarInsert"
+                         : (IROp->Op == FEXCore::IR::IROps::OP_VFSUBSCALARINSERT) ? "VFSubScalarInsert"
+                         : (IROp->Op == FEXCore::IR::IROps::OP_VFMULSCALARINSERT) ? "VFMulScalarInsert"
+                         : "VFDivScalarInsert";
       if (IROp->Size != FEXCore::IR::OpSize::i128Bit) {
         return Reject(Input.EntryRIP, "unsupported_vec_width", OpName);
       }

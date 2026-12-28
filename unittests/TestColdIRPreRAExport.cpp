@@ -6302,12 +6302,12 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       Wr64(Fr + SnapshotRip, kFpRip);
                       Wr32(Fr + SnapshotXmm + 0u, A);
                       Wr32(Fr + SnapshotXmm + 16u, B);
-                      Fr[SnapshotFlags + WAFEX_CIR3_NZCV_BYTE_OFFSET] = 0x0au;
+                      Fr[SnapshotFlags + static_cast<size_t>(WAFEX_CIR3_NZCV_BYTE_OFFSET)] = 0x0au;
                       Wr32(Fr + SnapshotParity, 0x55u);
                       Wr32(Fr + SnapshotAux, 0x10u);
                       WafexColdIR2BResult Res{};
                       const int Ok = WafexColdIR2BExecute(Fr, sizeof(Fr), BlobF32Cmp.data(), BlobF32Cmp.size(), 8u, nullptr, &Res);
-                      const uint8_t Got = Fr[SnapshotFlags + WAFEX_CIR3_NZCV_BYTE_OFFSET];
+                      const uint8_t Got = Fr[SnapshotFlags + static_cast<size_t>(WAFEX_CIR3_NZCV_BYTE_OFFSET)];
                       ++FCmpTotal;
                       if (Ok == 1 && Res.status == WAFEX_CIR3_OK &&
                           Got == static_cast<uint8_t>(ExpHi | 0x0au) &&
@@ -6334,12 +6334,12 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       Wr64(Fr + SnapshotRip, kFpRip);
                       Wr64(Fr + SnapshotXmm + 0u, A);
                       Wr64(Fr + SnapshotXmm + 16u, B);
-                      Fr[SnapshotFlags + WAFEX_CIR3_NZCV_BYTE_OFFSET] = 0x0au;
+                      Fr[SnapshotFlags + static_cast<size_t>(WAFEX_CIR3_NZCV_BYTE_OFFSET)] = 0x0au;
                       Wr32(Fr + SnapshotParity, 0x55u);
                       Wr32(Fr + SnapshotAux, 0x10u);
                       WafexColdIR2BResult Res{};
                       const int Ok = WafexColdIR2BExecute(Fr, sizeof(Fr), BlobF64Cmp.data(), BlobF64Cmp.size(), 8u, nullptr, &Res);
-                      const uint8_t Got = Fr[SnapshotFlags + WAFEX_CIR3_NZCV_BYTE_OFFSET];
+                      const uint8_t Got = Fr[SnapshotFlags + static_cast<size_t>(WAFEX_CIR3_NZCV_BYTE_OFFSET)];
                       ++FCmpTotal;
                       if (Ok == 1 && Res.status == WAFEX_CIR3_OK &&
                           Got == static_cast<uint8_t>(ExpHi | 0x0au) &&
