@@ -5051,6 +5051,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               uint64_t EntryPC;
             };
             std::vector<BenchFuncPair> DiffExecPairs;
+            std::vector<BenchFuncPair> PreRaOnlyPairs;
             SandMem PreMem, PostMem;
             WafexColdIRMemOps PreOps{&PreMem, SandRead, SandProbe, SandWrite};
             WafexColdIRMemOps PostOps{&PostMem, SandRead, SandProbe, SandWrite};
@@ -5389,6 +5390,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       DiffExecPairs.push_back(BenchFuncPair{PreR.Cir3Bytes, PostR.Cir3Bytes, EntryPC});
                     }
                   }
+                } else if (PreR.Success) {
+                  PreRaOnlyPairs.push_back(BenchFuncPair{PreR.Cir3Bytes, {}, EntryPC});
                 }
               }
 
@@ -7358,6 +7361,199 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           CjAfter504, WasmMaskAluAfter504,
                           TotalSidecarOk, TotalSidecarChecked,
                           gW493ExecFuncs, DiffExecRuns, (DiffMismatches + ValMismatches));
+
+              // H3 W505:
+              //   1) Native x86-64 bit-exact oracle for ScalarFConvertCmp fm=4 (VFSqrtScalarInsert, zero <math.h>/libc)
+              //   2) Pre-RA-only real-ELF64 dynamic execution verification via WafexColdIR2BExecuteValidated
+              //   3) AUDIT-W505-LOADCTX20 & AUDIT-W505-OVERFLOW18
+              uint32_t SqrtPass = 0u, SqrtTotal = 0u;
+              {
+                auto PushR505 = [](std::vector<uint8_t>& B, uint8_t Op, uint8_t W, uint8_t Dst,
+                                   uint8_t Src, uint8_t Src2, uint8_t Fm, uint16_t Rsv) {
+                  const size_t P = B.size();
+                  B.resize(P + WAFEX_CIR3_RECORD_BYTES, 0u);
+                  B[P + 0] = Op; B[P + 1] = W; B[P + 2] = Dst; B[P + 3] = Src; B[P + 4] = Src2; B[P + 5] = Fm;
+                  Wr16(B.data() + P + 6, Rsv);
+                };
+                auto MakeC3_505 = [](uint64_t Rip, const std::vector<uint8_t>& Recs) {
+                  std::vector<uint8_t> B(WAFEX_CIR3_HEADER_BYTES + Recs.size(), 0u);
+                  std::memcpy(B.data(), "CIR3", 4u);
+                  Wr32(B.data() + 4u, static_cast<uint32_t>(B.size()));
+                  Wr64(B.data() + 8u, Rip);
+                  Wr64(B.data() + 16u, Rip + 4u);
+                  Wr16(B.data() + 34u, 1u);
+                  Wr32(B.data() + 36u, static_cast<uint32_t>(Recs.size() / WAFEX_CIR3_RECORD_BYTES));
+                  if (!Recs.empty()) std::memcpy(B.data() + WAFEX_CIR3_HEADER_BYTES, Recs.data(), Recs.size());
+                  return B;
+                };
+                constexpr uint64_t kRip505 = 0x407000ULL;
+                // Strict negative validator controls for fm=4
+                {
+                  uint8_t Meta = 0u; uint32_t Vst = 0u;
+                  auto Bad = [&](uint8_t W, uint8_t D, uint8_t S, uint8_t S2, uint8_t Fm, uint16_t Rsv, uint64_t Imm = 0ULL) {
+                    std::vector<uint8_t> R;
+                    PushR505(R, WAFEX_CIR3_OP_SCALAR_FCONVERT_CMP, W, D, S, S2, Fm, Rsv);
+                    std::memcpy(R.data() + 8u, &Imm, 8u);
+                    const auto B = MakeC3_505(kRip505, R);
+                    CHECK(WafexColdIR2BValidateBlob(B.data(), B.size(), &Meta, &Vst) == 0);
+                  };
+                  Bad(4u, 0u, 0u, 1u, 4u, 1u); // rsv != 0
+                  Bad(2u, 0u, 0u, 1u, 4u, 0u); // bad width
+                  Bad(8u, 0u, 0u, 1u, 4u, 0u, 1ULL); // imm != 0
+                  Bad(4u, 0u, 0u, 24u, 4u, 0u); // src2 oob
+                  Bad(4u, 0u, 0u, 1u, 5u, 0u); // fm > 4
+                }
+#if defined(__x86_64__)
+                const uint32_t F32Inputs[40] = {
+                    0x00000000u, 0x80000000u, 0x3f800000u, 0x40000000u, 0x40400000u,
+                    0x40800000u, 0x40a00000u, 0x40e00000u, 0x41100000u, 0x41200000u,
+                    0x41800000u, 0x42800000u, 0x44800000u, 0x3f000000u, 0x3dcccccdu,
+                    0x3fc00000u, 0x40490fdau, 0x3f800001u, 0x3f7fffffu, 0x40000001u,
+                    0x3fffffffu, 0x00800000u, 0x7f7fffffu, 0x7149f2cau, 0x0e8637bdu,
+                    0x33800000u, 0x49800000u, 0x5c800000u, 0x00000001u, 0x00000002u,
+                    0x00012345u, 0x00400000u, 0x007fffffu, 0xbf800000u, 0x80000001u,
+                    0xff800000u, 0x7f800000u, 0x7fc01234u, 0xffc05678u, 0x7f800001u,
+                };
+                const uint64_t F64Inputs[40] = {
+                    0x0000000000000000ULL, 0x8000000000000000ULL, 0x3ff0000000000000ULL, 0x4000000000000000ULL, 0x4008000000000000ULL,
+                    0x4010000000000000ULL, 0x4014000000000000ULL, 0x401c000000000000ULL, 0x4022000000000000ULL, 0x4024000000000000ULL,
+                    0x4030000000000000ULL, 0x4050000000000000ULL, 0x4090000000000000ULL, 0x3fe0000000000000ULL, 0x3fb999999999999aULL,
+                    0x3ff8000000000000ULL, 0x400921fb54442d18ULL, 0x3ff0000000000001ULL, 0x3fefffffffffffffULL, 0x4000000000000001ULL,
+                    0x3fffffffffffffffULL, 0x0010000000000000ULL, 0x7fefffffffffffffULL, 0x46293e5939a08ceaULL, 0x39b4484bfeebc2a0ULL,
+                    0x3e70000000000000ULL, 0x4130000000000000ULL, 0x4630000000000000ULL, 0x0000000000000001ULL, 0x0000000000000002ULL,
+                    0x0000123456789abcULL, 0x0008000000000000ULL, 0x000fffffffffffffULL, 0xbff0000000000000ULL, 0x8000000000000001ULL,
+                    0xfff0000000000000ULL, 0x7ff0000000000000ULL, 0x7ff8000000001234ULL, 0xfff8000000005678ULL, 0x7ff0000000000001ULL,
+                };
+                uint8_t Fr[SnapshotFrameSize]{};
+                for (int is_f64 = 0; is_f64 < 2; ++is_f64) {
+                  const uint8_t W = is_f64 ? 8u : 4u;
+                  for (int same_op = 0; same_op < 2; ++same_op) {
+                    const uint8_t Src1 = 0u;
+                    const uint8_t Src2 = same_op ? 0u : 1u;
+                    std::vector<uint8_t> R;
+                    PushR505(R, WAFEX_CIR3_OP_SCALAR_FCONVERT_CMP, W, 2u, Src1, Src2, 4u, 0u);
+                    const auto B = MakeC3_505(kRip505, R);
+                    for (size_t i = 0u; i < 40u; ++i) {
+                      uint8_t X0[16]{}, X1[16]{}, ExpX[16]{};
+                      Wr64(X0 + 0u, 0xdeadbeefcafebabeULL);
+                      Wr64(X0 + 8u, 0x1122334455667788ULL);
+                      Wr64(X1 + 0u, 0x0102030405060708ULL);
+                      Wr64(X1 + 8u, 0x99aabbccddeeff00ULL);
+                      if (!is_f64) {
+                        Wr32(same_op ? (X0 + 0u) : (X1 + 0u), F32Inputs[i]);
+                        std::memcpy(ExpX, X0, 16u);
+                        const uint8_t* SPtr = same_op ? X0 : X1;
+                        __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tsqrtss %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t"
+                                         :: "r"(ExpX), "r"(SPtr) : "xmm0", "xmm1", "memory");
+                      } else {
+                        Wr64(same_op ? (X0 + 0u) : (X1 + 0u), F64Inputs[i]);
+                        std::memcpy(ExpX, X0, 16u);
+                        const uint8_t* SPtr = same_op ? X0 : X1;
+                        __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tsqrtsd %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t"
+                                         :: "r"(ExpX), "r"(SPtr) : "xmm0", "xmm1", "memory");
+                      }
+                      std::memset(Fr, 0, sizeof(Fr));
+                      Wr64(Fr + SnapshotRip, kRip505);
+                      std::memcpy(Fr + SnapshotXmm + 0u, X0, 16u);
+                      std::memcpy(Fr + SnapshotXmm + 16u, X1, 16u);
+                      WafexColdIR2BResult Res{};
+                      const int Ok = WafexColdIR2BExecute(Fr, sizeof(Fr), B.data(), B.size(), 8u, nullptr, &Res);
+                      ++SqrtTotal;
+                      if (Ok == 1 && Res.status == WAFEX_CIR3_OK &&
+                          std::memcmp(Fr + SnapshotXmm + 32u, ExpX, 16u) == 0) {
+                        ++SqrtPass;
+                      } else if (SqrtTotal - SqrtPass <= 5u) {
+                        std::printf("[W505-SQRT-FAIL] f64=%d same=%d i=%zu got=%016llx:%016llx exp=%016llx:%016llx\n",
+                                    is_f64, same_op, i,
+                                    (unsigned long long)Rd64(Fr + SnapshotXmm + 32u),
+                                    (unsigned long long)Rd64(Fr + SnapshotXmm + 40u),
+                                    (unsigned long long)Rd64(ExpX + 0u),
+                                    (unsigned long long)Rd64(ExpX + 8u));
+                      }
+                    }
+                  }
+                }
+#endif
+              }
+              CHECK(SqrtTotal >= 128u && SqrtPass == SqrtTotal);
+
+              // Pre-RA-only real-ELF64 dynamic execution verification via WafexColdIR2BExecuteValidated
+              uint32_t PreRaOnlyExecFuncs = 0u, PreRaOnlyRuns = 0u, PreRaOnlyMismatches = 0u, PreRaOnlyValFail = 0u;
+              for (const auto& P : PreRaOnlyPairs) {
+                uint8_t Meta = 0u; uint32_t Vst = 0u;
+                if (WafexColdIR2BValidateBlob(P.PreBytes.data(), P.PreBytes.size(), &Meta, &Vst) != 1) {
+                  ++PreRaOnlyValFail;
+                  continue;
+                }
+                uint32_t FuncOkRuns = 0u;
+                for (uint32_t k = 0u; k < 3u; ++k) {
+                  uint8_t F1[SnapshotFrameSize]{}, F2[SnapshotFrameSize]{};
+                  SandMem M1, M2;
+                  M1.Reset(k); M2.Reset(k);
+                  const ExecState& S = InS0[k];
+                  auto InitFrame = [&](uint8_t* F) {
+                    Wr64(F + SnapshotRip, P.EntryPC);
+                    for (size_t r = 0u; r < 16u; ++r) Wr64(F + SnapshotGpr + r * 8u, S.Gpr[r]);
+                    Wr32(F + static_cast<size_t>(SnapshotFlags) + static_cast<size_t>(FEXCore::X86State::RFLAG_NZCV_LOC), S.Nzcv);
+                    Wr32(F + SnapshotParity, S.PfRaw);
+                    Wr32(F + SnapshotAux, S.AfRaw);
+                    F[SnapshotFlags + 10] = S.DfRaw;
+                    for (size_t x = 0u; x < 16u; ++x) std::memcpy(F + SnapshotXmm + x * 16u, S.Xmm[x].data(), 16u);
+                  };
+                  InitFrame(F1); InitFrame(F2);
+                  WafexColdIRMemOps Ops1{&M1, SandRead, SandProbe, SandWrite};
+                  WafexColdIRMemOps Ops2{&M2, SandRead, SandProbe, SandWrite};
+                  WafexColdIR2BResult R1{}, R2{};
+                  const int Ok1 = WafexColdIR2BExecute(F1, sizeof(F1), P.PreBytes.data(), P.PreBytes.size(), 64u, &Ops1, &R1);
+                  const int Ok2 = WafexColdIR2BExecuteValidated(F2, sizeof(F2), P.PreBytes.data(), P.PreBytes.size(), Meta, 64u, &Ops2, &R2);
+                  if (Ok1 != Ok2 || std::memcmp(&R1, &R2, sizeof(R1)) != 0 ||
+                      std::memcmp(F1, F2, sizeof(F1)) != 0 || M1.Writes.size() != M2.Writes.size() ||
+                      M1.Data != M2.Data || M1.Stack != M2.Stack) {
+                    ++PreRaOnlyMismatches;
+                  }
+                  if (Ok2 == 1 && R2.status == WAFEX_CIR3_OK) {
+                    ++FuncOkRuns;
+                  }
+                }
+                if (FuncOkRuns == 3u) {
+                  ++PreRaOnlyExecFuncs;
+                  PreRaOnlyRuns += FuncOkRuns;
+                }
+              }
+              CHECK(PreRaOnlyValFail == 0u);
+              CHECK(PreRaOnlyMismatches == 0u);
+              CHECK(PreRaOnlyExecFuncs >= 100u && PreRaOnlyRuns >= 300u);
+
+              uint32_t VfSqrtAfter505 = 0u, OverflowAfter505 = 0u, LoadCtxAfter505 = 0u;
+              std::string LoadCtxBreakdown, OverflowBreakdown;
+              for (const auto& [K, V] : TotalDeclReasons) {
+                if (K == "unsupported_ir_op:VFSqrtScalarInsert") {
+                  VfSqrtAfter505 += V;
+                } else if (K.rfind("record_count_overflow", 0) == 0) {
+                  OverflowAfter505 += V;
+                  if (!OverflowBreakdown.empty()) OverflowBreakdown += ',';
+                  const std::string Sub = (K.size() > 22u && K[21] == ':') ? K.substr(22u) : "unclassified";
+                  OverflowBreakdown += Sub + ':' + std::to_string(V);
+                } else if (K.rfind("unsupported_loadctx", 0) == 0) {
+                  LoadCtxAfter505 += V;
+                  if (!LoadCtxBreakdown.empty()) LoadCtxBreakdown += ',';
+                  const std::string Sub = (K.size() > 20u && K[19] == ':') ? K.substr(20u) : "unclassified";
+                  LoadCtxBreakdown += Sub + ':' + std::to_string(V);
+                }
+              }
+              if (LoadCtxBreakdown.empty()) LoadCtxBreakdown = "none";
+              if (OverflowBreakdown.empty()) OverflowBreakdown = "none";
+              std::printf("[AUDIT-W505-OVERFLOW18] total=%u breakdown=%s\n",
+                          OverflowAfter505, OverflowBreakdown.c_str());
+              std::printf("[AUDIT-W505-LOADCTX20] total=%u breakdown=%s\n",
+                          LoadCtxAfter505, LoadCtxBreakdown.c_str());
+              std::printf("[PASS] H3 W505 VFSqrtOverflowAndPreRaOnlyExec: vfsqrt_native_cases=%u/%u vfsqrt_after=%u overflow_after=%u loadctx_after=%u total_funcs=%u pre_exported=%u pre_pct=%.1f post_exported=%u sidecar_accepted=%u/%u diff_exec_funcs=%u diff_exec_runs=%u prera_only_exec_funcs=%u prera_only_runs=%u mismatches=%u\n",
+                          SqrtPass, SqrtTotal, VfSqrtAfter505, OverflowAfter505, LoadCtxAfter505,
+                          TotalFuncs, TotalPreOk, PrePct, TotalPostOk,
+                          TotalSidecarOk, TotalSidecarChecked,
+                          gW493ExecFuncs, DiffExecRuns,
+                          PreRaOnlyExecFuncs, PreRaOnlyRuns,
+                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches));
             }
             std::fflush(stdout);
           }

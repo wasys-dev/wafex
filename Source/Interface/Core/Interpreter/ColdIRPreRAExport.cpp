@@ -91,8 +91,10 @@ struct StackWriter {
   }
 };
 
+constexpr size_t kCir3PreCompactCap = kCir3MaxRecords * 2u;
+
 struct RecordVec {
-  Cir3Record Data[kCir3MaxRecords];
+  Cir3Record Data[kCir3PreCompactCap];
   size_t Count = 0u;
   [[nodiscard]] size_t size() const noexcept { return Count; }
   [[nodiscard]] bool empty() const noexcept { return Count == 0u; }
@@ -386,6 +388,7 @@ inline constexpr FEXCore::IR::IROps kPreRASupportedOps[] = {
   FEXCore::IR::IROps::OP_VFSUBSCALARINSERT,
   FEXCore::IR::IROps::OP_VFMULSCALARINSERT,
   FEXCore::IR::IROps::OP_VFDIVSCALARINSERT,
+  FEXCore::IR::IROps::OP_VFSQRTSCALARINSERT,
   FEXCore::IR::IROps::OP_AXFLAG,
   FEXCore::IR::IROps::OP_FLOAT_TOGPR_ZS,
   FEXCore::IR::IROps::OP_VFTOFSCALARINSERT,
@@ -672,7 +675,7 @@ struct SingleBlockPreScan {
 
 void DropRecordIndices(RecordVec& Records, const size_t* DropIndices, size_t DropCount) noexcept {
   if (DropCount == 0u) return;
-  uint8_t Dropped[kCir3MaxRecords];
+  uint8_t Dropped[kCir3PreCompactCap];
   std::memset(Dropped, 0, Records.Count);
   for (size_t i = 0u; i < DropCount; ++i) {
     if (DropIndices[i] < Records.Count) Dropped[DropIndices[i]] = 1u;
@@ -1562,15 +1565,17 @@ template<bool AllowMultiBlock>
         if ((Reserved != 4u && Reserved != 8u) || Dst >= kCir3VecSlots || Src >= kCir3VecSlots || Src2 >= kCir3VecSlots) return "slot_oob";
       } else if (FlagsMode == 2u) {
         if ((Reserved != 4u && Reserved != 8u) || Dst >= kCir3VecSlots || Src >= kCir3VecSlots || Src2 > kCir3MaxTempSlot) return "slot_oob";
-      } else {
+      } else if (FlagsMode == 3u) {
         if (Reserved > 7u || Dst >= kCir3VecSlots || Src >= kCir3VecSlots || Src2 >= kCir3VecSlots) return "slot_oob";
+      } else {
+        if (FlagsMode != 4u || Reserved != 0u || Dst >= kCir3VecSlots || Src >= kCir3VecSlots || Src2 >= kCir3VecSlots) return "slot_oob";
       }
     } else if (Op == Cir3Op::VecInsertElem) {
       if (Dst >= kCir3VecSlots || Src >= kCir3VecSlots || Src2 > kCir3MaxTempSlot) return "slot_oob";
     } else if (Dst > kCir3MaxTempSlot || Src > kCir3MaxTempSlot || Src2 > kCir3MaxTempSlot) {
       return "slot_oob";
     }
-    if (Records.size() >= kCir3MaxRecords) return "record_count_overflow";
+    if (Records.size() >= kCir3PreCompactCap) return "record_count_overflow";
     if (Op == Cir3Op::StorePf || Op == Cir3Op::StoreAf) AnyStorePfOrAf = true;
     else if (Op == Cir3Op::CarryInvert) AnyCarryInvert = true;
     else if (Op == Cir3Op::Copy || Op == Cir3Op::VecMov) {
@@ -2011,9 +2016,25 @@ template<bool AllowMultiBlock>
 
     case FEXCore::IR::IROps::OP_LOADCONTEXT: {
       const auto* P = IR.GetOp<FEXCore::IR::IROp_LoadContext>(CN);
+      auto ClassifyLoadCtxReject = [&]() -> const char* {
+        const uint64_t Off = static_cast<uint64_t>(P->Offset);
+        if (P->Class == FEXCore::IR::RegClass::FPR) return "fpr_non128_or_oob";
+        if (Off == static_cast<uint64_t>(offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_DF_RAW_LOC]))) return "df_raw";
+        if (Off == static_cast<uint64_t>(offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_PF_RAW_LOC]))) return "pf_raw";
+        if (Off == static_cast<uint64_t>(offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_AF_RAW_LOC]))) return "af_raw";
+        if (Off == static_cast<uint64_t>(offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]))) return "nzcv";
+        if (Off == static_cast<uint64_t>(offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr))) return "mxcsr_bad_w";
+        if (Off == static_cast<uint64_t>(offsetof(FEXCore::Core::CpuStateFrame, State.FCW))) return "fcw_bad_w";
+        if (Off == static_cast<uint64_t>(offsetof(FEXCore::Core::CpuStateFrame, State.AbridgedFTW))) return "ftw_bad_w";
+        if (Off == static_cast<uint64_t>(offsetof(FEXCore::Core::CpuStateFrame, State.rip))) return "rip";
+        if (GuestGprFromCtxOffset(Off)) return "gpr_bad_w";
+        if (GuestXmmFromCtxOffset(Off)) return "xmm_bad_cls_w";
+        if (P->Class != FEXCore::IR::RegClass::GPR) return "non_gpr_non_fpr";
+        return "other_ctx_field";
+      };
       if (P->Class == FEXCore::IR::RegClass::FPR && IROp->Size == FEXCore::IR::OpSize::i128Bit) {
         const auto XmmIdx = GuestXmmFromCtxOffset(static_cast<uint64_t>(P->Offset));
-        if (!XmmIdx) return Reject(Input.EntryRIP, "unsupported_loadctx", "LoadContext");
+        if (!XmmIdx) return Reject(Input.EntryRIP, "unsupported_loadctx", ClassifyLoadCtxReject());
         const uint32_t Id = IR.GetID(CN).Value;
         if (CanAliasVecRead(Id, *XmmIdx)) {
           VecSlotValid[Id >> 6] |= (1ULL << (Id & 63u));
@@ -2027,30 +2048,52 @@ template<bool AllowMultiBlock>
         }
         break;
       }
-      if (P->Class == FEXCore::IR::RegClass::GPR && IROp->Size == FEXCore::IR::OpSize::i64Bit) {
-        constexpr int64_t kFsOff = static_cast<int64_t>(offsetof(FEXCore::Core::CpuStateFrame, State.fs_cached));
-        constexpr int64_t kGsOff = static_cast<int64_t>(offsetof(FEXCore::Core::CpuStateFrame, State.gs_cached));
-        if (static_cast<int64_t>(P->Offset) == kFsOff || static_cast<int64_t>(P->Offset) == kGsOff) {
-          const bool IsGs = (static_cast<int64_t>(P->Offset) == kGsOff);
-          const auto Dst = AllocSsaTemp(CN);
-          if (!Dst) return Reject(Input.EntryRIP, "temp_slot_overflow", "LoadContext");
-          if (const char* E = Emit(Cir3Op::LoadCtxField, 8u, *Dst, 0u, 0u, IsGs ? 2u : 1u, 0u); E) {
-            return Reject(Input.EntryRIP, E, "LoadContext");
+      if (P->Class == FEXCore::IR::RegClass::GPR) {
+        const uint64_t Off = static_cast<uint64_t>(P->Offset);
+        const auto MW = MemSizeToWidth(IROp->Size);
+        constexpr uint64_t kFsOff = static_cast<uint64_t>(offsetof(FEXCore::Core::CpuStateFrame, State.fs_cached));
+        constexpr uint64_t kGsOff = static_cast<uint64_t>(offsetof(FEXCore::Core::CpuStateFrame, State.gs_cached));
+        constexpr uint64_t kMxcsrOff = static_cast<uint64_t>(offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr));
+        constexpr uint64_t kFcwOff = static_cast<uint64_t>(offsetof(FEXCore::Core::CpuStateFrame, State.FCW));
+        constexpr uint64_t kFtwOff = static_cast<uint64_t>(offsetof(FEXCore::Core::CpuStateFrame, State.AbridgedFTW));
+        if (MW) {
+          uint8_t Fm = 0xffu;
+          bool NeedTls = false;
+          uint16_t TlsIsGs = 0u;
+          if (*MW == 8u && (Off == kFsOff || Off == kGsOff)) {
+            Fm = (Off == kGsOff) ? 2u : 1u;
+            NeedTls = true;
+            TlsIsGs = (Off == kGsOff) ? 1u : 0u;
+          } else if ((*MW == 4u || *MW == 8u) && Off == kMxcsrOff) {
+            Fm = 3u;
+          } else if ((*MW == 2u || *MW == 4u || *MW == 8u) && Off == kFcwOff) {
+            Fm = 4u;
+          } else if (Off == kFtwOff) {
+            Fm = 5u;
           }
-          (void)NodeTlsInfo.Set(IR.GetID(CN).Value, TlsBaseInfo{IsGs ? uint16_t{1u} : uint16_t{0u}, 0u});
-          break;
+          if (Fm != 0xffu) {
+            const auto Dst = AllocSsaTemp(CN);
+            if (!Dst) return Reject(Input.EntryRIP, "temp_slot_overflow", "LoadContext");
+            if (const char* E = Emit(Cir3Op::LoadCtxField, *MW, *Dst, 0u, 0u, Fm, 0u); E) {
+              return Reject(Input.EntryRIP, E, "LoadContext");
+            }
+            if (NeedTls) {
+              (void)NodeTlsInfo.Set(IR.GetID(CN).Value, TlsBaseInfo{TlsIsGs, 0u});
+            }
+            break;
+          }
         }
       }
-      const auto W = AluSizeToWidth(IROp->Size);
+      const auto W = MemSizeToWidth(IROp->Size);
       const auto GprIdx = GuestGprFromCtxOffset(static_cast<uint64_t>(P->Offset));
       if (!W || P->Class != FEXCore::IR::RegClass::GPR || !GprIdx) {
-        return Reject(Input.EntryRIP, "unsupported_loadctx", "LoadContext");
+        return Reject(Input.EntryRIP, "unsupported_loadctx", ClassifyLoadCtxReject());
       }
       const uint32_t Id = IR.GetID(CN).Value;
       if ((GprSignExtMask & (1u << *GprIdx)) != 0u) {
         (void)NodeSignExt.Set(Id, GprSignExt[*GprIdx]);
       }
-      if (CanAliasGprRead(Id, *GprIdx, *W)) {
+      if ((*W == 4u || *W == 8u) && CanAliasGprRead(Id, *GprIdx, *W)) {
         SetSlot(Id, *GprIdx);
         if (*GprIdx == kGuestRspSlot && *W == 8u) MarkRspDerived(CN, *GprIdx);
         break;
@@ -4158,6 +4201,25 @@ template<bool AllowMultiBlock>
       if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", OpName);
       if (const char* E = Emit(Cir3Op::ScalarFAluInsert, EW, *Dst, *S1, *S2, Fm, 0u); E) {
         return Reject(Input.EntryRIP, E, OpName);
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_VFSQRTSCALARINSERT: {
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_VFSqrtScalarInsert>(CN);
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) {
+        return Reject(Input.EntryRIP, "unsupported_vec_width", "VFSqrtScalarInsert");
+      }
+      const uint8_t EW = (IROp->ElementSize == FEXCore::IR::OpSize::i32Bit) ? 4u
+                       : (IROp->ElementSize == FEXCore::IR::OpSize::i64Bit) ? 8u : 0u;
+      if (EW == 0u) return Reject(Input.EntryRIP, "unsupported_fp_width", "VFSqrtScalarInsert");
+      const auto S1 = ResolveVecSlot(P->Vector1);
+      const auto S2 = ResolveVecSlot(P->Vector2);
+      if (!S1 || !S2) return Reject(Input.EntryRIP, "undef_vec_operand", "VFSqrtScalarInsert");
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", "VFSqrtScalarInsert");
+      if (const char* E = Emit(Cir3Op::ScalarFConvertCmp, EW, *Dst, *S1, *S2, 4u, 0u, 0u); E) {
+        return Reject(Input.EntryRIP, E, "VFSqrtScalarInsert");
       }
       break;
     }
@@ -7237,7 +7299,7 @@ template<bool AllowMultiBlock>
             }
           }
           if (OverwrittenInPushTail) {
-            if (*TargetSlot != kGuestRspSlot || Records.Count >= kCir3MaxRecords) {
+            if (*TargetSlot != kGuestRspSlot || Records.Count >= kCir3PreCompactCap) {
               return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
             }
             const auto SaveTmp = AllocRawTemp();
@@ -7527,7 +7589,7 @@ template<bool AllowMultiBlock>
       }
       return false;
     };
-    uint8_t Dropped1[kCir3MaxRecords];
+    uint8_t Dropped1[kCir3PreCompactCap];
     std::memset(Dropped1, 0, Records.Count);
     // 1a) Fuse standalone StorePF(t) onto earlier DiscardDst Add/Sub with matching producer.
     if (AnyStorePfOrAf) for (size_t i = 0u; i < PassEndInit; ++i) {
@@ -7883,7 +7945,7 @@ template<bool AllowMultiBlock>
       }
       return false;
     };
-    uint8_t Dropped3[kCir3MaxRecords];
+    uint8_t Dropped3[kCir3PreCompactCap];
     std::memset(Dropped3, 0, Records.Count);
     for (size_t j = 1u; j < Records.Count; ++j) {
       if (Dropped3[j]) continue;
@@ -8077,7 +8139,7 @@ template<bool AllowMultiBlock>
       }
       if (Op == Cir3Op::DivRem && (R.FlagsMode & 0x80u) != 0u) MarkGprRead(static_cast<uint8_t>(R.Reserved));
     };
-    uint8_t Keep[kCir3MaxRecords];
+    uint8_t Keep[kCir3PreCompactCap];
     for (size_t i = 0u; i < Records.Count; ++i) Keep[i] = 1u;
     size_t KeptCount = Records.Count;
     auto DropAt = [&](size_t Idx) noexcept {
@@ -8159,9 +8221,12 @@ template<bool AllowMultiBlock>
     }
   }
 
+  if (Records.Count > kCir3MaxRecords) {
+    return Reject(Input.EntryRIP, "record_count_overflow", "post_compact_blk_gt128");
+  }
   if constexpr (AllowMultiBlock) {
     if (Records.Count > OutBlk->Records.Cap) {
-      return Reject(Input.EntryRIP, "record_count_overflow");
+      return Reject(Input.EntryRIP, "record_count_overflow", "cir4_pool_gt512");
     }
     if (Records.Count > 0u) {
       std::memcpy(OutBlk->Records.Data, Records.Data, Records.Count * sizeof(Cir3Record));
@@ -8769,7 +8834,7 @@ template<bool AllowMultiBlock>
         }
         return (OutLiveVec & static_cast<uint8_t>(1u << (Slot - kCir3VecTempBase))) != 0u;
       };
-      uint8_t Dropped3[kCir3MaxRecords];
+      uint8_t Dropped3[kCir3PreCompactCap];
       std::memset(Dropped3, 0, LB[b].Records.Count);
       size_t Kept3 = LB[b].Records.Count;
       bool BlkChanged = false;
@@ -8904,7 +8969,7 @@ template<bool AllowMultiBlock>
     }
   }
 
-  if (TotalRecs > kCir3MaxRecords) return Reject(Input.EntryRIP, "record_count_overflow");
+  if (TotalRecs > kCir3MaxRecords) return Reject(Input.EntryRIP, "record_count_overflow", "cir4_post_compact_gt128");
   if (TotalGuestInsns < kCir3MinGuestInsns) return Reject(Input.EntryRIP, "guest_insn_count_invalid");
   size_t TotalBytes = kCir4HeaderBytes + BlockCount * kCir4BlockBytes + TotalRecs * kCir3RecordBytes;
   if (TotalBytes > kCir4MaxBytes) return Reject(Input.EntryRIP, "cir4_byte_size_overflow");

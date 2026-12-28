@@ -994,7 +994,7 @@ WAFEX_CIR_NOINLINE static uint32_t validate_cir3_record_cold(
     }
     case WAFEX_CIR3_OP_SCALAR_FCONVERT_CMP: {
       if (width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
-      if (fm > 3u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+      if (fm > 4u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
       if (imm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
       if (fm == 0u) {
         if (reserved != 4u && reserved != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
@@ -1014,8 +1014,13 @@ WAFEX_CIR_NOINLINE static uint32_t validate_cir3_record_cold(
           if (enforce_inline_undef) return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
           if (io_upward_use) *io_upward_use |= (1ULL << src2);
         }
-      } else {
+      } else if (fm == 3u) {
         if (reserved > 7u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
+        if (dst >= (uint8_t)WAFEX_CIR3_VEC_SLOTS ||
+            src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS ||
+            src2 >= (uint8_t)WAFEX_CIR3_VEC_SLOTS) return (uint32_t)WAFEX_CIR3_ERR_BAD_SLOT;
+      } else {
+        if (reserved != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED;
         if (dst >= (uint8_t)WAFEX_CIR3_VEC_SLOTS ||
             src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS ||
             src2 >= (uint8_t)WAFEX_CIR3_VEC_SLOTS) return (uint32_t)WAFEX_CIR3_ERR_BAD_SLOT;
@@ -1746,6 +1751,87 @@ static uint32_t shadow_load_with_forward(const Cir3ShadowState *st,
     return (uint32_t)WAFEX_CIR3_ERR_MEM_READ_FAULT;
   }
   return (uint32_t)WAFEX_CIR3_OK;
+}
+
+static uint64_t cir_isqrt_2w(uint64_t hi, uint64_t lo, int top_pair, int *out_nonzero_rem) {
+  uint64_t q = 0u;
+  uint64_t rem = 0u;
+  for (int i = top_pair; i >= 0; --i) {
+    const uint32_t shift = (uint32_t)(i * 2);
+    const uint64_t pair = (shift >= 64u)
+                              ? ((hi >> (shift - 64u)) & 3ULL)
+                              : ((lo >> shift) & 3ULL);
+    rem = (rem << 2) | pair;
+    const uint64_t trial = (q << 2) | 1ULL;
+    if (rem >= trial) {
+      rem -= trial;
+      q = (q << 1) | 1ULL;
+    } else {
+      q <<= 1;
+    }
+  }
+  *out_nonzero_rem = (rem != 0u);
+  return q;
+}
+
+static uint32_t cir_sqrt_f32_bits(uint32_t abits) {
+  const uint32_t sign = abits >> 31;
+  const uint32_t exp = (abits >> 23) & 0xffu;
+  const uint32_t frac = abits & 0x007fffffu;
+  if (exp == 0xffu) {
+    if (frac != 0u) return abits | 0x00400000u; /* quiet NaN propagation */
+    return sign ? 0xffc00000u : 0x7f800000u;   /* sqrt(-Inf)=indef QNaN, sqrt(+Inf)=+Inf */
+  }
+  if (exp == 0u && frac == 0u) return abits;   /* sqrt(+/-0.0) = +/-0.0 */
+  if (sign) return 0xffc00000u;                /* sqrt(negative) = indef QNaN */
+  int32_t e = 0;
+  uint64_t sig = 0u;
+  if (exp != 0u) {
+    e = (int32_t)exp - 127;
+    sig = 0x00800000ULL | (uint64_t)frac;
+  } else {
+    e = -126;
+    sig = (uint64_t)frac;
+    while ((sig & 0x00800000ULL) == 0u) { sig <<= 1; --e; }
+  }
+  if ((e & 1) != 0) { sig <<= 1; --e; }
+  uint32_t rexp = (uint32_t)((e / 2) + 127);
+  int nz = 0;
+  const uint64_t q = cir_isqrt_2w(0u, sig << 25, 24, &nz);
+  uint64_t m = q >> 1;
+  if ((q & 1u) != 0u && (nz || (m & 1u) != 0u)) ++m;
+  if (m == (1ULL << 24)) { m >>= 1; ++rexp; }
+  return (rexp << 23) | (uint32_t)(m & 0x007fffffu);
+}
+
+static uint64_t cir_sqrt_f64_bits(uint64_t abits) {
+  const uint64_t sign = abits >> 63;
+  const uint32_t exp = (uint32_t)((abits >> 52) & 0x7ffu);
+  const uint64_t frac = abits & 0x000fffffffffffffULL;
+  if (exp == 0x7ffu) {
+    if (frac != 0u) return abits | 0x0008000000000000ULL; /* quiet NaN propagation */
+    return sign ? 0xfff8000000000000ULL : 0x7ff0000000000000ULL;
+  }
+  if (exp == 0u && frac == 0u) return abits;
+  if (sign) return 0xfff8000000000000ULL;
+  int32_t e = 0;
+  uint64_t sig = 0u;
+  if (exp != 0u) {
+    e = (int32_t)exp - 1023;
+    sig = 0x0010000000000000ULL | frac;
+  } else {
+    e = -1022;
+    sig = frac;
+    while ((sig & 0x0010000000000000ULL) == 0u) { sig <<= 1; --e; }
+  }
+  if ((e & 1) != 0) { sig <<= 1; --e; }
+  uint64_t rexp = (uint64_t)(int64_t)((e / 2) + 1023);
+  int nz = 0;
+  const uint64_t q = cir_isqrt_2w(sig >> 10, sig << 54, 53, &nz);
+  uint64_t m = q >> 1;
+  if ((q & 1u) != 0u && (nz || (m & 1u) != 0u)) ++m;
+  if (m == (1ULL << 53)) { m >>= 1; ++rexp; }
+  return (rexp << 52) | (m & 0x000fffffffffffffULL);
 }
 
 WAFEX_CIR_NOINLINE static uint32_t exec_cir3_record_cold(
@@ -3798,8 +3884,8 @@ WAFEX_CIR_NOINLINE static uint32_t exec_cir3_record_cold(
         st->vec_dirty_mask |= dbit;
         return (uint32_t)WAFEX_CIR3_OK;
       }
-      // fm == 3u: VFCMPScalarInsert (cmpss / cmpsd), pred rsv in 0..7.
-      {
+      if (fm == 3u) {
+        // fm == 3u: VFCMPScalarInsert (cmpss / cmpsd), pred rsv in 0..7.
         uint32_t lerr = vec_ensure_loaded(st, src);
         if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
         lerr = vec_ensure_loaded(st, src2);
@@ -3845,6 +3931,26 @@ WAFEX_CIR_NOINLINE static uint32_t exec_cir3_record_cold(
           else if (rsv == 6u) match = unord || !(a < b);
           else                match = unord || !(a <= b);
           st->vec_lo[dst] = match ? 0xffffffffffffffffULL : 0ULL;
+        }
+        st->vec_hi[dst] = pres_hi;
+        const uint32_t dbit = 1u << dst;
+        st->vec_loaded_mask |= dbit;
+        st->vec_dirty_mask |= dbit;
+        return (uint32_t)WAFEX_CIR3_OK;
+      }
+      // fm == 4u: VFSqrtScalarInsert (sqrtss / sqrtsd), pure freestanding integer sqrt.
+      {
+        uint32_t lerr = vec_ensure_loaded(st, src);
+        if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+        lerr = vec_ensure_loaded(st, src2);
+        if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+        const uint64_t pres_lo = st->vec_lo[src];
+        const uint64_t pres_hi = st->vec_hi[src];
+        if (width == 4u) {
+          const uint32_t rbits = cir_sqrt_f32_bits((uint32_t)(st->vec_lo[src2] & 0xffffffffULL));
+          st->vec_lo[dst] = (pres_lo & 0xffffffff00000000ULL) | (uint64_t)rbits;
+        } else {
+          st->vec_lo[dst] = cir_sqrt_f64_bits(st->vec_lo[src2]);
         }
         st->vec_hi[dst] = pres_hi;
         const uint32_t dbit = 1u << dst;
