@@ -470,6 +470,7 @@ struct GuestIRCompiler::Impl {
   uint64_t ReuseSessionId {1u};
   uint64_t ReuseCodePageEpoch {1u};
   uint64_t ReusePageAuthFlags {1u};
+  bool ReuseExactFrontendCapture {false};
 #endif
   FEXCore::Core::CPUState::gdt_segment GDT[32] {};
   bool X86GdtInitialized {false};
@@ -1062,31 +1063,42 @@ struct GuestIRCompiler::Impl {
         Meta.VerifiedSnapshotReads = 1u;
         Meta.VerifiedMarkerCount = OutDecodedInsns;
 #endif
-        const bool IsClosed = CapturedIRListSnapshot::IsIRViewMultiblockClosed(
-            *Generated.IRView, Region.BasePC, Region.CodeSize, false);
-        Meta.MultiblockClosed = IsClosed;
-        // Record ProducerMaxInstructions=32 only when the decoder proved a
-        // complete, closed, non-truncated single block strictly below 32 insns
-        // with a terminal exit (Return or indirect dynamic jump).
-        const auto* BlockInfo = Thread->FrontendDecoder
-            ? Thread->FrontendDecoder->GetDecodedBlockInfo() : nullptr;
-        if (Arch == FEXCore::GuestArch::X86_64 && !Compat32 && IsClosed &&
+        // Fast scalar pre-gate before ANY IR walk when StoreOnlyBudgetProofEligible
+        // is enabled: ineligible non-32 / non-closed probes skip ClassifyClosedBlockForReuse
+        // entirely and hit RecordDeclinedColdProbeView's 3-instruction reject path.
+        const bool ScalarBudgetOk =
+            Arch == FEXCore::GuestArch::X86_64 && !Compat32 &&
             ReuseStoreKeyTemplate->BudgetContextSafe &&
             Region.MaxInstructions == 32u &&
             ReuseStoreKeyTemplate->MaxInstructions == Region.MaxInstructions &&
             OutDecodedInsns > 0u && OutDecodedInsns < Region.MaxInstructions &&
             Region.EntryPC == Region.BasePC && Region.CodeSize > 0u &&
             Region.CodeSize <= 4096ULL - (Region.EntryPC & 4095ULL) &&
-            Region.CodeSize <= UINT64_MAX - Region.EntryPC &&
-            BlockInfo && BlockInfo->Is64BitMode &&
-            BlockInfo->Blocks.size() == 1u && BlockInfo->CodePages.size() == 1u &&
-            *BlockInfo->CodePages.begin() == (Region.EntryPC & ~4095ULL)) {
-          const auto& Block = BlockInfo->Blocks[0];
-          using Status = FEXCore::Frontend::Decoder::DecodedBlockStatus;
-          if (Block.BlockStatus == Status::SUCCESS && Block.Entry == Region.EntryPC &&
-              Block.Size == ProvenSpan && Block.NumInstructions == OutDecodedInsns &&
-              CapturedIRListSnapshot::IsTerminalExitForBudgetProof(*Generated.IRView)) {
-            Meta.ProducerMaxInstructions = Region.MaxInstructions;
+            Region.CodeSize <= UINT64_MAX - Region.EntryPC;
+        bool IsClosed = false;
+        const bool NeedFullClassify =
+            ScalarBudgetOk || (ReuseSession == nullptr) || !ReuseSession->StoreOnlyBudgetProofEligible();
+        if (NeedFullClassify) {
+          const auto Class = CapturedIRListSnapshot::ClassifyClosedBlockForReuse(
+              *Generated.IRView, Region.BasePC, Region.CodeSize, false);
+          IsClosed = Class.MultiblockClosed;
+          Meta.MultiblockClosed = IsClosed;
+          // Record ProducerMaxInstructions=32 only when the decoder proved a
+          // complete, closed, non-truncated single block strictly below 32 insns
+          // with a terminal exit (Return or indirect dynamic jump).
+          if (ScalarBudgetOk && IsClosed && Class.TerminalExitForBudgetProof) {
+            const auto* BlockInfo = Thread->FrontendDecoder
+                ? Thread->FrontendDecoder->GetDecodedBlockInfo() : nullptr;
+            if (BlockInfo && BlockInfo->Is64BitMode &&
+                BlockInfo->Blocks.size() == 1u && BlockInfo->CodePages.size() == 1u &&
+                *BlockInfo->CodePages.begin() == (Region.EntryPC & ~4095ULL)) {
+              const auto& Block = BlockInfo->Blocks[0];
+              using Status = FEXCore::Frontend::Decoder::DecodedBlockStatus;
+              if (Block.BlockStatus == Status::SUCCESS && Block.Entry == Region.EntryPC &&
+                  Block.Size == ProvenSpan && Block.NumInstructions == OutDecodedInsns) {
+                Meta.ProducerMaxInstructions = Region.MaxInstructions;
+              }
+            }
           }
         }
         ColdFrontendReuseKeyView StoreView = *ReuseStoreKeyTemplate;
@@ -1195,7 +1207,8 @@ struct GuestIRCompiler::Impl {
       }
 #endif
 #if WAFEX_HAS_PRERA_CIR3_E2E
-      if (ReuseSession != nullptr && ReuseStoreKeyTemplate != nullptr && !ProbeCtx.Invoked &&
+      if (ReuseExactFrontendCapture && ReuseSession != nullptr &&
+          ReuseStoreKeyTemplate != nullptr && !ProbeCtx.Invoked &&
 #if defined(WAFEX_SNAPSHOT_COMPILER)
           snapshot_cold_destination() == nullptr && !snapshot_has_branch_page_request() &&
 #endif
@@ -1498,7 +1511,8 @@ void GuestIRCompiler::SetColdFrontendReuseCache(ColdFrontendReuseCache* Cache,
 void GuestIRCompiler::SetColdFrontendReuseSession(ColdProbeFallbackReuseSession* Session,
                                                   uint64_t SessionId,
                                                   uint64_t CodePageEpoch,
-                                                  uint64_t PageAuthFlags) noexcept {
+                                                  uint64_t PageAuthFlags,
+                                                  bool EnableExactFrontendCapture) noexcept {
 #if WAFEX_HAS_PRERA_CIR3_E2E
   if (!Impl_) {
     return;
@@ -1507,11 +1521,13 @@ void GuestIRCompiler::SetColdFrontendReuseSession(ColdProbeFallbackReuseSession*
   Impl_->ReuseSessionId = SessionId;
   Impl_->ReuseCodePageEpoch = CodePageEpoch;
   Impl_->ReusePageAuthFlags = PageAuthFlags;
+  Impl_->ReuseExactFrontendCapture = (Session != nullptr) && EnableExactFrontendCapture;
 #else
   (void)Session;
   (void)SessionId;
   (void)CodePageEpoch;
   (void)PageAuthFlags;
+  (void)EnableExactFrontendCapture;
 #endif
 }
 
@@ -1862,10 +1878,17 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
 
   // Zero-copy exact-match reuse key view (shared by producer store and consumer lookup).
   ColdFrontendReuseKeyView ReuseView {};
-  const bool CanUseReuse =
+  const bool IsPreRAColdProbe =
+      Impl_->PreRACir3Mode.Enabled || AutoGuard.ImplPtr != nullptr || Impl_->PreRAProbe != nullptr;
+  const bool NeedReuseView =
       (Impl_->ReuseSession != nullptr || Impl_->ReuseCache != nullptr) &&
       Code != nullptr && CodeSize > 0 &&
-      CodeSize <= UINT32_MAX && Arch == FEXCore::GuestArch::X86_64;
+      CodeSize <= UINT32_MAX && Arch == FEXCore::GuestArch::X86_64 &&
+      (IsPreRAColdProbe ||
+       Impl_->ReuseCache != nullptr ||
+       Impl_->ReuseExactFrontendCapture ||
+       (Impl_->ReuseSession != nullptr && Impl_->ReuseSession->MayContainEntryPC(EntryPC)));
+  const bool CanUseReuse = NeedReuseView;
   if (CanUseReuse) {
     ReuseView.GuestArch = static_cast<uint8_t>(Arch);
     ReuseView.EntryPC = EntryPC;
@@ -1928,8 +1951,10 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     bool GotRepeatable = false;
     if (Impl_->ReuseSession != nullptr) {
       if (Impl_->ReuseSession->MayContainEntryPC(EntryPC)) {
-        GotRepeatable = Impl_->ReuseSession->TryReuseExactRepeatableView(
-            ReuseView, RepeatableView, OutMeta, Reason);
+        if (Impl_->ReuseExactFrontendCapture) {
+          GotRepeatable = Impl_->ReuseSession->TryReuseExactRepeatableView(
+              ReuseView, RepeatableView, OutMeta, Reason);
+        }
         if (!GotRepeatable) {
           GotRepeatable = Impl_->ReuseSession->TryReuseCommonFrontendRepeatableView(
               ReuseView, RepeatableView, OutMeta, Reason);

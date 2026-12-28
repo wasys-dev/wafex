@@ -589,8 +589,18 @@ try {
     };
   };
   const offReport = runSameCode4x(compiler, 0n);
+  // mode=3 (fast Linux path): ZERO inner CIR3/CIR4 payload cache scans, ZERO exact MultiBlockJIT capture.
+  const mode3Report = runSameCode4x(compiler, 3n);
+  assert.equal(mode3Report.coldIrCacheHits, 0, "mode=3 must NOT scan/fill inner CIR payload cache");
+  assert.equal(mode3Report.exactRepeatHits, 0, "mode=3 must NOT capture/hit exact MultiBlockJIT frontend");
+  assert(mode3Report.reuseHits > 0, "mode=3 must still hit closed cold-decline->JIT reuse");
+  assert(mode3Report.decode < offReport.decode, `expected mode3_decode (${mode3Report.decode}) < off_decode (${offReport.decode})`);
+  assert(mode3Report.ra < offReport.ra, `expected mode3_ra (${mode3Report.ra}) < off_ra (${offReport.ra})`);
+  assert(mode3Report.wasmEmit < offReport.wasmEmit, `expected mode3_wasm_emit (${mode3Report.wasmEmit}) < off_wasm_emit (${offReport.wasmEmit})`);
+
+  // mode=15 (0x0f opt-in full cache): enables bit 2 (inner CIR cache) + bit 3 (exact MultiBlockJIT capture).
   const instAWasm = new Map();
-  const onReport = runSameCode4x(compiler, 3n, instAWasm);
+  const onReport = runSameCode4x(compiler, 15n, instAWasm);
   assert(onReport.decode < offReport.decode, `expected on_decode (${onReport.decode}) < off_decode (${offReport.decode})`);
   assert(onReport.ra < offReport.ra, `expected on_ra (${onReport.ra}) < off_ra (${offReport.ra})`);
   assert(onReport.wasmEmit < offReport.wasmEmit, `expected on_wasm_emit (${onReport.wasmEmit}) < off_wasm_emit (${offReport.wasmEmit})`);
@@ -599,8 +609,39 @@ try {
   assert(onReport.exactRepeatHits > 0, `expected repeatable exact frontend hits > 0, got ${onReport.exactRepeatHits}`);
   assert(onReport.reuseHits > 0, `expected reuse hits > 0, got ${onReport.reuseHits}`);
   console.log(
+    `PASS [MODE_BITMASK_SPLIT] mode3_inner_cir_hits=${mode3Report.coldIrCacheHits} mode3_exact_hits=${mode3Report.exactRepeatHits} mode3_reuse_hits=${mode3Report.reuseHits} mode15_cir_hits=${onReport.coldIrCacheHits} mode15_exact_hits=${onReport.exactRepeatHits}`
+  );
+  console.log(
     `PASS [SAME_CODE_COMPILE_COUNTS] off_decode=${offReport.decode} off_ra=${offReport.ra} off_wasm_emit=${offReport.wasmEmit} off_ms=${offReport.ms.toFixed(1)} on_decode=${onReport.decode} on_ra=${onReport.ra} on_cold_ir_gen=${onReport.coldIrGen} on_cold_ir_cache_hits=${onReport.coldIrCacheHits} on_exact_repeat_hits=${onReport.exactRepeatHits} on_wasm_emit=${onReport.wasmEmit} on_ms=${onReport.ms.toFixed(1)}`
   );
+
+  // 4c-ovh. Non-reusable overhead check: mode=1 vs mode=3 on 150 non-reusable blocks (open/direct-call/cutoff).
+  const NON_REUSABLE = [
+    { code: OPEN_DECLINE_CODE, count: 32 },
+    { code: DIR_CALL_REL_CODE, count: 32 },
+    { code: CUTOFF_CODE, count: 32 },
+  ];
+  const runNonReusable = (flags) => {
+    assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, flags), flags);
+    compiler.preRAColdControl(CTRL_RESET, 0n);
+    const t0 = performance.now();
+    for (let i = 0; i < 150; ++i) {
+      const fx = NON_REUSABLE[i % NON_REUSABLE.length];
+      const pc = 0x620000n + BigInt((i % 32) * 0x40);
+      const p = compiler.compile(pc, fx.code, fx.count, 8192, { coldTrial: true, coldProbe: true, coldReadOnly: true });
+      assert(p.coldDeclined);
+      const j = compiler.compile(pc, fx.code, 64, 8192, { multiblock: true, tailChaining: true, branchPage: true });
+      assert(j.block || j.needBranchPage !== undefined);
+    }
+    return performance.now() - t0;
+  };
+  const m1Ms = runNonReusable(1n);
+  const m3Ms = runNonReusable(3n);
+  const m3DeltaPct = m1Ms > 0 ? (((m3Ms - m1Ms) / m1Ms) * 100) : 0;
+  console.log(`PASS [MODE3_OVERHEAD_CHECK] pairs=150 mode1_ms=${m1Ms.toFixed(1)} mode3_ms=${m3Ms.toFixed(1)} delta_pct=${m3DeltaPct.toFixed(2)}`);
+
+  // Re-run mode=15 workload right before export so instA holds the exact 5 CFIR entries.
+  runSameCode4x(compiler, 15n, instAWasm);
 
   // 4d. Real 2-Wasm-Instance Cross-Process CFIR Batch Export -> Fresh Instance B Import:
   const exported = compiler.exportFrontendBatchSince(0n);
@@ -616,7 +657,7 @@ try {
   });
   try {
     const bstat = (m) => Number(instB.preRAColdStats(m));
-    assert.equal(instB.preRAColdControl(CTRL_SET_FLAGS, 3n), 3n);
+    assert.equal(instB.preRAColdControl(CTRL_SET_FLAGS, 15n), 15n);
     instB.preRAColdControl(CTRL_RESET, 0n);
 
     // Tampered blob must fail closed before mutating instB.

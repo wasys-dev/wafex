@@ -619,7 +619,9 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
       (page2_staged ? 16ULL : 0ULL);
   const bool run_prera_export = (cold_destination != nullptr) && ((pre_ra_flags & 1u) != 0u);
   const bool run_reuse_session = (pre_ra_flags & 2u) != 0u;
-  if (run_prera_export && run_reuse_session && !page2_staged) {
+  const bool run_inner_cir_cache = (pre_ra_flags & 4u) != 0u;
+  const bool run_exact_jit_capture = (pre_ra_flags & 8u) != 0u;
+  if (run_prera_export && run_inner_cir_cache && !page2_staged) {
     if (const auto* cached = lookup_cir3_cache(
             r.pc, r.bytes, r.length, pre_ra_code_page_epoch, page_auth_flags,
             r.count, isa, static_cast<uint32_t>(addr_mode), mode, cold_read_only, compat32)) {
@@ -653,7 +655,8 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   compiler->SetPreRACir3Mode({run_prera_export, false, cold_read_only, false});
   compiler->SetColdFrontendReuseSession(
       run_reuse_session ? &pre_ra_reuse_session : nullptr,
-      pre_ra_session_id, pre_ra_code_page_epoch, page_auth_flags);
+      pre_ra_session_id, pre_ra_code_page_epoch, page_auth_flags,
+      run_exact_jit_capture);
 #endif
   const auto out = compiler->CompileRegion(guest_arch, r.bytes, r.length, r.pc,
                                           r.pc, r.count, false, r.pages, tail_chaining, {}, addr_mode, hoist_fastmem, elide_straightline_budget, multiblock, inline_tlb, compat32);
@@ -708,7 +711,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
     const uint32_t op_cnt = t.ShortCircuitedBeforeRA ? t.PreTotalOps : t.PostTotalOps;
     if (t.ShortCircuitedBeforeRA) {
       ++pre_ra_cold_ir_gen;
-      if (run_reuse_session && !page2_staged && out.DecodedBytes > 0u &&
+      if (run_inner_cir_cache && !page2_staged && out.DecodedBytes > 0u &&
           out.DecodedBytes <= r.length && markers == out.DecodedInstructions) {
         ColdIRCacheEntry entry {};
         entry.EntryPC = r.pc;
@@ -838,17 +841,23 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
   case 0u:
     return pre_ra_flags;
   case 1u:
-    pre_ra_flags = static_cast<uint32_t>(arg & 3u);
+    // Bitmask: 0x01=Pre-RA cold export, 0x02=cold-decline->JIT reuse,
+    //          0x04=opt-in inner CIR3/CIR4 payload cache,
+    //          0x08=opt-in same-PC MultiBlockJIT exact-frontend capture.
+    pre_ra_flags = static_cast<uint32_t>(arg & 15u);
     pre_ra_reuse_session.SetStoreOnlyBudgetProofEligible(true);
     if ((pre_ra_flags & 2u) == 0u) {
       (void)pre_ra_reuse_session.InvalidateAll();
+    }
+    if ((pre_ra_flags & 4u) == 0u) {
       clear_cir3_cache();
     }
     if (compiler) {
       compiler->SetPreRACir3Mode({false, false, false, false});
       compiler->SetColdFrontendReuseSession(
           ((pre_ra_flags & 2u) != 0u) ? &pre_ra_reuse_session : nullptr,
-          pre_ra_session_id, pre_ra_code_page_epoch, 0u);
+          pre_ra_session_id, pre_ra_code_page_epoch, 0u,
+          (pre_ra_flags & 8u) != 0u);
     }
     return pre_ra_flags;
   case 2u:

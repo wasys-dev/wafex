@@ -151,7 +151,8 @@ public:
   void SetColdFrontendReuseSession(ColdProbeFallbackReuseSession* Session,
                                    uint64_t SessionId = 1u,
                                    uint64_t CodePageEpoch = 1u,
-                                   uint64_t PageAuthFlags = 1u) noexcept;
+                                   uint64_t PageAuthFlags = 1u,
+                                   bool EnableExactFrontendCapture = false) noexcept;
 
   GuestIRCompileResult CompileRegion(
       FEXCore::GuestArch Arch,
