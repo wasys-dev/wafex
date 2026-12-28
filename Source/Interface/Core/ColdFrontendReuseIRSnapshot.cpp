@@ -6043,7 +6043,7 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
     size_t OldTargetBytes = 0U;
     if (Target == kInvalidSlotIdx) {
       if (ActiveCount_ >= MaxEntries_ ||
-          (ActiveCount_ > 0U && NeedBytes > MaxTotalBytes_ - TotalStorageBytes_)) {
+          (ActiveCount_ > 0U && (TotalStorageBytes_ >= MaxTotalBytes_ || NeedBytes > MaxTotalBytes_ - TotalStorageBytes_))) {
         Target = SelectEvictionVictim();
         const bool ByteEvict = (ActiveCount_ < MaxEntries_);
         OldEntryPC = Slots_[Target].Data.Key.EntryPC;
@@ -6052,11 +6052,15 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
             ? (TotalStorageBytes_ - OldTargetBytes) : 0U;
         Slots_[Target].Data.Snapshot.CompactUsedBytes = 0U;
         Slots_[Target].ReuseToken = 0U;
+        EvictHotForSlot(Target);
+        ReleaseGuestBlob(Slots_[Target].P1PoolIdx);
+        ReleaseGuestBlob(Slots_[Target].P2PoolIdx);
         IndexErase(Target, OldEntryPC);
         ++CacheStats_.Evictions; ++EvictsSinceBloomRefresh_;
         if (ByteEvict) { ++CacheStats_.ByteBudgetEvictions; }
         Evicted = true;
-        while (ActiveCount_ > 1U && NeedBytes > MaxTotalBytes_ - TotalStorageBytes_) {
+        MoveToFront(Target);
+        while (ActiveCount_ > 1U && (TotalStorageBytes_ >= MaxTotalBytes_ || NeedBytes > MaxTotalBytes_ - TotalStorageBytes_)) {
           const uint32_t ExtraIdx = SelectEvictionVictim(Target);
           if (ExtraIdx == kInvalidSlotIdx || ExtraIdx == Target) { break; }
           IndexErase(ExtraIdx, Slots_[ExtraIdx].Data.Key.EntryPC);
@@ -6071,8 +6075,8 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
           Target = static_cast<uint32_t>(Slots_.size()); Slots_.emplace_back();
         }
         ++ActiveCount_;
+        PushFrontActive(Target);
       }
-      PushFrontActive(Target);
       Slots_[Target].Active = true;
       Slots_[Target].ReuseToken = 0U;
     } else {
@@ -6081,8 +6085,11 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
           ? (TotalStorageBytes_ - OldTargetBytes) : 0U;
       Slots_[Target].Data.Snapshot.CompactUsedBytes = 0U;
       Slots_[Target].ReuseToken = 0U;
+      EvictHotForSlot(Target);
+      ReleaseGuestBlob(Slots_[Target].P1PoolIdx);
+      ReleaseGuestBlob(Slots_[Target].P2PoolIdx);
       MoveToFront(Target);
-      while (ActiveCount_ > 1U && NeedBytes > MaxTotalBytes_ - TotalStorageBytes_) {
+      while (ActiveCount_ > 1U && (TotalStorageBytes_ >= MaxTotalBytes_ || NeedBytes > MaxTotalBytes_ - TotalStorageBytes_)) {
         const uint32_t ExtraIdx = SelectEvictionVictim(Target);
         if (ExtraIdx == kInvalidSlotIdx || ExtraIdx == Target) { break; }
         IndexErase(ExtraIdx, Slots_[ExtraIdx].Data.Key.EntryPC);
