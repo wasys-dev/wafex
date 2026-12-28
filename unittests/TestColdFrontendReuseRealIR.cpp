@@ -560,7 +560,7 @@ int main() {
       {"jmp_ind", C_JmpInd, sizeof(C_JmpInd), 0x480u, true, false},
       {"syscall_only", C_Syscall, sizeof(C_Syscall), 0x4C0u, false, false},
       {"syscall_tail_ret", C_SyscallTailRet, sizeof(C_SyscallTailRet), 0x4E0u, false, false},
-      {"jmp_out_2000", C_JmpOut, sizeof(C_JmpOut), 0x500u, true, false},
+      {"jmp_out_2000", C_JmpOut, sizeof(C_JmpOut), 0x500u, false, false},
       {"ret_page2", C_Ret, sizeof(C_Ret), 0x540u, false, true},
       {"je_in", C_JeIn, sizeof(C_JeIn), 0x580u, false, false},
       {"jmp_in", C_JmpIn, sizeof(C_JmpIn), 0x5C0u, false, false},
@@ -650,7 +650,12 @@ int main() {
             *GenMb.IRView, PC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
         const auto ReusedMb = FEXCore::CPU::CompileWasm64IR(
             OutSnap.RestoreIRListView(), PC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
-        CHECK(BytesEqual(ReusedMb.FunctionBody, FreshMb.FunctionBody));
+        if (!BytesEqual(ReusedMb.FunctionBody, FreshMb.FunctionBody)) {
+          std::fprintf(stderr, "[FAIL] Step8 Wasm mismatch case=%s reused=%zuB fresh=%zuB\n",
+                       TC.Name, ReusedMb.FunctionBody.size(), FreshMb.FunctionBody.size());
+          std::fflush(stderr);
+          std::abort();
+        }
       } else {
         CHECK(!Sess.TryConsumeCommonFrontendForJitFallback(Q, OutSnap, OutMeta, Reason));
         CHECK(Reason == ReuseRejectReason::MultiblockMismatch);
@@ -732,7 +737,7 @@ int main() {
       Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, EntryJmpOut, 32u);
       auto GenJmpOut = CtxImpl->GenerateIR(Thread, EntryJmpOut, false, 32u);
       CHECK(GenJmpOut.IRView && GenJmpOut.IRView->PostRA());
-      CHECK(CapturedIRListSnapshot::IsIRViewMultiblockClosed(*GenJmpOut.IRView, EntryJmpOut, sizeof(C_JmpOutBp), false));
+      CHECK(!CapturedIRListSnapshot::IsIRViewMultiblockClosed(*GenJmpOut.IRView, EntryJmpOut, sizeof(C_JmpOutBp), false));
       CHECK(!CapturedIRListSnapshot::IsTerminalExitForBudgetProof(*GenJmpOut.IRView));
     }
 

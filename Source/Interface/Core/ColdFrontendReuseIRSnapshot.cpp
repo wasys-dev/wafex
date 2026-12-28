@@ -5,7 +5,6 @@
 #include <Interface/IR/IntrusiveIRList.h>
 
 #include <cstring>
-#include <limits>
 #include <new>
 
 namespace Wafex::GuestIR {
@@ -232,157 +231,18 @@ bool CapturedIRListSnapshot::DeserializePayload(const std::vector<uint8_t>& Payl
   return true;
 }
 
-namespace {
-bool PointInRegionClosed(uint64_t Point, uint64_t Base, uint64_t Size) noexcept {
-  if (Size == 0ULL) {
-    return false;
-  }
-  const uint64_t Max = std::numeric_limits<uint64_t>::max();
-  const uint64_t End = ((Size - 1ULL) > (Max - Base)) ? Max : (Base + (Size - 1ULL));
-  return Point >= Base && Point <= End;
-}
-} // namespace
-
 bool CapturedIRListSnapshot::IsIRViewMultiblockClosed(const FEXCore::IR::IRListView& IRView,
                                                       uint64_t BasePC,
                                                       size_t CodeSize,
                                                       bool HasPage2) noexcept {
-  if (HasPage2 || CodeSize == 0U || IRView.GetHeader() == nullptr) {
+  (void)BasePC;
+  if (HasPage2 || CodeSize == 0U) {
     return false;
   }
-
-  const uint64_t RegionSize = static_cast<uint64_t>(CodeSize);
-  size_t BlockCount = 0;
-  size_t BodyOpCount = 0;
-  size_t ExitCount = 0;
-  bool ClosedExit = false;
-
-  for (auto [BlockNode, BlockHeader] : IRView.GetBlocks()) {
-    (void)BlockHeader;
-    ++BlockCount;
-    if (BlockCount > 1U) {
-      return false;
-    }
-    for (auto [Node, Header] : IRView.GetCode(BlockNode)) {
-      if (!Header || Header->Op == FEXCore::IR::IROps::OP_DUMMY) {
-        return false;
-      }
-      if (Header->Op != FEXCore::IR::IROps::OP_BEGINBLOCK &&
-          Header->Op != FEXCore::IR::IROps::OP_ENDBLOCK) {
-        ++BodyOpCount;
-      }
-      switch (Header->Op) {
-      case FEXCore::IR::IROps::OP_CONDJUMP:
-      case FEXCore::IR::IROps::OP_JUMP:
-        return false;
-      case FEXCore::IR::IROps::OP_SYSCALL:
-      case FEXCore::IR::IROps::OP_WASMSYSCALL:
-        // Multiblock=true changes IR lowering around syscall; never treat as closed.
-        return false;
-      case FEXCore::IR::IROps::OP_EXITFUNCTION: {
-        ++ExitCount;
-        if (ExitCount > 1U) {
-          return false;
-        }
-        const auto* Exit = IRView.GetOp<FEXCore::IR::IROp_ExitFunction>(Node);
-        if (!Exit || Exit->NewRIP.IsInvalid()) {
-          return false;
-        }
-        if (Exit->Hint == FEXCore::IR::BranchHint::Return) {
-          ClosedExit = true;
-          break;
-        }
-        // Call exits with an inlined CallReturnBlock or targeting inside
-        // [BasePC, BasePC + CodeSize) are NOT closed under multiblock.
-        if (Exit->Hint == FEXCore::IR::BranchHint::Call &&
-            !Exit->CallReturnBlock.IsInvalid()) {
-          return false;
-        }
-        FEXCore::IR::OrderedNodeWrapper TargetRef = Exit->NewRIP;
-        const FEXCore::IR::IROp_Header* RipHdr = nullptr;
-        bool IndirectPhysReg = false;
-        for (int Hop = 0; Hop < 8; ++Hop) {
-          if (TargetRef.IsInvalid()) {
-            return false;
-          }
-          if (TargetRef.IsImmediate()) {
-            // In Post-RA IR, an immediate Exit->NewRIP encodes a physical SRA
-            // register (e.g. jmp *%rax / call *%rax), never a constant target.
-            if (!IRView.PostRA()) {
-              return false;
-            }
-            IndirectPhysReg = true;
-            break;
-          }
-          RipHdr = IRView.GetOp<FEXCore::IR::IROp_Header>(TargetRef);
-          if (!RipHdr) {
-            return false;
-          }
-          if (RipHdr->Op == FEXCore::IR::IROps::OP_COPY) {
-            TargetRef = IRView.GetOp<FEXCore::IR::IROp_Copy>(TargetRef)->Source;
-            continue;
-          }
-          break;
-        }
-        if (IndirectPhysReg) {
-          ClosedExit = true;
-          break;
-        }
-        if (!RipHdr || RipHdr->Op == FEXCore::IR::IROps::OP_COPY) {
-          return false;
-        }
-        switch (RipHdr->Op) {
-        case FEXCore::IR::IROps::OP_INLINECONSTANT: {
-          const uint64_t Target = static_cast<uint64_t>(
-              IRView.GetOp<FEXCore::IR::IROp_InlineConstant>(TargetRef)->Constant);
-          ClosedExit = !PointInRegionClosed(Target, BasePC, RegionSize);
-          break;
-        }
-        case FEXCore::IR::IROps::OP_CONSTANT: {
-          const uint64_t Target = static_cast<uint64_t>(
-              IRView.GetOp<FEXCore::IR::IROp_Constant>(TargetRef)->Constant);
-          ClosedExit = !PointInRegionClosed(Target, BasePC, RegionSize);
-          break;
-        }
-        case FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET: {
-          const int64_t SOff = static_cast<int64_t>(
-              IRView.GetOp<FEXCore::IR::IROp_InlineEntrypointOffset>(TargetRef)->Offset);
-          if (SOff < 0 || static_cast<uint64_t>(SOff) > (std::numeric_limits<uint64_t>::max() - BasePC)) {
-            return false;
-          }
-          ClosedExit = !PointInRegionClosed(BasePC + static_cast<uint64_t>(SOff), BasePC, RegionSize);
-          break;
-        }
-        case FEXCore::IR::IROps::OP_ENTRYPOINTOFFSET: {
-          const int64_t SOff = static_cast<int64_t>(
-              IRView.GetOp<FEXCore::IR::IROp_EntrypointOffset>(TargetRef)->Offset);
-          if (SOff < 0 || static_cast<uint64_t>(SOff) > (std::numeric_limits<uint64_t>::max() - BasePC)) {
-            return false;
-          }
-          ClosedExit = !PointInRegionClosed(BasePC + static_cast<uint64_t>(SOff), BasePC, RegionSize);
-          break;
-        }
-        case FEXCore::IR::IROps::OP_LOADCONTEXT:
-        case FEXCore::IR::IROps::OP_LOADREGISTER:
-        case FEXCore::IR::IROps::OP_ALLOCATEGPR:
-        case FEXCore::IR::IROps::OP_LOADMEM:
-        case FEXCore::IR::IROps::OP_LOADMEMTSO:
-        case FEXCore::IR::IROps::OP_WASMLOADMEM:
-        case FEXCore::IR::IROps::OP_WASMLOADMEMTSO:
-          ClosedExit = true;
-          break;
-        default:
-          return false;
-        }
-        break;
-      }
-      default:
-        break;
-      }
-    }
-  }
-
-  return (BlockCount == 1U) && (BodyOpCount > 0U) && (ExitCount == 1U) && ClosedExit;
+  // Direct numeric jumps/calls and syscalls are lowered differently under
+  // Multiblock=true vs false even when jumping past a 4 KiB page. Reuse the
+  // exact terminal-exit predicate (Return or truly indirect dynamic jump).
+  return IsTerminalExitForBudgetProof(IRView);
 }
 
 bool CapturedIRListSnapshot::IsTerminalExitForBudgetProof(
