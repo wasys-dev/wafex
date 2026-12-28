@@ -190,6 +190,38 @@ int main(void) {
     assert(mem.writes == 0u && memcmp(frame, orig, sizeof(frame)) == 0);
   }
 
+  /* 4. Indirect CALL *[rsp] (Load(temp18, rsp, 0) + Const(ret_addr) + Store(rsp-8, ret_addr) + Sub(rsp, 8) + IndirectJmp(temp18)). */
+  {
+    size_t len = init_hdr3(buf, kEntry, 0ULL, 0ULL, (uint8_t)WAFEX_CIR3_TERM_INDIRECT_JMP, 18u, 1u, 4u);
+    emit_rec(buf, 0u, (uint8_t)WAFEX_CIR3_OP_LOAD, 8u, 18u, 4u, 0u, 0u, 0u, 0u);
+    emit_rec(buf, 1u, (uint8_t)WAFEX_CIR3_OP_CONST, 8u, 62u, 0u, 0u, (uint8_t)WAFEX_CIR3_FM_IMM_MODE, 0u, kRet);
+    emit_rec(buf, 2u, (uint8_t)WAFEX_CIR3_OP_STORE, 8u, 0u, 4u, 62u, (uint8_t)WAFEX_CIR3_FM_IMM_MODE, 0u, (uint64_t)-8LL);
+    emit_rec(buf, 3u, (uint8_t)WAFEX_CIR3_OP_SUB, 8u, 4u, 4u, 0u, (uint8_t)WAFEX_CIR3_FM_IMM_MODE, 0u, 8ULL);
+
+    memset(&mem, 0, sizeof(mem)); mem.base = 0x30000ULL;
+    wr64(mem.page + 0x400ULL, kCallee);
+    memset(frame, 0, sizeof(frame));
+    wr64(frame + SnapshotRip, kEntry);
+    wr64(frame + SnapshotGpr + 4u * 8u, mem.base + 0x400ULL);
+    memset(&res, 0, sizeof(res));
+    assert(WafexColdIR2BExecute(frame, sizeof(frame), buf, len, 8u, &ops, &res) == 1);
+    assert(res.next_rip == kCallee && res.taken == 1u);
+    assert(rd64(frame + SnapshotGpr + 4u * 8u) == mem.base + 0x3f8ULL);
+    assert(rd64(mem.page + 0x3f8ULL) == kRet && mem.writes == 1u);
+
+    /* RO stack page fails closed with zero mutation (exact entry RIP & old RSP). */
+    memset(&mem, 0, sizeof(mem)); mem.base = 0x30000ULL; mem.read_only = 1;
+    wr64(mem.page + 0x400ULL, kCallee);
+    memset(frame, 0, sizeof(frame));
+    wr64(frame + SnapshotRip, kEntry);
+    wr64(frame + SnapshotGpr + 4u * 8u, mem.base + 0x400ULL);
+    memcpy(orig, frame, sizeof(frame));
+    memset(&res, 0, sizeof(res));
+    assert(WafexColdIR2BExecute(frame, sizeof(frame), buf, len, 8u, &ops, &res) == 0);
+    assert(res.status == WAFEX_CIR3_ERR_MEM_PROBE_FAULT && mem.writes == 0u);
+    assert(memcmp(frame, orig, sizeof(frame)) == 0);
+  }
+
   printf("PASS H3-w450-cir-cold-gen-cost-test\n");
   return 0;
 }

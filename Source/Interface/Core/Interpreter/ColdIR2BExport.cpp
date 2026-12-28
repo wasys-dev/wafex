@@ -224,7 +224,7 @@ ColdIR2BExportResult Reject(uint64_t EntryRIP, std::string Reason, std::string O
 
 struct AfHelperInfo { bool IsNot = false; uint8_t Slot = 0; uint8_t Src1 = 0; uint8_t Src2 = 0; };
 struct BlockEntry { FEXCore::IR::Ref Node; uint32_t ID; uint32_t GuestEntryOffset; bool GuestBlockBoundary; };
-struct PendingPushInfo { uint8_t ValSlot = 0; bool IsCallRetAddr = false; uint64_t RetAddr = 0; size_t RecIdx = 0; size_t SubRecIdx = 0; };
+struct PendingPushInfo { uint8_t ValSlot = 0; bool IsCallRetAddr = false; bool IsInlineConst = false; uint64_t RetAddr = 0; size_t RecIdx = 0; size_t SubRecIdx = 0; };
 struct PendingPopInfo { uint8_t OutSlot = 0; size_t LoadRecIdx = 0; size_t AddRecIdx = 0; bool IsPopTwo = false; uint8_t PopTwoOut1 = 0; };
 
 struct LoweredBlock {
@@ -393,6 +393,9 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
     }
     if (LastPlainSubDstSlot && *LastPlainSubDstSlot == WrittenDst) {
       LastPlainSubDstSlot.reset();
+    }
+    if (WrittenDst == kGuestRspSlot) {
+      LastPush.reset();
     }
   };
 
@@ -1181,7 +1184,9 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (auto E = Emit(Cir3Op::Const, *W, *Dst, 0u, 0u, kCir3FlagImmMode, Imm); !E.empty()) {
         return Reject(Input.EntryRIP, std::move(E), "EntrypointOffset");
       }
-      LastEpOffsetDef = {*Dst, Imm};
+      if (*W == 8u) {
+        LastEpOffsetDef = {*Dst, Imm};
+      }
       break;
     }
 
@@ -1604,7 +1609,15 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       // H1 W382: support inline-const Push values (push imm) and temp/non-rsp Dst/Addr shapes.
       std::optional<uint8_t> Val = TryResolveRegSlot(IR, P->Value);
       bool ValIsConst = false;
+      bool ValIsInlineEpOffset = false;
+      uint64_t InlineEpAddr = 0u;
       if (!Val) {
+        if (!P->Value.IsImmediate()) {
+          if (const auto* VH = IR.GetOp<FEXCore::IR::IROp_Header>(P->Value)) {
+            ValIsInlineEpOffset = (VH->Op == FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET ||
+                                   VH->Op == FEXCore::IR::IROps::OP_ENTRYPOINTOFFSET);
+          }
+        }
         const auto CVal = TryResolveInlineConst(IR, P->Value, Input.EntryRIP);
         if (!CVal) return Reject(Input.EntryRIP, "unsupported_push_shape", "Push");
         if (auto E = Emit(Cir3Op::Const, 8u, kCir3ScratchSlotA, 0u, 0u, kCir3FlagImmMode, *CVal); !E.empty()) {
@@ -1612,6 +1625,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         }
         Val = kCir3ScratchSlotA;
         ValIsConst = true;
+        InlineEpAddr = *CVal;
       }
       // Emit STORE [addr - 8], val followed by dst = addr - 8 (keeps old addr for `push rsp`!).
       const size_t StoreIdx = Records.size();
@@ -1622,9 +1636,15 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       if (auto E = Emit(Cir3Op::Sub, 8u, *Dst, *Addr, 0u, kCir3FlagImmMode, 8ULL); !E.empty()) {
         return Reject(Input.EntryRIP, std::move(E), "Push");
       }
-      if (!ValIsConst && *Dst == kGuestRspSlot && *Addr == kGuestRspSlot) {
-        const bool IsRetAddr = LastEpOffsetDef.has_value() && LastEpOffsetDef->first == *Val;
-        LastPush = PendingPushInfo{*Val, IsRetAddr, IsRetAddr ? LastEpOffsetDef->second : 0u, StoreIdx, SubIdx};
+      if (*Dst == kGuestRspSlot && *Addr == kGuestRspSlot) {
+        if (!ValIsConst) {
+          const bool IsRetAddr = LastEpOffsetDef.has_value() && LastEpOffsetDef->first == *Val;
+          LastPush = PendingPushInfo{*Val, IsRetAddr, false, IsRetAddr ? LastEpOffsetDef->second : 0u, StoreIdx, SubIdx};
+        } else if (ValIsInlineEpOffset) {
+          LastPush = PendingPushInfo{*Val, true, true, InlineEpAddr, StoreIdx, SubIdx};
+        } else {
+          LastPush.reset();
+        }
       } else {
         LastPush.reset();
       }
@@ -1680,6 +1700,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       } else {
         LastPop.reset();
       }
+      LastPush.reset();
       break;
     }
 
@@ -1715,6 +1736,7 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       } else {
         LastPop.reset();
       }
+      LastPush.reset();
       break;
     }
 
@@ -4190,15 +4212,53 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         }
       }
       if (E->Hint == FEXCore::IR::BranchHint::Call) {
-        const auto Target = TryResolveInlineConst(IR, E->NewRIP, Input.EntryRIP);
-        // Fast path: fold adjacent trailing Push(ret_addr) + Exit(Call, const_target)
-        // into native term_kind=3 (CallRel), saving explicit STORE+SUB records.
-        if (Target && IsCanonicalRIP(*Target) && LastPush && LastPush->IsCallRetAddr &&
-            Records.size() >= 2u && LastPush->SubRecIdx < Records.size() &&
-            LastPush->RecIdx + 1u == LastPush->SubRecIdx &&
-            TotalStores > 0u && TotalStores <= kCir3MaxStores) {
-          std::vector<Cir3Record> SavedTail;
-          bool TailOk = true;
+        // Fail-closed positive proof: NEVER emit CallRel, DirectJmp, or IndirectJmp
+        // for BranchHint::Call unless the lowered CIR records positively prove ONE
+        // exact return-address push + RSP-=8 update with no post-push RSP clobber,
+        // double-decrement, memory store, or target-slot alias/overwrite.
+        auto VerifyCallPushTail = [&](std::optional<uint8_t> IndirectTargetSlot,
+                                      std::vector<Cir3Record>& SavedTail) -> bool {
+          if (!LastPush || !LastPush->IsCallRetAddr || LastPush->ValSlot == kGuestRspSlot ||
+              !IsCanonicalRIP(LastPush->RetAddr) ||
+              TotalStores == 0u || TotalStores > kCir3MaxStores ||
+              Records.size() < 2u || LastPush->SubRecIdx >= Records.size() ||
+              LastPush->RecIdx + 1u != LastPush->SubRecIdx) {
+            return false;
+          }
+          if (!E->CallReturnAddress.IsInvalid()) {
+            const auto CallRet = TryResolveInlineConst(IR, E->CallReturnAddress, Input.EntryRIP);
+            if (!CallRet || !IsCanonicalRIP(*CallRet) || *CallRet != LastPush->RetAddr) {
+              return false;
+            }
+          } else if (Input.GuestCodeBytes > UINT64_MAX - Input.EntryRIP ||
+                     LastPush->RetAddr != Input.EntryRIP + Input.GuestCodeBytes) {
+            return false;
+          }
+          const auto& PushSt = Records[LastPush->RecIdx];
+          if (static_cast<Cir3Op>(PushSt.Op) != Cir3Op::Store || PushSt.Width != 8u ||
+              PushSt.Dst != 0u || PushSt.Src != kGuestRspSlot || PushSt.Src2 != LastPush->ValSlot ||
+              PushSt.FlagsMode != kCir3FlagImmMode || PushSt.Imm != static_cast<uint64_t>(-8LL)) {
+            return false;
+          }
+          const auto& PushSub = Records[LastPush->SubRecIdx];
+          if (static_cast<Cir3Op>(PushSub.Op) != Cir3Op::Sub || PushSub.Width != 8u ||
+              PushSub.Dst != kGuestRspSlot || PushSub.Src != kGuestRspSlot || PushSub.Src2 != 0u ||
+              PushSub.FlagsMode != kCir3FlagImmMode || PushSub.Imm != 8ULL) {
+            return false;
+          }
+          if (LastPush->IsInlineConst) {
+            if (LastPush->RecIdx < 1u) return false;
+            const auto& PushConst = Records[LastPush->RecIdx - 1u];
+            if (static_cast<Cir3Op>(PushConst.Op) != Cir3Op::Const || PushConst.Width != 8u ||
+                PushConst.Dst != LastPush->ValSlot || PushConst.Src != 0u || PushConst.Src2 != 0u ||
+                PushConst.FlagsMode != kCir3FlagImmMode || PushConst.Imm != LastPush->RetAddr) {
+              return false;
+            }
+            if (IndirectTargetSlot && *IndirectTargetSlot == LastPush->ValSlot) {
+              return false;
+            }
+          }
+          SavedTail.clear();
           for (size_t k = LastPush->SubRecIdx + 1u; k < Records.size(); ++k) {
             const auto OpK = static_cast<Cir3Op>(Records[k].Op);
             const bool WritesGpr = (OpK == Cir3Op::LoadNzcv || OpK == Cir3Op::LoadPf ||
@@ -4206,9 +4266,9 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
             const bool ReadsSrc = (OpK == Cir3Op::Xor || OpK == Cir3Op::StoreNzcv ||
                                    OpK == Cir3Op::StorePf || OpK == Cir3Op::StoreAf);
             if ((WritesGpr && Records[k].Dst == kGuestRspSlot) ||
-                (ReadsSrc && Records[k].Src == kGuestRspSlot)) {
-              TailOk = false;
-              break;
+                (ReadsSrc && Records[k].Src == kGuestRspSlot) ||
+                (IndirectTargetSlot && WritesGpr && Records[k].Dst == *IndirectTargetSlot)) {
+              return false;
             }
             if (OpK == Cir3Op::StoreDf || OpK == Cir3Op::CarryInvert ||
                 OpK == Cir3Op::LoadNzcv || OpK == Cir3Op::LoadPf || OpK == Cir3Op::LoadAf ||
@@ -4217,68 +4277,56 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
                  Records[k].Imm == kCarryInvertMask)) {
               SavedTail.push_back(Records[k]);
             } else {
-              TailOk = false;
-              break;
+              return false;
             }
           }
-          if (TailOk) {
-            const uint64_t RetAddr = LastPush->RetAddr;
-            Records.resize(LastPush->RecIdx); // drop explicit STORE+SUB; CallRel performs push+rsp-=8!
-            for (const auto& R : SavedTail) Records.push_back(R);
-            if (!IsCanonicalRIP(RetAddr)) return Reject(Input.EntryRIP, "non_canonical_ret_addr", "ExitFunction");
-            if (PendingStoreRip) {
-              if (!PendingStoreRip->ConstRip || *PendingStoreRip->ConstRip != *Target) {
-                return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
-              }
-              PendingStoreRip.reset();
-            }
-            TermKind = static_cast<uint8_t>(Cir3TermKind::CallRel);
-            B.HasCallStore = true;
-            FallthroughRIP = RetAddr;
-            TakenRIP = *Target;
-            SawTerm = true;
-            break;
-          }
-        }
-        // Fallback when CallRel folding does not apply (inline-const return address
-        // push, non-flag ops after Push, or indirect CALL *reg / CALL *[mem]):
-        // keep the emitted architectural stack push + rsp-=8 records intact and exit
-        // via DirectJmp (const target) or IndirectJmp (reg target). Zero wire changes;
-        // Phase 2/3 still enforce probe_write, canonical RIP, and full rollback.
+          return true;
+        };
+
+        const auto Target = TryResolveInlineConst(IR, E->NewRIP, Input.EntryRIP);
         if (Target) {
           if (!IsCanonicalRIP(*Target)) {
             return Reject(Input.EntryRIP, "non_canonical_exit_rip", "ExitFunction");
           }
-          uint64_t RetAddr = 0u;
-          if (!E->CallReturnAddress.IsInvalid()) {
-            const auto CallRet = TryResolveInlineConst(IR, E->CallReturnAddress, Input.EntryRIP);
-            if (!CallRet || !IsCanonicalRIP(*CallRet)) {
-              return Reject(Input.EntryRIP, "non_canonical_ret_addr", "ExitFunction");
-            }
-            RetAddr = *CallRet;
-          } else if (Input.GuestCodeBytes <= UINT64_MAX - Input.EntryRIP) {
-            RetAddr = Input.EntryRIP + Input.GuestCodeBytes;
-          } else {
-            return Reject(Input.EntryRIP, "non_canonical_ret_addr", "ExitFunction");
+          std::vector<Cir3Record> SavedTail;
+          if (!VerifyCallPushTail(std::nullopt, SavedTail)) {
+            return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
           }
-          if (!IsCanonicalRIP(RetAddr)) {
-            return Reject(Input.EntryRIP, "non_canonical_ret_addr", "ExitFunction");
-          }
+          const uint64_t RetAddr = LastPush->RetAddr;
           if (PendingStoreRip) {
             if (!PendingStoreRip->ConstRip || *PendingStoreRip->ConstRip != *Target) {
               return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
             }
             PendingStoreRip.reset();
           }
-          TermKind = static_cast<uint8_t>(Cir3TermKind::DirectJmp);
-          CondKind = 0u;
+          if (!LastPush->IsInlineConst) {
+            // Fast path: fold proven non-inline Push(ret_addr) + Exit(Call, const_target)
+            // into native term_kind=3 (CallRel), saving explicit STORE+SUB records.
+            Records.resize(LastPush->RecIdx);
+            for (const auto& R : SavedTail) Records.push_back(R);
+            TermKind = static_cast<uint8_t>(Cir3TermKind::CallRel);
+            B.HasCallStore = true;
+          } else {
+            // Proven inline/entrypoint-offset return-address push:
+            // keep Const + Store + Sub intact and exit via DirectJmp.
+            TermKind = static_cast<uint8_t>(Cir3TermKind::DirectJmp);
+            CondKind = 0u;
+          }
           FallthroughRIP = RetAddr;
           TakenRIP = *Target;
           SawTerm = true;
           break;
         }
         const auto TargetSlot = TryResolveRegSlot(IR, E->NewRIP);
-        if (!TargetSlot || *TargetSlot > kCir3MaxTempSlot || !UseTemp(*TargetSlot)) {
+        // Strictly reject TargetSlot == kGuestRspSlot (e.g. CALL *%rsp / ff d4):
+        // Push already decremented kGuestRspSlot in place, so reading it at exit
+        // would jump to old_rsp - 8 instead of old_rsp!
+        if (!TargetSlot || *TargetSlot > kCir3MaxTempSlot ||
+            *TargetSlot == kGuestRspSlot || !UseTemp(*TargetSlot)) {
+          return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
+        }
+        std::vector<Cir3Record> SavedTail;
+        if (!VerifyCallPushTail(*TargetSlot, SavedTail)) {
           return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
         }
         if (PendingStoreRip) {

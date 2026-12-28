@@ -2399,11 +2399,15 @@ int main(int argc, char** argv) {
     struct LocalSigDelegator final : public FEXCore::SignalDelegator {};
     struct LocalSysHandler final : public FEXCore::HLE::SyscallHandler {
       uint64_t Base {0};
+      uint64_t Base2 {0};
       void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
       FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
           FEXCore::Core::InternalThreadState*, uint64_t Address) override {
         if (Address >= Base && Address - Base < 4096ULL) {
           return {Base, 4096ULL, false};
+        }
+        if (Base2 != 0ULL && Address >= Base2 && Address - Base2 < 4096ULL) {
+          return {Base2, 4096ULL, false};
         }
         return {0, 0, false};
       }
@@ -4923,6 +4927,384 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(Sc.stats.promoted_entries),
                 static_cast<unsigned long long>(Sc.stats.fallback_jit),
                 static_cast<unsigned long long>(S.StoreWrites));
+
+    // (xxxi) H3 W451 real-FEX-decode CALL proof & execution matrix (direct, indirect,
+    // CALL *%rsp, CALL *(%rsp), RO/unmapped stack rollback, and negative synthetic IR proofs).
+    {
+      struct CallTestMemState {
+        uint8_t* CodePage {nullptr};
+        uint8_t* StackPage {nullptr};
+        uint8_t* DataPage {nullptr};
+        uint64_t CodeBase {0};
+        uint64_t StackBase {0};
+        uint64_t DataBase {0};
+        uint64_t Asid {1ULL};
+        uint64_t CodePfn {0x444ULL};
+        uint64_t CodeGen {7ULL};
+        uint64_t LinkEpoch {3ULL};
+        uint64_t StoreWrites {0};
+        bool StackReadOnly {false};
+      };
+      CallTestMemState CS {};
+      CS.CodePage = MapPage();
+      CS.StackPage = MapPage();
+      CS.DataPage = MapPage();
+      CS.CodeBase = reinterpret_cast<uint64_t>(CS.CodePage);
+      CS.StackBase = reinterpret_cast<uint64_t>(CS.StackPage);
+      CS.DataBase = reinterpret_cast<uint64_t>(CS.DataPage);
+      SysH.Base2 = CS.CodeBase;
+
+      const uint64_t CallRsp0 = CS.StackBase + 0x400ULL;
+      const uint64_t CallCallee = CS.CodeBase + 0xc00ULL;
+      const uint64_t GotSlotOff = 0x800u;
+      std::memcpy(CS.CodePage + GotSlotOff, &CallCallee, sizeof(CallCallee));
+      std::memcpy(CS.DataPage + 0x20u, &CallCallee, sizeof(CallCallee));
+
+      const uint8_t CallRelCode[] = {0xe8u, 0x05u, 0x00u, 0x00u, 0x00u};                   // call +5
+      const uint8_t PushCallRelCode[] = {0x53u, 0xe8u, 0x05u, 0x00u, 0x00u, 0x00u};        // push rbx; call +5
+      const uint8_t CallRaxCode[] = {0xffu, 0xd0u};                                        // call *%rax
+      const uint8_t CallMemRbxCode[] = {0xffu, 0x13u};                                     // call *(%rbx)
+      const uint8_t CallMemRipCode[] = {0xffu, 0x15u, 0xfau, 0x06u, 0x00u, 0x00u};         // call *0x6fa(%rip) -> +0x800
+      const uint8_t CallRspCode[] = {0xffu, 0xd4u};                                        // call *%rsp
+      const uint8_t CallMemRspCode[] = {0xffu, 0x14u, 0x24u};                              // call *(%rsp)
+
+      const uint64_t EntryCallRel = CS.CodeBase + 0x00u;
+      const uint64_t EntryPushCallRel = CS.CodeBase + 0x40u;
+      const uint64_t EntryCallRax = CS.CodeBase + 0x80u;
+      const uint64_t EntryCallMemRbx = CS.CodeBase + 0xc0u;
+      const uint64_t EntryCallMemRip = CS.CodeBase + 0x100u;
+      const uint64_t EntryCallRsp = CS.CodeBase + 0x140u;
+      const uint64_t EntryCallMemRsp = CS.CodeBase + 0x180u;
+
+      std::memcpy(CS.CodePage + 0x00u, CallRelCode, sizeof(CallRelCode));
+      std::memcpy(CS.CodePage + 0x40u, PushCallRelCode, sizeof(PushCallRelCode));
+      std::memcpy(CS.CodePage + 0x80u, CallRaxCode, sizeof(CallRaxCode));
+      std::memcpy(CS.CodePage + 0xc0u, CallMemRbxCode, sizeof(CallMemRbxCode));
+      std::memcpy(CS.CodePage + 0x100u, CallMemRipCode, sizeof(CallMemRipCode));
+      std::memcpy(CS.CodePage + 0x140u, CallRspCode, sizeof(CallRspCode));
+      std::memcpy(CS.CodePage + 0x180u, CallMemRspCode, sizeof(CallMemRspCode));
+
+      WafexCirPageAuthOps CallAuth {};
+      CallAuth.ctx = &CS;
+      CallAuth.sync_and_get_epoch = [](void* Ctx, uint64_t* OA, uint64_t* OG, uint64_t* OE) -> int {
+        auto* P = static_cast<CallTestMemState*>(Ctx);
+        *OA = P->Asid; *OG = P->CodeGen; *OE = P->LinkEpoch;
+        return 1;
+      };
+      CallAuth.authorize_exec_block = [](void* Ctx, uint64_t PC, uint32_t GLen, const uint8_t* EB,
+                                         uint64_t EP0, uint64_t, uint64_t* OP0, uint64_t* OP1) -> int {
+        auto* P = static_cast<CallTestMemState*>(Ctx);
+        if (!EB || GLen == 0u) return 0;
+        if ((PC & ~0xfffULL) != P->CodeBase) return 0;
+        if (((PC + GLen - 1u) & ~0xfffULL) != P->CodeBase) return 0;
+        if (EP0 != 0ULL && EP0 != P->CodePfn) return 0;
+        if (std::memcmp(P->CodePage + (PC & 0xfffULL), EB, GLen) != 0) return 0;
+        *OP0 = P->CodePfn;
+        *OP1 = 0xffffffffffffffffULL;
+        return 1;
+      };
+      CallAuth.mem_ops.ctx = &CS;
+      CallAuth.mem_ops.read = [](void* Ctx, uint64_t Addr, uint8_t W, uint64_t* OutVal) -> int {
+        auto* P = static_cast<CallTestMemState*>(Ctx);
+        if (!OutVal || (W != 1u && W != 2u && W != 4u && W != 8u)) return -1;
+        uint64_t V = 0ULL;
+        if (Addr >= P->StackBase && Addr <= P->StackBase + 4096ULL - W) {
+          std::memcpy(&V, P->StackPage + (Addr - P->StackBase), W);
+          *OutVal = V;
+          return 0;
+        }
+        if (Addr >= P->DataBase && Addr <= P->DataBase + 4096ULL - W) {
+          std::memcpy(&V, P->DataPage + (Addr - P->DataBase), W);
+          *OutVal = V;
+          return 0;
+        }
+        if (Addr >= P->CodeBase && Addr <= P->CodeBase + 4096ULL - W) {
+          std::memcpy(&V, P->CodePage + (Addr - P->CodeBase), W);
+          *OutVal = V;
+          return 0;
+        }
+        return -1;
+      };
+      CallAuth.mem_ops.probe_write = [](void* Ctx, uint64_t Addr, uint8_t W) -> int {
+        auto* P = static_cast<CallTestMemState*>(Ctx);
+        if (W != 1u && W != 2u && W != 4u && W != 8u) return -1;
+        if (Addr >= P->StackBase && Addr <= P->StackBase + 4096ULL - W) return P->StackReadOnly ? -1 : 0;
+        if (Addr >= P->DataBase && Addr <= P->DataBase + 4096ULL - W) return 0;
+        return -1;
+      };
+      CallAuth.mem_ops.write = [](void* Ctx, uint64_t Addr, uint8_t W, uint64_t Val) -> int {
+        auto* P = static_cast<CallTestMemState*>(Ctx);
+        if (W != 1u && W != 2u && W != 4u && W != 8u) return -1;
+        if (Addr >= P->StackBase && Addr <= P->StackBase + 4096ULL - W && !P->StackReadOnly) {
+          std::memcpy(P->StackPage + (Addr - P->StackBase), &Val, W);
+        } else if (Addr >= P->DataBase && Addr <= P->DataBase + 4096ULL - W) {
+          std::memcpy(P->DataPage + (Addr - P->DataBase), &Val, W);
+        } else {
+          return -1;
+        }
+        ++P->StoreWrites;
+        return 0;
+      };
+      CallAuth.exec_fn = nullptr;
+
+      auto CallSc = std::make_unique<WafexCirSidecar>();
+      WafexCirSidecarInit(CallSc.get(), &CallAuth, /*enabled=*/1u, /*promote_threshold=*/2u);
+
+      auto ReadStackU64 = [&](uint64_t Addr) -> uint64_t {
+        uint64_t V = 0ULL;
+        CHECK(Addr >= CS.StackBase && Addr <= CS.StackBase + 4096ULL - 8u);
+        std::memcpy(&V, CS.StackPage + (Addr - CS.StackBase), 8u);
+        return V;
+      };
+      auto Cir3TermKindOf = [](const std::vector<uint8_t>& Bytes) -> uint8_t {
+        CHECK(Bytes.size() >= WAFEX_CIR3_HEADER_BYTES && std::memcmp(Bytes.data(), "CIR3", 4u) == 0);
+        return Bytes[32u];
+      };
+      auto CheckStackRollback = [&](const char* Tag, uint64_t Entry, const uint8_t* Code, size_t CodeSz,
+                                    uint64_t UseRsp, bool ReadOnly, uint64_t RbxVal, uint64_t RaxVal) {
+        (void)Tag;
+        CS.StackReadOnly = ReadOnly;
+        const uint64_t W0 = CS.StoreWrites;
+        Gpr[0] = RaxVal; Gpr[3] = RbxVal; Gpr[4] = UseRsp;
+        Run.pc = Entry; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+        CHECK(WafexCirSidecarTryExec(CallSc.get(), Frame, sizeof(Frame), &Run, Code, static_cast<uint32_t>(CodeSz), &Stop) == WAFEX_CIR_STEP_FALLBACK_JIT);
+        CHECK(Run.pc == Entry && Gpr[4] == UseRsp && CS.StoreWrites == W0 && (Run.flags & KeepFlags) == KeepFlags);
+        CS.StackReadOnly = false;
+      };
+
+      // (a) Real-FEX direct CALL rel32 & push rbx; call rel32.
+      const auto CallRelExp = ExportFn(EntryCallRel, sizeof(CallRelCode));
+      CheckExp("CallRel", CallRelExp);
+      const uint8_t CallRelTerm = Cir3TermKindOf(CallRelExp.Cir3Bytes);
+      CHECK(CallRelTerm == WAFEX_CIR3_TERM_CALL_REL || CallRelTerm == WAFEX_CIR3_TERM_DIRECT_JMP);
+      CHECK(WafexCirSidecarRegisterRecordEx(CallSc.get(), EntryCallRel, CallRelCode, sizeof(CallRelCode),
+                                            CallRelExp.Cir3Bytes.data(), static_cast<uint32_t>(CallRelExp.Cir3Bytes.size()),
+                                            WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+      std::memset(CS.StackPage, 0, 4096u);
+      Gpr[4] = CallRsp0;
+      Run.pc = EntryCallRel; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+      CHECK(WafexCirSidecarTryExec(CallSc.get(), Frame, sizeof(Frame), &Run, CallRelCode, sizeof(CallRelCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+      CHECK(Run.pc == EntryCallRel + 10ULL && Gpr[4] == CallRsp0 - 8ULL &&
+            ReadStackU64(CallRsp0 - 8ULL) == EntryCallRel + 5ULL && (Run.flags & KeepFlags) == KeepFlags);
+      CheckStackRollback("CallRel-RO", EntryCallRel, CallRelCode, sizeof(CallRelCode), CallRsp0, true, 0ULL, 0ULL);
+      CheckStackRollback("CallRel-Unmapped", EntryCallRel, CallRelCode, sizeof(CallRelCode), UnmappedAddr, false, 0ULL, 0ULL);
+
+      const auto PushCallRelExp = ExportFn(EntryPushCallRel, sizeof(PushCallRelCode));
+      CheckExp("PushCallRel", PushCallRelExp);
+      CHECK(WafexCirSidecarRegisterRecordEx(CallSc.get(), EntryPushCallRel, PushCallRelCode, sizeof(PushCallRelCode),
+                                            PushCallRelExp.Cir3Bytes.data(), static_cast<uint32_t>(PushCallRelExp.Cir3Bytes.size()),
+                                            WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+      std::memset(CS.StackPage, 0, 4096u);
+      Gpr[3] = 0x1122334455667788ULL; Gpr[4] = CallRsp0;
+      Run.pc = EntryPushCallRel; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+      CHECK(WafexCirSidecarTryExec(CallSc.get(), Frame, sizeof(Frame), &Run, PushCallRelCode, sizeof(PushCallRelCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+      CHECK(Run.pc == EntryPushCallRel + 11ULL && Gpr[4] == CallRsp0 - 16ULL &&
+            ReadStackU64(CallRsp0 - 8ULL) == 0x1122334455667788ULL &&
+            ReadStackU64(CallRsp0 - 16ULL) == EntryPushCallRel + 6ULL && (Run.flags & KeepFlags) == KeepFlags);
+
+      // (b) Real-FEX indirect CALL *%rax, CALL *(%rbx), CALL *disp(%rip).
+      const auto CallRaxExp = ExportFn(EntryCallRax, sizeof(CallRaxCode));
+      CheckExp("CallRax", CallRaxExp);
+      CHECK(Cir3TermKindOf(CallRaxExp.Cir3Bytes) == WAFEX_CIR3_TERM_INDIRECT_JMP);
+      CHECK(WafexCirSidecarRegisterRecordEx(CallSc.get(), EntryCallRax, CallRaxCode, sizeof(CallRaxCode),
+                                            CallRaxExp.Cir3Bytes.data(), static_cast<uint32_t>(CallRaxExp.Cir3Bytes.size()),
+                                            WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+      std::memset(CS.StackPage, 0, 4096u);
+      Gpr[0] = CallCallee; Gpr[4] = CallRsp0;
+      Run.pc = EntryCallRax; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+      CHECK(WafexCirSidecarTryExec(CallSc.get(), Frame, sizeof(Frame), &Run, CallRaxCode, sizeof(CallRaxCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+      CHECK(Run.pc == CallCallee && Gpr[4] == CallRsp0 - 8ULL &&
+            ReadStackU64(CallRsp0 - 8ULL) == EntryCallRax + 2ULL && (Run.flags & KeepFlags) == KeepFlags);
+      CheckStackRollback("CallRax-RO", EntryCallRax, CallRaxCode, sizeof(CallRaxCode), CallRsp0, true, 0ULL, CallCallee);
+      CheckStackRollback("CallRax-Unmapped", EntryCallRax, CallRaxCode, sizeof(CallRaxCode), UnmappedAddr, false, 0ULL, CallCallee);
+
+      const auto CallMemRbxExp = ExportFn(EntryCallMemRbx, sizeof(CallMemRbxCode));
+      CheckExp("CallMemRbx", CallMemRbxExp);
+      CHECK(Cir3TermKindOf(CallMemRbxExp.Cir3Bytes) == WAFEX_CIR3_TERM_INDIRECT_JMP);
+      CHECK(WafexCirSidecarRegisterRecordEx(CallSc.get(), EntryCallMemRbx, CallMemRbxCode, sizeof(CallMemRbxCode),
+                                            CallMemRbxExp.Cir3Bytes.data(), static_cast<uint32_t>(CallMemRbxExp.Cir3Bytes.size()),
+                                            WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+      std::memset(CS.StackPage, 0, 4096u);
+      Gpr[3] = CS.DataBase + 0x20u; Gpr[4] = CallRsp0;
+      Run.pc = EntryCallMemRbx; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+      CHECK(WafexCirSidecarTryExec(CallSc.get(), Frame, sizeof(Frame), &Run, CallMemRbxCode, sizeof(CallMemRbxCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+      CHECK(Run.pc == CallCallee && Gpr[4] == CallRsp0 - 8ULL &&
+            ReadStackU64(CallRsp0 - 8ULL) == EntryCallMemRbx + 2ULL && (Run.flags & KeepFlags) == KeepFlags);
+      CheckStackRollback("CallMemRbx-RO", EntryCallMemRbx, CallMemRbxCode, sizeof(CallMemRbxCode), CallRsp0, true, CS.DataBase + 0x20u, 0ULL);
+      CheckStackRollback("CallMemRbx-BadPtr", EntryCallMemRbx, CallMemRbxCode, sizeof(CallMemRbxCode), CallRsp0, false, UnmappedAddr, 0ULL);
+
+      const auto CallMemRipExp = ExportFn(EntryCallMemRip, sizeof(CallMemRipCode));
+      CheckExp("CallMemRip", CallMemRipExp);
+      CHECK(Cir3TermKindOf(CallMemRipExp.Cir3Bytes) == WAFEX_CIR3_TERM_INDIRECT_JMP);
+      CHECK(WafexCirSidecarRegisterRecordEx(CallSc.get(), EntryCallMemRip, CallMemRipCode, sizeof(CallMemRipCode),
+                                            CallMemRipExp.Cir3Bytes.data(), static_cast<uint32_t>(CallMemRipExp.Cir3Bytes.size()),
+                                            WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+      std::memset(CS.StackPage, 0, 4096u);
+      Gpr[4] = CallRsp0;
+      Run.pc = EntryCallMemRip; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+      CHECK(WafexCirSidecarTryExec(CallSc.get(), Frame, sizeof(Frame), &Run, CallMemRipCode, sizeof(CallMemRipCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+      CHECK(Run.pc == CallCallee && Gpr[4] == CallRsp0 - 8ULL &&
+            ReadStackU64(CallRsp0 - 8ULL) == EntryCallMemRip + 6ULL && (Run.flags & KeepFlags) == KeepFlags);
+      CheckStackRollback("CallMemRip-RO", EntryCallMemRip, CallMemRipCode, sizeof(CallMemRipCode), CallRsp0, true, 0ULL, 0ULL);
+
+      // (c) Real-FEX CALL *%rsp (ff d4): MUST either jump to pre-decrement old_rsp
+      //     (if saved in a non-rsp temp) OR fail closed to JIT — NEVER jump to old_rsp - 8!
+      const auto CallRspExp = ExportFn(EntryCallRsp, sizeof(CallRspCode));
+      bool CallRspRejected = !CallRspExp.Success;
+      if (CallRspExp.Success) {
+        CHECK(WafexCirSidecarRegisterRecordEx(CallSc.get(), EntryCallRsp, CallRspCode, sizeof(CallRspCode),
+                                              CallRspExp.Cir3Bytes.data(), static_cast<uint32_t>(CallRspExp.Cir3Bytes.size()),
+                                              WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+        std::memset(CS.StackPage, 0, 4096u);
+        Gpr[4] = CallRsp0;
+        Run.pc = EntryCallRsp; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+        CHECK(WafexCirSidecarTryExec(CallSc.get(), Frame, sizeof(Frame), &Run, CallRspCode, sizeof(CallRspCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+        CHECK(Run.pc == CallRsp0 && Run.pc != CallRsp0 - 8ULL &&
+              Gpr[4] == CallRsp0 - 8ULL && ReadStackU64(CallRsp0 - 8ULL) == EntryCallRsp + 2ULL);
+      }
+
+      // (d) Real-FEX CALL *(%rsp) (ff 14 24): MUST either jump to *(uint64_t*)old_rsp
+      //     with [old_rsp - 8] == ret_addr and rsp == old_rsp - 8, OR fail closed to JIT.
+      const auto CallMemRspExp = ExportFn(EntryCallMemRsp, sizeof(CallMemRspCode));
+      bool CallMemRspRejected = !CallMemRspExp.Success;
+      if (CallMemRspExp.Success) {
+        CHECK(WafexCirSidecarRegisterRecordEx(CallSc.get(), EntryCallMemRsp, CallMemRspCode, sizeof(CallMemRspCode),
+                                              CallMemRspExp.Cir3Bytes.data(), static_cast<uint32_t>(CallMemRspExp.Cir3Bytes.size()),
+                                              WAFEX_CIR_SRC_REAL_FEX_IR) == 1);
+        std::memset(CS.StackPage, 0, 4096u);
+        std::memcpy(CS.StackPage + (CallRsp0 - CS.StackBase), &CallCallee, sizeof(CallCallee));
+        Gpr[4] = CallRsp0;
+        Run.pc = EntryCallMemRsp; Run.budget = 16u; Run.flags = KeepFlags; SeedFrame(Run);
+        CHECK(WafexCirSidecarTryExec(CallSc.get(), Frame, sizeof(Frame), &Run, CallMemRspCode, sizeof(CallMemRspCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+        CHECK(Run.pc == CallCallee && Gpr[4] == CallRsp0 - 8ULL &&
+              ReadStackU64(CallRsp0 - 8ULL) == EntryCallMemRsp + 3ULL);
+        CheckStackRollback("CallMemRsp-RO", EntryCallMemRsp, CallMemRspCode, sizeof(CallMemRspCode), CallRsp0, true, 0ULL, 0ULL);
+      }
+
+      // (f) Negative proof tests: synthetic Post-RA IR with OP_EXITFUNCTION(BranchHint::Call)
+      //     without a single exact proven return-address push MUST be rejected (!Exp.Success).
+      auto ExportSynthCallIR = [&](int Mode) -> Wafex::ColdIR::ColdIR2BExportResult {
+        const uint64_t SynthEntry = CS.CodeBase + 0x400u;
+        const uint64_t SynthCodeLen = 5u;
+        AlignSyntheticIR B;
+        B.Data.reserve(4096u);
+        B.List.reserve(4096u);
+        B.List.resize(sizeof(FEXCore::IR::OrderedNode), 0u);
+        FEXCore::IR::IROp_IRHeader* Hdr = nullptr;
+        auto HdrW = B.AppendOp(FEXCore::IR::IROps::OP_IRHEADER, FEXCore::IR::OpSize::iInvalid, &Hdr);
+        FEXCore::IR::IROp_CodeBlock* CB = nullptr;
+        auto CBW = B.AppendOp(FEXCore::IR::IROps::OP_CODEBLOCK, FEXCore::IR::OpSize::iInvalid, &CB);
+        CB->EntryPoint = true;
+        CB->GuestBlockBoundary = true;
+        CB->GuestEntryOffset = 0u;
+        FEXCore::IR::IROp_BeginBlock* Begin = nullptr;
+        auto BeginW = B.AppendOp(FEXCore::IR::IROps::OP_BEGINBLOCK, FEXCore::IR::OpSize::iInvalid, &Begin);
+        CB->Begin = BeginW;
+        const auto RspRef = FEXCore::IR::OrderedNodeWrapper::FromImmediate(
+            FEXCore::IR::PhysicalRegister(FEXCore::IR::RegClass::GPRFixed, FEXCore::X86State::REG_RSP).Raw);
+        const auto RaxRef = FEXCore::IR::OrderedNodeWrapper::FromImmediate(
+            FEXCore::IR::PhysicalRegister(FEXCore::IR::RegClass::GPRFixed, FEXCore::X86State::REG_RAX).Raw);
+        const auto RbxRef = FEXCore::IR::OrderedNodeWrapper::FromImmediate(
+            FEXCore::IR::PhysicalRegister(FEXCore::IR::RegClass::GPRFixed, FEXCore::X86State::REG_RBX).Raw);
+
+        FEXCore::IR::OrderedNodeWrapper Last = BeginW;
+        FEXCore::IR::OrderedNodeWrapper RetRef {};
+        if (Mode == 2 || Mode == 3) {
+          // Proven EntrypointOffset + Push(ret) before faulty exit / double decrement.
+          FEXCore::IR::IROp_EntrypointOffset* Ep = nullptr;
+          auto EpW = B.AppendOp(FEXCore::IR::IROps::OP_ENTRYPOINTOFFSET, FEXCore::IR::OpSize::i64Bit, &Ep);
+          Ep->Offset = static_cast<int64_t>(SynthCodeLen);
+          B.SetReg(EpW, FEXCore::IR::RegClass::GPR, 0u);
+          FEXCore::IR::IROp_Push* Push = nullptr;
+          auto PushW = B.AppendOp(FEXCore::IR::IROps::OP_PUSH, FEXCore::IR::OpSize::i64Bit, &Push);
+          Push->ValueSize = FEXCore::IR::OpSize::i64Bit;
+          Push->Value = EpW;
+          Push->Addr = RspRef;
+          B.SetReg(PushW, FEXCore::IR::RegClass::GPRFixed, FEXCore::X86State::REG_RSP);
+          B.LinkNext(Last, EpW);
+          B.LinkNext(EpW, PushW);
+          Last = PushW;
+          RetRef = EpW;
+          if (Mode == 3) {
+            // Double RSP decrement after push MUST invalidate LastPush and fail closed.
+            FEXCore::IR::IROp_InlineConstant* C8 = nullptr;
+            auto C8W = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &C8);
+            C8->Constant = 8ULL;
+            FEXCore::IR::IROp_Sub* Sub = nullptr;
+            auto SubW = B.AppendOp(FEXCore::IR::IROps::OP_SUB, FEXCore::IR::OpSize::i64Bit, &Sub);
+            Sub->Src1 = RspRef;
+            Sub->Src2 = C8W;
+            B.SetReg(SubW, FEXCore::IR::RegClass::GPRFixed, FEXCore::X86State::REG_RSP);
+            B.LinkNext(Last, C8W);
+            B.LinkNext(C8W, SubW);
+            Last = SubW;
+          }
+        } else if (Mode == 4) {
+          // Non-return-address push (push rbx) MUST NOT satisfy BranchHint::Call proof.
+          FEXCore::IR::IROp_Push* Push = nullptr;
+          auto PushW = B.AppendOp(FEXCore::IR::IROps::OP_PUSH, FEXCore::IR::OpSize::i64Bit, &Push);
+          Push->ValueSize = FEXCore::IR::OpSize::i64Bit;
+          Push->Value = RbxRef;
+          Push->Addr = RspRef;
+          B.SetReg(PushW, FEXCore::IR::RegClass::GPRFixed, FEXCore::X86State::REG_RSP);
+          B.LinkNext(Last, PushW);
+          Last = PushW;
+        }
+
+        FEXCore::IR::OrderedNodeWrapper TargetRef {};
+        if (Mode == 1) {
+          TargetRef = RaxRef; // Indirect CALL *rax without push
+        } else if (Mode == 2) {
+          TargetRef = RspRef; // Indirect CALL *rsp WITH push (MUST reject!)
+        } else {
+          FEXCore::IR::IROp_InlineConstant* TC = nullptr;
+          auto TCW = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &TC);
+          TC->Constant = CallCallee;
+          B.LinkNext(Last, TCW);
+          Last = TCW;
+          TargetRef = TCW;
+        }
+        FEXCore::IR::IROp_ExitFunction* Ex = nullptr;
+        auto ExW = B.AppendOp(FEXCore::IR::IROps::OP_EXITFUNCTION, FEXCore::IR::OpSize::i64Bit, &Ex);
+        Ex->NewRIP = TargetRef;
+        Ex->Hint = FEXCore::IR::BranchHint::Call;
+        if (!RetRef.IsInvalid()) Ex->CallReturnAddress = RetRef;
+        FEXCore::IR::IROp_EndBlock* End = nullptr;
+        auto EndW = B.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, &End);
+        End->BlockHeader = CBW;
+        B.LinkNext(Last, ExW);
+        B.LinkNext(ExW, EndW);
+        CB->Last = EndW;
+        auto* HdrLive = reinterpret_cast<FEXCore::IR::IROp_IRHeader*>(
+            B.Data.data() + reinterpret_cast<FEXCore::IR::OrderedNode*>(B.List.data() + HdrW.NodeOffset)->Header.Value.NodeOffset);
+        HdrLive->BlockCount = 1u;
+        HdrLive->PostRA = true;
+        HdrLive->Blocks = CBW;
+        FEXCore::IR::IRListView View(B.Data.data(), B.List.data(), B.Data.size(), B.List.size());
+        Wafex::ColdIR::ColdIR2BExportInput In;
+        In.EntryRIP = SynthEntry;
+        In.GuestCodeBytes = static_cast<uint32_t>(SynthCodeLen);
+        In.ExpectedGuestInsns = 1u;
+        In.CodePageWritable = false;
+        In.HasTrapFlag = false;
+        return Wafex::ColdIR::ExportPostRAToCIR2B(View, In);
+      };
+      for (int NegMode = 0; NegMode < 5; ++NegMode) {
+        const auto NegExp = ExportSynthCallIR(NegMode);
+        CHECK(!NegExp.Success && NegExp.RejectReason == "unsupported_call_exit");
+      }
+
+      std::printf("[PASS] H3 W451 Real-FEX CALL proof: callrel_term=%u pushcallrel_b=%zu callrax_b=%zu callmemrbx_b=%zu callmemrip_b=%zu callrsp_rejected=%d callmemrsp_rejected=%d neg_proofs=5
+",
+                  static_cast<unsigned>(CallRelTerm), PushCallRelExp.Cir3Bytes.size(),
+                  CallRaxExp.Cir3Bytes.size(), CallMemRbxExp.Cir3Bytes.size(),
+                  CallMemRipExp.Cir3Bytes.size(), CallRspRejected ? 1 : 0, CallMemRspRejected ? 1 : 0);
+
+      SysH.Base2 = 0ULL;
+      munmap(CS.CodePage, 4096u);
+      munmap(CS.StackPage, 4096u);
+      munmap(CS.DataPage, 4096u);
+    }
 
     CirCtx->DestroyThread(CirThread);
     CirCtx.reset();
