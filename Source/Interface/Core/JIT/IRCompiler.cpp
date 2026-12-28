@@ -10392,6 +10392,36 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
     }
     for (uint32_t BlockIdx = 0; BlockIdx < NumBlocksPre; ++BlockIdx) {
+      // Z2 W545: BlockTermOps stops at TermNode (the first kOpBreakTerm op).
+      // Jump/CondJump/Break/Cpuid/CallbackReturn/Dummy never consult ConstTracker,
+      // so skip Reset() + full-block ConstTracker.Observe() loops in O(1).
+      const auto& FastB = Blocks[BlockIdx];
+      if (FastB.TermOp == IR::IROps::OP_JUMP) {
+        if (NumBlocksPre > 1) {
+          const auto* Jump = IR.GetOp<IR::IROp_Jump>(FastB.TermNode);
+          if (const int32_t Target = BlockIndexByNode.Find(Jump->TargetBlock.ID().Value); Target >= 0) {
+            NonCallSuccs[BlockIdx].push_back(static_cast<uint32_t>(Target));
+          }
+        }
+        continue;
+      }
+      if (FastB.TermOp == IR::IROps::OP_CONDJUMP) {
+        if (NumBlocksPre > 1) {
+          const auto* Jump = IR.GetOp<IR::IROp_CondJump>(FastB.TermNode);
+          if (const int32_t Target = BlockIndexByNode.Find(Jump->TrueBlock.ID().Value); Target >= 0) {
+            NonCallSuccs[BlockIdx].push_back(static_cast<uint32_t>(Target));
+          }
+          if (const int32_t Target = BlockIndexByNode.Find(Jump->FalseBlock.ID().Value); Target >= 0) {
+            NonCallSuccs[BlockIdx].push_back(static_cast<uint32_t>(Target));
+          }
+        }
+        continue;
+      }
+      if (FastB.TermOp != IR::IROps::OP_EXITFUNCTION &&
+          FastB.TermOp != IR::IROps::OP_WASMSYSCALL &&
+          FastB.TermOp != IR::IROps::OP_SYSCALL) {
+        continue;
+      }
       ConstTracker.Reset();
       for (const auto [CodeNode, IROp] : BlockTermOps(BlockIdx)) {
         if (IROp->Op == IR::IROps::OP_JUMP) {

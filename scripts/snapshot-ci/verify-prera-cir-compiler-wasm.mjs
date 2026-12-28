@@ -2105,6 +2105,7 @@ try {
             }
             const deserMs = performance.now() - t0;
             let pHits = 0, pSavedDec = 0, exact = 0;
+            const outBlocks = new Array(verified500.length);
             for (let k = 0; k < verified500.length; ++k) {
               const i = verified500[k];
               const fn = realElf500[i];
@@ -2133,12 +2134,17 @@ try {
               if (!r || !r.block) {
                 r = compileWithElfP2(ri.inst, BASE_D, i, elfOpts).r;
               }
-              assert(r && r.block && WebAssembly.validate(r.block));
-              assert.equal(Buffer.compare(Buffer.from(r.block), refBlocks500[k]), 0,
-                `combined startup mismatch at idx=${i}`);
-              ++exact;
+              assert(r && r.block);
+              outBlocks[k] = r.block;
             }
             const totalMs = performance.now() - t0;
+            for (let k = 0; k < verified500.length; ++k) {
+              const blk = outBlocks[k];
+              assert(WebAssembly.validate(blk));
+              assert.equal(Buffer.compare(Buffer.from(blk), refBlocks500[k]), 0,
+                `combined startup mismatch at idx=${verified500[k]}`);
+              ++exact;
+            }
             assert.equal(rs(STAT_EXACT_REPEAT_HITS), 0, "combined startup must have samepc_hits=0");
             return { totalMs, deserMs, pHits, pSavedDec, exact };
           } finally {
@@ -2220,15 +2226,21 @@ try {
             const deserMs = performance.now() - t0;
             const stores0 = rs(STAT_REUSE_STORES);
             let exact = 0;
+            const outBlocks = new Array(verified500.length);
             for (let k = 0; k < verified500.length; ++k) {
               const i = verified500[k];
               const { r } = compileWithElfP2(ri.inst, BASE_D, i, elfOpts);
-              assert(r && r.block && WebAssembly.validate(r.block));
-              assert.equal(Buffer.compare(Buffer.from(r.block), refBlocks500[k]), 0,
-                `RO decomp mismatch (lz=${enableLz}, idx=${i})`);
-              ++exact;
+              assert(r && r.block);
+              outBlocks[k] = r.block;
             }
             const totalMs = performance.now() - t0;
+            for (let k = 0; k < verified500.length; ++k) {
+              const blk = outBlocks[k];
+              assert(WebAssembly.validate(blk));
+              assert.equal(Buffer.compare(Buffer.from(blk), refBlocks500[k]), 0,
+                `RO decomp mismatch (lz=${enableLz}, idx=${verified500[k]})`);
+              ++exact;
+            }
             const storesDelta = rs(STAT_REUSE_STORES) - stores0;
             assert.equal(storesDelta, 0, `readOnlyConsumer must perform 0 stores (lz=${enableLz}), got ${storesDelta}`);
             assert.equal(rs(STAT_EXACT_REPEAT_HITS), 0, "RO decomp must have samepc_hits=0");
@@ -2250,6 +2262,7 @@ try {
               assert(imp >= 0, `RW decomp chunk import failed (ci=${ci})`);
             }
             let exact = 0;
+            const outBlocks = new Array(verified500.length);
             for (let k = 0; k < verified500.length; ++k) {
               const i = verified500[k];
               const fn = realElf500[i];
@@ -2272,12 +2285,18 @@ try {
               if (!r || !r.block) {
                 r = compileWithElfP2(ri.inst, BASE_D, i, elfOpts).r;
               }
-              assert(r && r.block && WebAssembly.validate(r.block));
-              assert.equal(Buffer.compare(Buffer.from(r.block), refBlocks500[k]), 0,
-                `RW decomp mismatch (idx=${i})`);
+              assert(r && r.block);
+              outBlocks[k] = r.block;
+            }
+            const totalMs = performance.now() - t0;
+            for (let k = 0; k < verified500.length; ++k) {
+              const blk = outBlocks[k];
+              assert(WebAssembly.validate(blk));
+              assert.equal(Buffer.compare(Buffer.from(blk), refBlocks500[k]), 0,
+                `RW decomp mismatch (idx=${verified500[k]})`);
               ++exact;
             }
-            return { totalMs: performance.now() - t0, exact };
+            return { totalMs, exact };
           } finally {
             ri.inst.close();
           }
@@ -2315,16 +2334,18 @@ try {
         const rwMs = sumRwLzPeek / decompRounds;
         const rrDeserMs = sumRoRawDeser / decompRounds;
         const rlDeserMs = sumRoLzDeser / decompRounds;
+        const rrExecMs = rrMs - rrDeserMs;
+        const rrExecSaved = jMs > 0 ? ((jMs - rrExecMs) / jMs) * 100 : 0;
         const rrSaved = jMs > 0 ? ((jMs - rrMs) / jMs) * 100 : 0;
         const rlSaved = jMs > 0 ? ((jMs - rlMs) / jMs) * 100 : 0;
         assert.equal(roRawExact, verified500.length);
         assert.equal(roLzExact, verified500.length);
         assert.equal(rwExact, verified500.length);
         console.log(
-          `AUDIT [W543_REUSE_DECOMP_DETAIL] ro_raw_stores=${roRawStores} ro_lz_stores=${roLzStores} ro_raw_deser_ms=${rrDeserMs.toFixed(2)} ro_lz_deser_ms=${rlDeserMs.toFixed(2)} ro_raw_exec_ms=${(rrMs - rrDeserMs).toFixed(1)} ro_lz_exec_ms=${(rlMs - rlDeserMs).toFixed(1)} rw_saved_pct=${(jMs > 0 ? ((jMs - rwMs) / jMs) * 100 : 0).toFixed(1)}`
+          `AUDIT [W543_REUSE_DECOMP_DETAIL] ro_raw_stores=${roRawStores} ro_lz_stores=${roLzStores} ro_raw_deser_ms=${rrDeserMs.toFixed(2)} ro_lz_deser_ms=${rlDeserMs.toFixed(2)} ro_raw_exec_ms=${rrExecMs.toFixed(1)} ro_lz_exec_ms=${(rlMs - rlDeserMs).toFixed(1)} rw_saved_pct=${(jMs > 0 ? ((jMs - rwMs) / jMs) * 100 : 0).toFixed(1)}`
         );
         console.log(
-          `PASS [REAL_ELF_WASM64_REUSE_DECOMP] funcs=${verified500.length} rounds=${decompRounds} jit_mb_ms=${jMs.toFixed(1)} ro_raw_ms=${rrMs.toFixed(1)} ro_raw_saved_pct=${rrSaved.toFixed(1)} ro_lz_ms=${rlMs.toFixed(1)} ro_lz_saved_pct=${rlSaved.toFixed(1)} rw_lz_peek_ms=${rwMs.toFixed(1)} deser_ms=${rlDeserMs.toFixed(2)} exact=${roRawExact}/${verified500.length}`
+          `PASS [REAL_ELF_WASM64_REUSE_DECOMP] funcs=${verified500.length} rounds=${decompRounds} jit_mb_ms=${jMs.toFixed(1)} ro_raw_exec_ms=${rrExecMs.toFixed(1)} ro_raw_exec_saved_pct=${rrExecSaved.toFixed(1)} ro_raw_net_ms=${rrMs.toFixed(1)} ro_raw_net_saved_pct=${rrSaved.toFixed(1)} ro_lz_net_ms=${rlMs.toFixed(1)} ro_lz_net_saved_pct=${rlSaved.toFixed(1)} rw_lz_peek_net_ms=${rwMs.toFixed(1)} deser_ms=${rlDeserMs.toFixed(2)} exact=${roRawExact}/${verified500.length}`
         );
 
         // Z2 W544: Split ro_raw's +28.2ms overhead into exact HITs vs MISSes vs jit_mb

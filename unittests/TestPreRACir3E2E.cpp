@@ -1435,6 +1435,16 @@ int main() {
       const double W544Ratio = Sb.FnProMs / std::max(Sb.AllOpsMs + Sb.OpLoopMs, 0.01);
       const double W544RefRatio = 0.91 / 4.49;
       const double W544NormPct = 100.0 * (W544Ratio - W544RefRatio) / W544RefRatio;
+      // W544 baseline (78c256ffc, CI 52391567760):
+      // SB32: cfg_scc_locals=0.51ms, untouched allops_scan+op_loop=0.92+3.77=4.69ms
+      const double W545Ratio = Sb.CfgSccMs / std::max(Sb.AllOpsMs + Sb.OpLoopMs, 0.01);
+      const double W545RefRatio = 0.51 / 4.69;
+      const double W545NormPct = 100.0 * (W545Ratio - W545RefRatio) / W545RefRatio;
+      std::printf(
+          "[PASS] Z2 W545 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=cfg_scc_locals before_ms=0.51 after_ms=%.2f norm_pct=%.1f z3_w466_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.CfgSccMs, W545NormPct);
       std::printf(
           "[PASS] Z2 W544 Opt: funcs=%zu byte_exact=%zu/%zu "
           "target=fn_pro before_ms=0.91 after_ms=%.2f norm_pct=%.1f\n",

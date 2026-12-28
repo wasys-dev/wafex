@@ -781,10 +781,13 @@ private:
   uint64_t RawPrefix16Bloom_[kBloom16KWords] {};               // 16384-bit (2 KiB) inline 16-byte prefix pre-filter.
   uint64_t RawPrefix8Bloom_[64] {};                            // 4096-bit inline 8-byte prefix pre-filter.
   uint64_t RawPrefix4Bloom_[64] {};                            // 4096-bit inline 4-byte prefix pre-filter.
+  uint64_t Page2Prefix4Bloom_[64] {};                          // 4096-bit inline HasPage2 4-byte prefix pre-filter (Z3 W466).
   uint64_t ShortFirstByteMask_[4] {}; // 256-bit first-byte filter for 1..3B entries.
   uint32_t ShortRebindableCount_ {0};
+  uint32_t HasPage2Count_ {0};        // Live active HasPage2==true rebindable count (Z3 W466).
   uint32_t TierCounts_[4] {};
   uint8_t ActiveLenClasses_ {0};     // bit 0=short, 1=P4, 2=P8, 3=P16.
+  uint8_t Page2ActiveLenClasses_ {0}; // HasPage2-only tier bitmask (Z3 W466).
   bool PageBloomSaturated_ {false};
   bool EnableDiffPCIndex_ {true};
   bool EnableInMemoryLZ_ {false};
