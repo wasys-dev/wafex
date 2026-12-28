@@ -348,6 +348,12 @@ struct ResolvedConst {
   case FEXCore::IR::CondClass::SGE: return uint8_t{13u};
   case FEXCore::IR::CondClass::SLE: return uint8_t{14u};
   case FEXCore::IR::CondClass::SGT: return uint8_t{15u};
+  case FEXCore::IR::CondClass::FU:   return uint8_t{0u};
+  case FEXCore::IR::CondClass::FNU:  return uint8_t{1u};
+  case FEXCore::IR::CondClass::FLU:  return uint8_t{12u};
+  case FEXCore::IR::CondClass::FGE:  return uint8_t{13u};
+  case FEXCore::IR::CondClass::FLEU: return uint8_t{14u};
+  case FEXCore::IR::CondClass::FGT:  return uint8_t{15u};
   default: return std::nullopt;
   }
 }
