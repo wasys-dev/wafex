@@ -3332,7 +3332,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       CS->D = 0;
     }
     auto CaptureBothCir4 = [&](const char* Label, uint64_t EntryPC, uint32_t CodeLen,
-                               bool SkipCyclic = false, bool ReadOnly = false) -> DualExport {
+                               bool SkipCyclic = false, bool ReadOnly = false,
+                               uint32_t MaxInsts = 16u) -> DualExport {
       std::printf("[STEP] capture %s @ 0x%llx\n", Label, (unsigned long long)EntryPC);
       std::fflush(stdout);
       Cap = PreRACaptureState{};
@@ -3345,7 +3346,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       Cap.Input.ReadOnlyMemory = ReadOnly;
       Cap.Input.NamedVectorConstants = Cir4Thread->CurrentFrame->Pointers.NamedVectorConstants;
       Cir4Thread->CurrentFrame->State.rip = EntryPC;
-      Cir4Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Cir4Thread, EntryPC, 16u);
+      Cir4Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Cir4Thread, EntryPC, MaxInsts);
       if (const auto* DecInfo = Cir4Thread->FrontendDecoder->GetDecodedBlockInfo()) {
         for (const auto& DB : DecInfo->Blocks) {
           if (DB.NumInstructions > 0u) {
@@ -3353,7 +3354,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
           }
         }
       }
-      auto Gen = Cir4Impl->GenerateIR(Cir4Thread, EntryPC, false, 16u);
+      auto Gen = Cir4Impl->GenerateIR(Cir4Thread, EntryPC, false, MaxInsts);
       CHECK(Cap.Invoked && !Cap.SawPostRA);
       CHECK(Gen.IRView && Gen.IRView->PostRA());
       Wafex::ColdIR::ColdIR2BExportInput PostIn = Cap.Input;
@@ -4667,9 +4668,12 @@ void TestRealFEXPreRAAndDifferentialOracle() {
           {
             // 1) W488-Cascade12 (13 blocks <= 16) through WafexCirSidecar + Post-RA diff oracle.
             const uint64_t ECasc = CodeBase2 + 0xc40u;
-            const auto CascBoth = CaptureBothCir4("W488-Cascade12", ECasc, sizeof(Cascade12Code));
+            const auto CascBoth = CaptureBothCir4("W488-Cascade12", ECasc, sizeof(Cascade12Code), false, false, 64u);
             CHECK(CascBoth.Pre.Success && CascBoth.Post.Success);
             CHECK(std::memcmp(CascBoth.Pre.Cir3Bytes.data(), "CIR4", 4u) == 0);
+            std::printf("[AUDIT-W488-CASC] blocks=%u pre_recs=%u post_recs=%u bytes=%zu\n",
+                        static_cast<unsigned>(CascBoth.Pre.Cir3Bytes[16]),
+                        CascBoth.Pre.RecordCount, CascBoth.Post.RecordCount, CascBoth.Pre.Cir3Bytes.size());
             static WafexCirSidecar ScCasc{};
             WafexCirSidecarInit(&ScCasc, &A3, /*enabled=*/1u, /*promote_threshold=*/16u);
             CHECK(WafexCirSidecarStageDraft(&ScCasc, ECasc, sizeof(Cascade12Code),
@@ -4694,7 +4698,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
 
             // 2) W488-TooManyBlocks17 (19 blocks > 16) cleanly declines with zero partial registration.
             const uint64_t E17 = CodeBase2 + 0xd00u;
-            const auto E17Exp = CaptureBothCir4("W488-TooManyBlocks17", E17, sizeof(TooMany17Code));
+            const auto E17Exp = CaptureBothCir4("W488-TooManyBlocks17", E17, sizeof(TooMany17Code), false, false, 64u);
             CHECK(!E17Exp.Pre.Success && E17Exp.Pre.RejectReason == "unsupported_block_count");
             CHECK(ScCasc.stats.real_fex_cir4_exports == 1u);
             Decline17Ok = 1u;
