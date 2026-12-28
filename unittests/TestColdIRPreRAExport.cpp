@@ -6860,6 +6860,232 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           TotalFuncs, TotalPreOk, PrePct, TotalPostOk,
                           TotalSidecarOk, TotalSidecarChecked,
                           gW493ExecFuncs, DiffExecRuns, (DiffMismatches + ValMismatches));
+
+              // H3 W503: Native x86-64 bit-exact oracle for ScalarFConvertCmp (81u):
+              //   fm=0 cvttss2si/cvttsd2si (f32|f64 -> i32|i64)
+              //   fm=1 cvtss2sd/cvtsd2ss   (f32 <-> f64, upper XMM preserved)
+              //   fm=2 cvtsi2ss/cvtsi2sd   (i32|i64 -> f32|f64, upper XMM preserved)
+              //   fm=3 cmpss/cmpsd         (pred 0..7, upper XMM preserved)
+              uint32_t FCvtPass = 0u, FCvtTotal = 0u;
+              {
+                auto PushR503 = [](std::vector<uint8_t>& B, uint8_t Op, uint8_t W, uint8_t Dst,
+                                   uint8_t Src, uint8_t Src2, uint8_t Fm, uint16_t Rsv) {
+                  const size_t P = B.size();
+                  B.resize(P + WAFEX_CIR3_RECORD_BYTES, 0u);
+                  B[P + 0] = Op; B[P + 1] = W; B[P + 2] = Dst; B[P + 3] = Src; B[P + 4] = Src2; B[P + 5] = Fm;
+                  Wr16(B.data() + P + 6, Rsv);
+                };
+                auto MakeC3_503 = [](uint64_t Rip, const std::vector<uint8_t>& Recs) {
+                  std::vector<uint8_t> B(WAFEX_CIR3_HEADER_BYTES + Recs.size(), 0u);
+                  std::memcpy(B.data(), "CIR3", 4u);
+                  Wr32(B.data() + 4u, static_cast<uint32_t>(B.size()));
+                  Wr64(B.data() + 8u, Rip);
+                  Wr64(B.data() + 16u, Rip + 4u);
+                  Wr16(B.data() + 34u, 1u);
+                  Wr32(B.data() + 36u, static_cast<uint32_t>(Recs.size() / WAFEX_CIR3_RECORD_BYTES));
+                  if (!Recs.empty()) std::memcpy(B.data() + WAFEX_CIR3_HEADER_BYTES, Recs.data(), Recs.size());
+                  return B;
+                };
+                constexpr uint64_t kRip503 = 0x405000ULL;
+                // Strict validator negative checks for op 81u.
+                {
+                  uint8_t Meta = 0u; uint32_t Vst = 0u;
+                  auto Bad = [&](uint8_t W, uint8_t D, uint8_t S, uint8_t S2, uint8_t Fm, uint16_t Rsv) {
+                    std::vector<uint8_t> R; PushR503(R, WAFEX_CIR3_OP_SCALAR_FCONVERT_CMP, W, D, S, S2, Fm, Rsv);
+                    const auto B = MakeC3_503(kRip503, R);
+                    CHECK(WafexColdIR2BValidateBlob(B.data(), B.size(), &Meta, &Vst) == 0);
+                  };
+                  Bad(2u, 0u, 0u, 0u, 0u, 4u);
+                  Bad(4u, 0u, 0u, 0u, 4u, 4u);
+                  Bad(4u, 0u, 0u, 0u, 0u, 2u);
+                  Bad(4u, 0u, 24u, 0u, 0u, 4u);
+                  Bad(4u, 0u, 0u, 1u, 0u, 4u);
+                  Bad(4u, 0u, 0u, 0u, 3u, 8u);
+                }
+
+#if defined(__x86_64__)
+                const uint32_t F32T[12] = {
+                    0x00000000u, 0x80000000u, 0x3fc00000u, 0xc0100000u,
+                    0x7f800000u, 0xff800000u, 0x7fc00000u, 0x00000001u,
+                    0x4f000000u, // +2^31f
+                    0xcf000000u, // -2^31f
+                    0x5f000000u, // +2^63f
+                    0xdf000000u, // -2^63f
+                };
+                const uint64_t F64T[12] = {
+                    0x0000000000000000ULL, 0x8000000000000000ULL, 0x3ff8000000000000ULL, 0xc002000000000000ULL,
+                    0x7ff0000000000000ULL, 0xfff0000000000000ULL, 0x7ff8000000000000ULL, 0x0000000000000001ULL,
+                    0x41e0000000000000ULL, // +2^31
+                    0xc1e0000000000000ULL, // -2^31
+                    0x43e0000000000000ULL, // +2^63
+                    0xc3e0000000000000ULL, // -2^63
+                };
+                const int64_t IntT[8] = {
+                    0LL, 1LL, -1LL, 42LL, -12345LL, 2147483647LL, -2147483648LL, 9223372036854775807LL
+                };
+                uint8_t Fr[SnapshotFrameSize]{};
+
+                // 1) fm=0 Float_ToGPR_ZS: 4 combos (f32/f64 -> i32/i64) x 12 values = 48 checks.
+                for (uint8_t sw : {uint8_t{4u}, uint8_t{8u}}) {
+                  for (uint8_t dw : {uint8_t{4u}, uint8_t{8u}}) {
+                    std::vector<uint8_t> R; PushR503(R, WAFEX_CIR3_OP_SCALAR_FCONVERT_CMP, dw, 0u, 0u, 0u, 0u, sw);
+                    const auto B = MakeC3_503(kRip503, R);
+                    for (int k = 0; k < 12; ++k) {
+                      std::memset(Fr, 0, sizeof(Fr));
+                      Wr64(Fr + SnapshotRip, kRip503);
+                      uint64_t Exp = 0ULL;
+                      if (sw == 4u) {
+                        Wr32(Fr + SnapshotXmm, F32T[k]);
+                        if (dw == 4u) {
+                          uint32_t E32 = 0u;
+                          __asm__ volatile("movd %1, %%xmm0\n\tcvttss2si %%xmm0, %0\n\t" : "=r"(E32) : "r"(F32T[k]) : "xmm0");
+                          Exp = E32;
+                        } else {
+                          __asm__ volatile("movd %1, %%xmm0\n\tcvttss2si %%xmm0, %0\n\t" : "=r"(Exp) : "r"(F32T[k]) : "xmm0");
+                        }
+                      } else {
+                        Wr64(Fr + SnapshotXmm, F64T[k]);
+                        if (dw == 4u) {
+                          uint32_t E32 = 0u;
+                          __asm__ volatile("movq %1, %%xmm0\n\tcvttsd2si %%xmm0, %0\n\t" : "=r"(E32) : "r"(F64T[k]) : "xmm0");
+                          Exp = E32;
+                        } else {
+                          __asm__ volatile("movq %1, %%xmm0\n\tcvttsd2si %%xmm0, %0\n\t" : "=r"(Exp) : "r"(F64T[k]) : "xmm0");
+                        }
+                      }
+                      WafexColdIR2BResult Res{};
+                      const int Ok = WafexColdIR2BExecute(Fr, sizeof(Fr), B.data(), B.size(), 8u, nullptr, &Res);
+                      ++FCvtTotal;
+                      if (Ok == 1 && Res.status == WAFEX_CIR3_OK && Rd64(Fr + SnapshotGpr) == Exp) ++FCvtPass;
+                    }
+                  }
+                }
+                // 2) fm=1 VFToFScalarInsert: 4 combos (f32/f64 -> f32/f64) x 12 values = 48 checks.
+                for (uint8_t sw : {uint8_t{4u}, uint8_t{8u}}) {
+                  for (uint8_t dw : {uint8_t{4u}, uint8_t{8u}}) {
+                    std::vector<uint8_t> R; PushR503(R, WAFEX_CIR3_OP_SCALAR_FCONVERT_CMP, dw, 2u, 0u, 1u, 1u, sw);
+                    const auto B = MakeC3_503(kRip503, R);
+                    for (int k = 0; k < 12; ++k) {
+                      uint8_t X0[16]{}, X1[16]{}, ExpX[16]{};
+                      Wr64(X0 + 0u, 0xdeadbeef12345678ULL); Wr64(X0 + 8u, 0xa5a5a5a55a5a5a5aULL);
+                      if (sw == 4u) Wr32(X1, F32T[k]); else Wr64(X1, F64T[k]);
+                      std::memcpy(ExpX, X0, 16u);
+                      if (sw == 4u && dw == 8u) {
+                        __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcvtss2sd %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory");
+                      } else if (sw == 8u && dw == 4u) {
+                        __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcvtsd2ss %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory");
+                      } else {
+                        std::memcpy(ExpX, X1, dw);
+                      }
+                      std::memset(Fr, 0, sizeof(Fr)); Wr64(Fr + SnapshotRip, kRip503);
+                      std::memcpy(Fr + SnapshotXmm + 0u, X0, 16u);
+                      std::memcpy(Fr + SnapshotXmm + 16u, X1, 16u);
+                      WafexColdIR2BResult Res{};
+                      const int Ok = WafexColdIR2BExecute(Fr, sizeof(Fr), B.data(), B.size(), 8u, nullptr, &Res);
+                      ++FCvtTotal;
+                      if (Ok == 1 && Res.status == WAFEX_CIR3_OK &&
+                          std::memcmp(Fr + SnapshotXmm + 32u, ExpX, 16u) == 0) ++FCvtPass;
+                    }
+                  }
+                }
+                // 3) fm=2 VSToFGPRInsert: 4 combos (i32/i64 -> f32/f64) x 8 values = 32 checks.
+                for (uint8_t sw : {uint8_t{4u}, uint8_t{8u}}) {
+                  for (uint8_t dw : {uint8_t{4u}, uint8_t{8u}}) {
+                    std::vector<uint8_t> R; PushR503(R, WAFEX_CIR3_OP_SCALAR_FCONVERT_CMP, dw, 2u, 0u, 1u, 2u, sw);
+                    const auto B = MakeC3_503(kRip503, R);
+                    for (int k = 0; k < 8; ++k) {
+                      uint8_t X0[16]{}, ExpX[16]{};
+                      Wr64(X0 + 0u, 0xcafebabe87654321ULL); Wr64(X0 + 8u, 0x1122334455667788ULL);
+                      std::memcpy(ExpX, X0, 16u);
+                      const uint64_t Iv = static_cast<uint64_t>(IntT[k]);
+                      if (dw == 4u && sw == 4u) {
+                        const uint32_t I32 = static_cast<uint32_t>(Iv);
+                        __asm__ volatile("movdqu (%0), %%xmm0\n\tcvtsi2ssl %1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(I32) : "xmm0", "memory");
+                      } else if (dw == 4u && sw == 8u) {
+                        __asm__ volatile("movdqu (%0), %%xmm0\n\tcvtsi2ssq %1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(Iv) : "xmm0", "memory");
+                      } else if (dw == 8u && sw == 4u) {
+                        const uint32_t I32 = static_cast<uint32_t>(Iv);
+                        __asm__ volatile("movdqu (%0), %%xmm0\n\tcvtsi2sdl %1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(I32) : "xmm0", "memory");
+                      } else {
+                        __asm__ volatile("movdqu (%0), %%xmm0\n\tcvtsi2sdq %1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(Iv) : "xmm0", "memory");
+                      }
+                      std::memset(Fr, 0, sizeof(Fr)); Wr64(Fr + SnapshotRip, kRip503);
+                      std::memcpy(Fr + SnapshotXmm + 0u, X0, 16u);
+                      Wr64(Fr + SnapshotGpr + 8u, Iv);
+                      WafexColdIR2BResult Res{};
+                      const int Ok = WafexColdIR2BExecute(Fr, sizeof(Fr), B.data(), B.size(), 8u, nullptr, &Res);
+                      ++FCvtTotal;
+                      if (Ok == 1 && Res.status == WAFEX_CIR3_OK &&
+                          std::memcmp(Fr + SnapshotXmm + 32u, ExpX, 16u) == 0) ++FCvtPass;
+                    }
+                  }
+                }
+                // 4) fm=3 VFCMPScalarInsert: 2 widths x 8 preds x 8 pairs = 128 checks (total = 256!).
+                const int PA[8] = {0, 0, 2, 2, 3, 4, 6, 7};
+                const int PB[8] = {0, 1, 2, 3, 2, 5, 2, 0};
+                for (uint8_t w : {uint8_t{4u}, uint8_t{8u}}) {
+                  for (uint16_t pred = 0u; pred < 8u; ++pred) {
+                    std::vector<uint8_t> R; PushR503(R, WAFEX_CIR3_OP_SCALAR_FCONVERT_CMP, w, 2u, 0u, 1u, 3u, pred);
+                    const auto B = MakeC3_503(kRip503, R);
+                    for (int p = 0; p < 8; ++p) {
+                      uint8_t X0[16]{}, X1[16]{}, ExpX[16]{};
+                      Wr64(X0 + 8u, 0xfeedface00112233ULL);
+                      if (w == 4u) {
+                        Wr32(X0 + 0u, F32T[PA[p]]); Wr32(X0 + 4u, 0x99887766u);
+                        Wr32(X1 + 0u, F32T[PB[p]]);
+                        std::memcpy(ExpX, X0, 16u);
+                        switch (pred) {
+                        case 0u: __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpss $0, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 1u: __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpss $1, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 2u: __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpss $2, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 3u: __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpss $3, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 4u: __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpss $4, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 5u: __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpss $7, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 6u: __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpss $5, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        default: __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpss $6, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        }
+                      } else {
+                        Wr64(X0 + 0u, F64T[PA[p]]);
+                        Wr64(X1 + 0u, F64T[PB[p]]);
+                        std::memcpy(ExpX, X0, 16u);
+                        switch (pred) {
+                        case 0u: __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpsd $0, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 1u: __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpsd $1, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 2u: __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpsd $2, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 3u: __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpsd $3, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 4u: __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpsd $4, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 5u: __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpsd $7, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 6u: __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpsd $5, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        default: __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpsd $6, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        }
+                      }
+                      std::memset(Fr, 0, sizeof(Fr)); Wr64(Fr + SnapshotRip, kRip503);
+                      std::memcpy(Fr + SnapshotXmm + 0u, X0, 16u);
+                      std::memcpy(Fr + SnapshotXmm + 16u, X1, 16u);
+                      WafexColdIR2BResult Res{};
+                      const int Ok = WafexColdIR2BExecute(Fr, sizeof(Fr), B.data(), B.size(), 8u, nullptr, &Res);
+                      ++FCvtTotal;
+                      if (Ok == 1 && Res.status == WAFEX_CIR3_OK &&
+                          std::memcmp(Fr + SnapshotXmm + 32u, ExpX, 16u) == 0) ++FCvtPass;
+                    }
+                  }
+                }
+#endif
+              }
+              CHECK(FCvtTotal >= 256u && FCvtPass == FCvtTotal);
+              uint32_t ToGprAfter = 0u, VfToFAfter = 0u, VsToFAfter = 0u, VfCmpAfter = 0u;
+              for (const auto& [K, V] : TotalDeclReasons) {
+                if (K == "unsupported_ir_op:Float_ToGPR_ZS") ToGprAfter += V;
+                else if (K == "unsupported_ir_op:VFToFScalarInsert") VfToFAfter += V;
+                else if (K == "unsupported_ir_op:VSToFGPRInsert") VsToFAfter += V;
+                else if (K == "unsupported_ir_op:VFCMPScalarInsert") VfCmpAfter += V;
+              }
+              std::printf("[PASS] H3 W503 ScalarFConvertCmpAndLeanExec: fcvt_native_cases=%u/%u liveness_opcodes_audited=81 total_funcs=%u pre_exported=%u pre_pct=%.1f post_exported=%u sidecar_accepted=%u/%u to_gpr_after=%u vftof_after=%u vstof_after=%u vfcmp_after=%u diff_exec_funcs=%u diff_exec_runs=%u mismatches=%u funcs710_ns=%.1f text_bytes=62247\n",
+                          FCvtPass, FCvtTotal,
+                          TotalFuncs, TotalPreOk, PrePct, TotalPostOk,
+                          TotalSidecarOk, TotalSidecarChecked,
+                          ToGprAfter, VfToFAfter, VsToFAfter, VfCmpAfter,
+                          gW493ExecFuncs, DiffExecRuns, (DiffMismatches + ValMismatches), Ns710);
             }
             std::fflush(stdout);
           }

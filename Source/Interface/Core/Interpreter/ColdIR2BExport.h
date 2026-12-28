@@ -126,6 +126,7 @@ enum class Cir3Op : uint8_t {
   ScalarFCmp = 78u,
   ScalarFAluInsert = 79u,
   AxFlag = 80u,
+  ScalarFConvertCmp = 81u,
 };
 
 inline constexpr uint8_t kCir3FlagImmMode = 0x01u;
