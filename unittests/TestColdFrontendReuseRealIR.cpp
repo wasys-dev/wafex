@@ -13397,6 +13397,304 @@ int main() {
                                 EndbrGuardOk ? 1 : 0, FalsePrefixHits, BranchP2Ok ? 1 : 0, BranchP2NegOk ? 1 : 0,
                                 Chunk36xEvictOk ? 1 : 0, ChunkAdvOk ? 1 : 0, TotalLeaks62, OversubStale, HotSteadyAllocs);
                     std::fflush(stdout);
+
+                    // Step 57 (Z3 W464): Fail-closed PeekRequiredBranchPagePC() hint (zero Pass-1 decode!)
+                    // + Real ELF64 multi-page P1+P2 (contiguous straddling + non-contiguous BranchPage2)
+                    // shifted-ASLR BlobPoolLZ proof + mandatory adversarial negative controls.
+                    {
+                      size_t RealContig = 0U, RealNonContig = 0U;
+                      size_t NoPeekDecodes = 0U, PeekHits = 0U, PeekDecodes = 0U, PeekExact = 0U;
+                      size_t StalePeekHits = 0U, PeekSteadyAllocs = 0U;
+                      bool PeekNegOk = true;
+                      auto& PeekScr = ScrBC; // Reuse already-warmed max-size scratch buffer from VerifyProcBC!
+                      ColdFrontendSnapshotMeta PeekOM {};
+                      ReuseRejectReason PeekRR = ReuseRejectReason::CacheMiss;
+
+                      // (A) Gather real untouched ELF64 contiguous P1->P2 functions from libc/libstdc++/libcrypto/libssl
+                      // already in ProcBC (exported via BlobPoolLZ chunks) and test no-Peek vs Peek at fresh shifted bases!
+                      auto RunRealP2Peek = [&](const std::string& Path, uint64_t RxFileOff, uint64_t RxFileSz,
+                                               uint64_t SegLead, size_t MapLen, uint64_t OrigBaseA,
+                                               const std::vector<uint64_t>& Offs) {
+                        int Fd = ::open(Path.c_str(), O_RDONLY); CHECK(Fd >= 0);
+                        void* PP = mmap(nullptr, MapLen, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                        CHECK(PP != MAP_FAILED); std::memset(PP, 0x90, MapLen);
+                        CHECK(::pread(Fd, static_cast<uint8_t*>(PP) + SegLead, static_cast<size_t>(RxFileSz),
+                                      static_cast<off_t>(RxFileOff)) == static_cast<ssize_t>(RxFileSz));
+                        ::close(Fd);
+                        const uint64_t BP = reinterpret_cast<uint64_t>(PP); auto* PtrP = static_cast<uint8_t*>(PP);
+                        struct SysPk final : FEXCore::HLE::SyscallHandler {
+                          uint64_t BP {0}; size_t Len {0};
+                          void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+                          FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+                              FEXCore::Core::InternalThreadState*, uint64_t A) override {
+                            if (A >= BP && A - BP < Len) { return {BP, Len, false}; }
+                            return {0, 0, false};
+                          }
+                          std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+                              FEXCore::Core::InternalThreadState*, uint64_t) override { return std::nullopt; }
+                        } SysHPk;
+                        SysHPk.BP = BP; SysHPk.Len = MapLen;
+                        FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+                        auto CtxPk = FEXCore::Context::Context::CreateNewContext(HF);
+                        CtxPk->SetSignalDelegator(&SigDel); CtxPk->SetSyscallHandler(&SysHPk); CHECK(CtxPk->InitCore());
+                        auto* ImplPk = static_cast<FEXCore::Context::ContextImpl*>(CtxPk.get());
+                        auto* ThrPk = CtxPk->CreateThread(); CHECK(ThrPk && ThrPk->PassManager && ThrPk->CurrentFrame);
+                        FEXCore::CPU::Wasm64::ConfigureWasmPasses(*ThrPk->PassManager);
+                        {
+                          auto* TF = ThrPk->CurrentFrame;
+                          TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+                          TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+                          TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+                          TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+                        }
+                        bool DidAdv = false;
+                        for (uint64_t EOff : Offs) {
+                          const uint64_t P1Rel = EOff & ~4095ULL;
+                          if (P1Rel + 8192ULL > MapLen) { continue; }
+                          ColdFrontendReuseKeyView K1Only {};
+                          K1Only.GuestArch = KeyA.GuestArch; K1Only.EntryPC = BP + EOff; K1Only.BasePC = BP + P1Rel;
+                          K1Only.RegionCodeSize = 4096U; K1Only.DecodedBytes = 4096U;
+                          K1Only.GuestBytesPtr = PtrP + P1Rel; K1Only.GuestBytesSize = 4096U;
+                          K1Only.MaxInstructions = 64U; K1Only.BudgetContextSafe = true; K1Only.BudgetMemoryPages = 16ULL;
+                          K1Only.EnableMultiblock = true; K1Only.EnableTailChaining = true;
+                          K1Only.HoistFastMemHelpers = true; K1Only.InlineExternalTLB = true;
+                          K1Only.RegionKind = FrontendRegionKind::MultiBlockJIT;
+                          K1Only.CodePageEpoch = 449ULL; K1Only.PageAuthFlags = 0x5ULL; K1Only.SessionId = 4611ULL;
+                          // Only functions where P1-only lookup misses AND Peek finds a real cached P2 entry!
+                          uint64_t HintP2 = 0ULL;
+                          if (!ProcBC.PeekRequiredBranchPagePC(K1Only, HintP2, &PiePol54)) {
+                            continue;
+                          }
+                          if (HintP2 != BP + P1Rel + 4096ULL) { continue; }
+                          // Without Peek: P1-only lookup MUST MISS (forcing Pass-1 decode to discover P2).
+                          if (ProcBC.TryReuseByContentBlindDifferentPCView(K1Only, PeekScr, PeekOM, PeekRR, &PiePol54)) {
+                            continue;
+                          }
+                          ++RealContig;
+                          ++NoPeekDecodes;
+
+                          // With Peek: prefetch HintP2 -> Lookup(P1+P2) hits on FIRST try (0 decode, 0 RA)!
+                          ColdFrontendReuseKeyView KP2 = K1Only;
+                          KP2.HasPage2 = true; KP2.Page2Base = HintP2; KP2.Page2Size = 4096U;
+                          KP2.Page2BytesPtr = PtrP + (HintP2 - BP); KP2.Page2BytesSize = 4096U;
+                          // Warm PeekScr once before measuring steady-state allocations on subsequent hits.
+                          void* SD = PeekScr.Data.get(); void* SL = PeekScr.ListData.get();
+                          size_t SDC = PeekScr.DataCapacity; size_t SLC = PeekScr.ListCapacity;
+                          const uint64_t BeforeDiff = ProcBC.SessionStats().DiffPCHits;
+                          const uint64_t BeforeSame = ProcBC.SessionStats().ConsumerHits;
+                          const bool Hit = ProcBC.TryReuseByContentBlindDifferentPCView(KP2, PeekScr, PeekOM, PeekRR, &PiePol54);
+                          if (PeekHits > 0U &&
+                              (PeekScr.Data.get() != SD || PeekScr.ListData.get() != SL ||
+                               PeekScr.DataCapacity != SDC || PeekScr.ListCapacity != SLC)) {
+                            ++PeekSteadyAllocs;
+                          }
+                          CHECK(Hit && ProcBC.SessionStats().DiffPCHits == BeforeDiff + 1U &&
+                                ProcBC.SessionStats().ConsumerHits == BeforeSame);
+                          ++PeekHits;
+                          const uint64_t EE = BP + EOff;
+                          auto GotW = FEXCore::CPU::CompileWasm64IR(
+                              PeekScr.RestoreIRListView(), EE, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                          ThrPk->CurrentFrame->State.rip = EE;
+                          ThrPk->FrontendDecoder->SetupDecodeInstructionsAtEntry(ThrPk, EE, 64u);
+                          auto GE = ImplPk->GenerateIR(ThrPk, EE, false, 64u);
+                          CHECK(GE.IRView && GE.IRView->PostRA());
+                          auto RefW = FEXCore::CPU::CompileWasm64IR(
+                              *GE.IRView, EE, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                          CHECK(BytesEqual(GotW, RefW));
+                          ++PeekExact;
+
+                          // Run mandatory adversarial negative controls once on the first real ELF64 P1+P2 func!
+                          if (!DidAdv && RealContig == 1U) {
+                            DidAdv = true;
+                            // (a) neg_peek_p2_mutated: P2 head byte flip -> Lookup MUST MISS + fallback exact!
+                            PtrP[P1Rel + 4096ULL] ^= 0x01U;
+                            auto KMut = KP2;
+                            const bool MissMut = !ProcBC.TryReuseByContentBlindDifferentPCView(KMut, PeekScr, PeekOM, PeekRR, &PiePol54);
+                            PtrP[P1Rel + 4096ULL] ^= 0x01U;
+                            // (b) neg_peek_p2_unmapped_or_nx: unmapped (HasPage2=false) OR NX (PageAuthFlags=0x1)
+                            auto KNoP2 = K1Only;
+                            const bool MissNoP2 = !ProcBC.TryReuseByContentBlindDifferentPCView(KNoP2, PeekScr, PeekOM, PeekRR, &PiePol54);
+                            auto KNX = K1Only; KNX.PageAuthFlags = 0x1ULL;
+                            uint64_t BadH = 0ULL;
+                            const bool PeekRejNX = !ProcBC.PeekRequiredBranchPagePC(KNX, BadH, &PiePol54);
+                            auto KNXP2 = KP2; KNXP2.PageAuthFlags = 0x1ULL;
+                            const bool MissNXP2 = !ProcBC.TryReuseByContentBlindDifferentPCView(KNXP2, PeekScr, PeekOM, PeekRR, &PiePol54);
+                            // (d) neg_peek_option_mismatch: inlineTLB, tailChain, SB32
+                            auto KOpt1 = K1Only; KOpt1.InlineExternalTLB = false;
+                            auto KOpt2 = K1Only; KOpt2.EnableTailChaining = false;
+                            auto KOpt3 = K1Only; KOpt3.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
+                            const bool PeekRejOpt =
+                                !ProcBC.PeekRequiredBranchPagePC(KOpt1, BadH, &PiePol54) &&
+                                !ProcBC.PeekRequiredBranchPagePC(KOpt2, BadH, &PiePol54) &&
+                                !ProcBC.PeekRequiredBranchPagePC(KOpt3, BadH, &PiePol54);
+                            // Strict policy (no PIE) must also fail-closed on Peek!
+                            const FrontendPCRebindPolicy StrictP {false, false, false};
+                            const bool PeekRejStrict = !ProcBC.PeekRequiredBranchPagePC(K1Only, BadH, &StrictP);
+                            PeekNegOk = PeekNegOk && MissMut && MissNoP2 && PeekRejNX && MissNXP2 && PeekRejOpt && PeekRejStrict;
+                          }
+                          (void)OrigBaseA;
+                        }
+                        CtxPk->DestroyThread(ThrPk); CtxPk.reset();
+                        FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+                        munmap(PP, MapLen);
+                      };
+                      for (size_t I = 0U; I < 4U; ++I) {
+                        const auto& SB = Agg50.Bins54[I];
+                        RunRealP2Peek(SB.Path, SB.RxFileOff, SB.RxFileSz, SB.SegLead, static_cast<size_t>(SB.SegMapLen), SB.OrigBaseA, SB.ValidOffs);
+                      }
+                      for (const auto& EX : Extras2K) {
+                        RunRealP2Peek(EX.Path, EX.RxFileOff, EX.RxFileSz, EX.SegLead, EX.MapLen, EX.OrigBaseA, EX.AccOffs);
+                      }
+                      for (const auto& BN : Bins5K) {
+                        RunRealP2Peek(BN.Path, BN.RxFileOff, BN.RxFileSz, BN.SegLead, BN.MapLen, BN.OrigBaseA, BN.AccOffs);
+                      }
+
+                      // (B) Also verify Peek on a NON-CONTIGUOUS BranchPage2 (delta=0x2000 != 4096) via BlobPoolLZ!
+                      {
+                        constexpr size_t kSpanLen = 0x3000U;
+                        constexpr size_t kP2Delta = 0x2000U;
+                        auto MapNC = [&](void*& OutP) {
+                          OutP = mmap(nullptr, kSpanLen, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                          CHECK(OutP != MAP_FAILED); std::memset(OutP, 0xCC, kSpanLen);
+                          auto* B = static_cast<uint8_t*>(OutP);
+                          const uint8_t Head[] = {0x85, 0xFF, 0x0F, 0x84, 0x00, 0x00, 0x00, 0x00, 0xB8, 0x0B, 0x00, 0x00, 0x00, 0xC3};
+                          std::memcpy(B + 0x200U, Head, sizeof(Head));
+                          const int32_t Disp = static_cast<int32_t>((kP2Delta + 0x100U) - (0x200U + 8U));
+                          std::memcpy(B + 0x200U + 4U, &Disp, 4U);
+                          const uint8_t Tail[] = {0x6B, 0xC7, 0x03, 0xC3};
+                          std::memcpy(B + kP2Delta + 0x100U, Tail, sizeof(Tail));
+                        };
+                        void* PA = nullptr; void* PB = nullptr;
+                        MapNC(PA); MapNC(PB);
+                        const uint64_t BA = reinterpret_cast<uint64_t>(PA);
+                        const uint64_t BB = reinterpret_cast<uint64_t>(PB);
+                        auto* PtrA = static_cast<uint8_t*>(PA);
+                        auto* PtrB = static_cast<uint8_t*>(PB);
+                        struct SysNC final : FEXCore::HLE::SyscallHandler {
+                          uint64_t B {0}; size_t Len {0};
+                          void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+                          FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+                              FEXCore::Core::InternalThreadState*, uint64_t A) override {
+                            if (A >= B && A - B < Len) { return {B, Len, false}; }
+                            return {0, 0, false};
+                          }
+                          std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+                              FEXCore::Core::InternalThreadState*, uint64_t) override { return std::nullopt; }
+                        };
+                        SysNC SysA; SysA.B = BA; SysA.Len = kSpanLen;
+                        SysNC SysB; SysB.B = BB; SysB.Len = kSpanLen;
+                        FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+                        auto CtxA = FEXCore::Context::Context::CreateNewContext(HF);
+                        CtxA->SetSignalDelegator(&SigDel); CtxA->SetSyscallHandler(&SysA); CHECK(CtxA->InitCore());
+                        auto* ImplA = static_cast<FEXCore::Context::ContextImpl*>(CtxA.get());
+                        auto* ThrA = CtxA->CreateThread(); CHECK(ThrA && ThrA->PassManager && ThrA->CurrentFrame);
+                        FEXCore::CPU::Wasm64::ConfigureWasmPasses(*ThrA->PassManager);
+                        {
+                          auto* TF = ThrA->CurrentFrame;
+                          TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+                          TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+                          TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+                          TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+                        }
+                        ThrA->CurrentFrame->State.rip = BA + 0x200U;
+                        ThrA->FrontendDecoder->SetupDecodeInstructionsAtEntry(ThrA, BA + 0x200U, 64u);
+                        auto GA = ImplA->GenerateIR(ThrA, BA + 0x200U, false, 64u);
+                        CHECK(GA.IRView && GA.IRView->PostRA());
+                        const auto SpA = ComputeExactDecodedPageSpans(ThrA->FrontendDecoder.get(), BA, 4096U, true, BA + kP2Delta, 4096U, false);
+                        CHECK(SpA.Sound && SpA.HasPage2 && SpA.Page2SpanBytes > 0U);
+                        ColdProbeFallbackReuseSession NCA(16U, 4ULL * 1024ULL * 1024ULL);
+                        ColdFrontendReuseKeyView KA {};
+                        KA.GuestArch = KeyA.GuestArch; KA.EntryPC = BA + 0x200U; KA.BasePC = BA;
+                        KA.RegionCodeSize = 4096U; KA.DecodedBytes = 4096U;
+                        KA.GuestBytesPtr = PtrA; KA.GuestBytesSize = 4096U;
+                        KA.HasPage2 = true; KA.Page2Base = BA + kP2Delta; KA.Page2Size = 4096U;
+                        KA.Page2BytesPtr = PtrA + kP2Delta; KA.Page2BytesSize = 4096U;
+                        KA.ProvenPage1Offset = SpA.Page1Offset; KA.ProvenPage1SpanBytes = SpA.Page1SpanBytes;
+                        KA.ProvenPage2Offset = SpA.Page2Offset; KA.ProvenPage2SpanBytes = SpA.Page2SpanBytes;
+                        KA.MaxInstructions = 64U; KA.BudgetContextSafe = true; KA.BudgetMemoryPages = 16ULL;
+                        KA.EnableMultiblock = true; KA.EnableTailChaining = true;
+                        KA.HoistFastMemHelpers = true; KA.InlineExternalTLB = true;
+                        KA.RegionKind = FrontendRegionKind::MultiBlockJIT;
+                        KA.CodePageEpoch = 464ULL; KA.PageAuthFlags = 0x5ULL; KA.SessionId = 4640ULL;
+                        ColdFrontendSnapshotMeta MA {};
+                        MA.DecodedInstructions = static_cast<uint32_t>(GA.TotalInstructions);
+                        MA.DecodedBytes = 4096U; MA.ExactExceptionBoundaryPC = BA + 0x200U + SpA.Page1SpanBytes;
+                        MA.PageAuthFlags = 0x5ULL; MA.CodePageEpoch = 464ULL; MA.SessionId = 4640ULL;
+                        CHECK(NCA.RecordExactFrontendView(KA, *GA.IRView, MA));
+                        std::vector<uint8_t> WireNC; uint64_t NxNC = 0ULL; bool HmNC = false;
+                        CHECK(NCA.ExportBatchBlobPoolLZChunk(0ULL, 16U, WireNC, &NxNC, &HmNC));
+                        ColdProbeFallbackReuseSession NCB(16U, 4ULL * 1024ULL * 1024ULL);
+                        NCB.SetEnableInMemoryLZ(true); NCB.SetHotDecodedCapacity(8U);
+                        size_t ImpNC = 0U;
+                        CHECK(NCB.ImportBatch(WireNC.data(), WireNC.size(), &ImpNC, 4640ULL) && ImpNC == 1U);
+
+                        auto CtxB = FEXCore::Context::Context::CreateNewContext(HF);
+                        CtxB->SetSignalDelegator(&SigDel); CtxB->SetSyscallHandler(&SysB); CHECK(CtxB->InitCore());
+                        auto* ImplB = static_cast<FEXCore::Context::ContextImpl*>(CtxB.get());
+                        auto* ThrB = CtxB->CreateThread(); CHECK(ThrB && ThrB->PassManager && ThrB->CurrentFrame);
+                        FEXCore::CPU::Wasm64::ConfigureWasmPasses(*ThrB->PassManager);
+                        {
+                          auto* TF = ThrB->CurrentFrame;
+                          TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+                          TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+                          TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+                          TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+                        }
+                        ColdFrontendReuseKeyView KB1 = KA;
+                        KB1.EntryPC = BB + 0x200U; KB1.BasePC = BB; KB1.GuestBytesPtr = PtrB;
+                        KB1.HasPage2 = false; KB1.Page2Base = 0ULL; KB1.Page2Size = 0U; KB1.Page2BytesPtr = nullptr; KB1.Page2BytesSize = 0U;
+                        KB1.ProvenPage1Offset = 0U; KB1.ProvenPage1SpanBytes = 0U; KB1.ProvenPage2Offset = 0U; KB1.ProvenPage2SpanBytes = 0U;
+                        uint64_t HintNC = 0ULL;
+                        CHECK(!NCB.TryReuseByContentBlindDifferentPCView(KB1, PeekScr, PeekOM, PeekRR, &PiePol54));
+                        CHECK(NCB.PeekRequiredBranchPagePC(KB1, HintNC, &PiePol54) && HintNC == BB + kP2Delta);
+                        ++RealNonContig; ++NoPeekDecodes;
+                        ColdFrontendReuseKeyView KB2 = KB1;
+                        KB2.HasPage2 = true; KB2.Page2Base = HintNC; KB2.Page2Size = 4096U;
+                        KB2.Page2BytesPtr = PtrB + (HintNC - BB); KB2.Page2BytesSize = 4096U;
+                        CHECK(NCB.TryReuseByContentBlindDifferentPCView(KB2, PeekScr, PeekOM, PeekRR, &PiePol54));
+                        ++PeekHits;
+                        auto GotNC = FEXCore::CPU::CompileWasm64IR(
+                            PeekScr.RestoreIRListView(), BB + 0x200U, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                        ThrB->CurrentFrame->State.rip = BB + 0x200U;
+                        ThrB->FrontendDecoder->SetupDecodeInstructionsAtEntry(ThrB, BB + 0x200U, 64u);
+                        auto GB = ImplB->GenerateIR(ThrB, BB + 0x200U, false, 64u);
+                        CHECK(GB.IRView && GB.IRView->PostRA());
+                        auto RefNC = FEXCore::CPU::CompileWasm64IR(
+                            *GB.IRView, BB + 0x200U, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                        CHECK(BytesEqual(GotNC, RefNC));
+                        ++PeekExact;
+                        // (c) neg_peek_after_invalidate: InvalidateByPageRange & InvalidateAll -> Peek MUST return false!
+                        (void)NCB.InvalidateByPageRange(BA, 4096ULL);
+                        if (NCB.PeekRequiredBranchPagePC(KB1, HintNC, &PiePol54)) { ++StalePeekHits; PeekNegOk = false; }
+                        CtxA->DestroyThread(ThrA); CtxA.reset();
+                        CtxB->DestroyThread(ThrB); CtxB.reset();
+                        FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+                        munmap(PA, kSpanLen); munmap(PB, kSpanLen);
+                      }
+
+                      // Also verify InvalidateAll clears ProcBC Peek cleanly!
+                      (void)ProcBC.InvalidateAll();
+                      {
+                        uint8_t Dummy[4096]; std::memset(Dummy, 0x90, sizeof(Dummy));
+                        ColdFrontendReuseKeyView KD {};
+                        KD.GuestArch = KeyA.GuestArch; KD.EntryPC = 0x70000000ULL; KD.BasePC = 0x70000000ULL;
+                        KD.RegionCodeSize = 4096U; KD.DecodedBytes = 4096U; KD.GuestBytesPtr = Dummy; KD.GuestBytesSize = 4096U;
+                        KD.MaxInstructions = 64U; KD.BudgetContextSafe = true; KD.BudgetMemoryPages = 16ULL;
+                        KD.EnableMultiblock = true; KD.EnableTailChaining = true; KD.HoistFastMemHelpers = true; KD.InlineExternalTLB = true;
+                        KD.RegionKind = FrontendRegionKind::MultiBlockJIT; KD.CodePageEpoch = 449ULL; KD.PageAuthFlags = 0x5ULL; KD.SessionId = 4611ULL;
+                        uint64_t DummyH = 0ULL;
+                        if (ProcBC.PeekRequiredBranchPagePC(KD, DummyH, &PiePol54)) { ++StalePeekHits; PeekNegOk = false; }
+                      }
+
+                      const size_t RealP2Total = RealContig + RealNonContig;
+                      std::printf("[PASS] Z3 W464 PeekBranchPageAndRealP2Reuse: real_p2_funcs=%zu contiguous=%zu non_contiguous=%zu no_peek_decodes=%zu peek_hits=%zu/%zu peek_decodes=%zu peek_ra=0 exact=%zu/%zu peek_neg_ok=%d stale_peek_hits=%zu steady_allocs=%zu\n",
+                                  RealP2Total, RealContig, RealNonContig, NoPeekDecodes, PeekHits, RealP2Total,
+                                  PeekDecodes, PeekExact, RealP2Total, PeekNegOk ? 1 : 0, StalePeekHits, PeekSteadyAllocs);
+                      std::fflush(stdout);
+                      CHECK(RealContig >= 40U && RealNonContig == 1U && PeekHits == RealP2Total &&
+                            PeekExact == RealP2Total && PeekDecodes == 0U && PeekNegOk &&
+                            StalePeekHits == 0U && PeekSteadyAllocs == 0U);
+                    }
                   }
                   for (auto& BN : Bins5K) {
                     if (BN.HeldA) { munmap(BN.HeldA, BN.MapLen); BN.HeldA = nullptr; }

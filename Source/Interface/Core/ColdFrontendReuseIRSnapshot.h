@@ -444,6 +444,17 @@ public:
       ColdFrontendSnapshotMeta& OutMeta,
       ReuseRejectReason& OutReason,
       const FrontendPCRebindPolicy* Policy = nullptr);
+  // 100% fail-closed speculative BranchPage2 prefetch hint (Z3 W464):
+  // returns true ONLY when QueryKey.HasPage2==false and QueryKey matches an
+  // active cached HasPage2==true entry's exact P1 bytes, OptionKey, P1 auth,
+  // and SnapshotLimitDowngradedFrom guards with non-wrapping Page2Base delta.
+  // NEVER returns IR; caller MUST prefetch P2' and verify BOTH P1'+P2' via
+  // normal TryReuseByContentBlindDifferentPCView before reusing.
+  // When Policy==nullptr, defaults to PIE {true, false, false} for hinting.
+  [[nodiscard]] bool PeekRequiredBranchPagePC(
+      const ColdFrontendReuseKeyView& QueryKey,
+      uint64_t& OutPage2BasePC,
+      const FrontendPCRebindPolicy* Policy = nullptr) const noexcept;
   // Opt-in toggle to disable diff-PC indexing (rebindability analysis +
   // ContentIndex_ + Prefix4Index_ + RawPrefix*Bloom_) for same-PC-only sessions
   // (e.g. mode=3) so cold stores pay zero diff-PC overhead (Z3 W444).
