@@ -351,6 +351,8 @@ struct ColdIRCacheEntry {
   uint32_t BlockCount {0};
   uint32_t OpCount {0};
   uint32_t VerifiedReads {0};
+  bool IsolatedRmw {false};
+  std::vector<uint32_t> MarkerOffsets;
   std::vector<uint8_t> GuestBytes;
   std::vector<uint8_t> Cir3Bytes;
   uint64_t LastUse {0};
@@ -630,6 +632,16 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
       page2_base = 0;
       page2_size = 0;
       branch_page_allowed = false;
+      if (report_markers) {
+        if (marker_batch_active) {
+          if (cached->DecodedInsns > 256u) __builtin_trap();
+          report_marker(cached->DecodedInsns, cached->IsolatedRmw ? 1u : 0u);
+        } else {
+          for (uint32_t off : cached->MarkerOffsets) {
+            report_marker(off, cached->IsolatedRmw ? 1u : 0u);
+          }
+        }
+      }
       marker_batch_active = false;
       send_result(cached->Cir3Bytes.data(), cached->Cir3Bytes.size(),
                   cached->DecodedInsns, cached->BlockCount, cached->OpCount,
@@ -696,7 +708,8 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
     const uint32_t op_cnt = t.ShortCircuitedBeforeRA ? t.PreTotalOps : t.PostTotalOps;
     if (t.ShortCircuitedBeforeRA) {
       ++pre_ra_cold_ir_gen;
-      if (run_reuse_session && !page2_staged && out.DecodedBytes > 0u && out.DecodedBytes <= r.length) {
+      if (run_reuse_session && !page2_staged && out.DecodedBytes > 0u &&
+          out.DecodedBytes <= r.length && markers == out.DecodedInstructions) {
         ColdIRCacheEntry entry {};
         entry.EntryPC = r.pc;
         entry.DecodedBytes = out.DecodedBytes;
@@ -712,6 +725,8 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
         entry.BlockCount = blk_cnt;
         entry.OpCount = op_cnt;
         entry.VerifiedReads = reads;
+        entry.IsolatedRmw = rmw;
+        entry.MarkerOffsets.assign(offsets, offsets + markers);
         entry.GuestBytes.assign(r.bytes, r.bytes + out.DecodedBytes);
         entry.Cir3Bytes.assign(cold_destination->begin(), cold_destination->end());
         store_cir3_cache(std::move(entry));
