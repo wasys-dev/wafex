@@ -19982,6 +19982,17 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     };
 
     auto CanStart64BitSpan = [&](size_t Idx, const IR::IROp_Header* IROp) noexcept -> bool {
+      switch (IROp->Op) {
+      case IR::IROps::OP_LOADMEM:
+      case IR::IROps::OP_WASMLOADMEM:
+      case IR::IROps::OP_LOADMEMTSO:
+      case IR::IROps::OP_WASMLOADMEMTSO:
+      case IR::IROps::OP_STOREMEM:
+      case IR::IROps::OP_STOREMEMTSO:
+        break;
+      default:
+        return false;
+      }
       if (Context.SawTerminator || Context.Span.Next != Context.Span.Count ||
           Context.GuestAddressSize != IR::OpSize::i64Bit || !Context.HasHoistedPageCache || Context.FastMem == nullptr ||
           Context.SkipStackPushUntil != nullptr || Context.SkipStackPopOps != 0) {
@@ -20074,6 +20085,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       // running span/MXCSR/alias/invalidation checks (100% byte-exact).
       if (!Context.SawTerminator && Context.SkipStackPushUntil == nullptr &&
           Context.SkipStackPopOps == 0 && !DeferredTail && !DeferredCondTail &&
+          !DeferredReturnFlags && !ColdRetTail &&
           !DirectJumpTable && CoalescedNTCount <= 1 &&
           Context.VerifiedAlign16BaseKey == 0 && Context.FlushedF32XmmMask == 0) {
         switch (IROp->Op) {
@@ -20100,6 +20112,37 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             continue;
           }
           break;
+        case IR::IROps::OP_CONSTANT:
+        case IR::IROps::OP_ENTRYPOINTOFFSET:
+          if (!ActiveMruPlan.has_value() && !(Idx < DeadFlagSkip.size() && DeadFlagSkip[Idx])) {
+            if (IROp->Op == IR::IROps::OP_CONSTANT) {
+              Context.Op_Constant(CodeNode, IROp);
+            } else {
+              Context.Op_EntrypointOffset(CodeNode, IROp);
+            }
+            ClearPendingColdReload(CodeNode, IROp);
+            if (Context.VerifiedSpanValid || Context.VerifiedSpan2Valid || Context.CachedPageBaseValid) {
+              const uint32_t DstRaw = IR::PhysicalRegister(CodeNode).Raw;
+              if (DstRaw != 0u) {
+                if (Context.VerifiedSpanValid && Context.VerifiedSpanBaseRaw == DstRaw) {
+                  Context.VerifiedSpanValid = false;
+                  Context.VerifiedSpanBaseRaw = 0;
+                  Context.VerifiedSpanDeltaLocal = UINT32_MAX;
+                }
+                if (Context.VerifiedSpan2Valid && Context.VerifiedSpan2BaseRaw == DstRaw) {
+                  Context.VerifiedSpan2Valid = false;
+                  Context.VerifiedSpan2BaseRaw = 0;
+                  Context.VerifiedSpan2DeltaLocal = UINT32_MAX;
+                }
+                if (Context.CachedPageBaseValid && Context.CachedPageBaseRaw == DstRaw) {
+                  Context.CachedPageBaseRaw = 0;
+                  Context.CachedPageBaseValid = false;
+                }
+              }
+            }
+            continue;
+          }
+          break;
         default:
           break;
         }
@@ -20115,7 +20158,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       // any def of Base or control-flow/call, eliminating redundant -4096 masks on
       // ProbeReadSpan/ProbeWriteSpan hit arms (e.g. libz deflate_ab78) with zero
       // stale-page risk even when a cold miss executes.
-      if (CanAny64BitSpan &&
+      if ((IROp->Op == IR::IROps::OP_LOADMEM || IROp->Op == IR::IROps::OP_WASMLOADMEM ||
+           IROp->Op == IR::IROps::OP_STOREMEM) &&
+          CanAny64BitSpan &&
           !Context.MruMissBreakDepth.has_value() && !Context.SawTerminator) {
         auto ExtractZeroOffBase = [&](IR::Ref Node, const IR::IROp_Header* H, uint32_t& OutRaw, uint32_t& OutLocal) -> bool {
           IR::OrderedNodeWrapper A {}, O {};

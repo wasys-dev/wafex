@@ -171,7 +171,6 @@ public:
     LastI64ConstVal = 0;
     LastI64ConstEnd = SIZE_MAX;
     LastPureLocalGetEnd = SIZE_MAX;
-    LastPureLocalGetPhysIdx = UINT32_MAX;
     LastSimpleValOff = SIZE_MAX;
     LastSimpleValEnd = SIZE_MAX;
     LastSimpleValPrevWasLocalGet = false;
@@ -434,9 +433,7 @@ public:
     const bool PrevWasLocalGet = (LastPureLocalGetEnd == GetOff);
     const bool PrevZExt = PrevWasLocalGet && (LastZExt32ProducerEnd == GetOff);
     PrevSimpleValLocalGetOff = PrevWasLocalGet ? LastSimpleValOff : SIZE_MAX;
-    const uint32_t PhysIdx = LocalIndex(Index);
-    Body.EmitOpcodeAndULEB128(Wasm::LocalGet, PhysIdx);
-    LastPureLocalGetPhysIdx = PhysIdx;
+    Body.EmitOpcodeAndULEB128(Wasm::LocalGet, LocalIndex(Index));
     LastSimpleValPrevWasLocalGet = PrevWasLocalGet;
     LastSimpleValOff = GetOff;
     LastSimpleValEnd = Body.Size();
@@ -453,15 +450,32 @@ public:
     // strips wrap+extend on an i32Bit self-move). Zero new FunctionEmitter members.
     uint32_t CachedPhysIdx = UINT32_MAX;
     if (LastPureLocalGetEnd == Body.Size() && LastSimpleValOff != SIZE_MAX &&
-        LastSimpleValEnd == Body.Size() && LastPureLocalGetPhysIdx != UINT32_MAX &&
-        (BranchHints.empty() || BranchHints.back().Offset < LastSimpleValOff) &&
-        Body.Ptr()[LastSimpleValOff] == Wasm::LocalGet) {
-      CachedPhysIdx = LocalIndex(Index);
-      if (LastPureLocalGetPhysIdx == CachedPhysIdx) {
-        Body.Truncate(LastSimpleValOff);
-        InvalidateAliasesTouching(Index);
-        ResetPeepholeTrackers();
-        return;
+        LastSimpleValEnd == Body.Size() &&
+        (BranchHints.empty() || BranchHints.back().Offset < LastSimpleValOff)) {
+      const uint8_t* Data = Body.Ptr();
+      if (Data[LastSimpleValOff] == Wasm::LocalGet) {
+        uint64_t GotIdx = 0;
+        unsigned Shift = 0;
+        size_t Pos = LastSimpleValOff + 1;
+        bool Ok = false;
+        while (Pos < Body.Size() && Shift < 64) {
+          const uint8_t B = Data[Pos++];
+          GotIdx |= static_cast<uint64_t>(B & 0x7Fu) << Shift;
+          Shift += 7;
+          if ((B & 0x80u) == 0) {
+            Ok = (Pos == Body.Size());
+            break;
+          }
+        }
+        if (Ok) {
+          CachedPhysIdx = LocalIndex(Index);
+          if (GotIdx == static_cast<uint64_t>(CachedPhysIdx)) {
+            Body.Truncate(LastSimpleValOff);
+            InvalidateAliasesTouching(Index);
+            ResetPeepholeTrackers();
+            return;
+          }
+        }
       }
     }
     const bool IsZExt = (LastZExt32ProducerEnd != SIZE_MAX && Body.Size() == LastZExt32ProducerEnd);
@@ -546,11 +560,26 @@ public:
     uint32_t SavedTeeFromLocal = UINT32_MAX;
     size_t SavedTeePrevGetOff = SIZE_MAX;
     if (LastPureLocalGetEnd == Body.Size() && LastSimpleValOff != SIZE_MAX &&
-        LastSimpleValEnd == Body.Size() && LastPureLocalGetPhysIdx != UINT32_MAX &&
-        (BranchHints.empty() || BranchHints.back().Offset < LastSimpleValOff) &&
-        Body.Ptr()[LastSimpleValOff] == Wasm::LocalGet) {
-      SavedTeeFromLocal = LastPureLocalGetPhysIdx;
-      SavedTeePrevGetOff = LastSimpleValOff;
+        LastSimpleValEnd == Body.Size() &&
+        (BranchHints.empty() || BranchHints.back().Offset < LastSimpleValOff)) {
+      const uint8_t* Data = Body.Ptr();
+      if (Data[LastSimpleValOff] == Wasm::LocalGet) {
+        uint64_t GotIdx = 0;
+        unsigned Shift = 0;
+        size_t Pos = LastSimpleValOff + 1;
+        while (Pos < Body.Size() && Shift < 64) {
+          const uint8_t B = Data[Pos++];
+          GotIdx |= static_cast<uint64_t>(B & 0x7Fu) << Shift;
+          Shift += 7;
+          if ((B & 0x80u) == 0) {
+            if (Pos == Body.Size() && GotIdx <= UINT32_MAX) {
+              SavedTeeFromLocal = static_cast<uint32_t>(GotIdx);
+              SavedTeePrevGetOff = LastSimpleValOff;
+            }
+            break;
+          }
+        }
+      }
     }
     const bool IsZExt = (LastZExt32ProducerEnd != SIZE_MAX && Body.Size() == LastZExt32ProducerEnd);
     // H3-w309: Preserve i64.const value in ConstI64Cache across local.tee so subsequent
@@ -662,9 +691,7 @@ public:
     LastZeroConstOffset = SIZE_MAX;
     if (ConstI64CacheCount != 0) {
       if (const uint32_t CachedLocal = FindShorterConstI64CacheLocal(V); CachedLocal != UINT32_MAX) {
-        const uint32_t CachedPhys = LocalIndex(CachedLocal);
-        Body.EmitOpcodeAndULEB128(Wasm::LocalGet, CachedPhys);
-        LastPureLocalGetPhysIdx = CachedPhys;
+        Body.EmitOpcodeAndULEB128(Wasm::LocalGet, LocalIndex(CachedLocal));
         LastI64ConstOff = SIZE_MAX;
         LastI64ConstEnd = SIZE_MAX;
         LastPureLocalGetEnd = Body.Size();
@@ -2719,7 +2746,6 @@ private:
     }
   }
   void InvalidateConstI64CacheLocal(uint32_t Local) noexcept {
-    if (ConstI64CacheCount == 0) return;
     size_t Out = 0;
     for (size_t I = 0; I < ConstI64CacheCount; ++I) {
       if (ConstI64Cache[I].Local != Local) {
@@ -2844,18 +2870,11 @@ private:
     if (TailLen > 0) {
       Body.Append(Saved, TailLen);
     }
-    LastPureLocalGetEnd = SIZE_MAX;
-    LastPureLocalGetPhysIdx = UINT32_MAX;
-    LastSimpleValOff = SIZE_MAX;
-    LastSimpleValEnd = SIZE_MAX;
-    PrevSimpleValLocalGetOff = SIZE_MAX;
-    LastSimpleValPrevWasLocalGet = false;
     ResetZExt32Peephole();
     ResetDeadTeeTracker();
   }
   void ResetPeepholeTrackers() {
     LastPureLocalGetEnd = SIZE_MAX;
-    LastPureLocalGetPhysIdx = UINT32_MAX;
     LastSimpleValOff = SIZE_MAX;
     LastSimpleValEnd = SIZE_MAX;
     PrevSimpleValLocalGetOff = SIZE_MAX;
@@ -3011,7 +3030,6 @@ private:
   uint64_t LastI64ConstVal = 0;
   size_t LastI64ConstEnd = SIZE_MAX;
   size_t LastPureLocalGetEnd = SIZE_MAX;
-  uint32_t LastPureLocalGetPhysIdx = UINT32_MAX;
   size_t LastSimpleValOff = SIZE_MAX;
   size_t LastSimpleValEnd = SIZE_MAX;
   bool LastSimpleValPrevWasLocalGet = false;
