@@ -651,8 +651,7 @@ try {
     0xeb, 0xdc,       // jmp -0x24 (0x630040 + 4 - 0x24 = 0x630020 < BasePC, same 4 KiB page)
   ]);
   const UD2_CODE = Uint8Array.from([
-    0x0f, 0x31,       // rdtsc (declines Pre-RA)
-    0x0f, 0x0b,       // ud2 (unconditional trap terminator)
+    0x0f, 0x0b,       // standalone 1-insn ud2 (SnapshotLimit isolates OP_BREAK to 1 insn)
   ]);
   const OPEN_FWD_JMP_CODE = Uint8Array.from([
     0x0f, 0x31,       // rdtsc (declines Pre-RA)
