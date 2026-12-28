@@ -715,7 +715,42 @@ void TestSyntheticGuardsAndSeparation() {
     CHECK(OutS.Gpr[0] == Popped && OutS.PfRaw == 0x0fULL);
   }
 
-  std::printf("[PASS] TestColdIRPreRAExport synthetic guards & SSA separation (11 cases)\n");
+  // 12. Negative non-NZCV OP_CONDJUMP guard: CIR3 has no temp-predicate flag,
+  //     so jrcxz/cbz-style !FromNZCV CondJump MUST fail closed without clobbering NZCV.
+  {
+    SynthPreRAIR B;
+    FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
+    auto* CB = MakeBase(B, HdrW, CBW, BeginW);
+    FEXCore::IR::IROp_LoadContext* Rcx = nullptr;
+    auto RcxW = B.AppendOp(FEXCore::IR::IROps::OP_LOADCONTEXT, FEXCore::IR::OpSize::i64Bit, &Rcx);
+    Rcx->Class = FEXCore::IR::RegClass::GPR; Rcx->Offset = static_cast<uint32_t>(kGprBase + 1u * 8u);
+    FEXCore::IR::IROp_InlineConstant* Z = nullptr;
+    auto ZW = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &Z);
+    Z->Constant = 0;
+    FEXCore::IR::IROp_CodeBlock* TB = nullptr;
+    auto TBW = B.AppendOp(FEXCore::IR::IROps::OP_CODEBLOCK, FEXCore::IR::OpSize::iInvalid, &TB);
+    FEXCore::IR::IROp_CodeBlock* FB = nullptr;
+    auto FBW = B.AppendOp(FEXCore::IR::IROps::OP_CODEBLOCK, FEXCore::IR::OpSize::iInvalid, &FB);
+    B.LinkNext(CBW, TBW); B.LinkNext(TBW, FBW);
+    FEXCore::IR::IROp_CondJump* CJ = nullptr;
+    auto CJW = B.AppendOp(FEXCore::IR::IROps::OP_CONDJUMP, FEXCore::IR::OpSize::iInvalid, &CJ);
+    CJ->FromNZCV = false; CJ->Cond = FEXCore::IR::CondClass::EQ;
+    CJ->CompareSize = FEXCore::IR::OpSize::i64Bit;
+    CJ->Cmp1 = RcxW; CJ->Cmp2 = ZW;
+    CJ->TrueBlock = TBW; CJ->FalseBlock = FBW;
+    FEXCore::IR::IROp_EndBlock* End = nullptr;
+    auto EndW = B.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, &End);
+    End->BlockHeader = CBW;
+    B.LinkNext(BeginW, RcxW); B.LinkNext(RcxW, ZW); B.LinkNext(ZW, CJW); B.LinkNext(CJW, EndW);
+    CB->Last = EndW;
+    auto View = B.MakeView(HdrW, CBW, 3u, /*PostRA=*/false);
+    Wafex::ColdIR::ColdIR2BExportInput In;
+    In.EntryRIP = kEntry; In.ExpectedGuestInsns = 1u;
+    const auto Res = Wafex::ColdIR::ExportPreRAToCIR3(View, In);
+    CHECK(!Res.Success && Res.RejectReason == "condjump_non_nzcv");
+  }
+
+  std::printf("[PASS] TestColdIRPreRAExport synthetic guards & SSA separation (12 cases)\n");
   std::fflush(stdout);
 }
 
@@ -816,6 +851,34 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   const uint8_t CldStdDfCode[] = {0xfdu, 0xfcu, 0xebu, 0x20u};
   // 34. std; jmp +0x20
   const uint8_t StdOnlyDfCode[] = {0xfdu, 0xebu, 0x20u};
+  // 35. movdqa xmm2, xmm0; paddd xmm0, xmm1; psubd xmm2, xmm1; jmp +0x20
+  const uint8_t PadddPsubdCode[] = {
+      0x66u, 0x0fu, 0x6fu, 0xd0u,
+      0x66u, 0x0fu, 0xfeu, 0xc1u,
+      0x66u, 0x0fu, 0xfau, 0xd1u,
+      0xebu, 0x20u};
+  // 36. pandn xmm0, xmm1; jmp +0x20
+  const uint8_t PandnXmmCode[] = {0x66u, 0x0fu, 0xdfu, 0xc1u, 0xebu, 0x20u};
+  // 37. pcmpeqd xmm0, xmm1; pcmpgtd xmm2, xmm1; jmp +0x20
+  const uint8_t PcmpeqdPcmpgtdCode[] = {
+      0x66u, 0x0fu, 0x76u, 0xc1u,
+      0x66u, 0x0fu, 0x66u, 0xd1u,
+      0xebu, 0x20u};
+  // 38. punpckldq xmm0, xmm1; punpckhdq xmm2, xmm1; jmp +0x20
+  const uint8_t PunpckZipCode[] = {
+      0x66u, 0x0fu, 0x62u, 0xc1u,
+      0x66u, 0x0fu, 0x6au, 0xd1u,
+      0xebu, 0x20u};
+  // 39. pinsrw xmm0, edi, 3; jmp +0x20
+  const uint8_t PinsrwGprCode[] = {0x66u, 0x0fu, 0xc4u, 0xc7u, 0x03u, 0xebu, 0x20u};
+  // 40. test dil, sil; setz al; jmp +0x20
+  const uint8_t TestByteSetZCode[] = {0x40u, 0x84u, 0xf7u, 0x0fu, 0x94u, 0xc0u, 0xebu, 0x20u};
+  // 41. cmp rdi, rsi; sbb rax, rax; jmp +0x20
+  const uint8_t CmpSbbRaxCode[] = {0x48u, 0x39u, 0xf7u, 0x48u, 0x19u, 0xc0u, 0xebu, 0x20u};
+  // 42. lahf; jmp +0x20
+  const uint8_t LahfCode[] = {0x9fu, 0xebu, 0x20u};
+  // 43. Negative real-FEX: jrcxz +0x20 (must reject condjump_non_nzcv)
+  const uint8_t JrcxzNegCode[] = {0xe3u, 0x20u};
 
   std::memcpy(CodePage + 0x000u, MovCopyCode, sizeof(MovCopyCode));
   std::memcpy(CodePage + 0x040u, ZeroExtConstCode, sizeof(ZeroExtConstCode));
@@ -851,6 +914,15 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   std::memcpy(CodePage + 0x900u, MovqGprXmmCode, sizeof(MovqGprXmmCode));
   std::memcpy(CodePage + 0x940u, CldStdDfCode, sizeof(CldStdDfCode));
   std::memcpy(CodePage + 0x980u, StdOnlyDfCode, sizeof(StdOnlyDfCode));
+  std::memcpy(CodePage + 0x9c0u, PadddPsubdCode, sizeof(PadddPsubdCode));
+  std::memcpy(CodePage + 0xa00u, PandnXmmCode, sizeof(PandnXmmCode));
+  std::memcpy(CodePage + 0xa40u, PcmpeqdPcmpgtdCode, sizeof(PcmpeqdPcmpgtdCode));
+  std::memcpy(CodePage + 0xa80u, PunpckZipCode, sizeof(PunpckZipCode));
+  std::memcpy(CodePage + 0xac0u, PinsrwGprCode, sizeof(PinsrwGprCode));
+  std::memcpy(CodePage + 0xb00u, TestByteSetZCode, sizeof(TestByteSetZCode));
+  std::memcpy(CodePage + 0xb40u, CmpSbbRaxCode, sizeof(CmpSbbRaxCode));
+  std::memcpy(CodePage + 0xb80u, LahfCode, sizeof(LahfCode));
+  std::memcpy(CodePage + 0xbc0u, JrcxzNegCode, sizeof(JrcxzNegCode));
   const uint64_t RipMagic1 = 0x1122334455667788ULL;
   Wr64(CodePage + 0x527u, RipMagic1);
 
@@ -1510,7 +1582,129 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   munmap(CP, 4096u);
   munmap(DP1, 4096u);
   munmap(DP2, 4096u);
-  std::printf("[PASS] TestColdIRPreRAExport real-FEX Pre-RA vs Post-RA diff oracle (33 groups)\n");
+  // Case 34: movdqa xmm2, xmm0; paddd xmm0, xmm1; psubd xmm2, xmm1; jmp +0x20
+  {
+    const uint64_t Entry = CodeBase + 0x9c0u;
+    const auto Both = CaptureBoth("PadddPsubd", Entry, sizeof(PadddPsubdCode), 4u);
+    ExecState InS {}, OutS {};
+    for (size_t i = 0; i < 16u; ++i) {
+      InS.Xmm[0][i] = static_cast<uint8_t>(0x10u + i);
+      InS.Xmm[1][i] = static_cast<uint8_t>(0x05u + (i & 3u));
+    }
+    AssertPreRAPostRADiffMatch("PadddPsubd", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                               1, Entry + sizeof(PadddPsubdCode) + 0x20ULL, 4u, OutS);
+  }
+
+  // Case 35: pandn xmm0, xmm1; jmp +0x20
+  {
+    const uint64_t Entry = CodeBase + 0xa00u;
+    const auto Both = CaptureBoth("PandnXmm", Entry, sizeof(PandnXmmCode), 2u);
+    ExecState InS {}, OutS {};
+    for (size_t i = 0; i < 16u; ++i) {
+      InS.Xmm[0][i] = static_cast<uint8_t>(0xaa ^ i);
+      InS.Xmm[1][i] = static_cast<uint8_t>(0x55 ^ (i * 3u));
+    }
+    AssertPreRAPostRADiffMatch("PandnXmm", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                               1, Entry + sizeof(PandnXmmCode) + 0x20ULL, 2u, OutS);
+  }
+
+  // Case 36: pcmpeqd xmm0, xmm1; pcmpgtd xmm2, xmm1; jmp +0x20
+  {
+    const uint64_t Entry = CodeBase + 0xa40u;
+    const auto Both = CaptureBoth("PcmpeqdPcmpgtd", Entry, sizeof(PcmpeqdPcmpgtdCode), 3u);
+    ExecState InS {}, OutS {};
+    Wr32(InS.Xmm[0].data() + 0, 7u); Wr32(InS.Xmm[1].data() + 0, 7u);
+    Wr32(InS.Xmm[0].data() + 4, 8u); Wr32(InS.Xmm[1].data() + 4, 9u);
+    Wr32(InS.Xmm[2].data() + 0, 10u);
+    Wr32(InS.Xmm[2].data() + 4, static_cast<uint32_t>(-1));
+    AssertPreRAPostRADiffMatch("PcmpeqdPcmpgtd", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                               1, Entry + sizeof(PcmpeqdPcmpgtdCode) + 0x20ULL, 3u, OutS);
+    CHECK(Rd32(OutS.Xmm[0].data() + 0) == 0xffff'ffffu);
+    CHECK(Rd32(OutS.Xmm[0].data() + 4) == 0u);
+    CHECK(Rd32(OutS.Xmm[2].data() + 0) == 0xffff'ffffu);
+    CHECK(Rd32(OutS.Xmm[2].data() + 4) == 0u);
+  }
+
+  // Case 37: punpckldq xmm0, xmm1; punpckhdq xmm2, xmm1; jmp +0x20
+  {
+    const uint64_t Entry = CodeBase + 0xa80u;
+    const auto Both = CaptureBoth("PunpckZip", Entry, sizeof(PunpckZipCode), 3u);
+    ExecState InS {}, OutS {};
+    for (size_t i = 0; i < 4u; ++i) {
+      Wr32(InS.Xmm[0].data() + i * 4u, static_cast<uint32_t>(0x100u + i));
+      Wr32(InS.Xmm[1].data() + i * 4u, static_cast<uint32_t>(0x200u + i));
+      Wr32(InS.Xmm[2].data() + i * 4u, static_cast<uint32_t>(0x300u + i));
+    }
+    AssertPreRAPostRADiffMatch("PunpckZip", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                               1, Entry + sizeof(PunpckZipCode) + 0x20ULL, 3u, OutS);
+    CHECK(Rd32(OutS.Xmm[0].data() + 0) == 0x100u && Rd32(OutS.Xmm[0].data() + 4) == 0x200u);
+    CHECK(Rd32(OutS.Xmm[2].data() + 0) == 0x302u && Rd32(OutS.Xmm[2].data() + 4) == 0x202u);
+  }
+
+  // Case 38: pinsrw xmm0, edi, 3; jmp +0x20
+  {
+    const uint64_t Entry = CodeBase + 0xac0u;
+    const auto Both = CaptureBoth("PinsrwGpr", Entry, sizeof(PinsrwGprCode), 2u);
+    ExecState InS {}, OutS {};
+    InS.Xmm[0].fill(0x11u);
+    InS.Gpr[7] = 0x1234'abcdULL;
+    AssertPreRAPostRADiffMatch("PinsrwGpr", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                               1, Entry + sizeof(PinsrwGprCode) + 0x20ULL, 2u, OutS);
+    CHECK(OutS.Xmm[0][6] == 0xcdu && OutS.Xmm[0][7] == 0xabu);
+  }
+
+  // Case 39: test dil, sil; setz al; jmp +0x20
+  {
+    const uint64_t Entry = CodeBase + 0xb00u;
+    const auto Both = CaptureBoth("TestByteSetZ", Entry, sizeof(TestByteSetZCode), 3u);
+    ExecState InS {}, OutS {};
+    InS.Gpr[7] = 0x10f0ULL; InS.Gpr[6] = 0x200fULL; InS.Gpr[0] = 0xff00ULL;
+    AssertPreRAPostRADiffMatch("TestByteSetZ-Z1", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                               1, Entry + sizeof(TestByteSetZCode) + 0x20ULL, 3u, OutS);
+    CHECK((OutS.Gpr[0] & 0xffu) == 1u);
+
+    InS.Gpr[7] = 0x1008ULL; InS.Gpr[6] = 0x2008ULL;
+    AssertPreRAPostRADiffMatch("TestByteSetZ-Z0", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                               1, Entry + sizeof(TestByteSetZCode) + 0x20ULL, 3u, OutS);
+    CHECK((OutS.Gpr[0] & 0xffu) == 0u);
+  }
+
+  // Case 40: cmp rdi, rsi; sbb rax, rax; jmp +0x20
+  {
+    const uint64_t Entry = CodeBase + 0xb40u;
+    const auto Both = CaptureBoth("CmpSbbRax", Entry, sizeof(CmpSbbRaxCode), 3u);
+    ExecState InS {}, OutS {};
+    InS.Gpr[7] = 5ULL; InS.Gpr[6] = 10ULL;
+    AssertPreRAPostRADiffMatch("CmpSbbRax-LT", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                               1, Entry + sizeof(CmpSbbRaxCode) + 0x20ULL, 3u, OutS);
+    CHECK(OutS.Gpr[0] == ~0ULL);
+
+    InS.Gpr[7] = 10ULL; InS.Gpr[6] = 5ULL;
+    AssertPreRAPostRADiffMatch("CmpSbbRax-GT", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                               1, Entry + sizeof(CmpSbbRaxCode) + 0x20ULL, 3u, OutS);
+    CHECK(OutS.Gpr[0] == 0ULL);
+  }
+
+  // Case 41: lahf; jmp +0x20 (OP_LOADPF + OP_LOADAF + OP_LOADNZCV)
+  {
+    const uint64_t Entry = CodeBase + 0xb80u;
+    const auto Both = CaptureBoth("Lahf", Entry, sizeof(LahfCode), 2u);
+    ExecState InS {}, OutS {};
+    InS.Nzcv = 0x4000'0000u; // ZF=1, CF=1 (inverted)
+    InS.PfRaw = 0x0fu;
+    InS.AfRaw = 0x10u;
+    AssertPreRAPostRADiffMatch("Lahf", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                               1, Entry + sizeof(LahfCode) + 0x20ULL, 2u, OutS);
+  }
+
+  // Case 42: Negative real-FEX: jrcxz +0x20 MUST reject condjump_non_nzcv
+  {
+    const uint64_t Entry = CodeBase + 0xbc0u;
+    const auto Both = CaptureBoth("JrcxzNeg", Entry, sizeof(JrcxzNegCode), 1u);
+    CHECK(!Both.Pre.Success && Both.Pre.RejectReason == "condjump_non_nzcv");
+  }
+
+  std::printf("[PASS] TestColdIRPreRAExport real-FEX Pre-RA vs Post-RA diff oracle (42 groups)\n");
   std::fflush(stdout);
 }
 
