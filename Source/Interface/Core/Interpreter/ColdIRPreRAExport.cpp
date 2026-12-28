@@ -324,6 +324,7 @@ inline constexpr FEXCore::IR::IROps kPreRASupportedOps[] = {
   FEXCore::IR::IROps::OP_VSTOREVECTORELEMENT,
   FEXCore::IR::IROps::OP_VTBL2,
   FEXCore::IR::IROps::OP_VTBX1,
+  FEXCore::IR::IROps::OP_VLOADTWOGPRS,
   FEXCore::IR::IROps::OP_JUMP,
   FEXCore::IR::IROps::OP_CONDJUMP,
   FEXCore::IR::IROps::OP_EXITFUNCTION,
@@ -626,13 +627,13 @@ struct PendingPreAddPop {
 
 } // namespace
 
+template<bool AllowMultiBlock>
 [[gnu::noinline]] static ColdIR2BExportResult LowerPreRAToCIR3Impl(
     const FEXCore::IR::IRListView& IR,
     const ColdIR2BExportInput& Input,
     const BlockEntry* Blocks,
     size_t BlockCount,
     size_t BlockIdx = 0u,
-    bool AllowMultiBlock = false,
     Cir4SharedState* Shared = nullptr,
     Cir4BlockOut* OutBlk = nullptr);
 
@@ -746,10 +747,10 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   }
 
   if (BlockCount == 1u) {
-    return LowerPreRAToCIR3Impl(IR, Input, Blocks, BlockCount);
+    return LowerPreRAToCIR3Impl<false>(IR, Input, Blocks, BlockCount);
   }
   if (BlockCount == 3u) {
-    ColdIR2BExportResult Res = LowerPreRAToCIR3Impl(IR, Input, Blocks, BlockCount);
+    ColdIR2BExportResult Res = LowerPreRAToCIR3Impl<false>(IR, Input, Blocks, BlockCount);
     if (Res.Success) return Res;
     if (Res.RejectReason == "condjump_non_nzcv" ||
         Res.RejectReason == "condjump_non_stub_target" ||
@@ -764,13 +765,13 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   return LowerPreRAToCIR4Impl(IR, Input, Blocks, BlockCount);
 }
 
+template<bool AllowMultiBlock>
 [[gnu::noinline]] static ColdIR2BExportResult LowerPreRAToCIR3Impl(
     const FEXCore::IR::IRListView& IR,
     const ColdIR2BExportInput& Input,
     const BlockEntry* Blocks,
     size_t BlockCount,
     size_t BlockIdx,
-    bool AllowMultiBlock,
     Cir4SharedState* Shared,
     Cir4BlockOut* OutBlk) {
   auto FindBlock = [&](uint32_t ID) -> std::optional<FEXCore::IR::Ref> {
@@ -785,7 +786,13 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   // Dedicated dynamic SSA temp-slot allocator strictly disjoint from guest GPRs 0..15.
   // All tracking structures live on the stack (zero heap allocations on decline).
   Cir4SharedState LocalShared;
-  Cir4SharedState& St = (AllowMultiBlock && Shared) ? *Shared : LocalShared;
+  Cir4SharedState& St = [&]() noexcept -> Cir4SharedState& {
+    if constexpr (AllowMultiBlock) {
+      return *Shared;
+    } else {
+      return LocalShared;
+    }
+  }();
   using TlsBaseInfo = Cir4SharedState::TlsBaseInfo;
   using SignExtInfo = Cir4SharedState::SignExtInfo;
   auto& NodeTlsInfo = St.NodeTlsInfo;
@@ -1044,6 +1051,8 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (Dst > kCir3MaxTempSlot || Src >= kCir3VecSlots || Src2 != 0u) return "slot_oob";
     } else if (Op == Cir3Op::VecAluExt && FlagsMode == 6u) {
       if (Dst >= kCir3VecSlots || Src > kCir3MaxTempSlot || Src2 != 0u) return "slot_oob";
+    } else if (Op == Cir3Op::VecAluExt && FlagsMode == 69u) {
+      if (Dst >= kCir3VecSlots || Src > kCir3MaxTempSlot || Src2 > kCir3MaxTempSlot) return "slot_oob";
     } else if (Op == Cir3Op::VecBsl) {
       if (Dst >= kCir3VecSlots || Src >= kCir3VecSlots || Src2 >= kCir3VecSlots || Reserved >= kCir3VecSlots) return "slot_oob";
     } else if (Op == Cir3Op::VecAddI || Op == Cir3Op::VecSubI || Op == Cir3Op::VecAluExt ||
@@ -1351,7 +1360,11 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         Op == Cir3Op::VecExtractElem || Op == Cir3Op::VecPmovmskb) {
       return false;
     }
-    if (Op == Cir3Op::VecAluExt) return R.FlagsMode == 6u && R.Src == Slot;
+    if (Op == Cir3Op::VecAluExt) {
+      if (R.FlagsMode == 6u) return R.Src == Slot;
+      if (R.FlagsMode == 69u) return R.Src == Slot || R.Src2 == Slot;
+      return false;
+    }
     if (Op == Cir3Op::VecInsertElem) return R.Src2 == Slot;
     if (Op == Cir3Op::VecFromGpr) return R.Src == Slot;
     if (Op == Cir3Op::LoadTls) return false;
@@ -1402,7 +1415,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
     }
     if (Op == Cir3Op::VecBsl) return R.Src == Slot || R.Src2 == Slot || R.Reserved == Slot;
     if (Op == Cir3Op::VecAluExt) {
-      if (R.FlagsMode == 6u || R.FlagsMode == 90u || R.FlagsMode == 91u) return false;
+      if (R.FlagsMode == 6u || R.FlagsMode == 69u || R.FlagsMode == 90u || R.FlagsMode == 91u) return false;
       if (R.Src == Slot) return true;
       if (R.FlagsMode != 5u && R.FlagsMode != 9u && R.FlagsMode != 10u &&
           !(R.FlagsMode >= 12u && R.FlagsMode <= 14u) &&
@@ -4959,6 +4972,45 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       break;
     }
 
+    case FEXCore::IR::IROps::OP_VLOADTWOGPRS: {
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || IROp->ElementSize != FEXCore::IR::OpSize::i64Bit) {
+        return Reject(Input.EntryRIP, "unsupported_vloadtwogprs", "VLoadTwoGPRs");
+      }
+      const auto* V = IR.GetOp<FEXCore::IR::IROp_VLoadTwoGPRs>(CN);
+      std::optional<uint8_t> TmpLo;
+      auto Lo = ResolveSsaSlot(V->Lower);
+      if (!Lo) {
+        const auto C = TryResolveConst(IR, V->Lower, Input.EntryRIP);
+        if (!C) return Reject(Input.EntryRIP, "unsupported_vloadtwogprs_lo", "VLoadTwoGPRs");
+        TmpLo = AllocRawTemp();
+        if (!TmpLo) return Reject(Input.EntryRIP, "temp_slot_overflow", "VLoadTwoGPRs");
+        if (const char* E = Emit(Cir3Op::Const, 8u, *TmpLo, 0u, 0u, kCir3FlagImmMode, C->Value); E) {
+          return Reject(Input.EntryRIP, E, "VLoadTwoGPRs");
+        }
+        Lo = TmpLo;
+      }
+      std::optional<uint8_t> TmpHi;
+      auto Hi = ResolveSsaSlot(V->Upper);
+      if (!Hi) {
+        const auto C = TryResolveConst(IR, V->Upper, Input.EntryRIP);
+        if (!C) return Reject(Input.EntryRIP, "unsupported_vloadtwogprs_hi", "VLoadTwoGPRs");
+        TmpHi = AllocRawTemp();
+        if (!TmpHi) return Reject(Input.EntryRIP, "temp_slot_overflow", "VLoadTwoGPRs");
+        if (const char* E = Emit(Cir3Op::Const, 8u, *TmpHi, 0u, 0u, kCir3FlagImmMode, C->Value); E) {
+          return Reject(Input.EntryRIP, E, "VLoadTwoGPRs");
+        }
+        Hi = TmpHi;
+      }
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", "VLoadTwoGPRs");
+      if (const char* E = Emit(Cir3Op::VecAluExt, 16u, *Dst, *Lo, *Hi, 69u, 0u); E) {
+        return Reject(Input.EntryRIP, E, "VLoadTwoGPRs");
+      }
+      if (TmpLo) FreeGprTempMask |= (1ULL << *TmpLo);
+      if (TmpHi) FreeGprTempMask |= (1ULL << *TmpHi);
+      break;
+    }
+
     case FEXCore::IR::IROps::OP_VUSHRNI:
     case FEXCore::IR::IROps::OP_VRSHRN:
     case FEXCore::IR::IROps::OP_VUSHRNI2:
@@ -6297,8 +6349,8 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         LastUseOpIdx[Id] = 0u;
       }
     };
-    const uint8_t RecNumArgs = FEXCore::IR::GetArgs(IROp->Op);
-    if (!AllowMultiBlock) {
+    if constexpr (!AllowMultiBlock) {
+      const uint8_t RecNumArgs = FEXCore::IR::GetArgs(IROp->Op);
       for (uint8_t A = 0u; A < RecNumArgs; ++A) {
         const auto& Arg = IROp->Args[A];
         if (!Arg.IsInvalid() && !Arg.IsImmediate()) {
@@ -6319,12 +6371,18 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   if (!SawTerm) return Reject(Input.EntryRIP, "missing_terminator");
   const uint32_t EffInsns = AllowMultiBlock ? GuestInsns
                                             : ((Input.ExpectedGuestInsns > 0u) ? Input.ExpectedGuestInsns : GuestInsns);
-  if (!AllowMultiBlock && (EffInsns < kCir3MinGuestInsns || EffInsns > kCir3MaxGuestInsns)) {
-    return Reject(Input.EntryRIP, "guest_insn_count_invalid");
+  if constexpr (!AllowMultiBlock) {
+    if (EffInsns < kCir3MinGuestInsns || EffInsns > kCir3MaxGuestInsns) {
+      return Reject(Input.EntryRIP, "guest_insn_count_invalid");
+    }
   }
 
   // Stack-only Pass 1: exact StorePF/StoreAF fusion onto Add/Sub/AdcSbb + CarryInvert pair cancel.
-  if (!AllowMultiBlock && Records.Count > 1u && (AnyStorePfOrAf || AnyCarryInvert)) {
+  // For CIR4 blocks with kCir4EdgeTempPred, strictly exclude the trailing predicate record.
+  const size_t PassEndInit = (AllowMultiBlock && (EdgeFlags & kCir4EdgeTempPred) != 0u && Records.Count > 0u)
+                                 ? (Records.Count - 1u)
+                                 : Records.Count;
+  if (PassEndInit > 1u && (AnyStorePfOrAf || AnyCarryInvert)) {
     auto RecWritesPf = [](const Cir3Record& R) noexcept -> bool {
       const Cir3Op Op = static_cast<Cir3Op>(R.Op);
       if (Op == Cir3Op::StorePf || Op == Cir3Op::ShiftFlags) return true;
@@ -6375,7 +6433,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
     };
     uint8_t Dropped1[kCir3MaxRecords]{};
     // 1a) Fuse standalone StorePF(t) onto earlier DiscardDst Add/Sub with matching producer.
-    if (AnyStorePfOrAf) for (size_t i = 0u; i < Records.Count; ++i) {
+    if (AnyStorePfOrAf) for (size_t i = 0u; i < PassEndInit; ++i) {
       if (Dropped1[i]) continue;
       Cir3Record& R = Records.Data[i];
       const Cir3Op Op = static_cast<Cir3Op>(R.Op);
@@ -6386,7 +6444,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         continue;
       }
       const bool ImmMode = (R.FlagsMode & kCir3FlagImmMode) != 0u;
-      for (size_t j = i + 1u; j < Records.Count; ++j) {
+      for (size_t j = i + 1u; j < PassEndInit; ++j) {
         if (Dropped1[j]) continue;
         const Cir3Record& S = Records.Data[j];
         if (static_cast<Cir3Op>(S.Op) == Cir3Op::StorePf &&
@@ -6422,7 +6480,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       }
     }
     // 1b) Fuse standalone StoreAF(t) onto earlier Add/Sub/AdcSbb that writes PF.
-    if (AnyStorePfOrAf) for (size_t i = 0u; i < Records.Count; ++i) {
+    if (AnyStorePfOrAf) for (size_t i = 0u; i < PassEndInit; ++i) {
       if (Dropped1[i]) continue;
       Cir3Record& R = Records.Data[i];
       const Cir3Op Op = static_cast<Cir3Op>(R.Op);
@@ -6434,7 +6492,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       }
       const bool ImmMode = (R.FlagsMode & kCir3FlagImmMode) != 0u;
       const bool DiscardDst = (R.FlagsMode & kCir3FlagDiscardDst) != 0u;
-      for (size_t j = i + 1u; j < Records.Count; ++j) {
+      for (size_t j = i + 1u; j < PassEndInit; ++j) {
         if (Dropped1[j]) continue;
         const Cir3Record& S = Records.Data[j];
         if (static_cast<Cir3Op>(S.Op) == Cir3Op::StoreAf &&
@@ -6492,9 +6550,9 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       }
     }
     // 1c) Cancel matching CarryInvert pairs separated only by NZCV-clean ops.
-    if (AnyCarryInvert) for (size_t i = 0u; i < Records.Count; ++i) {
+    if (AnyCarryInvert) for (size_t i = 0u; i < PassEndInit; ++i) {
       if (Dropped1[i] || static_cast<Cir3Op>(Records.Data[i].Op) != Cir3Op::CarryInvert) continue;
-      for (size_t j = i + 1u; j < Records.Count; ++j) {
+      for (size_t j = i + 1u; j < PassEndInit; ++j) {
         if (Dropped1[j]) continue;
         if (static_cast<Cir3Op>(Records.Data[j].Op) == Cir3Op::CarryInvert) {
           Dropped1[i] = 1u;
@@ -6513,7 +6571,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
 
   // Stack-only Pass 2: forward full-width Copy/VecMov + safe 32-bit Copy alias propagation
   // (also records reverse temp->arch alias on Copy(8, ArchDst, TempSrc) so dead temp coalesces).
-  if (!AllowMultiBlock && AnyCopyOrVecMov && Records.Count > 1u) {
+  if constexpr (!AllowMultiBlock) if (AnyCopyOrVecMov && Records.Count > 1u) {
     uint64_t GprAliasValid = 0ULL;
     uint8_t GprAliasOf[64u]{};
     uint64_t GprAlias32Valid = 0ULL;
@@ -6582,6 +6640,9 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         // Immediate load; no source slot reads.
       } else if (Op == Cir3Op::VecAluExt && R.FlagsMode == 6u) {
         R.Src = ResolveGpr(R.Src);
+      } else if (Op == Cir3Op::VecAluExt && R.FlagsMode == 69u) {
+        R.Src = ResolveGpr(R.Src);
+        R.Src2 = ResolveGpr(R.Src2);
       } else if (Op == Cir3Op::VecFromGpr) {
         R.Src = ResolveGpr(R.Src);
       } else if (Op == Cir3Op::VecInsertElem) {
@@ -6687,8 +6748,8 @@ ColdIR2BExportResult ExportPreRAToCIR3(
 
   // Stack-only Pass 3: dead-temp Copy/VecMov -> producer Dst coalescing (single-block & 3-block stub-exit).
   // Strictly refuses to cross faulting/side-effect ops so fault-rollback guards remain intact.
-  const bool PruneDeadTemps = !AllowMultiBlock && (BlockCount == 1u || BlockCount == 3u);
-  if (PruneDeadTemps && AnyCopyOrVecMov && Records.Count > 1u) {
+  const bool PruneDeadTemps = (!AllowMultiBlock) && (BlockCount == 1u || BlockCount == 3u);
+  if constexpr (!AllowMultiBlock) if (PruneDeadTemps && AnyCopyOrVecMov && Records.Count > 1u) {
     auto IsTempGprLiveAfter = [&](size_t AfterIdx, uint8_t Slot) noexcept -> bool {
       for (size_t k = AfterIdx; k < Records.Count; ++k) {
         const Cir3Record& R = Records.Data[k];
@@ -6761,7 +6822,12 @@ ColdIR2BExportResult ExportPreRAToCIR3(
 
   // Stack-only Pass 4: intra-block dead-flag, no-op copy, and dead-temp pruning
   // matching ColdIR2BExport.cpp:6069-6165 (zero heap allocations, exact exit flags).
-  if (!AllowMultiBlock && Records.Count > 0u) {
+  // For CIR4 blocks, start strictly before any trailing kCir4EdgeTempPred record
+  // and keep PruneDeadTemps=false so cross-block temps are never dropped.
+  if (Records.Count > 0u) {
+    const size_t LivenessStart = (AllowMultiBlock && (EdgeFlags & kCir4EdgeTempPred) != 0u)
+                                     ? (Records.Count - 1u)
+                                     : Records.Count;
     bool LiveNzcv = true;
     bool LivePf = true;
     bool LiveAf = true;
@@ -6826,6 +6892,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (Op == Cir3Op::VecAluExt && R.FlagsMode == 91u) { MarkVecRead(R.Dst); return; }
       if (Op == Cir3Op::VecAluExt && R.FlagsMode == 90u) { return; }
       if (Op == Cir3Op::VecAluExt && R.FlagsMode == 6u)  { MarkGprRead(R.Src); return; }
+      if (Op == Cir3Op::VecAluExt && R.FlagsMode == 69u) { MarkGprRead(R.Src); MarkGprRead(R.Src2); return; }
       if (Op == Cir3Op::VecFromGpr) { MarkGprRead(R.Src); return; }
       if (Op == Cir3Op::VecInsertElem) { MarkVecRead(R.Src); MarkGprRead(R.Src2); return; }
       if (Op == Cir3Op::VecToGpr || Op == Cir3Op::VecExtractElem || Op == Cir3Op::VecPmovmskb) {
@@ -6881,7 +6948,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         --KeptCount;
       }
     };
-    for (size_t i = Records.Count; i > 0u; --i) {
+    for (size_t i = LivenessStart; i > 0u; --i) {
       Cir3Record& R = Records.Data[i - 1u];
       const Cir3Op Op = static_cast<Cir3Op>(R.Op);
       if (Op == Cir3Op::Copy && R.Width == 8u && R.Dst == R.Src && R.FlagsMode == 0u && R.Imm == 0u) {
@@ -6952,7 +7019,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
     }
   }
 
-  if (AllowMultiBlock && OutBlk) {
+  if constexpr (AllowMultiBlock) {
     OutBlk->Records = Records;
     OutBlk->TermKind = TermKind;
     OutBlk->CondKind = CondKind;
@@ -6992,6 +7059,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (Op == Cir3Op::VecAluExt && R.FlagsMode == 91u) { UseV(R.Dst); DefV(R.Dst); continue; }
       if (Op == Cir3Op::VecAluExt && R.FlagsMode == 90u) { DefV(R.Dst); continue; }
       if (Op == Cir3Op::VecAluExt && R.FlagsMode == 6u)  { UseG(R.Src); DefV(R.Dst); continue; }
+      if (Op == Cir3Op::VecAluExt && R.FlagsMode == 69u) { UseG(R.Src); UseG(R.Src2); DefV(R.Dst); continue; }
       if (Op == Cir3Op::VecLoad) { UseG(R.Src); DefV(R.Dst); continue; }
       if (Op == Cir3Op::VecStore) { UseG(R.Src); UseV(R.Src2); continue; }
       if (Op == Cir3Op::VecFromGpr) { UseG(R.Src); DefV(R.Dst); continue; }
@@ -7109,7 +7177,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   uint32_t TotalRecs = 0u;
   uint32_t TotalGuestInsns = 0u;
   for (size_t i = 0u; i < BlockCount; ++i) {
-    ColdIR2BExportResult BR = LowerPreRAToCIR3Impl(IR, Input, Blocks, BlockCount, i, true, &Shared, &LB[i]);
+    ColdIR2BExportResult BR = LowerPreRAToCIR3Impl<true>(IR, Input, Blocks, BlockCount, i, &Shared, &LB[i]);
     if (!BR.Success) return BR;
     if (LB[i].HasVecUpwardUse) {
       return Reject(Input.EntryRIP, "cir4_undef_cross_block_vec_temp");

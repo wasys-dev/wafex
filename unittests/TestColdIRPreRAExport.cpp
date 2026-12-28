@@ -1006,7 +1006,50 @@ void TestSyntheticGuardsAndSeparation() {
     CHECK(OutGpr[0] == 0x56ULL && OutGpr[1] == 0x55ULL);
   }
 
-  std::printf("[PASS] TestColdIRPreRAExport synthetic guards & SSA separation (15 cases)\n");
+  // 16. Positive OP_VLOADTWOGPRS guard: packs lo/hi 64-bit GPRs into XMM0 lanes 0/1.
+  {
+    SynthPreRAIR B;
+    FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
+    auto* CB = MakeBase(B, HdrW, CBW, BeginW);
+    FEXCore::IR::IROp_LoadContext* LdLo = nullptr;
+    auto LdLoW = B.AppendOp(FEXCore::IR::IROps::OP_LOADCONTEXT, FEXCore::IR::OpSize::i64Bit, &LdLo);
+    LdLo->Class = FEXCore::IR::RegClass::GPR; LdLo->Offset = static_cast<uint32_t>(kGprBase + 0u * 8u);
+    FEXCore::IR::IROp_LoadContext* LdHi = nullptr;
+    auto LdHiW = B.AppendOp(FEXCore::IR::IROps::OP_LOADCONTEXT, FEXCore::IR::OpSize::i64Bit, &LdHi);
+    LdHi->Class = FEXCore::IR::RegClass::GPR; LdHi->Offset = static_cast<uint32_t>(kGprBase + 1u * 8u);
+    FEXCore::IR::IROp_VLoadTwoGPRs* Vl = nullptr;
+    auto VlW = B.AppendOp(FEXCore::IR::IROps::OP_VLOADTWOGPRS, FEXCore::IR::OpSize::i128Bit, &Vl);
+    Vl->Header.ElementSize = FEXCore::IR::OpSize::i64Bit;
+    Vl->Lower = LdLoW;
+    Vl->Upper = LdHiW;
+    FEXCore::IR::IROp_StoreContext* StX = nullptr;
+    auto StXW = B.AppendOp(FEXCore::IR::IROps::OP_STORECONTEXT, FEXCore::IR::OpSize::i128Bit, &StX);
+    StX->Class = FEXCore::IR::RegClass::FPR;
+    StX->Offset = static_cast<uint32_t>(offsetof(FEXCore::Core::CpuStateFrame, State.xmm.sse.data[0]));
+    StX->Value = VlW;
+    FEXCore::IR::IROp_InlineConstant* TC = nullptr;
+    auto TCW = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &TC);
+    TC->Constant = static_cast<int64_t>(kTarget);
+    B.LinkNext(BeginW, LdLoW); B.LinkNext(LdLoW, LdHiW); B.LinkNext(LdHiW, VlW);
+    B.LinkNext(VlW, StXW); B.LinkNext(StXW, TCW);
+    MakeExit(B, CBW, CB, TCW, TCW);
+    auto View = B.MakeView(HdrW, CBW, 1u, /*PostRA=*/false);
+    Wafex::ColdIR::ColdIR2BExportInput In;
+    In.EntryRIP = kEntry; In.ExpectedGuestInsns = 1u;
+    const auto Res = Wafex::ColdIR::ExportPreRAToCIR3(View, In);
+    CHECK(Res.Success);
+    ExecState InS{}, OutS{};
+    InS.Gpr[0] = 0x0102030405060708ULL;
+    InS.Gpr[1] = 0xfedcba9876543210ULL;
+    WafexColdIR2BResult Er{};
+    CHECK(RunCir3Raw(Res, kEntry, InS, nullptr, OutS, Er) == 1);
+    uint64_t Lo = 0u, Hi = 0u;
+    std::memcpy(&Lo, OutS.Xmm[0].data(), 8u);
+    std::memcpy(&Hi, OutS.Xmm[0].data() + 8u, 8u);
+    CHECK(Lo == InS.Gpr[0] && Hi == InS.Gpr[1]);
+  }
+
+  std::printf("[PASS] TestColdIRPreRAExport synthetic guards & SSA separation (16 cases)\n");
   std::fflush(stdout);
 }
 
@@ -1395,6 +1438,43 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       0xebu, 0x20u,
       0xb8u, 0x07u, 0x00u, 0x00u, 0x00u,
       0xebu, 0x20u};
+  // 83. add rax, rcx; dec rcx; jne -8; ret (bounded cyclic CIR4 countdown loop)
+  const uint8_t LoopCountdownCode[] = {
+      0x48u, 0x01u, 0xc8u,
+      0x48u, 0xffu, 0xc9u,
+      0x75u, 0xf8u,
+      0xc3u};
+  // 84. inc rax; loop -5; jmp +0x20 (real x86 loop instruction, flags CF untouched)
+  const uint8_t LoopInstrCode[] = {
+      0x48u, 0xffu, 0xc0u,
+      0xe2u, 0xfbu,
+      0xebu, 0x20u};
+  // 85. cmp rax, rbx; loope +0x20  /  cmp rax, rbx; loopne +0x20
+  const uint8_t LoopeCode[] = {0x48u, 0x39u, 0xd8u, 0xe1u, 0x20u};
+  const uint8_t LoopneCode[] = {0x48u, 0x39u, 0xd8u, 0xe0u, 0x20u};
+  // 86. test rdi, rdi; jz +3; mov eax, [rdi]; ret; xor eax, eax; ret (BusyBox/musl null-check)
+  const uint8_t NullCheckLoadRetCode[] = {
+      0x48u, 0x85u, 0xffu,
+      0x74u, 0x03u,
+      0x8bu, 0x07u,
+      0xc3u,
+      0x31u, 0xc0u,
+      0xc3u};
+  // 87. 4-way switch cascade: cmp eax,1/2/3; je .hit; mov edx,99; jmp +0x20; .hit: mov edx,10; jmp +0x20
+  const uint8_t SwitchCascadeCode[] = {
+      0x83u, 0xf8u, 0x01u, 0x74u, 0x11u,
+      0x83u, 0xf8u, 0x02u, 0x74u, 0x0cu,
+      0x83u, 0xf8u, 0x03u, 0x74u, 0x07u,
+      0xbau, 0x63u, 0x00u, 0x00u, 0x00u, 0xebu, 0x20u,
+      0xbau, 0x0au, 0x00u, 0x00u, 0x00u, 0xebu, 0x20u};
+  // 88. Bounded store diamond: test rdi,rdi; jz +5; mov [rsi],rax; jmp +3; mov [rsi],rdx; jmp +0x20
+  const uint8_t StoreDiamondCode[] = {
+      0x48u, 0x85u, 0xffu,
+      0x74u, 0x05u,
+      0x48u, 0x89u, 0x06u,
+      0xebu, 0x03u,
+      0x48u, 0x89u, 0x16u,
+      0xebu, 0x20u};
 
   std::memcpy(CodePage2 + 0x000u, PshufbCode, sizeof(PshufbCode));
   std::memcpy(CodePage2 + 0x040u, PmulhCode, sizeof(PmulhCode));
@@ -1418,6 +1498,13 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   std::memcpy(CodePage2 + 0x4c0u, IfElseDiamondCode, sizeof(IfElseDiamondCode));
   std::memcpy(CodePage2 + 0x500u, Jecxz32Code, sizeof(Jecxz32Code));
   std::memcpy(CodePage2 + 0x540u, CmpChainExitCode, sizeof(CmpChainExitCode));
+  std::memcpy(CodePage2 + 0x580u, LoopCountdownCode, sizeof(LoopCountdownCode));
+  std::memcpy(CodePage2 + 0x5c0u, LoopInstrCode, sizeof(LoopInstrCode));
+  std::memcpy(CodePage2 + 0x600u, LoopeCode, sizeof(LoopeCode));
+  std::memcpy(CodePage2 + 0x640u, LoopneCode, sizeof(LoopneCode));
+  std::memcpy(CodePage2 + 0x680u, NullCheckLoadRetCode, sizeof(NullCheckLoadRetCode));
+  std::memcpy(CodePage2 + 0x6c0u, SwitchCascadeCode, sizeof(SwitchCascadeCode));
+  std::memcpy(CodePage2 + 0x700u, StoreDiamondCode, sizeof(StoreDiamondCode));
   const uint64_t RipMagic1 = 0x1122334455667788ULL;
   Wr64(CodePage + 0x527u, RipMagic1);
 
@@ -2877,7 +2964,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       CS->L = 1;
       CS->D = 0;
     }
-    auto CaptureBothCir4 = [&](const char* Label, uint64_t EntryPC, uint32_t CodeLen) -> DualExport {
+    auto CaptureBothCir4 = [&](const char* Label, uint64_t EntryPC, uint32_t CodeLen,
+                               bool SkipCyclic = false, bool ReadOnly = false) -> DualExport {
       std::printf("[STEP] capture %s @ 0x%llx\n", Label, (unsigned long long)EntryPC);
       std::fflush(stdout);
       Cap = PreRACaptureState{};
@@ -2886,6 +2974,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       Cap.Input.GuestCodeBytes = CodeLen;
       Cap.Input.CodePageWritable = false;
       Cap.Input.HasTrapFlag = false;
+      Cap.Input.SkipCyclic = SkipCyclic;
+      Cap.Input.ReadOnlyMemory = ReadOnly;
       Cir4Thread->CurrentFrame->State.rip = EntryPC;
       Cir4Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Cir4Thread, EntryPC, 16u);
       if (const auto* DecInfo = Cir4Thread->FrontendDecoder->GetDecodedBlockInfo()) {
@@ -2969,6 +3059,207 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                                  1, Entry + 19u + 0x20ULL, 6u, OutS);
       CHECK(OutS.Gpr[0] == 9ULL);
     }
+
+    // Track BusyBox/musl realistic cold-block corpus coverage (kept out of JIT vs declined).
+    uint32_t CovCir3 = 0u, CovCir4 = 0u, CovDecl = 0u;
+    auto RecordCov = [&](const Wafex::ColdIR::ColdIR2BExportResult& R) {
+      if (!R.Success) { ++CovDecl; return; }
+      if (R.Cir3Bytes.size() >= 4u && std::memcmp(R.Cir3Bytes.data(), "CIR4", 4u) == 0) ++CovCir4;
+      else ++CovCir3;
+    };
+
+    // Case 83: Bounded cyclic CIR4 countdown loop + SkipCyclic guard + step-budget exhaustion.
+    {
+      const uint64_t Entry = CodeBase2 + 0x580u;
+      const auto Skip = CaptureBothCir4("LoopCountdown-Skip", Entry, sizeof(LoopCountdownCode), /*SkipCyclic=*/true);
+      CHECK(!Skip.Pre.Success && Skip.Pre.IsCyclic && Skip.Pre.RejectReason == "cyclic_region_skipped");
+      const auto Both = CaptureBothCir4("LoopCountdown", Entry, sizeof(LoopCountdownCode), /*SkipCyclic=*/false);
+      RecordCov(Both.Pre);
+      CHECK(Both.Pre.Success && Both.Post.Success);
+      CHECK(Both.Pre.IsCyclic && std::memcmp(Both.Pre.Cir3Bytes.data(), "CIR4", 4u) == 0);
+      const uint64_t StackBase = 0x700000ULL;
+      const uint64_t Rsp0 = StackBase + 0x800u;
+      const uint64_t RetRip = 0x601000ULL;
+      uint8_t PreStk[4096]{}, PostStk[4096]{};
+      Wr64(PreStk + 0x800u, RetRip);
+      Wr64(PostStk + 0x800u, RetRip);
+      TestMem PreM{StackBase, PreStk, 4096u, false, false};
+      TestMem PostM{StackBase, PostStk, 4096u, false, false};
+      ExecState InS{}, OutS{};
+      InS.Gpr[0] = 0ULL; InS.Gpr[1] = 4ULL; InS.Gpr[4] = Rsp0;
+      AssertPreRAPostRADiffMatch("LoopCountdown-4", Both.Pre, Both.Post, Entry, InS, &PreM, &PostM, true,
+                                 1, RetRip, 13u, OutS);
+      CHECK(OutS.Gpr[0] == 10ULL && OutS.Gpr[1] == 0ULL && OutS.Gpr[4] == Rsp0 + 8ULL);
+      // Step-budget exhaustion (>32 steps) fails closed to WAFEX_CIR3_ERR_STEP_LIMIT without mutating frame.
+      InS.Gpr[0] = 0ULL; InS.Gpr[1] = 40ULL; InS.Gpr[4] = Rsp0;
+      WafexColdIR2BResult PreEr{}, PostEr{};
+      ExecState PreOut{}, PostOut{};
+      WafexColdIRMemOps PreOps{&PreM, TestMemRead, TestMemProbeWrite, TestMemWrite};
+      WafexColdIRMemOps PostOps{&PostM, TestMemRead, TestMemProbeWrite, TestMemWrite};
+      CHECK(RunCir3Raw(Both.Pre, Entry, InS, &PreOps, PreOut, PreEr) == 0);
+      CHECK(RunCir3Raw(Both.Post, Entry, InS, &PostOps, PostOut, PostEr) == 0);
+      CHECK(PreEr.status == WAFEX_CIR3_ERR_STEP_LIMIT && PostEr.status == WAFEX_CIR3_ERR_STEP_LIMIT);
+      CHECK(PreOut.Gpr[0] == InS.Gpr[0] && PreOut.Gpr[1] == InS.Gpr[1]);
+    }
+
+    // Case 84: Real x86 loop instruction (inc rax; loop -5; jmp +0x20), CF preserved.
+    {
+      const uint64_t Entry = CodeBase2 + 0x5c0u;
+      const auto Both = CaptureBothCir4("LoopInstr", Entry, sizeof(LoopInstrCode), /*SkipCyclic=*/false);
+      RecordCov(Both.Pre);
+      CHECK(Both.Pre.Success && Both.Post.Success);
+      ExecState InS{}, OutS{};
+      InS.Nzcv = 0x2000'0000u; // CF=1 preserved across inc/loop
+      InS.Gpr[0] = 10ULL; InS.Gpr[1] = 4ULL;
+      AssertPreRAPostRADiffMatch("LoopInstr-4", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                                 1, Entry + sizeof(LoopInstrCode) + 0x20ULL, 9u, OutS);
+      CHECK(OutS.Gpr[0] == 14ULL && OutS.Gpr[1] == 0ULL && (OutS.Nzcv & 0x2000'0000u) == 0x2000'0000u);
+    }
+
+    // Case 85: Real x86 loope / loopne (cmp rax, rbx; loope/loopne +0x20).
+    {
+      const uint64_t ELoope = CodeBase2 + 0x600u;
+      const auto B1 = CaptureBothCir4("Loope", ELoope, sizeof(LoopeCode), /*SkipCyclic=*/false);
+      RecordCov(B1.Pre);
+      CHECK(B1.Pre.Success && B1.Post.Success);
+      ExecState InS{}, OutS{};
+      InS.Gpr[0] = 5ULL; InS.Gpr[3] = 5ULL; InS.Gpr[1] = 2ULL;
+      AssertPreRAPostRADiffMatch("Loope-Taken", B1.Pre, B1.Post, ELoope, InS, nullptr, nullptr, true,
+                                 1, ELoope + sizeof(LoopeCode) + 0x20ULL, 2u, OutS);
+      CHECK(OutS.Gpr[1] == 1ULL);
+      InS.Gpr[1] = 1ULL;
+      AssertPreRAPostRADiffMatch("Loope-FT-Zero", B1.Pre, B1.Post, ELoope, InS, nullptr, nullptr, true,
+                                 1, ELoope + sizeof(LoopeCode), 2u, OutS);
+      CHECK(OutS.Gpr[1] == 0ULL);
+      InS.Gpr[3] = 6ULL; InS.Gpr[1] = 2ULL;
+      AssertPreRAPostRADiffMatch("Loope-FT-NE", B1.Pre, B1.Post, ELoope, InS, nullptr, nullptr, true,
+                                 1, ELoope + sizeof(LoopeCode), 2u, OutS);
+      CHECK(OutS.Gpr[1] == 1ULL);
+
+      const uint64_t ELoopne = CodeBase2 + 0x640u;
+      const auto B2 = CaptureBothCir4("Loopne", ELoopne, sizeof(LoopneCode), /*SkipCyclic=*/false);
+      RecordCov(B2.Pre);
+      CHECK(B2.Pre.Success && B2.Post.Success);
+      InS.Gpr[0] = 5ULL; InS.Gpr[3] = 6ULL; InS.Gpr[1] = 2ULL;
+      AssertPreRAPostRADiffMatch("Loopne-Taken", B2.Pre, B2.Post, ELoopne, InS, nullptr, nullptr, true,
+                                 1, ELoopne + sizeof(LoopneCode) + 0x20ULL, 2u, OutS);
+      CHECK(OutS.Gpr[1] == 1ULL);
+      InS.Gpr[3] = 5ULL; InS.Gpr[1] = 2ULL;
+      AssertPreRAPostRADiffMatch("Loopne-FT-EQ", B2.Pre, B2.Post, ELoopne, InS, nullptr, nullptr, true,
+                                 1, ELoopne + sizeof(LoopneCode), 2u, OutS);
+      CHECK(OutS.Gpr[1] == 1ULL);
+    }
+
+    // Case 86: BusyBox/musl null-check + load + ret (test rdi,rdi; jz .ret0; mov eax,[rdi]; ret).
+    {
+      const uint64_t Entry = CodeBase2 + 0x680u;
+      const auto Both = CaptureBothCir4("NullCheckLoadRet", Entry, sizeof(NullCheckLoadRetCode));
+      RecordCov(Both.Pre);
+      CHECK(Both.Pre.Success && Both.Post.Success);
+      CHECK(std::memcmp(Both.Pre.Cir3Bytes.data(), "CIR4", 4u) == 0);
+      const uint64_t StackBase = 0x710000ULL;
+      const uint64_t Rsp0 = StackBase + 0x800u;
+      const uint64_t RetRip = 0x602000ULL;
+      uint8_t PreStk[4096]{}, PostStk[4096]{};
+      Wr64(PreStk + 0x800u, RetRip);
+      Wr64(PostStk + 0x800u, RetRip);
+      Wr32(PreStk + 0x100u, 0xdeadbeefu);
+      Wr32(PostStk + 0x100u, 0xdeadbeefu);
+      TestMem PreM{StackBase, PreStk, 4096u, false, false};
+      TestMem PostM{StackBase, PostStk, 4096u, false, false};
+      ExecState InS{}, OutS{};
+      InS.Gpr[4] = Rsp0; InS.Gpr[7] = 0ULL;
+      AssertPreRAPostRADiffMatch("NullCheckLoadRet-Null", Both.Pre, Both.Post, Entry, InS, &PreM, &PostM, true,
+                                 1, RetRip, 4u, OutS);
+      CHECK(OutS.Gpr[0] == 0ULL && OutS.Gpr[4] == Rsp0 + 8ULL);
+      InS.Gpr[7] = StackBase + 0x100u;
+      AssertPreRAPostRADiffMatch("NullCheckLoadRet-Ptr", Both.Pre, Both.Post, Entry, InS, &PreM, &PostM, true,
+                                 1, RetRip, 4u, OutS);
+      CHECK(OutS.Gpr[0] == 0xdeadbeefULL && OutS.Gpr[4] == Rsp0 + 8ULL);
+    }
+
+    // Case 87: 4-way switch/dispatch cascade.
+    {
+      const uint64_t Entry = CodeBase2 + 0x6c0u;
+      const auto Both = CaptureBothCir4("SwitchCascade", Entry, sizeof(SwitchCascadeCode));
+      RecordCov(Both.Pre);
+      CHECK(Both.Pre.Success && Both.Post.Success);
+      CHECK(std::memcmp(Both.Pre.Cir3Bytes.data(), "CIR4", 4u) == 0);
+      ExecState InS{}, OutS{};
+      InS.Gpr[0] = 1ULL;
+      AssertPreRAPostRADiffMatch("SwitchCascade-1", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                                 1, Entry + sizeof(SwitchCascadeCode) + 0x20ULL, 4u, OutS);
+      CHECK(OutS.Gpr[2] == 10ULL);
+      InS.Gpr[0] = 3ULL;
+      AssertPreRAPostRADiffMatch("SwitchCascade-3", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                                 1, Entry + sizeof(SwitchCascadeCode) + 0x20ULL, 8u, OutS);
+      CHECK(OutS.Gpr[2] == 10ULL);
+      InS.Gpr[0] = 9ULL;
+      AssertPreRAPostRADiffMatch("SwitchCascade-Default", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                                 1, Entry + 22u + 0x20ULL, 8u, OutS);
+      CHECK(OutS.Gpr[2] == 99ULL);
+    }
+
+    // Case 88: Bounded store diamond + RO-memory store decline guard (zero partial writes).
+    {
+      const uint64_t Entry = CodeBase2 + 0x700u;
+      const auto RoExp = CaptureBothCir4("StoreDiamond-RO", Entry, sizeof(StoreDiamondCode), false, /*ReadOnly=*/true);
+      CHECK(!RoExp.Pre.Success && RoExp.Pre.RejectReason == "memory_write_unavailable");
+      const auto Both = CaptureBothCir4("StoreDiamond", Entry, sizeof(StoreDiamondCode));
+      RecordCov(Both.Pre);
+      CHECK(Both.Pre.Success && Both.Post.Success);
+      CHECK(std::memcmp(Both.Pre.Cir3Bytes.data(), "CIR4", 4u) == 0);
+      uint8_t PreD[4096]{}, PostD[4096]{};
+      TestMem PreM{DataBase, PreD, 4096u, false, false};
+      TestMem PostM{DataBase, PostD, 4096u, false, false};
+      ExecState InS{}, OutS{};
+      InS.Gpr[6] = DataBase + 0x40u; InS.Gpr[0] = 0x1111'2222'3333'4444ULL; InS.Gpr[2] = 0x5555'6666'7777'8888ULL;
+      InS.Gpr[7] = 1ULL;
+      AssertPreRAPostRADiffMatch("StoreDiamond-True", Both.Pre, Both.Post, Entry, InS, &PreM, &PostM, true,
+                                 1, Entry + sizeof(StoreDiamondCode) + 0x20ULL, 5u, OutS);
+      CHECK(Rd64(PreD + 0x40u) == InS.Gpr[0] && Rd64(PostD + 0x40u) == InS.Gpr[0]);
+      InS.Gpr[7] = 0ULL;
+      AssertPreRAPostRADiffMatch("StoreDiamond-False", Both.Pre, Both.Post, Entry, InS, &PreM, &PostM, true,
+                                 1, Entry + sizeof(StoreDiamondCode) + 0x20ULL, 4u, OutS);
+      CHECK(Rd64(PreD + 0x40u) == InS.Gpr[2] && Rd64(PostD + 0x40u) == InS.Gpr[2]);
+      // Unmapped fault leaves zero partial writes and matches Post-RA status.
+      TestMem PreRo{DataBase, PreD, 4096u, true, false};
+      TestMem PostRo{DataBase, PostD, 4096u, true, false};
+      const uint64_t PrevVal = Rd64(PreD + 0x40u);
+      InS.Gpr[7] = 1ULL;
+      WafexColdIRMemOps PreRoOps{&PreRo, TestMemRead, TestMemProbeWrite, TestMemWrite};
+      WafexColdIRMemOps PostRoOps{&PostRo, TestMemRead, TestMemProbeWrite, TestMemWrite};
+      ExecState PreRoOut{}, PostRoOut{};
+      WafexColdIR2BResult PreRoRes{}, PostRoRes{};
+      CHECK(RunCir3Raw(Both.Pre, Entry, InS, &PreRoOps, PreRoOut, PreRoRes) == 0);
+      CHECK(RunCir3Raw(Both.Post, Entry, InS, &PostRoOps, PostRoOut, PostRoRes) == 0);
+      CHECK(PreRoRes.status == PostRoRes.status && Rd64(PreD + 0x40u) == PrevVal && PreRoOut.Gpr[6] == InS.Gpr[6]);
+    }
+
+    // Re-sample 13 representative single-block BusyBox/musl shapes + the 4 earlier CIR4 shapes
+    // so [AUDIT-COVERAGE] reports a single deterministic 24-block cold corpus.
+    RecordCov(CaptureBothCir4("Cov-IfElseDiamond", CodeBase2 + 0x4c0u, sizeof(IfElseDiamondCode)).Pre);
+    RecordCov(CaptureBothCir4("Cov-Jecxz32", CodeBase2 + 0x500u, sizeof(Jecxz32Code)).Pre);
+    RecordCov(CaptureBothCir4("Cov-CmpChainExit", CodeBase2 + 0x540u, sizeof(CmpChainExitCode)).Pre);
+    RecordCov(CaptureBoth("Cov-Jrcxz", CodeBase + 0xbc0u, sizeof(JrcxzNegCode), 1u).Pre);
+    RecordCov(CaptureBoth("Cov-MovCopy", CodeBase + 0x000u, sizeof(MovCopyCode), 3u).Pre);
+    RecordCov(CaptureBoth("Cov-ZeroExt", CodeBase + 0x040u, sizeof(ZeroExtConstCode), 3u).Pre);
+    RecordCov(CaptureBoth("Cov-LeaChain", CodeBase + 0x080u, sizeof(LeaChainCode), 4u).Pre);
+    RecordCov(CaptureBoth("Cov-LoadMem", CodeBase + 0x140u, sizeof(LoadMemCode), 2u).Pre);
+    RecordCov(CaptureBoth("Cov-Store2", CodeBase + 0x180u, sizeof(Store2Code), 3u).Pre);
+    RecordCov(CaptureBoth("Cov-AddFlags", CodeBase + 0x1c0u, sizeof(AddFlagsCode), 3u).Pre);
+    RecordCov(CaptureBoth("Cov-CmpJe", CodeBase + 0x200u, sizeof(CmpJeCode), 2u).Pre);
+    RecordCov(CaptureBoth("Cov-CmovNe", CodeBase + 0x240u, sizeof(CmovNeCode), 3u).Pre);
+    RecordCov(CaptureBoth("Cov-PushPopRet", CodeBase + 0x2c0u, sizeof(PushPopRetCode), 5u).Pre);
+    RecordCov(CaptureBoth("Cov-TlsLoad", CodeBase + 0x600u, sizeof(TlsLoadFsCode), 2u).Pre);
+    RecordCov(CaptureBoth("Cov-AtomicXadd", CodeBase2 + 0x2c0u, sizeof(AtomicXaddCode), 2u).Pre);
+    RecordCov(CaptureBoth("Cov-AtomicCas", CodeBase2 + 0x380u, sizeof(AtomicCasCode), 2u).Pre);
+    RecordCov(CaptureBoth("Cov-IndJmpDecl", CodeBase + 0x3c0u, sizeof(IndJmpCode), 1u).Pre);
+    const uint32_t CovTotal = CovCir3 + CovCir4 + CovDecl;
+    const double CovPct = CovTotal ? (100.0 * static_cast<double>(CovCir3 + CovCir4) / static_cast<double>(CovTotal)) : 0.0;
+    std::printf("[AUDIT-COVERAGE] busybox_musl_corpus total=%u cir3=%u cir4=%u declined=%u kept_out_of_jit_pct=%.1f%%\n",
+                CovTotal, CovCir3, CovCir4, CovDecl, CovPct);
+    std::fflush(stdout);
     FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
   }
 
@@ -3020,7 +3311,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   const double Ratio = gAuditPostRecs ? (100.0 * static_cast<double>(gAuditPreRecs) / static_cast<double>(gAuditPostRecs)) : 0.0;
   std::printf("[AUDIT] PreRA vs PostRA (%zu calls): pre_recs=%zu post_recs=%zu (ratio=%.1f%%) pre_bytes=%zu post_bytes=%zu\n",
               gAuditCalls, gAuditPreRecs, gAuditPostRecs, Ratio, gAuditPreBytes, gAuditPostBytes);
-  std::printf("[PASS] TestColdIRPreRAExport real-FEX Pre-RA vs Post-RA diff oracle (82 groups)\n");
+  std::printf("[PASS] TestColdIRPreRAExport real-FEX Pre-RA vs Post-RA diff oracle (88 groups)\n");
   std::fflush(stdout);
 }
 
