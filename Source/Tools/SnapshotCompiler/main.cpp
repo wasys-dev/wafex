@@ -131,8 +131,18 @@ void snapshot_end_leaf_batch() {
   in_batch_compile = saved_leaf_in_batch;
 }
 static uint64_t h1_w306_skipped_double_compile = 0u;
+static uint64_t h1_w306_try_calls = 0u;
+static uint64_t h1_w306_try_batch_calls = 0u;
+static uint64_t h1_w306_batch_declines = 0u;
+static uint64_t h1_w306_decl_scan = 0u;
 void snapshot_inc_h1_w306_skipped_double_compile() {
   ++h1_w306_skipped_double_compile;
+}
+void snapshot_record_h1_w306_attempt(uint32_t kind) {
+  if (kind == 0u) ++h1_w306_try_calls;
+  else if (kind == 1u) ++h1_w306_try_batch_calls;
+  else if (kind == 2u) ++h1_w306_batch_declines;
+  else if (kind == 3u) ++h1_w306_decl_scan;
 }
 extern "C" __attribute__((import_module("pilot"), import_name("marker")))
 void report_marker(uint32_t, uint32_t);
@@ -883,6 +893,10 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     pre_ra_cold_ir_cache_hits = 0u;
     pre_ra_wasm_module_emit_count = 0u;
     h1_w306_skipped_double_compile = 0u;
+    h1_w306_try_calls = 0u;
+    h1_w306_try_batch_calls = 0u;
+    h1_w306_batch_declines = 0u;
+    h1_w306_decl_scan = 0u;
     clear_cir3_cache();
     (void)get_pre_ra_reuse_session().InvalidateAll();
     pre_ra_stats_base = get_pre_ra_reuse_session().SessionStats();
@@ -955,6 +969,11 @@ uint64_t pre_ra_cold_stats(uint32_t metric) {
     return hot_misses;
   }
   case 22u: return h1_w306_skipped_double_compile;
+  case 23u: return get_pre_ra_reuse_session().GetCurrentInsertSeq();
+  case 24u: return h1_w306_try_calls;
+  case 25u: return h1_w306_try_batch_calls;
+  case 26u: return h1_w306_batch_declines;
+  case 27u: return h1_w306_decl_scan;
   default: return 0u;
   }
 }

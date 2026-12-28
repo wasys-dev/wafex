@@ -147,6 +147,11 @@ const STAT_HOT_BYTES = 19;
 const STAT_HOT_HITS = 20;
 const STAT_HOT_MISSES = 21;
 const STAT_H1_W306_SKIPPED = 22;
+const STAT_INSERT_SEQ = 23;
+const STAT_H1_TRY = 24;
+const STAT_H1_BATCH = 25;
+const STAT_H1_BATCH_DECL = 26;
+const STAT_H1_SCAN_DECL = 27;
 
 // Verified real x86-64 guest sequences:
 //   HIT:     mov %rdi, %rax; mov %rsi, %rcx; jmp +0x20 (v1 Pre-RA CIR3 hit, no flags)
@@ -2532,6 +2537,9 @@ try {
           let inspanDec = 0;
           let inspanRa = 0;
           let inspanSkippedDouble = 0;
+          let inspanTryCalls = 0, inspanBatchCalls = 0, inspanBatchDecl = 0, inspanScanDecl = 0;
+          const hit282Set = new Set(hitList);
+          const inspanHitSet = new Set();
           const aIn = makeTrackedInst();
           try {
             assert.equal(aIn.inst.setFrontendInMemoryLZ(true), 1);
@@ -2589,6 +2597,10 @@ try {
               const decs = rs(STAT_TOTAL_DECODES) - d0;
               const ras = rs(STAT_TOTAL_RA_RUNS) - r0;
               const skippedDouble = rs(STAT_H1_W306_SKIPPED);
+              const tryCalls = rs(STAT_H1_TRY);
+              const batchCalls = rs(STAT_H1_BATCH);
+              const batchDecl = rs(STAT_H1_BATCH_DECL);
+              const scanDecl = rs(STAT_H1_SCAN_DECL);
               assert.equal(rs(STAT_REUSE_STORES) - st0, 0);
               assert.equal(rs(STAT_EXACT_REPEAT_HITS), 0);
               let exact = 0;
@@ -2599,7 +2611,7 @@ try {
                   `inspan RO mismatch (lz=${enableLz}, idx=${verified500[k]})`);
                 ++exact;
               }
-              return { netMs, execMs: netMs - deserMs, hits, decs, ras, skippedDouble, exact };
+              return { netMs, execMs: netMs - deserMs, hits, decs, ras, skippedDouble, tryCalls, batchCalls, batchDecl, scanDecl, exact };
             } finally {
               ri.inst.close();
             }
@@ -2615,6 +2627,10 @@ try {
                 inspanHits = res.hits; inspanExact = res.exact;
                 inspanDec = res.decs; inspanRa = res.ras;
                 inspanSkippedDouble = res.skippedDouble;
+                inspanTryCalls = res.tryCalls;
+                inspanBatchCalls = res.batchCalls;
+                inspanBatchDecl = res.batchDecl;
+                inspanScanDecl = res.scanDecl;
               } else {
                 const res = runInspanRo(true);
                 sInRlNet += res.netMs;
@@ -2723,8 +2739,125 @@ try {
           console.log(
             `AUDIT [W548_INSPAN_DETAIL] stored_before=${storedInA500.size} stored_after=${inspanStored} entries=${inspanEntries} ro_raw_dec=${inspanDec} ro_raw_ra=${inspanRa} neg_mut_miss=${negMutMiss} neg_mut_compiled=${negMutCompiled} neg_out_of_span_rej=${negOutOfSpanRej} neg_oos_compiled=${negOosCompiled} neg_32to64_rej=${neg32to64Rej} neg_32to64_compiled=${neg32to64Compiled}`
           );
+          // Z2 W551: Split timing on baseline hits (282) vs newly-hit in-span callers (~110)
+          // to quantify exact TryEmitInlinedLeaf() decline cost inside real Node/V8 Wasm64.
+          let j282Ms = 0, r282Ms = 0, jExMs = 0, rExMs = 0, exCount = 0;
+          {
+            const ji = makeTrackedInst();
+            const ri = makeTrackedInst();
+            try {
+              assert.equal(ji.inst.preRAColdControl(CTRL_SET_FLAGS, 0n), 0n);
+              ji.inst.preRAColdControl(CTRL_RESET, 0n);
+              assert.equal(ri.inst.setFrontendInMemoryLZ(false), 0);
+              assert.equal(ri.inst.preRAColdControl(CTRL_SET_FLAGS, CTRL_RO_INSPAN), CTRL_RO_INSPAN);
+              ri.inst.preRAColdControl(CTRL_RESET, 0n);
+              assert.equal(ri.inst.importFrontendBatch(inspanBlob, 25n, false), inspanEntries);
+              for (let k = 0; k < verified500.length; ++k) {
+                const tj0 = performance.now();
+                compileCounted(ji.inst, BASE_D, verified500[k], elfOpts);
+                const tj = performance.now() - tj0;
+                const h0 = Number(ri.inst.preRAColdStats(STAT_DIFF_PC_HITS));
+                const tr0 = performance.now();
+                compileCounted(ri.inst, BASE_D, verified500[k], elfOpts);
+                const tr = performance.now() - tr0;
+                const hit = Number(ri.inst.preRAColdStats(STAT_DIFF_PC_HITS)) > h0;
+                if (hit) inspanHitSet.add(k);
+                if (hit282Set.has(k)) { j282Ms += tj; r282Ms += tr; }
+                else if (hit) { jExMs += tj; rExMs += tr; ++exCount; }
+              }
+            } finally {
+              ji.inst.close();
+              ri.inst.close();
+            }
+          }
+          console.log(
+            `AUDIT [W551_INSPAN_TIME] extra_count=${exCount} jit_hits282_ms=${j282Ms.toFixed(1)} ro_raw_hits282_ms=${r282Ms.toFixed(1)} jit_extra_ms=${jExMs.toFixed(1)} ro_raw_extra_ms=${rExMs.toFixed(1)} try_calls=${inspanTryCalls} try_batch_calls=${inspanBatchCalls} batch_declines=${inspanBatchDecl} decl_scan=${inspanScanDecl} skipped_double=${inspanSkippedDouble}`
+          );
           console.log(
             `PASS [REAL_ELF_WASM64_INSPAN_CALL] funcs=${verified500.length} hits_before=${hitsBefore} hits_after=${inspanHits} h1_w306_skipped_double_compile=${inspanSkippedDouble} exact=${inspanExact}/${verified500.length} wasm64_inspan_call_neg_ok=${inspanNegOk} ro_raw_exec_saved_pct=${inRrExecPct.toFixed(1)} ro_raw_net_saved_pct=${inRrNetPct.toFixed(1)} ro_lz_net_saved_pct=${inRlNetPct.toFixed(1)}`
+          );
+        }
+
+        // Z2 W551: Live Wasm64 incremental delta chain (Z3 W472 fold, 0 new Wasm exports):
+        // InstA compiles first 400 -> baseBlob; InstB imports base + compiles last 100 -> deltaBlob;
+        // InstC imports base + delta -> 500/500 exact; InstC2 tests OOO (delta before base) + duplicate delta.
+        if (verified500.length >= 450) {
+          const splitN = 400;
+          let baseBlob = null, baseEntries = 0, deltaBlob = null, deltaEntries = 0, deltaSerMs = 0;
+          let fullBytes = 0;
+          const aD = makeTrackedInst();
+          try {
+            assert.equal(aD.inst.setFrontendInMemoryLZ(true), 1);
+            assert.equal(aD.inst.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+            aD.inst.preRAColdControl(CTRL_RESET, 0n);
+            for (let k = 0; k < splitN; ++k) {
+              const { r } = compileCounted(aD.inst, BASE_A, verified500[k], elfOpts);
+              assert(r && r.block);
+            }
+            const expB = aD.inst.exportFrontendBatchBlobPoolLZSince(0n);
+            baseBlob = expB.blob;
+            baseEntries = expB.entryCount;
+          } finally {
+            aD.inst.close();
+          }
+          const bD = makeTrackedInst();
+          try {
+            assert.equal(bD.inst.setFrontendInMemoryLZ(true), 1);
+            assert.equal(bD.inst.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+            bD.inst.preRAColdControl(CTRL_RESET, 0n);
+            assert.equal(bD.inst.importFrontendBatch(baseBlob, 0n, false), baseEntries);
+            const seqB0 = bD.inst.preRAColdStats(STAT_INSERT_SEQ);
+            for (let k = splitN; k < verified500.length; ++k) {
+              const { r } = compileCounted(bD.inst, BASE_A, verified500[k], elfOpts);
+              assert(r && r.block);
+            }
+            const td0 = performance.now();
+            const expD = bD.inst.exportFrontendBatchBlobPoolLZSince(seqB0);
+            deltaSerMs = performance.now() - td0;
+            deltaBlob = expD.blob;
+            deltaEntries = expD.entryCount;
+            const expF = bD.inst.exportFrontendBatchBlobPoolLZSince(0n);
+            fullBytes = expF.blob.byteLength;
+          } finally {
+            bD.inst.close();
+          }
+          assert(deltaEntries > 0 && deltaBlob.byteLength < fullBytes / 2,
+            `delta not smaller than full: delta=${deltaBlob.byteLength} full=${fullBytes} entries=${deltaEntries}`);
+          let cExact = 0, oooDupOk = 1;
+          const runDeltaVerify = (oooOrder) => {
+            const cD = makeTrackedInst();
+            try {
+              assert.equal(cD.inst.setFrontendInMemoryLZ(true), 1);
+              assert.equal(cD.inst.preRAColdControl(CTRL_SET_FLAGS, 19n | 32n), 19n | 32n);
+              cD.inst.preRAColdControl(CTRL_RESET, 0n);
+              if (oooOrder) {
+                assert.equal(cD.inst.importFrontendBatch(deltaBlob, 31n, false), deltaEntries);
+                assert.equal(cD.inst.importFrontendBatch(baseBlob, 31n, false), baseEntries);
+                cD.inst.importFrontendBatch(deltaBlob, 31n, false); // duplicate delta must be idempotent
+              } else {
+                assert.equal(cD.inst.importFrontendBatch(baseBlob, 30n, false), baseEntries);
+                assert.equal(cD.inst.importFrontendBatch(deltaBlob, 30n, false), deltaEntries);
+              }
+              let ok = 0;
+              for (let k = 0; k < verified500.length; ++k) {
+                const { r } = compileCounted(cD.inst, BASE_D, verified500[k], elfOpts);
+                assert(r && r.block && WebAssembly.validate(r.block));
+                assert.equal(Buffer.compare(Buffer.from(r.block), refBlocks500[k]), 0,
+                  `delta chain mismatch (ooo=${oooOrder}, idx=${verified500[k]})`);
+                ++ok;
+              }
+              return ok;
+            } finally {
+              cD.inst.close();
+            }
+          };
+          cExact = runDeltaVerify(false);
+          const oooExact = runDeltaVerify(true);
+          if (oooExact !== verified500.length) oooDupOk = 0;
+          assert.equal(cExact, verified500.length);
+          assert.equal(oooDupOk, 1);
+          console.log(
+            `PASS [REAL_ELF_WASM64_DELTA_CHAIN] funcs=${verified500.length} base_entries=${baseEntries} delta_entries=${deltaEntries} full_bytes=${fullBytes} delta_bytes=${deltaBlob.byteLength} delta_ratio=${(fullBytes / Math.max(1, deltaBlob.byteLength)).toFixed(2)}x delta_ser_ms=${deltaSerMs.toFixed(2)} ooo_dup_ok=${oooDupOk} exact=${cExact}/${verified500.length}`
           );
         }
       }

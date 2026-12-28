@@ -90,6 +90,7 @@ void snapshot_begin_leaf_batch();
 void snapshot_end_leaf_batch();
 void snapshot_reset_batch_region(uint64_t entry_pc);
 void snapshot_inc_h1_w306_skipped_double_compile();
+void snapshot_record_h1_w306_attempt(uint32_t kind);
 #endif
 
 namespace Wafex::GuestIR {
@@ -1944,6 +1945,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       !snapshot_has_branch_page_request() &&
       Impl_->Thread && Impl_->Thread->FrontendDecoder) {
     if (CallSite.Instructions) {
+      snapshot_record_h1_w306_attempt(0u);
       const uint32_t CallerInsns = CallSite.Instructions;
       const uint32_t CallerBytes = CallSite.Bytes;
       const uint64_t FallthroughPC = EntryPC + CallerBytes;
@@ -1991,6 +1993,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
                   LeafRegions[2] = {Code, CodeSize, BasePC, FallthroughPC, ContMax, false, true};
                   const bool PrevOmit = g_inline_leaf_omit_epoch;
                   g_inline_leaf_omit_epoch = true;
+                  snapshot_record_h1_w306_attempt(1u);
                   snapshot_begin_leaf_batch();
                   const auto LeafMod = CompileBatchRegionsExternalMM(
                       Arch, std::span<const GuestRegionSpec>(LeafRegions, 3), MemoryPages,
@@ -2076,10 +2079,21 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
                       return true;
                     }
                   }
+                  snapshot_record_h1_w306_attempt(2u);
+                } else {
+                  snapshot_record_h1_w306_attempt(3u);
                 }
+              } else {
+                snapshot_record_h1_w306_attempt(3u);
               }
+            } else {
+              snapshot_record_h1_w306_attempt(3u);
             }
+          } else {
+            snapshot_record_h1_w306_attempt(3u);
           }
+        } else {
+          snapshot_record_h1_w306_attempt(3u);
         }
       }
     }
