@@ -1027,6 +1027,15 @@ WAFEX_CIR_NOINLINE static uint32_t validate_cir3_record_cold(
       }
       return (uint32_t)WAFEX_CIR3_OK;
     }
+    case WAFEX_CIR3_OP_PACKED_FALU_CMP: {
+      if (width != 4u && width != 8u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+      if (fm > 13u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+      if (imm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+      if (dst >= (uint8_t)WAFEX_CIR3_VEC_SLOTS ||
+          src >= (uint8_t)WAFEX_CIR3_VEC_SLOTS ||
+          src2 >= (uint8_t)WAFEX_CIR3_VEC_SLOTS) return (uint32_t)WAFEX_CIR3_ERR_BAD_SLOT;
+      return (uint32_t)WAFEX_CIR3_OK;
+    }
     case WAFEX_CIR3_OP_STORE_DF: {
       if (width != 1u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
       if (fm != (uint8_t)WAFEX_CIR3_FM_IMM_MODE) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
@@ -3958,6 +3967,101 @@ WAFEX_CIR_NOINLINE static uint32_t exec_cir3_record_cold(
         st->vec_dirty_mask |= dbit;
         return (uint32_t)WAFEX_CIR3_OK;
       }
+    }
+    case WAFEX_CIR3_OP_PACKED_FALU_CMP: {
+      uint32_t lerr = vec_ensure_loaded(st, src);
+      if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+      lerr = vec_ensure_loaded(st, src2);
+      if (lerr != (uint32_t)WAFEX_CIR3_OK) return lerr;
+      const uint64_t a_words[2] = {st->vec_lo[src], st->vec_hi[src]};
+      const uint64_t b_words[2] = {st->vec_lo[src2], st->vec_hi[src2]};
+      uint64_t out_words[2] = {0u, 0u};
+      if (width == 4u) {
+        for (int w = 0; w < 2; ++w) {
+          uint64_t res_w = 0u;
+          for (int lane = 0; lane < 2; ++lane) {
+            const uint32_t shift = (uint32_t)(lane * 32);
+            const uint32_t abits = (uint32_t)((a_words[w] >> shift) & 0xffffffffULL);
+            const uint32_t bbits = (uint32_t)((b_words[w] >> shift) & 0xffffffffULL);
+            const int a_nan = ((abits & 0x7f800000u) == 0x7f800000u) && ((abits & 0x007fffffu) != 0u);
+            const int b_nan = ((bbits & 0x7f800000u) == 0x7f800000u) && ((bbits & 0x007fffffu) != 0u);
+            const int unord = a_nan || b_nan;
+            float a = 0.0f, b = 0.0f;
+            __builtin_memcpy(&a, &abits, 4u);
+            __builtin_memcpy(&b, &bbits, 4u);
+            uint32_t rbits = 0u;
+            if (fm <= 3u) {
+              float r = 0.0f;
+              if (fm == 0u) r = a + b;
+              else if (fm == 1u) r = a - b;
+              else if (fm == 2u) r = a * b;
+              else r = a / b;
+              __builtin_memcpy(&rbits, &r, 4u);
+            } else if (fm <= 11u) {
+              int match = 0;
+              if (fm == 4u)       match = !unord && (a == b);
+              else if (fm == 5u)  match = unord || (a != b);
+              else if (fm == 6u)  match = !unord && (a < b);
+              else if (fm == 7u)  match = !unord && (a <= b);
+              else if (fm == 8u)  match = !unord && (a > b);
+              else if (fm == 9u)  match = !unord;
+              else if (fm == 10u) match = unord;
+              else                match = !unord && (a >= b);
+              rbits = match ? 0xffffffffu : 0u;
+            } else if (fm == 12u) {
+              rbits = (!unord && (a < b)) ? abits : bbits;
+            } else {
+              rbits = (!unord && (a > b)) ? abits : bbits;
+            }
+            res_w |= ((uint64_t)rbits) << shift;
+          }
+          out_words[w] = res_w;
+        }
+      } else {
+        for (int w = 0; w < 2; ++w) {
+          const uint64_t abits = a_words[w];
+          const uint64_t bbits = b_words[w];
+          const int a_nan = ((abits & 0x7ff0000000000000ULL) == 0x7ff0000000000000ULL) &&
+                            ((abits & 0x000fffffffffffffULL) != 0ULL);
+          const int b_nan = ((bbits & 0x7ff0000000000000ULL) == 0x7ff0000000000000ULL) &&
+                            ((bbits & 0x000fffffffffffffULL) != 0ULL);
+          const int unord = a_nan || b_nan;
+          double a = 0.0, b = 0.0;
+          __builtin_memcpy(&a, &abits, 8u);
+          __builtin_memcpy(&b, &bbits, 8u);
+          uint64_t rbits = 0u;
+          if (fm <= 3u) {
+            double r = 0.0;
+            if (fm == 0u) r = a + b;
+            else if (fm == 1u) r = a - b;
+            else if (fm == 2u) r = a * b;
+            else r = a / b;
+            __builtin_memcpy(&rbits, &r, 8u);
+          } else if (fm <= 11u) {
+            int match = 0;
+            if (fm == 4u)       match = !unord && (a == b);
+            else if (fm == 5u)  match = unord || (a != b);
+            else if (fm == 6u)  match = !unord && (a < b);
+            else if (fm == 7u)  match = !unord && (a <= b);
+            else if (fm == 8u)  match = !unord && (a > b);
+            else if (fm == 9u)  match = !unord;
+            else if (fm == 10u) match = unord;
+            else                match = !unord && (a >= b);
+            rbits = match ? 0xffffffffffffffffULL : 0u;
+          } else if (fm == 12u) {
+            rbits = (!unord && (a < b)) ? abits : bbits;
+          } else {
+            rbits = (!unord && (a > b)) ? abits : bbits;
+          }
+          out_words[w] = rbits;
+        }
+      }
+      st->vec_lo[dst] = out_words[0];
+      st->vec_hi[dst] = out_words[1];
+      const uint32_t dbit = 1u << dst;
+      st->vec_loaded_mask |= dbit;
+      st->vec_dirty_mask |= dbit;
+      return (uint32_t)WAFEX_CIR3_OK;
     }
     case WAFEX_CIR3_OP_STORE_NZCV: {
       // Matches init_shadow_state(), commit_cir3_phase3(), and OP_LOAD_NZCV=19u

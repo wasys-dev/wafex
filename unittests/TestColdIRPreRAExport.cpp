@@ -29,6 +29,16 @@ extern "C" {
 #include "Interface/Core/Dispatcher/WafexCirSidecar.h"
 }
 
+#if defined(__x86_64__)
+extern "C" {
+uint64_t gW506NatGprs[16]{};
+alignas(16) uint8_t gW506NatXmms[16][16]{};
+uint64_t gW506NatHostSave[6]{};
+void* gW506NatCodePtr = nullptr;
+uint64_t gW506NatRflSeed = 0u;
+}
+#endif
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -5049,6 +5059,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               std::vector<uint8_t> PreBytes;
               std::vector<uint8_t> PostBytes;
               uint64_t EntryPC;
+              std::vector<uint8_t> GuestCode;
             };
             std::vector<BenchFuncPair> DiffExecPairs;
             std::vector<BenchFuncPair> PreRaOnlyPairs;
@@ -5391,7 +5402,12 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     }
                   }
                 } else if (PreR.Success) {
-                  PreRaOnlyPairs.push_back(BenchFuncPair{PreR.Cir3Bytes, {}, EntryPC});
+                  std::vector<uint8_t> Gc;
+                  if (CodeLen > 0u && CodeLen <= 64u) {
+                    const auto* Src = reinterpret_cast<const uint8_t*>(EntryPC);
+                    Gc.assign(Src, Src + CodeLen);
+                  }
+                  PreRaOnlyPairs.push_back(BenchFuncPair{PreR.Cir3Bytes, {}, EntryPC, std::move(Gc)});
                 }
               }
 
@@ -7554,6 +7570,387 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           gW493ExecFuncs, DiffExecRuns,
                           PreRaOnlyExecFuncs, PreRaOnlyRuns,
                           (DiffMismatches + ValMismatches + PreRaOnlyMismatches));
+
+              // H3 W506:
+              //   1) PackedFAluCmp (82u) native x86-64 SSE oracle (4xf32 / 2xf64, 14 modes x 6 mixed-lane pairs = 168 cases)
+              //   2) AUDIT-W506-PACKED-FP breakdown
+              //   3) Pre-RA-only direct native x86-64 parity verification on pure-register real ELF64 slices
+              uint32_t PackedPass = 0u, PackedTotal = 0u;
+              {
+                auto PushR506 = [](std::vector<uint8_t>& B, uint8_t Op, uint8_t W, uint8_t Dst,
+                                   uint8_t Src, uint8_t Src2, uint8_t Fm, uint16_t Rsv = 0u, uint64_t Imm = 0ULL) {
+                  const size_t P = B.size();
+                  B.resize(P + WAFEX_CIR3_RECORD_BYTES, 0u);
+                  B[P + 0] = Op; B[P + 1] = W; B[P + 2] = Dst; B[P + 3] = Src; B[P + 4] = Src2; B[P + 5] = Fm;
+                  Wr16(B.data() + P + 6, Rsv);
+                  std::memcpy(B.data() + P + 8, &Imm, 8u);
+                };
+                auto MakeC3_506 = [](uint64_t Rip, const std::vector<uint8_t>& Recs) {
+                  std::vector<uint8_t> B(WAFEX_CIR3_HEADER_BYTES + Recs.size(), 0u);
+                  std::memcpy(B.data(), "CIR3", 4u);
+                  Wr32(B.data() + 4u, static_cast<uint32_t>(B.size()));
+                  Wr64(B.data() + 8u, Rip);
+                  Wr64(B.data() + 16u, Rip + 4u);
+                  Wr16(B.data() + 34u, 1u);
+                  Wr32(B.data() + 36u, static_cast<uint32_t>(Recs.size() / WAFEX_CIR3_RECORD_BYTES));
+                  if (!Recs.empty()) std::memcpy(B.data() + WAFEX_CIR3_HEADER_BYTES, Recs.data(), Recs.size());
+                  return B;
+                };
+                constexpr uint64_t kRip506 = 0x408000ULL;
+                // Strict negative validator controls for PackedFAluCmp (82u)
+                {
+                  uint8_t Meta = 0u; uint32_t Vst = 0u;
+                  auto Bad = [&](uint8_t W, uint8_t D, uint8_t S, uint8_t S2, uint8_t Fm, uint16_t Rsv, uint64_t Imm = 0ULL) {
+                    std::vector<uint8_t> R;
+                    PushR506(R, WAFEX_CIR3_OP_PACKED_FALU_CMP, W, D, S, S2, Fm, Rsv, Imm);
+                    const auto B = MakeC3_506(kRip506, R);
+                    CHECK(WafexColdIR2BValidateBlob(B.data(), B.size(), &Meta, &Vst) == 0);
+                  };
+                  Bad(4u, 0u, 0u, 1u, 14u, 0u);      // fm > 13
+                  Bad(2u, 0u, 0u, 1u, 0u, 0u);       // bad width
+                  Bad(4u, 0u, 0u, 1u, 0u, 1u);       // rsv != 0
+                  Bad(8u, 0u, 0u, 1u, 0u, 0u, 1ULL); // imm != 0
+                  Bad(4u, 24u, 0u, 1u, 0u, 0u);      // dst oob
+                  Bad(8u, 0u, 0u, 24u, 7u, 0u);      // src2 oob
+                }
+#if defined(__x86_64__)
+                // 6 mixed-lane 4xf32 pairs
+                const uint32_t P32A[6][4] = {
+                    {0x3f800000u, 0x40000000u, 0xc0400000u, 0x00000000u},
+                    {0x80000000u, 0x3fc00000u, 0x40800000u, 0x7f7fffffu},
+                    {0x7f800000u, 0xff800000u, 0x00000001u, 0x41200000u},
+                    {0x7fc01234u, 0xbf800000u, 0x3f800000u, 0x40400000u},
+                    {0x00800000u, 0x3f800000u, 0x7fc00000u, 0x80000000u},
+                    {0x42c80000u, 0xc2c80000u, 0x3dcccccdu, 0x40490fdau},
+                };
+                const uint32_t P32B[6][4] = {
+                    {0x40000000u, 0x40000000u, 0x3f800000u, 0x80000000u},
+                    {0x00000000u, 0xbf800000u, 0x40000000u, 0x3f800000u},
+                    {0x3f800000u, 0x40000000u, 0x00000002u, 0x41200000u},
+                    {0x3f800000u, 0x7fc05678u, 0x7f800000u, 0x40000000u},
+                    {0x00000001u, 0x3f800000u, 0x7fc00001u, 0x80000000u},
+                    {0x3f000000u, 0x40400000u, 0x3e4ccccdu, 0x3f800000u},
+                };
+                // 6 mixed-lane 2xf64 pairs
+                const uint64_t P64A[6][2] = {
+                    {0x3ff0000000000000ULL, 0x4000000000000000ULL},
+                    {0x8000000000000000ULL, 0xbff8000000000000ULL},
+                    {0x7ff0000000000000ULL, 0x0000000000000001ULL},
+                    {0x7ff8000000001234ULL, 0x4008000000000000ULL},
+                    {0x0010000000000000ULL, 0x7ff8000000000000ULL},
+                    {0x4059000000000000ULL, 0x3fb999999999999aULL},
+                };
+                const uint64_t P64B[6][2] = {
+                    {0x4000000000000000ULL, 0x4000000000000000ULL},
+                    {0x0000000000000000ULL, 0x3ff0000000000000ULL},
+                    {0x3ff0000000000000ULL, 0x0000000000000002ULL},
+                    {0x3ff0000000000000ULL, 0x7ff8000000005678ULL},
+                    {0x0000000000000001ULL, 0x7ff8000000000001ULL},
+                    {0x3fe0000000000000ULL, 0x3fc999999999999aULL},
+                };
+                uint8_t Fr[SnapshotFrameSize]{};
+                for (uint8_t fm = 0u; fm <= 13u; ++fm) {
+                  for (int is_f64 = 0; is_f64 < 2; ++is_f64) {
+                    const uint8_t W = is_f64 ? 8u : 4u;
+                    std::vector<uint8_t> R;
+                    PushR506(R, WAFEX_CIR3_OP_PACKED_FALU_CMP, W, 2u, 0u, 1u, fm);
+                    const auto B = MakeC3_506(kRip506, R);
+                    for (size_t p = 0u; p < 6u; ++p) {
+                      uint8_t X0[16]{}, X1[16]{}, ExpX[16]{};
+                      if (!is_f64) {
+                        std::memcpy(X0, P32A[p], 16u);
+                        std::memcpy(X1, P32B[p], 16u);
+                        std::memcpy(ExpX, X0, 16u);
+                        switch (fm) {
+                        case 0u:  __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\taddps %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 1u:  __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tsubps %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 2u:  __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tmulps %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 3u:  __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tdivps %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 4u:  __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpps $0, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 5u:  __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpps $4, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 6u:  __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpps $1, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 7u:  __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpps $2, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 8u:  __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpps $1, %%xmm0, %%xmm1\n\tmovdqu %%xmm1, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 9u:  __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpps $7, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 10u: __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpps $3, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 11u: __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmpps $2, %%xmm0, %%xmm1\n\tmovdqu %%xmm1, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 12u: __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tminps %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        default:  __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tmaxps %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        }
+                      } else {
+                        std::memcpy(X0, P64A[p], 16u);
+                        std::memcpy(X1, P64B[p], 16u);
+                        std::memcpy(ExpX, X0, 16u);
+                        switch (fm) {
+                        case 0u:  __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\taddpd %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 1u:  __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tsubpd %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 2u:  __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tmulpd %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 3u:  __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tdivpd %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 4u:  __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmppd $0, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 5u:  __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmppd $4, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 6u:  __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmppd $1, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 7u:  __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmppd $2, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 8u:  __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmppd $1, %%xmm0, %%xmm1\n\tmovdqu %%xmm1, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 9u:  __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmppd $7, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 10u: __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmppd $3, %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 11u: __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tcmppd $2, %%xmm0, %%xmm1\n\tmovdqu %%xmm1, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        case 12u: __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tminpd %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        default:  __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tmaxpd %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t" :: "r"(ExpX), "r"(X1) : "xmm0", "xmm1", "memory"); break;
+                        }
+                      }
+                      std::memset(Fr, 0, sizeof(Fr));
+                      Wr64(Fr + SnapshotRip, kRip506);
+                      std::memcpy(Fr + SnapshotXmm + 0u, X0, 16u);
+                      std::memcpy(Fr + SnapshotXmm + 16u, X1, 16u);
+                      WafexColdIR2BResult Res{};
+                      const int Ok = WafexColdIR2BExecute(Fr, sizeof(Fr), B.data(), B.size(), 8u, nullptr, &Res);
+                      ++PackedTotal;
+                      if (Ok == 1 && Res.status == WAFEX_CIR3_OK &&
+                          std::memcmp(Fr + SnapshotXmm + 32u, ExpX, 16u) == 0) {
+                        ++PackedPass;
+                      } else if (PackedTotal - PackedPass <= 5u) {
+                        std::printf("[W506-PACKED-FAIL] fm=%u f64=%d p=%zu got=%016llx:%016llx exp=%016llx:%016llx\n",
+                                    fm, is_f64, p,
+                                    (unsigned long long)Rd64(Fr + SnapshotXmm + 32u),
+                                    (unsigned long long)Rd64(Fr + SnapshotXmm + 40u),
+                                    (unsigned long long)Rd64(ExpX + 0u),
+                                    (unsigned long long)Rd64(ExpX + 8u));
+                      }
+                    }
+                  }
+                }
+#endif
+              }
+              CHECK(PackedTotal >= 128u && PackedPass == PackedTotal);
+
+              // Pre-RA-only direct native x86-64 parity verification on pure-register real ELF64 slices.
+              uint32_t PreRaNativeFuncs = 0u, PreRaNativeRuns = 0u, PreRaNativeMismatches = 0u;
+              const char* NativeOracleLabel = "unavailable";
+#if defined(__x86_64__)
+              void* RwxPage = mmap(nullptr, 4096u, PROT_READ | PROT_WRITE | PROT_EXEC,
+                                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+              if (RwxPage == MAP_FAILED) {
+                NativeOracleLabel = "mmap_rwx_blocked";
+              } else {
+                NativeOracleLabel = "native_x86_64";
+                auto RunNativeLeaf = []() {
+                  __asm__ volatile(
+                      "movq %%rbx, gW506NatHostSave+0(%%rip)\n\t"
+                      "movq %%rbp, gW506NatHostSave+8(%%rip)\n\t"
+                      "movq %%r12, gW506NatHostSave+16(%%rip)\n\t"
+                      "movq %%r13, gW506NatHostSave+24(%%rip)\n\t"
+                      "movq %%r14, gW506NatHostSave+32(%%rip)\n\t"
+                      "movq %%r15, gW506NatHostSave+40(%%rip)\n\t"
+                      "movdqu gW506NatXmms+0(%%rip), %%xmm0\n\t"
+                      "movdqu gW506NatXmms+16(%%rip), %%xmm1\n\t"
+                      "movdqu gW506NatXmms+32(%%rip), %%xmm2\n\t"
+                      "movdqu gW506NatXmms+48(%%rip), %%xmm3\n\t"
+                      "movdqu gW506NatXmms+64(%%rip), %%xmm4\n\t"
+                      "movdqu gW506NatXmms+80(%%rip), %%xmm5\n\t"
+                      "movdqu gW506NatXmms+96(%%rip), %%xmm6\n\t"
+                      "movdqu gW506NatXmms+112(%%rip), %%xmm7\n\t"
+                      "movdqu gW506NatXmms+128(%%rip), %%xmm8\n\t"
+                      "movdqu gW506NatXmms+144(%%rip), %%xmm9\n\t"
+                      "movdqu gW506NatXmms+160(%%rip), %%xmm10\n\t"
+                      "movdqu gW506NatXmms+176(%%rip), %%xmm11\n\t"
+                      "movdqu gW506NatXmms+192(%%rip), %%xmm12\n\t"
+                      "movdqu gW506NatXmms+208(%%rip), %%xmm13\n\t"
+                      "movdqu gW506NatXmms+224(%%rip), %%xmm14\n\t"
+                      "movdqu gW506NatXmms+240(%%rip), %%xmm15\n\t"
+                      "pushfq\n\t"
+                      "andq $~0xcd5, (%%rsp)\n\t"
+                      "movq gW506NatRflSeed(%%rip), %%rax\n\t"
+                      "orq %%rax, (%%rsp)\n\t"
+                      "popfq\n\t"
+                      "movq gW506NatGprs+0(%%rip), %%rax\n\t"
+                      "movq gW506NatGprs+8(%%rip), %%rcx\n\t"
+                      "movq gW506NatGprs+16(%%rip), %%rdx\n\t"
+                      "movq gW506NatGprs+24(%%rip), %%rbx\n\t"
+                      "movq gW506NatGprs+40(%%rip), %%rbp\n\t"
+                      "movq gW506NatGprs+48(%%rip), %%rsi\n\t"
+                      "movq gW506NatGprs+56(%%rip), %%rdi\n\t"
+                      "movq gW506NatGprs+64(%%rip), %%r8\n\t"
+                      "movq gW506NatGprs+72(%%rip), %%r9\n\t"
+                      "movq gW506NatGprs+80(%%rip), %%r10\n\t"
+                      "movq gW506NatGprs+88(%%rip), %%r11\n\t"
+                      "movq gW506NatGprs+96(%%rip), %%r12\n\t"
+                      "movq gW506NatGprs+104(%%rip), %%r13\n\t"
+                      "movq gW506NatGprs+112(%%rip), %%r14\n\t"
+                      "movq gW506NatGprs+120(%%rip), %%r15\n\t"
+                      "call *gW506NatCodePtr(%%rip)\n\t"
+                      "cld\n\t"
+                      "movq %%rax, gW506NatGprs+0(%%rip)\n\t"
+                      "movq %%rcx, gW506NatGprs+8(%%rip)\n\t"
+                      "movq %%rdx, gW506NatGprs+16(%%rip)\n\t"
+                      "movq %%rbx, gW506NatGprs+24(%%rip)\n\t"
+                      "movq %%rbp, gW506NatGprs+40(%%rip)\n\t"
+                      "movq %%rsi, gW506NatGprs+48(%%rip)\n\t"
+                      "movq %%rdi, gW506NatGprs+56(%%rip)\n\t"
+                      "movq %%r8, gW506NatGprs+64(%%rip)\n\t"
+                      "movq %%r9, gW506NatGprs+72(%%rip)\n\t"
+                      "movq %%r10, gW506NatGprs+80(%%rip)\n\t"
+                      "movq %%r11, gW506NatGprs+88(%%rip)\n\t"
+                      "movq %%r12, gW506NatGprs+96(%%rip)\n\t"
+                      "movq %%r13, gW506NatGprs+104(%%rip)\n\t"
+                      "movq %%r14, gW506NatGprs+112(%%rip)\n\t"
+                      "movq %%r15, gW506NatGprs+120(%%rip)\n\t"
+                      "movdqu %%xmm0, gW506NatXmms+0(%%rip)\n\t"
+                      "movdqu %%xmm1, gW506NatXmms+16(%%rip)\n\t"
+                      "movdqu %%xmm2, gW506NatXmms+32(%%rip)\n\t"
+                      "movdqu %%xmm3, gW506NatXmms+48(%%rip)\n\t"
+                      "movdqu %%xmm4, gW506NatXmms+64(%%rip)\n\t"
+                      "movdqu %%xmm5, gW506NatXmms+80(%%rip)\n\t"
+                      "movdqu %%xmm6, gW506NatXmms+96(%%rip)\n\t"
+                      "movdqu %%xmm7, gW506NatXmms+112(%%rip)\n\t"
+                      "movdqu %%xmm8, gW506NatXmms+128(%%rip)\n\t"
+                      "movdqu %%xmm9, gW506NatXmms+144(%%rip)\n\t"
+                      "movdqu %%xmm10, gW506NatXmms+160(%%rip)\n\t"
+                      "movdqu %%xmm11, gW506NatXmms+176(%%rip)\n\t"
+                      "movdqu %%xmm12, gW506NatXmms+192(%%rip)\n\t"
+                      "movdqu %%xmm13, gW506NatXmms+208(%%rip)\n\t"
+                      "movdqu %%xmm14, gW506NatXmms+224(%%rip)\n\t"
+                      "movdqu %%xmm15, gW506NatXmms+240(%%rip)\n\t"
+                      "movq gW506NatHostSave+0(%%rip), %%rbx\n\t"
+                      "movq gW506NatHostSave+8(%%rip), %%rbp\n\t"
+                      "movq gW506NatHostSave+16(%%rip), %%r12\n\t"
+                      "movq gW506NatHostSave+24(%%rip), %%r13\n\t"
+                      "movq gW506NatHostSave+32(%%rip), %%r14\n\t"
+                      "movq gW506NatHostSave+40(%%rip), %%r15\n\t"
+                      ::: "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11",
+                          "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
+                          "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
+                          "cc", "memory");
+                };
+                auto IsPureRegBlob = [](const std::vector<uint8_t>& B, const std::vector<uint8_t>& Gc,
+                                        uint32_t& OutCopyLen, bool& OutAppendRet) -> bool {
+                  if (Gc.empty() || Gc.size() > 64u || B.size() < WAFEX_CIR3_HEADER_BYTES) return false;
+                  if (std::memcmp(B.data(), "CIR3", 4u) != 0) return false;
+                  const uint8_t Term = B[32];
+                  if (Term != WAFEX_CIR3_TERM_RET && Term != WAFEX_CIR3_TERM_STRAIGHTLINE) return false;
+                  const uint32_t RecCnt = Rd32(B.data() + 36u);
+                  if (B.size() < WAFEX_CIR3_HEADER_BYTES + static_cast<size_t>(RecCnt) * WAFEX_CIR3_RECORD_BYTES) return false;
+                  for (uint32_t i = 0u; i < RecCnt; ++i) {
+                    const uint8_t* Rec = B.data() + WAFEX_CIR3_HEADER_BYTES + static_cast<size_t>(i) * WAFEX_CIR3_RECORD_BYTES;
+                    const uint8_t Op = Rec[0];
+                    const uint8_t Dst = Rec[2];
+                    if (Op == WAFEX_CIR3_OP_LOAD || Op == WAFEX_CIR3_OP_STORE ||
+                        Op == WAFEX_CIR3_OP_LOAD_SCALED || Op == WAFEX_CIR3_OP_STORE_SCALED ||
+                        Op == WAFEX_CIR3_OP_VEC_LOAD || Op == WAFEX_CIR3_OP_VEC_STORE ||
+                        Op == WAFEX_CIR3_OP_LOAD_PAIR || Op == WAFEX_CIR3_OP_STORE_PAIR ||
+                        Op == WAFEX_CIR3_OP_ATOMIC_RMW || Op == WAFEX_CIR3_OP_CAS ||
+                        Op == WAFEX_CIR3_OP_CAS_PAIR || Op == WAFEX_CIR3_OP_STACK_PUSH_POP ||
+                        Op == WAFEX_CIR3_OP_PUSH_TWO || Op == WAFEX_CIR3_OP_POP_TWO ||
+                        Op == WAFEX_CIR3_OP_CHECK_ALIGN || Op == WAFEX_CIR3_OP_LOAD_CTX_FIELD ||
+                        Op == WAFEX_CIR3_OP_LOAD_TLS || Op == WAFEX_CIR3_OP_DIV_REM) return false;
+                    // Reject writes to RSP (slot 4) on GPR-writing ops.
+                    if (Dst == 4u && (Op < 50u || Op == WAFEX_CIR3_OP_VEC_TO_GPR || Op == WAFEX_CIR3_OP_VEC_EXTRACT_ELEM)) return false;
+                  }
+                  if (Term == WAFEX_CIR3_TERM_STRAIGHTLINE) {
+                    const uint64_t Entry = Rd64(B.data() + 8u);
+                    const uint64_t Ft = Rd64(B.data() + 16u);
+                    if (Ft <= Entry || (Ft - Entry) > Gc.size()) return false;
+                    OutCopyLen = static_cast<uint32_t>(Ft - Entry);
+                    OutAppendRet = true;
+                  } else {
+                    OutCopyLen = static_cast<uint32_t>(Gc.size());
+                    OutAppendRet = false;
+                  }
+                  // Reject control-flow / privileged / segment prefixes / RIP-relative lea in raw bytes.
+                  for (uint32_t i = 0u; i < OutCopyLen; ++i) {
+                    const uint8_t b = Gc[i];
+                    if (b == 0xe8u || b == 0xe9u || b == 0xebu || b == 0xffu ||
+                        b == 0xcdu || b == 0x64u || b == 0x65u || b == 0xc2u ||
+                        b == 0x9au || b == 0xeau) return false;
+                    if (b == 0x8du && i + 1u < OutCopyLen && (Gc[i + 1u] & 0xc7u) == 0x05u) return false;
+                    if (b == 0x0fu && i + 1u < OutCopyLen &&
+                        (Gc[i + 1u] == 0x05u || Gc[i + 1u] == 0x34u || Gc[i + 1u] == 0x0bu)) return false;
+                  }
+                  if (!OutAppendRet) {
+                    bool HasRet = false;
+                    for (uint32_t i = 0u; i < OutCopyLen; ++i) if (Gc[i] == 0xc3u) { HasRet = true; break; }
+                    if (!HasRet) return false;
+                  }
+                  return true;
+                };
+                for (const auto& P : PreRaOnlyPairs) {
+                  uint32_t CopyLen = 0u; bool AppendRet = false;
+                  if (!IsPureRegBlob(P.PreBytes, P.GuestCode, CopyLen, AppendRet)) continue;
+                  uint8_t Meta = 0u; uint32_t Vst = 0u;
+                  if (WafexColdIR2BValidateBlob(P.PreBytes.data(), P.PreBytes.size(), &Meta, &Vst) != 1) continue;
+                  std::memcpy(RwxPage, P.GuestCode.data(), CopyLen);
+                  if (AppendRet) static_cast<uint8_t*>(RwxPage)[CopyLen] = 0xc3u;
+                  gW506NatCodePtr = RwxPage;
+                  uint32_t FnOk = 0u;
+                  for (uint32_t k = 0u; k < 3u; ++k) {
+                    const ExecState& S = InS0[k];
+                    uint8_t Fr[SnapshotFrameSize]{};
+                    Wr64(Fr + SnapshotRip, P.EntryPC);
+                    for (size_t r = 0u; r < 16u; ++r) Wr64(Fr + SnapshotGpr + r * 8u, S.Gpr[r]);
+                    Wr32(Fr + static_cast<size_t>(SnapshotFlags) + static_cast<size_t>(FEXCore::X86State::RFLAG_NZCV_LOC), S.Nzcv);
+                    Wr32(Fr + SnapshotParity, S.PfRaw);
+                    Wr32(Fr + SnapshotAux, S.AfRaw);
+                    Fr[SnapshotFlags + 10] = S.DfRaw;
+                    for (size_t x = 0u; x < 16u; ++x) std::memcpy(Fr + SnapshotXmm + x * 16u, S.Xmm[x].data(), 16u);
+                    // Only the optional TERM_RET needs a valid stack pointer to pop a dummy return addr.
+                    SandMem M; M.Reset(k);
+                    WafexColdIRMemOps Ops{&M, SandRead, SandProbe, SandWrite};
+                    WafexColdIR2BResult R{};
+                    const int Ok = WafexColdIR2BExecuteValidated(Fr, sizeof(Fr), P.PreBytes.data(), P.PreBytes.size(), Meta, 64u, &Ops, &R);
+                    if (Ok != 1 || R.status != WAFEX_CIR3_OK) break;
+                    std::memcpy(gW506NatGprs, S.Gpr.data(), sizeof(gW506NatGprs));
+                    for (size_t x = 0u; x < 16u; ++x) std::memcpy(gW506NatXmms[x], S.Xmm[x].data(), 16u);
+                    const uint32_t NzcvB = (S.Nzcv >> 24) & 0xffu;
+                    const uint64_t SeedCF = ((NzcvB & 0x20u) == 0u) ? (1ULL << 0) : 0ULL;
+                    const uint64_t SeedZF = ((NzcvB & 0x40u) != 0u) ? (1ULL << 6) : 0ULL;
+                    const uint64_t SeedSF = ((NzcvB & 0x80u) != 0u) ? (1ULL << 7) : 0ULL;
+                    const uint64_t SeedOF = ((NzcvB & 0x10u) != 0u) ? (1ULL << 11) : 0ULL;
+                    const uint64_t SeedPF = ((__builtin_popcount(S.PfRaw & 0xffu) & 1) == 0) ? (1ULL << 2) : 0ULL;
+                    const uint64_t SeedAF = (((S.AfRaw ^ S.PfRaw) & 0x10u) != 0u) ? (1ULL << 4) : 0ULL;
+                    const uint64_t SeedDF = (S.DfRaw & 0x80u) ? (1ULL << 10) : 0ULL;
+                    gW506NatRflSeed = SeedCF | SeedPF | SeedAF | SeedZF | SeedSF | SeedOF | SeedDF;
+                    RunNativeLeaf();
+                    bool Match = true;
+                    for (size_t r = 0u; r < 16u; ++r) {
+                      if (r == 4u) continue;
+                      if (Rd64(Fr + SnapshotGpr + r * 8u) != gW506NatGprs[r]) { Match = false; break; }
+                    }
+                    if (Match) {
+                      for (size_t x = 0u; x < 16u; ++x) {
+                        if (std::memcmp(Fr + SnapshotXmm + x * 16u, gW506NatXmms[x], 16u) != 0) { Match = false; break; }
+                      }
+                    }
+                    if (!Match) { ++PreRaNativeMismatches; break; }
+                    ++FnOk;
+                  }
+                  if (FnOk == 3u) {
+                    ++PreRaNativeFuncs;
+                    PreRaNativeRuns += FnOk;
+                  }
+                }
+                munmap(RwxPage, 4096u);
+              }
+#endif
+              CHECK(PreRaNativeMismatches == 0u);
+
+              uint32_t InvalidVfSqrtAfter = 0u, PackedFpTotal = 0u;
+              std::string PackedFpBreakdown;
+              for (const auto& [K, V] : TotalDeclReasons) {
+                if (K == "invalid_scalar_fp_mode:VFSqrtScalarInsert") InvalidVfSqrtAfter += V;
+                if (K.rfind("unsupported_ir_op:VF", 0) == 0) {
+                  PackedFpTotal += V;
+                  if (!PackedFpBreakdown.empty()) PackedFpBreakdown += ',';
+                  PackedFpBreakdown += K.substr(18u) + ':' + std::to_string(V);
+                }
+              }
+              if (PackedFpBreakdown.empty()) PackedFpBreakdown = "none";
+              std::printf("[AUDIT-W506-PACKED-FP] total=%u breakdown=%s oracle=%s prera_native_runs=%u\n",
+                          PackedFpTotal, PackedFpBreakdown.c_str(), NativeOracleLabel, PreRaNativeRuns);
+              std::printf("[PASS] H3 W506 VFSqrtFilterAndPackedFp: invalid_vfsqrt_after=%u packed_fp_native_cases=%u/%u liveness_opcodes_audited=82 total_funcs=%u pre_exported=%u pre_pct=%.1f post_exported=%u sidecar_accepted=%u/%u diff_exec_funcs=%u prera_only_exec_funcs=%u prera_native_diff_funcs=%u mismatches=%u\n",
+                          InvalidVfSqrtAfter, PackedPass, PackedTotal,
+                          TotalFuncs, TotalPreOk, PrePct, TotalPostOk,
+                          TotalSidecarOk, TotalSidecarChecked,
+                          gW493ExecFuncs, PreRaOnlyExecFuncs, PreRaNativeFuncs,
+                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches));
             }
             std::fflush(stdout);
           }
