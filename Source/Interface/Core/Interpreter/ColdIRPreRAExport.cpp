@@ -1020,7 +1020,7 @@ template<bool AllowMultiBlock>
                    : uint16_t{0u};
       }
     } else {
-      if (Shared && Shared->HasCrossBlkUseBits &&
+      if (Shared && Shared->HasCrossBlkUseBits && Id < kMaxFastSSA &&
           (Shared->CrossBlkUseBits[Id >> 6] & (1ULL << (Id & 63u))) != 0ULL) {
         return 0xffffu;
       }
@@ -7599,7 +7599,6 @@ template<bool AllowMultiBlock>
         }
       }
     }
-    Shared.InitFor(MaxScanId);
     for (size_t b = 0u; b < BlockCount; ++b) {
       for (auto [CN, IROp] : IR.GetCode(Blocks[b].Node)) {
         (void)CN;
@@ -7609,15 +7608,18 @@ template<bool AllowMultiBlock>
           const auto& Arg = IROp->Args[A];
           if (!Arg.IsInvalid() && !Arg.IsImmediate()) {
             const uint32_t ArgId = Arg.ID().Value;
-            if (ArgId < kMaxFastSSA &&
-                ((DefSeen[ArgId >> 6] & (1ULL << (ArgId & 63u))) == 0ULL ||
-                 DefBlk[ArgId] != static_cast<uint8_t>(b))) {
-              Shared.CrossBlkUseBits[ArgId >> 6] |= (1ULL << (ArgId & 63u));
+            if (ArgId < kMaxFastSSA) {
+              if (ArgId > MaxScanId) MaxScanId = ArgId;
+              if ((DefSeen[ArgId >> 6] & (1ULL << (ArgId & 63u))) == 0ULL ||
+                  DefBlk[ArgId] != static_cast<uint8_t>(b)) {
+                Shared.CrossBlkUseBits[ArgId >> 6] |= (1ULL << (ArgId & 63u));
+              }
             }
           }
         }
       }
     }
+    Shared.InitFor(MaxScanId);
     Shared.HasCrossBlkUseBits = true;
   }
   Cir4BlockOut LB[kCir4MaxBlocks];
