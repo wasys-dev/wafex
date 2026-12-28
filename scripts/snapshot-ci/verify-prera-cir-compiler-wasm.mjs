@@ -92,10 +92,12 @@ const trialMod = load(trialPath);
 const normalExports = new Set(WebAssembly.Module.exports(normalMod).map((e) => e.name));
 assert(!normalExports.has("WafexPreRAColdControl"), "default compiler.wasm must not export WafexPreRAColdControl");
 assert(!normalExports.has("WafexPreRAColdStats"), "default compiler.wasm must not export WafexPreRAColdStats");
+assert(!normalExports.has("WafexGetCirRelocationMaskV1"), "default compiler must not export CIR proof metadata");
 
 const trialExports = new Set(WebAssembly.Module.exports(trialMod).map((e) => e.name));
 assert(trialExports.has("WafexPreRAColdControl"), "cir-compiler.wasm missing WafexPreRAColdControl");
 assert(trialExports.has("WafexPreRAColdStats"), "cir-compiler.wasm missing WafexPreRAColdStats");
+assert(trialExports.has("WafexGetCirRelocationMaskV1"), "cir-compiler.wasm missing relocation mask");
 
 // Locked WafexPreRAColdControl(op, val) contract (#6133):
 const CTRL_QUERY = 0;
@@ -139,7 +141,9 @@ const DECLINE_CODE = Uint8Array.from([
 // Partial movabs right at a 4 KiB page tail -> must return NeedPage (status 4).
 const PAGE_TAIL_CODE = Uint8Array.from([0x48, 0xb8]);
 
+let rawTrial;
 const compiler = createSnapshotCompiler(trialMod, {
+  onReady: exports => { rawTrial = exports; },
   dispatch: true,
   memoryProvider: "external",
   externalProfile: "general",
@@ -483,6 +487,56 @@ try {
   assert(afterDirCall.needBranchPage !== undefined || (afterDirCall.block && WebAssembly.validate(afterDirCall.block)),
     "direct call rel32 fallback must either request branch page or emit valid Wasm");
   assert.equal(stat(STAT_REUSE_HITS), 0, "direct call rel32 must NOT hit 64-insn reuse");
+
+  // Prove only header PC dependence on genuine Pre-RA output. Recompilation
+  // at a different PC must equal a header-only rebase, byte for byte.
+  {
+    const mask = () => rawTrial.WafexGetCirRelocationMaskV1() >>> 0;
+    const options = {coldTrial:true, coldProbe:true};
+    const checkRebase = (code, count, expectedMask) => {
+      const pc = 0x430000n, nextPC = 0x450000n, delta = nextPC - pc;
+      const hits = stat(STAT_PRERA_HITS);
+      const first = compiler.compile(pc, code, count, 8192, options);
+      assert(first.coldIR, 'expected a Pre-RA CIR3 result');
+      assert.equal(stat(STAT_PRERA_HITS), hits + 1, 'first result must be Pre-RA');
+      assert.equal(mask(), expectedMask, 'unexpected proof on original PC');
+      const second = compiler.compile(nextPC, code, count, 8192, options);
+      assert(second.coldIR, 'expected a second Pre-RA CIR3 result');
+      assert.equal(stat(STAT_PRERA_HITS), hits + 2, 'second result must be Pre-RA');
+      assert.equal(mask(), expectedMask, 'unexpected proof on relocated PC');
+      const rebased = Buffer.from(first.coldIR);
+      rebased.writeBigUInt64LE(nextPC, 8);
+      if (expectedMask & 2) rebased.writeBigUInt64LE(rebased.readBigUInt64LE(16) + delta, 16);
+      if (expectedMask & 4) rebased.writeBigUInt64LE(rebased.readBigUInt64LE(24) + delta, 24);
+      assert.deepEqual(Buffer.from(second.coldIR), rebased, 'rebase changed a CIR body byte');
+    };
+    compiler.preRAColdControl(CTRL_SET_FLAGS, 3n);
+    compiler.preRAColdControl(CTRL_RESET, 0n);
+    checkRebase(Uint8Array.from([0x48,0x89,0xf8]), 1, 5); // mov, fallthrough
+    checkRebase(HIT_CODE, 8, 5); // two GPR moves and a direct relative jump
+    checkRebase(Uint8Array.from([
+      0x48,0x89,0xf8,             // mov rdi, rax
+      0x48,0x8d,0x0c,0x30,        // lea rcx, [rax+rsi]
+      0xeb,0x20,                  // jmp +32
+    ]), 8, 5);
+    checkRebase(Uint8Array.from([
+      0x48,0x39,0xf7,             // cmp rdi, rsi
+      0x74,0x20,                  // je +32
+    ]), 8, 7);
+    const rejected = [
+      Uint8Array.from([0x48,0x8d,0x05,0,0,0,0,0xeb,0x20]), // RIP-relative LEA
+      Uint8Array.from([0x48,0xb8,0,0,0x43,0,0,0,0,0,0xeb,0x20]), // movabs PC-like literal
+      Uint8Array.from([0xff,0xe0]),                         // indirect jump
+    ];
+    for (let i = 0; i < rejected.length; ++i) {
+      const result = compiler.compile(0x430000n, rejected[i], 8, 8192, options);
+      if (i < 2) assert(result.coldIR, 'PC data must be rejected by proof after a successful export');
+      assert.equal(mask(), 0, 'unproved PC data or control flow must not relocate');
+    }
+    compiler.compile(0x430000n, HIT_CODE, 8, 8192); // ordinary JIT clears proof
+    assert.equal(mask(), 0, 'proof must not leak into a later request');
+    console.log('PASS [PRERA_PC_PROVENANCE] mov=1 gpr_alu=1 jmp=1 jcc=1 rip_reject=1 literal_reject=1 stale=0');
+  }
 
   // 5. Ordinary linked-JIT compile-time micro-benchmark (Pre-RA/reuse OFF).
   compiler.preRAColdControl(CTRL_SET_FLAGS, 0n);
