@@ -1482,6 +1482,16 @@ int main() {
       const double W552Ratio = Sb.AllOpsMs / std::max(Sb.CfgSccMs + Sb.OpLoopMs, 0.01);
       const double W552RefRatio = 0.89 / 4.02;
       const double W552NormPct = 100.0 * (W552Ratio - W552RefRatio) / W552RefRatio;
+      // W552 baseline (6c2171a26, CI 52409895196):
+      // SB32: op_loop=3.79ms, untouched cfg_scc_locals+deadflag_rmw=0.40+0.66=1.06ms
+      const double W553Ratio = Sb.OpLoopMs / std::max(Sb.CfgSccMs + Sb.DeadFlagRmwMs, 0.01);
+      const double W553RefRatio = 3.79 / 1.06;
+      const double W553NormPct = 100.0 * (W553Ratio - W553RefRatio) / W553RefRatio;
+      std::printf(
+          "[PASS] Z2 W553 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=op_loop before_ms=3.79 after_ms=%.2f norm_pct=%.1f\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.OpLoopMs, W553NormPct);
       std::printf(
           "[PASS] Z2 W552 Opt: funcs=%zu byte_exact=%zu/%zu "
           "target=allops_scan before_ms=0.89 after_ms=%.2f norm_pct=%.1f z3_w473_folded=1\n",

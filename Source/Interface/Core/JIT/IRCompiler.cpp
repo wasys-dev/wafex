@@ -9921,8 +9921,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           HasExplicitLoopBackEdge = true;
         }
       }
-      // Z2 W552: Single fused kTempGprMeta lookup replacing out-of-line IR::GetRAArgs()
-      // and L1-resident op filter skipping the 300-line tail switch on common ops.
+      // Z2 W552/W553: Fused kTempGprMeta lookup replacing out-of-line IR::GetRAArgs()
+      // (dropped flat W552 kAllOpsTailOp filter to keep code lean).
       const uint8_t TgpMeta = kTempGprMeta[static_cast<size_t>(IROp->Op)];
       const bool OpHasDest = (TgpMeta & 0x10u) != 0u;
       if (OpHasDest) {
@@ -9943,42 +9943,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
         }
       }
-      static constexpr auto kAllOpsTailOp = []() constexpr {
-        std::array<uint8_t, 512> T {};
-        for (auto Op : {
-                 IR::IROps::OP_PUSHTWO, IR::IROps::OP_POP, IR::IROps::OP_POPTWO,
-                 IR::IROps::OP_CASPAIR, IR::IROps::OP_LOADMEMPAIR, IR::IROps::OP_DIV,
-                 IR::IROps::OP_UDIV, IR::IROps::OP_CPUID, IR::IROps::OP_XGETBV,
-                 IR::IROps::OP_F64SINCOS, IR::IROps::OP_F80SINCOS, IR::IROps::OP_LOADREGISTER,
-                 IR::IROps::OP_STOREREGISTER, IR::IROps::OP_LOADPF, IR::IROps::OP_STOREPF,
-                 IR::IROps::OP_LOADAF, IR::IROps::OP_STOREAF, IR::IROps::OP_LOADNZCV,
-                 IR::IROps::OP_CONDJUMP, IR::IROps::OP_SELECT, IR::IROps::OP_NZCVSELECT,
-                 IR::IROps::OP_NZCVSELECTINCREMENT, IR::IROps::OP_NZCVSELECTV,
-                 IR::IROps::OP_ADC, IR::IROps::OP_SBB, IR::IROps::OP_ADCZERO,
-                 IR::IROps::OP_STORENZCV, IR::IROps::OP_CONDADDNZCV, IR::IROps::OP_CONDSUBNZCV,
-                 IR::IROps::OP_ADDWITHFLAGS, IR::IROps::OP_SUBWITHFLAGS, IR::IROps::OP_ADDNZCV,
-                 IR::IROps::OP_SUBNZCV, IR::IROps::OP_ADCWITHFLAGS, IR::IROps::OP_SBBWITHFLAGS,
-                 IR::IROps::OP_ADCZEROWITHFLAGS, IR::IROps::OP_ADCNZCV, IR::IROps::OP_SBBNZCV,
-                 IR::IROps::OP_CARRYINVERT, IR::IROps::OP_RMIFNZCV, IR::IROps::OP_SETSMALLNZV,
-                 IR::IROps::OP_TESTNZ, IR::IROps::OP_TESTZ, IR::IROps::OP_CMPPAIRZ,
-                 IR::IROps::OP_ANDWITHFLAGS, IR::IROps::OP_SHIFTFLAGS, IR::IROps::OP_ROTATEFLAGS,
-                 IR::IROps::OP_FCMP, IR::IROps::OP_AXFLAG, IR::IROps::OP_PARITY,
-                 IR::IROps::OP_NEG, IR::IROps::OP_LSHL, IR::IROps::OP_LSHR,
-                 IR::IROps::OP_ASHR, IR::IROps::OP_RDRAND, IR::IROps::OP_MEMCPY,
-                 IR::IROps::OP_WASMREPMEMCPY32, IR::IROps::OP_MEMSET,
-                 IR::IROps::OP_WASMREPMEMSET32, IR::IROps::OP_LOADCONTEXT,
-                 IR::IROps::OP_STORECONTEXT, IR::IROps::OP_LOADCONTEXTPAIR,
-                 IR::IROps::OP_STORECONTEXTPAIR, IR::IROps::OP_LOADCONTEXTINDEXED,
-                 IR::IROps::OP_STORECONTEXTINDEXED, IR::IROps::OP_CONTEXTCLEAR,
-                 IR::IROps::OP_THUNK, IR::IROps::OP_CALLBACKRETURN, IR::IROps::OP_CYCLECOUNTER,
-                 IR::IROps::OP_PROCESSORID, IR::IROps::OP_WASMLOADSEGMENTDESCRIPTOR,
-                 IR::IROps::OP_TELEMETRYSETVALUE}) {
-          const size_t Idx = static_cast<size_t>(Op);
-          if (Idx < T.size()) T[Idx] = 1u;
-        }
-        return T;
-      }();
-      if (kAllOpsTailOp[static_cast<size_t>(IROp->Op)])
       switch (IROp->Op) {
       case IR::IROps::OP_PUSHTWO: {
         const auto* Op = IR.GetOp<IR::IROp_PushTwo>(CodeNode);
@@ -20176,7 +20140,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       (BlockIndex == EntryBlockIndex && !ActiveMruPlan.has_value()) ? DeferredGPRDefBeforeUse : 0u;
     auto ClearPendingColdReload = [&](IR::Ref Node, const IR::IROp_Header* Header) {
       if (PendingEntryColdReloadGPRMask == 0u) return;
-      if ((IR::GetHasDest(Header->Op) || Header->Op == IR::IROps::OP_STOREREGISTER) &&
+      if (((kTempGprMeta[static_cast<size_t>(Header->Op)] & 0x10u) != 0u ||
+           Header->Op == IR::IROps::OP_STOREREGISTER) &&
           (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) {
         const IR::PhysicalRegister Dst(Node);
         if (Dst.AsRegClass() == IR::RegClass::GPRFixed && Dst.Reg < GuestGPRCount) {
@@ -20196,24 +20161,55 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     const bool CanAnyMxcsrRun =
       HasSSEFloatFastPathOp && Context.HasHoistedDefaultMxcsr && !CheckTF &&
       Context.FastMem != nullptr && !(Context.SystemImports && Context.SystemImports->NativeFloatMath);
+    // Z2 W553: Hoist kSpanInvOpFlags out of the inner per-op loop (eliminates
+    // repeated guard-variable check on every op when a span/page cache is live).
+    enum SpanInvBits : uint8_t {
+      kInvAll = 1u << 0,
+      kInvSpecial = 1u << 1,
+      kInvHasDest = 1u << 2,
+    };
+    static const auto kSpanInvOpFlags = []() {
+      std::array<uint8_t, kTgpTableSize> T {};
+      for (size_t I = 0; I < static_cast<size_t>(IR::IROps::OP_LAST) && I < kTgpTableSize; ++I) {
+        const auto Op = static_cast<IR::IROps>(I);
+        if (IR::GetHasDest(Op) || Op == IR::IROps::OP_STOREREGISTER) {
+          T[I] |= kInvHasDest;
+        }
+      }
+      const IR::IROps InvAllOps[] = {
+        IR::IROps::OP_THUNK, IR::IROps::OP_SYSCALL, IR::IROps::OP_WASMSYSCALL, IR::IROps::OP_CALLBACKRETURN,
+        IR::IROps::OP_CONTEXTCLEAR, IR::IROps::OP_JUMP, IR::IROps::OP_CONDJUMP, IR::IROps::OP_EXITFUNCTION,
+        IR::IROps::OP_STORECONTEXTPAIR, IR::IROps::OP_STORECONTEXTINDEXED, IR::IROps::OP_CPUID, IR::IROps::OP_MEMCPY,
+        IR::IROps::OP_MEMSET, IR::IROps::OP_WASMREPMEMCPY32, IR::IROps::OP_WASMREPMEMSET32, IR::IROps::OP_THREADREMOVECODEENTRY,
+      };
+      for (auto Op : InvAllOps) T[static_cast<size_t>(Op)] |= kInvAll;
+      const IR::IROps InvSpecOps[] = {
+        IR::IROps::OP_STORECONTEXT, IR::IROps::OP_PUSHTWO, IR::IROps::OP_POP, IR::IROps::OP_POPTWO,
+        IR::IROps::OP_CASPAIR, IR::IROps::OP_LOADMEMPAIR, IR::IROps::OP_LOADCONTEXTPAIR, IR::IROps::OP_DIV,
+        IR::IROps::OP_UDIV, IR::IROps::OP_XGETBV,
+      };
+      for (auto Op : InvSpecOps) T[static_cast<size_t>(Op)] |= kInvSpecial;
+      return T;
+    }();
     for (size_t Idx = 0; Idx < BlockOps.size(); ++Idx) {
       const auto [CodeNode, IROp] = BlockOps[Idx];
+      // Z2 W553: Skip the 5 pure no-op markers unconditionally in 1 L1 load
+      // (covers DeferredTail/CondTail/ColdRet/DirectJT/float blocks too).
+      if ((kPreScanOpFlags[static_cast<size_t>(IROp->Op)] & kOpFastIgnore) != 0u) {
+        if (Context.SawTerminator) {
+          break;
+        }
+        continue;
+      }
       // Z2 W529: Real-ELF64 op_loop sub-profile showed 63.8% of visited ops are
-      // `other` markers/inline constants. Fast-path pure no-op markers and
-      // guest-opcode RIP updates directly without entering EmitBlockOp or
-      // running span/MXCSR/alias/invalidation checks (100% byte-exact).
+      // `other` markers/inline constants. Fast-path guest-opcode RIP updates
+      // and constants directly without entering EmitBlockOp.
       if (!Context.SawTerminator && Context.SkipStackPushUntil == nullptr &&
           Context.SkipStackPopOps == 0 && !DeferredTail && !DeferredCondTail &&
           !DeferredReturnFlags && !ColdRetTail &&
           !DirectJumpTable && CoalescedNTCount <= 1 &&
           Context.VerifiedAlign16BaseKey == 0 && Context.FlushedF32XmmMask == 0) {
         switch (IROp->Op) {
-        case IR::IROps::OP_BEGINBLOCK:
-        case IR::IROps::OP_ENDBLOCK:
-        case IR::IROps::OP_INVALIDATEFLAGS:
-        case IR::IROps::OP_INLINECONSTANT:
-        case IR::IROps::OP_INLINEENTRYPOINTOFFSET:
-          continue;
         case IR::IROps::OP_GUESTOPCODE:
 #if defined(WAFEX_SNAPSHOT_COMPILER)
           if (RepEntryFlagsBase == 0u && !PendingMaskedLoadDstLocal.has_value())
@@ -21056,36 +21052,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       const bool KeepGoing = EmitBlockOp(Idx, CodeNode, IROp);
       ClearPendingColdReload(CodeNode, IROp);
       if (Context.VerifiedSpanValid || Context.VerifiedSpan2Valid || Context.CachedPageBaseValid) {
-        // Z2 W543: Single L1-resident op table for post-op span/page invalidation
-        // (replaces 27-case switch + IR::GetHasDest() + skips PhysicalRegister on non-dest ops).
-        enum SpanInvBits : uint8_t {
-          kInvAll = 1u << 0,
-          kInvSpecial = 1u << 1,
-          kInvHasDest = 1u << 2,
-        };
-        static const auto kSpanInvOpFlags = []() {
-          std::array<uint8_t, kTgpTableSize> T {};
-          for (size_t I = 0; I < static_cast<size_t>(IR::IROps::OP_LAST) && I < kTgpTableSize; ++I) {
-            const auto Op = static_cast<IR::IROps>(I);
-            if (IR::GetHasDest(Op) || Op == IR::IROps::OP_STOREREGISTER) {
-              T[I] |= kInvHasDest;
-            }
-          }
-          const IR::IROps InvAllOps[] = {
-            IR::IROps::OP_THUNK, IR::IROps::OP_SYSCALL, IR::IROps::OP_WASMSYSCALL, IR::IROps::OP_CALLBACKRETURN,
-            IR::IROps::OP_CONTEXTCLEAR, IR::IROps::OP_JUMP, IR::IROps::OP_CONDJUMP, IR::IROps::OP_EXITFUNCTION,
-            IR::IROps::OP_STORECONTEXTPAIR, IR::IROps::OP_STORECONTEXTINDEXED, IR::IROps::OP_CPUID, IR::IROps::OP_MEMCPY,
-            IR::IROps::OP_MEMSET, IR::IROps::OP_WASMREPMEMCPY32, IR::IROps::OP_WASMREPMEMSET32, IR::IROps::OP_THREADREMOVECODEENTRY,
-          };
-          for (auto Op : InvAllOps) T[static_cast<size_t>(Op)] |= kInvAll;
-          const IR::IROps InvSpecOps[] = {
-            IR::IROps::OP_STORECONTEXT, IR::IROps::OP_PUSHTWO, IR::IROps::OP_POP, IR::IROps::OP_POPTWO,
-            IR::IROps::OP_CASPAIR, IR::IROps::OP_LOADMEMPAIR, IR::IROps::OP_LOADCONTEXTPAIR, IR::IROps::OP_DIV,
-            IR::IROps::OP_UDIV, IR::IROps::OP_XGETBV,
-          };
-          for (auto Op : InvSpecOps) T[static_cast<size_t>(Op)] |= kInvSpecial;
-          return T;
-        }();
         const uint8_t InvF = kSpanInvOpFlags[static_cast<size_t>(IROp->Op)];
         if (InvF != 0u) {
           bool InvalidateAll = (InvF & kInvAll) != 0u;
