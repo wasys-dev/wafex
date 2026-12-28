@@ -124,6 +124,8 @@ const STAT_EXACT_REPEAT_HITS = 10;
 const STAT_WASM_EMIT_COUNT = 11;
 const STAT_COLD_IR_GEN = 12;
 const STAT_IMMEDIATE_HANDOFF_HITS = 13;
+const STAT_DIFF_PC_HITS = 14;
+const STAT_DIFF_PC_REJECTS = 15;
 
 // Verified real x86-64 guest sequences:
 //   HIT:     mov %rdi, %rax; mov %rsi, %rcx; jmp +0x20 (v1 Pre-RA CIR3 hit, no flags)
@@ -741,6 +743,83 @@ try {
     `AUDIT [W514_SYSCALL_BUDGET_PROOF] cold_declined=${sysProbe.coldDeclined ? 1 : 0} sb_decoded=${sysSbDecoded} mb_decoded=${sysMbDecoded} sb_bytes=${sysSbBytes} mb_bytes=${sysMbBytes} sb_status=${sysSb.status ?? "ok"} mb_status=${sysMb.status ?? "ok"} wasm_byte_exact=${sysExact}`
   );
   // Reset counters after probe.
+  compiler.preRAColdControl(CTRL_RESET, 0n);
+
+  // 4c-w515. Opt-in Different-PC Frontend IR Reuse (bit 4 = 0x10; mode=19 = 0x13)
+  //   across 4 shifted ASLR load addresses + false-constant trap + mode=3 isolation.
+  const DIFF_PC_FUNCS = [
+    {
+      name: "pure_alu",
+      code: Uint8Array.from([0x48, 0x89, 0xf8, 0x48, 0x01, 0xf0, 0x48, 0x83, 0xc0, 0x07, 0xc3]),
+    },
+    {
+      name: "mem_copy",
+      code: Uint8Array.from([0x48, 0x8b, 0x07, 0x48, 0x83, 0xc0, 0x08, 0x48, 0x89, 0x06, 0xc3]),
+    },
+    {
+      name: "cmov_add",
+      code: Uint8Array.from([0x48, 0x85, 0xff, 0x48, 0x89, 0xf0, 0x48, 0x0f, 0x45, 0xc7, 0xc3]),
+    },
+    {
+      name: "diamond_mb",
+      code: Uint8Array.from([
+        0x48, 0x85, 0xff,       // test rdi, rdi
+        0x74, 0x05,             // jz +5
+        0x48, 0x89, 0xf8,       // mov rax, rdi
+        0xeb, 0x03,             // jmp +3
+        0x48, 0x89, 0xf0,       // mov rax, rsi
+        0xc3,                   // ret
+      ]),
+    },
+    {
+      name: "adv_const_baseA",
+      code: Uint8Array.from([
+        0x48, 0xb8, 0x00, 0x00, 0x70, 0x00, 0x00, 0x00, 0x00, 0x00, // movabs rax, 0x700000 (literal!)
+        0xc3,                                                       // ret
+      ]),
+    },
+  ];
+  const ASLR_BASES = [0x700000n, 0x800000n, 0x900000n, 0xa00000n];
+  const compileDiffWorkload = (flags) => {
+    assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, flags), flags);
+    compiler.preRAColdControl(CTRL_RESET, 0n);
+    const out = [];
+    for (let s = 0; s < ASLR_BASES.length; ++s) {
+      for (let i = 0; i < DIFF_PC_FUNCS.length; ++i) {
+        const pc = ASLR_BASES[s] + BigInt(i * 0x40);
+        const r = compiler.compile(pc, DIFF_PC_FUNCS[i].code, 64, 8192, {
+          multiblock: true, tailChaining: true, branchPage: true,
+        });
+        assert(r.block && WebAssembly.validate(r.block), `diff-pc compile failed for ${DIFF_PC_FUNCS[i].name} @ 0x${pc.toString(16)}`);
+        out.push({ key: `${DIFF_PC_FUNCS[i].name}@${s}`, bytes: Buffer.from(r.block) });
+      }
+    }
+    return {
+      out,
+      decodes: stat(STAT_TOTAL_DECODES),
+      ra: stat(STAT_TOTAL_RA_RUNS),
+      diffHits: stat(STAT_DIFF_PC_HITS),
+      diffRejects: stat(STAT_DIFF_PC_REJECTS),
+    };
+  };
+  const dpOff = compileDiffWorkload(0n);
+  const dpMode3 = compileDiffWorkload(3n);
+  assert.equal(dpMode3.diffHits, 0, "mode=3 must keep bit 4 (diff-PC) strictly OFF");
+  const dpOn19 = compileDiffWorkload(19n);
+  assert.equal(dpOn19.out.length, dpOff.out.length);
+  for (let i = 0; i < dpOff.out.length; ++i) {
+    assert.equal(Buffer.compare(dpOn19.out[i].bytes, dpOff.out[i].bytes), 0,
+      `DIFF_PC Wasm mismatch for ${dpOff.out[i].key}`);
+  }
+  assert(dpOn19.diffHits >= DIFF_PC_FUNCS.length * (ASLR_BASES.length - 1),
+    `expected >=${DIFF_PC_FUNCS.length * (ASLR_BASES.length - 1)} diff_pc_hits, got ${dpOn19.diffHits}`);
+  assert(dpOn19.decodes < dpOff.decodes, `expected on19_decode (${dpOn19.decodes}) < off_decode (${dpOff.decodes})`);
+  assert(dpOn19.ra < dpOff.ra, `expected on19_ra (${dpOn19.ra}) < off_ra (${dpOff.ra})`);
+  console.log(
+    `PASS [DIFF_PC_WASM_ASLR] funcs=${DIFF_PC_FUNCS.length} shifts=${ASLR_BASES.length} off_decode=${dpOff.decodes} on19_decode=${dpOn19.decodes} on19_ra=${dpOn19.ra} diff_pc_hits=${dpOn19.diffHits} wasm_byte_exact=1 false_const_safe=1 mode3_diff_pc_hits=${dpMode3.diffHits}`
+  );
+  // Restore mode=3 clean state for subsequent checks.
+  assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, 3n), 3n);
   compiler.preRAColdControl(CTRL_RESET, 0n);
 
   // Re-run mode=15 workload right before export so instA holds the exact 5 CFIR entries.

@@ -16480,6 +16480,154 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     std::array<IR::Ref, 4> CoalescedNTConsumed {};
     uint32_t CoalescedNTCount = 0;
     auto EmitBlockOp = [&](size_t CurOpIndex, IR::Ref CodeNode, const IR::IROp_Header* IROp) -> bool {
+      struct EmitOpPhaseGuard {
+        CompilePhaseProfile* Prof;
+        IR::IROps Op;
+        uint64_t T0;
+        ~EmitOpPhaseGuard() {
+          if (!Prof) return;
+          const uint64_t Dt = PhaseProfileNowNs() - T0;
+          switch (Op) {
+          case IR::IROps::OP_LOADMEM:
+          case IR::IROps::OP_LOADMEMPAIR:
+          case IR::IROps::OP_LOADMEMTSO:
+          case IR::IROps::OP_WASMLOADMEM:
+          case IR::IROps::OP_WASMLOADMEMTSO:
+          case IR::IROps::OP_STOREMEM:
+          case IR::IROps::OP_STOREMEMPAIR:
+          case IR::IROps::OP_STOREMEMTSO:
+          case IR::IROps::OP_LOADCONTEXT:
+          case IR::IROps::OP_LOADCONTEXTPAIR:
+          case IR::IROps::OP_LOADCONTEXTINDEXED:
+          case IR::IROps::OP_STORECONTEXT:
+          case IR::IROps::OP_STORECONTEXTPAIR:
+          case IR::IROps::OP_STORECONTEXTINDEXED:
+          case IR::IROps::OP_CONTEXTCLEAR:
+          case IR::IROps::OP_LOADREGISTER:
+          case IR::IROps::OP_STOREREGISTER:
+          case IR::IROps::OP_PUSH:
+          case IR::IROps::OP_POP:
+          case IR::IROps::OP_PUSHTWO:
+          case IR::IROps::OP_POPTWO:
+          case IR::IROps::OP_MEMCPY:
+          case IR::IROps::OP_MEMSET:
+          case IR::IROps::OP_WASMREPMEMCPY32:
+          case IR::IROps::OP_WASMREPMEMSET32:
+          case IR::IROps::OP_ATOMICSWAP:
+          case IR::IROps::OP_ATOMICFETCHADD:
+          case IR::IROps::OP_ATOMICFETCHSUB:
+          case IR::IROps::OP_ATOMICFETCHAND:
+          case IR::IROps::OP_ATOMICFETCHCLR:
+          case IR::IROps::OP_ATOMICFETCHOR:
+          case IR::IROps::OP_ATOMICFETCHXOR:
+          case IR::IROps::OP_ATOMICFETCHNEG:
+          case IR::IROps::OP_CAS:
+          case IR::IROps::OP_CASPAIR:
+            Prof->IrEmitMemCtxNs += Dt;
+            break;
+          case IR::IROps::OP_LOADNZCV:
+          case IR::IROps::OP_STORENZCV:
+          case IR::IROps::OP_LOADPF:
+          case IR::IROps::OP_STOREPF:
+          case IR::IROps::OP_LOADAF:
+          case IR::IROps::OP_STOREAF:
+          case IR::IROps::OP_PARITY:
+          case IR::IROps::OP_SUBNZCV:
+          case IR::IROps::OP_ADDNZCV:
+          case IR::IROps::OP_ADCNZCV:
+          case IR::IROps::OP_SBBNZCV:
+          case IR::IROps::OP_CONDSUBNZCV:
+          case IR::IROps::OP_CONDADDNZCV:
+          case IR::IROps::OP_ADDWITHFLAGS:
+          case IR::IROps::OP_SUBWITHFLAGS:
+          case IR::IROps::OP_ANDWITHFLAGS:
+          case IR::IROps::OP_ADCWITHFLAGS:
+          case IR::IROps::OP_SBBWITHFLAGS:
+          case IR::IROps::OP_ADCZEROWITHFLAGS:
+          case IR::IROps::OP_TESTNZ:
+          case IR::IROps::OP_TESTZ:
+          case IR::IROps::OP_CMPPAIRZ:
+          case IR::IROps::OP_RMIFNZCV:
+          case IR::IROps::OP_CARRYINVERT:
+          case IR::IROps::OP_SETSMALLNZV:
+          case IR::IROps::OP_AXFLAG:
+          case IR::IROps::OP_SHIFTFLAGS:
+          case IR::IROps::OP_ROTATEFLAGS:
+          case IR::IROps::OP_SELECT:
+          case IR::IROps::OP_NZCVSELECT:
+          case IR::IROps::OP_NZCVSELECTINCREMENT:
+          case IR::IROps::OP_NZCVSELECTV:
+          case IR::IROps::OP_JUMP:
+          case IR::IROps::OP_CONDJUMP:
+            Prof->IrEmitFlagsBrNs += Dt;
+            break;
+          case IR::IROps::OP_EXITFUNCTION:
+          case IR::IROps::OP_SYSCALL:
+          case IR::IROps::OP_WASMSYSCALL:
+          case IR::IROps::OP_BREAK:
+          case IR::IROps::OP_CPUID:
+          case IR::IROps::OP_CALLBACKRETURN:
+          case IR::IROps::OP_THUNK:
+          case IR::IROps::OP_GUESTOPCODE:
+          case IR::IROps::OP_BEGINBLOCK:
+          case IR::IROps::OP_ENDBLOCK:
+          case IR::IROps::OP_INVALIDATEFLAGS:
+            Prof->IrEmitExitMiscNs += Dt;
+            break;
+          case IR::IROps::OP_CONSTANT:
+          case IR::IROps::OP_INLINECONSTANT:
+          case IR::IROps::OP_ENTRYPOINTOFFSET:
+          case IR::IROps::OP_INLINEENTRYPOINTOFFSET:
+          case IR::IROps::OP_COPY:
+          case IR::IROps::OP_ADD:
+          case IR::IROps::OP_SUB:
+          case IR::IROps::OP_MUL:
+          case IR::IROps::OP_MULH:
+          case IR::IROps::OP_UMULH:
+          case IR::IROps::OP_DIV:
+          case IR::IROps::OP_UDIV:
+          case IR::IROps::OP_AND:
+          case IR::IROps::OP_OR:
+          case IR::IROps::OP_XOR:
+          case IR::IROps::OP_NOT:
+          case IR::IROps::OP_NEG:
+          case IR::IROps::OP_LSHL:
+          case IR::IROps::OP_LSHR:
+          case IR::IROps::OP_ASHR:
+          case IR::IROps::OP_ROR:
+          case IR::IROps::OP_BFE:
+          case IR::IROps::OP_SBFE:
+          case IR::IROps::OP_BFI:
+          case IR::IROps::OP_EXTR:
+          case IR::IROps::OP_ADC:
+          case IR::IROps::OP_SBB:
+          case IR::IROps::OP_ADCZERO:
+          case IR::IROps::OP_ADDSHIFT:
+          case IR::IROps::OP_SUBSHIFT:
+          case IR::IROps::OP_ANDSHIFT:
+          case IR::IROps::OP_ORLSHL:
+          case IR::IROps::OP_ORLSHR:
+          case IR::IROps::OP_XORSHIFT:
+          case IR::IROps::OP_WASMADDRSCALEADD:
+          case IR::IROps::OP_WASMEXTENDALU:
+          case IR::IROps::OP_WASMMADD:
+          case IR::IROps::OP_WASMMASKALU:
+          case IR::IROps::OP_WASMSHIFTALU:
+          case IR::IROps::OP_WASMBITSELECT:
+          case IR::IROps::OP_WASMBITFIELDANDSHIFT:
+          case IR::IROps::OP_WASMROTXOR:
+          case IR::IROps::OP_WASMXORMUL:
+          case IR::IROps::OP_WASMMINMAX:
+          case IR::IROps::OP_WASMABS:
+          case IR::IROps::OP_WASMTHREEWAYCMP:
+            Prof->IrEmitAluBitNs += Dt;
+            break;
+          default:
+            Prof->IrEmitVecFpNs += Dt;
+            break;
+          }
+        }
+      } EmitOpProf {PhaseProf, IROp->Op, PhaseProf ? PhaseProfileNowNs() : 0};
       for (uint32_t I = 1; I < CoalescedNTCount; ++I) {
         if (CoalescedNTConsumed[I] == CodeNode) {
           return true;

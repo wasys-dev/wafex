@@ -657,6 +657,11 @@ int main() {
       Total.IrTempGprLiveNs += CaseP.IrTempGprLiveNs;
       Total.IrDeadFlagRmwNs += CaseP.IrDeadFlagRmwNs;
       Total.IrLiveAfterExtNs += CaseP.IrLiveAfterExtNs;
+      Total.IrEmitAluBitNs += CaseP.IrEmitAluBitNs;
+      Total.IrEmitMemCtxNs += CaseP.IrEmitMemCtxNs;
+      Total.IrEmitVecFpNs += CaseP.IrEmitVecFpNs;
+      Total.IrEmitFlagsBrNs += CaseP.IrEmitFlagsBrNs;
+      Total.IrEmitExitMiscNs += CaseP.IrEmitExitMiscNs;
     }
     const double T = double(Total.TotalNs);
     const uint64_t TWp = Total.PassX87Ns + Total.PassVecNs + Total.PassMemEffNs +
@@ -691,6 +696,13 @@ int main() {
         Total.IrFnCtorOnlyNs / 1e6, Total.IrDefUseNs / 1e6, Total.IrBudgetEmitNs / 1e6, Total.IrRestoreRestNs / 1e6,
         Total.IrFlagsLiveNs / 1e6, Total.IrDefCondTablesNs / 1e6, Total.IrTempGprLiveNs / 1e6,
         Total.IrDeadFlagRmwNs / 1e6, Total.IrLiveAfterExtNs / 1e6);
+    const uint64_t EmitOpsSum = Total.IrEmitAluBitNs + Total.IrEmitMemCtxNs +
+                                Total.IrEmitVecFpNs + Total.IrEmitFlagsBrNs + Total.IrEmitExitMiscNs;
+    const uint64_t EmitBlkHdr = Total.IrEmitLoopNs > EmitOpsSum ? (Total.IrEmitLoopNs - EmitOpsSum) : 0;
+    std::printf(
+        "PHASE_PROFILE_IR_EMIT blk_hdr=%.2f alu_bit=%.2f mem_ctx=%.2f vec_fp=%.2f flags_br=%.2f exit_misc=%.2f\n",
+        EmitBlkHdr / 1e6, Total.IrEmitAluBitNs / 1e6, Total.IrEmitMemCtxNs / 1e6,
+        Total.IrEmitVecFpNs / 1e6, Total.IrEmitFlagsBrNs / 1e6, Total.IrEmitExitMiscNs / 1e6);
     std::fflush(stdout);
 
     // Z2 W508: True multi-block (Blocks.size() >= 3) host profile coverage.
@@ -772,6 +784,11 @@ int main() {
         MBTotal.IrTempGprLiveNs += CaseP.IrTempGprLiveNs;
         MBTotal.IrDeadFlagRmwNs += CaseP.IrDeadFlagRmwNs;
         MBTotal.IrLiveAfterExtNs += CaseP.IrLiveAfterExtNs;
+        MBTotal.IrEmitAluBitNs += CaseP.IrEmitAluBitNs;
+        MBTotal.IrEmitMemCtxNs += CaseP.IrEmitMemCtxNs;
+        MBTotal.IrEmitVecFpNs += CaseP.IrEmitVecFpNs;
+        MBTotal.IrEmitFlagsBrNs += CaseP.IrEmitFlagsBrNs;
+        MBTotal.IrEmitExitMiscNs += CaseP.IrEmitExitMiscNs;
       }
       const double MT = double(MBTotal.TotalNs);
       const uint64_t MWP = MBTotal.PassX87Ns + MBTotal.PassVecNs + MBTotal.PassMemEffNs +
@@ -800,6 +817,13 @@ int main() {
           MBTotal.IrMruPlansNs / 1e6, MBTotal.IrFnCtorPrologueNs / 1e6, MBTotal.IrFlagsLiveNs / 1e6,
           MBTotal.IrDefCondTablesNs / 1e6, MBTotal.IrTempGprLiveNs / 1e6,
           MBTotal.IrDeadFlagRmwNs / 1e6, MBTotal.IrLiveAfterExtNs / 1e6);
+      const uint64_t MBEmitOpsSum = MBTotal.IrEmitAluBitNs + MBTotal.IrEmitMemCtxNs +
+                                    MBTotal.IrEmitVecFpNs + MBTotal.IrEmitFlagsBrNs + MBTotal.IrEmitExitMiscNs;
+      const uint64_t MBEmitBlkHdr = MBTotal.IrEmitLoopNs > MBEmitOpsSum ? (MBTotal.IrEmitLoopNs - MBEmitOpsSum) : 0;
+      std::printf(
+          "PHASE_PROFILE_MB_IR_EMIT blk_hdr=%.2f alu_bit=%.2f mem_ctx=%.2f vec_fp=%.2f flags_br=%.2f exit_misc=%.2f\n",
+          MBEmitBlkHdr / 1e6, MBTotal.IrEmitAluBitNs / 1e6, MBTotal.IrEmitMemCtxNs / 1e6,
+          MBTotal.IrEmitVecFpNs / 1e6, MBTotal.IrEmitFlagsBrNs / 1e6, MBTotal.IrEmitExitMiscNs / 1e6);
       std::printf(
           "PHASE_PROFILE_MB_WASM_PASSES total=%.2f(%.1f%%) x87=%.2f vec=%.2f memeff=%.2f smc=%.2f "
           "localctx=%.2f deadflagalu=%.2f alg=%.2f flagsel=%.2f ctxacc=%.2f\n",

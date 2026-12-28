@@ -152,7 +152,8 @@ public:
                                    uint64_t SessionId = 1u,
                                    uint64_t CodePageEpoch = 1u,
                                    uint64_t PageAuthFlags = 1u,
-                                   bool EnableExactFrontendCapture = false) noexcept;
+                                   bool EnableExactFrontendCapture = false,
+                                   bool EnableDiffPCFrontendReuse = false) noexcept;
 
   GuestIRCompileResult CompileRegion(
       FEXCore::GuestArch Arch,

@@ -471,6 +471,7 @@ struct GuestIRCompiler::Impl {
   uint64_t ReuseCodePageEpoch {1u};
   uint64_t ReusePageAuthFlags {1u};
   bool ReuseExactFrontendCapture {false};
+  bool ReuseDiffPCFrontendReuse {false};
 #endif
   FEXCore::Core::CPUState::gdt_segment GDT[32] {};
   bool X86GdtInitialized {false};
@@ -1207,7 +1208,8 @@ struct GuestIRCompiler::Impl {
       }
 #endif
 #if WAFEX_HAS_PRERA_CIR3_E2E
-      if (ReuseExactFrontendCapture && ReuseSession != nullptr &&
+      if ((ReuseExactFrontendCapture || (ReuseDiffPCFrontendReuse && EnableMultiblock)) &&
+          ReuseSession != nullptr &&
           ReuseStoreKeyTemplate != nullptr && !ProbeCtx.Invoked &&
 #if defined(WAFEX_SNAPSHOT_COMPILER)
           snapshot_cold_destination() == nullptr && !snapshot_has_branch_page_request() &&
@@ -1512,7 +1514,8 @@ void GuestIRCompiler::SetColdFrontendReuseSession(ColdProbeFallbackReuseSession*
                                                   uint64_t SessionId,
                                                   uint64_t CodePageEpoch,
                                                   uint64_t PageAuthFlags,
-                                                  bool EnableExactFrontendCapture) noexcept {
+                                                  bool EnableExactFrontendCapture,
+                                                  bool EnableDiffPCFrontendReuse) noexcept {
 #if WAFEX_HAS_PRERA_CIR3_E2E
   if (!Impl_) {
     return;
@@ -1522,12 +1525,14 @@ void GuestIRCompiler::SetColdFrontendReuseSession(ColdProbeFallbackReuseSession*
   Impl_->ReuseCodePageEpoch = CodePageEpoch;
   Impl_->ReusePageAuthFlags = PageAuthFlags;
   Impl_->ReuseExactFrontendCapture = (Session != nullptr) && EnableExactFrontendCapture;
+  Impl_->ReuseDiffPCFrontendReuse = (Session != nullptr) && EnableDiffPCFrontendReuse;
 #else
   (void)Session;
   (void)SessionId;
   (void)CodePageEpoch;
   (void)PageAuthFlags;
   (void)EnableExactFrontendCapture;
+  (void)EnableDiffPCFrontendReuse;
 #endif
 }
 
@@ -1887,6 +1892,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       (IsPreRAColdProbe ||
        Impl_->ReuseCache != nullptr ||
        Impl_->ReuseExactFrontendCapture ||
+       Impl_->ReuseDiffPCFrontendReuse ||
        (Impl_->ReuseSession != nullptr && Impl_->ReuseSession->MayContainEntryPC(EntryPC)));
   const bool CanUseReuse = NeedReuseView;
   if (CanUseReuse) {
@@ -1959,6 +1965,10 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
           GotRepeatable = Impl_->ReuseSession->TryReuseCommonFrontendRepeatableView(
               ReuseView, RepeatableView, OutMeta, Reason);
         }
+      }
+      if (!GotRepeatable && Impl_->ReuseDiffPCFrontendReuse && EnableMultiblock) {
+        GotSnap = Impl_->ReuseSession->TryReuseByContentDifferentPCView(
+            ReuseView, Snap, OutMeta, Reason);
       }
     } else {
       ColdFrontendReuseKey LegacyKey {};

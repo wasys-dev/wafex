@@ -43,6 +43,13 @@ struct CompilePhaseProfile {
   uint64_t IrTempGprLiveNs {0};
   uint64_t IrDeadFlagRmwNs {0};
   uint64_t IrLiveAfterExtNs {0};
+  // Breakdown of 7 (IrEmitLoopNs):
+  uint64_t IrEmitBlkHdrNs {0};
+  uint64_t IrEmitAluBitNs {0};
+  uint64_t IrEmitMemCtxNs {0};
+  uint64_t IrEmitVecFpNs {0};
+  uint64_t IrEmitFlagsBrNs {0};
+  uint64_t IrEmitExitMiscNs {0};
 };
 
 CompilePhaseProfile* ActiveCompilePhaseProfile() noexcept;
