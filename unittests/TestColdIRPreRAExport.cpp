@@ -4836,12 +4836,12 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               *Out0 = Pfn0; *Out1 = Pfn1; return 1;
             };
 
+            static constexpr uint64_t kSandStackBase = 0x0000'5000'0000'0000ULL;
+            static constexpr size_t kSandStackSize = 256u * 1024u;
+            static constexpr uint64_t kSandDataBase = 0x0000'5100'0000'0000ULL;
+            static constexpr size_t kSandDataSize = 64u * 1024u;
+            static constexpr uint64_t kSandSentRet = 0x0000'5200'0000'1000ULL;
             struct SandMem {
-              static constexpr uint64_t kStackBase = 0x0000'5000'0000'0000ULL;
-              static constexpr size_t kStackSize = 256u * 1024u;
-              static constexpr uint64_t kDataBase = 0x0000'5100'0000'0000ULL;
-              static constexpr size_t kDataSize = 64u * 1024u;
-              static constexpr uint64_t kSentRet = 0x0000'5200'0000'1000ULL;
               std::vector<uint8_t> Stack;
               std::vector<uint8_t> Data;
               struct WriteRec {
@@ -4855,28 +4855,28 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               std::vector<WriteRec> Writes;
 
               void Reset(uint32_t Seed) {
-                Stack.assign(kStackSize, 0u);
-                Data.resize(kDataSize);
+                Stack.assign(kSandStackSize, 0u);
+                Data.resize(kSandDataSize);
                 Writes.clear();
-                for (size_t i = 0u; i < kDataSize; ++i) {
+                for (size_t i = 0u; i < kSandDataSize; ++i) {
                   // Place periodic NUL bytes so real libc string scans terminate cleanly in sandbox.
                   Data[i] = ((i & 15u) == 15u)
                                 ? 0u
                                 : static_cast<uint8_t>(1u + ((i * 37u + Seed * 17u + 13u) % 126u));
                 }
-                const uint64_t RspOff = kStackSize - 4096u;
-                std::memcpy(Stack.data() + RspOff, &kSentRet, sizeof(kSentRet));
+                const uint64_t RspOff = kSandStackSize - 4096u;
+                std::memcpy(Stack.data() + RspOff, &kSandSentRet, sizeof(kSandSentRet));
               }
 
               uint8_t* MapPtr(uint64_t Addr, uint8_t Width) noexcept {
                 if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return nullptr;
-                if (Addr >= kStackBase && Addr - kStackBase <= kStackSize &&
-                    Width <= kStackSize - (Addr - kStackBase)) {
-                  return Stack.data() + (Addr - kStackBase);
+                if (Addr >= kSandStackBase && Addr - kSandStackBase <= kSandStackSize &&
+                    Width <= kSandStackSize - (Addr - kSandStackBase)) {
+                  return Stack.data() + (Addr - kSandStackBase);
                 }
-                if (Addr >= kDataBase && Addr - kDataBase <= kDataSize &&
-                    Width <= kDataSize - (Addr - kDataBase)) {
-                  return Data.data() + (Addr - kDataBase);
+                if (Addr >= kSandDataBase && Addr - kSandDataBase <= kSandDataSize &&
+                    Width <= kSandDataSize - (Addr - kSandDataBase)) {
+                  return Data.data() + (Addr - kSandDataBase);
                 }
                 return nullptr;
               }
@@ -4904,20 +4904,20 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             };
             auto MakeSandState = [](uint32_t Idx) -> ExecState {
               ExecState S{};
-              const uint64_t Rsp = SandMem::kStackBase + SandMem::kStackSize - 4096u;
+              const uint64_t Rsp = kSandStackBase + kSandStackSize - 4096u;
               S.Gpr[4] = Rsp;                          // rsp
               S.Gpr[5] = Rsp + 256u;                   // rbp
               if (Idx == 0u) {
                 S.Gpr[0] = 0x5a5aULL;                  // rax
                 S.Gpr[1] = 3u;                         // rcx
                 S.Gpr[2] = 16u;                        // rdx
-                S.Gpr[3] = SandMem::kDataBase + 0x300u;// rbx
-                S.Gpr[6] = SandMem::kDataBase + 0x200u;// rsi
-                S.Gpr[7] = SandMem::kDataBase + 0x100u;// rdi
+                S.Gpr[3] = kSandDataBase + 0x300u;     // rbx
+                S.Gpr[6] = kSandDataBase + 0x200u;     // rsi
+                S.Gpr[7] = kSandDataBase + 0x100u;     // rdi
                 S.Gpr[8] = 7u; S.Gpr[9] = 11u;
                 S.Gpr[10] = 0x1122ULL; S.Gpr[11] = 0x3344ULL;
-                S.Gpr[12] = SandMem::kDataBase + 0x600u;
-                S.Gpr[13] = SandMem::kDataBase + 0x700u;
+                S.Gpr[12] = kSandDataBase + 0x600u;
+                S.Gpr[13] = kSandDataBase + 0x700u;
                 S.Gpr[14] = 1u; S.Gpr[15] = 2u;
                 S.Nzcv = 0x40000000u; S.PfRaw = 0u; S.AfRaw = 0u; S.DfRaw = 0u;
               } else if (Idx == 1u) {
@@ -4926,7 +4926,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 S.Gpr[2] = 0u;
                 S.Gpr[3] = 0x12345678ULL;
                 S.Gpr[6] = 0x2aULL;
-                S.Gpr[7] = SandMem::kDataBase + 0x400u;
+                S.Gpr[7] = kSandDataBase + 0x400u;
                 S.Gpr[8] = 0u; S.Gpr[9] = 1u;
                 S.Gpr[10] = 0xdeadbeefULL; S.Gpr[11] = 0xcafebabeULL;
                 S.Gpr[12] = 5u; S.Gpr[13] = 9u; S.Gpr[14] = 0u; S.Gpr[15] = 0xffu;
@@ -4935,8 +4935,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 S.Gpr[0] = 0x7fffffffULL;
                 S.Gpr[1] = 0x80000001ULL;
                 S.Gpr[2] = 4u;
-                S.Gpr[3] = SandMem::kDataBase + 0x800u;
-                S.Gpr[6] = SandMem::kDataBase + 0x500u;
+                S.Gpr[3] = kSandDataBase + 0x800u;
+                S.Gpr[6] = kSandDataBase + 0x500u;
                 S.Gpr[7] = 0x7fULL;
                 S.Gpr[8] = 0xffffffffffffffffULL; S.Gpr[9] = 0x42ULL;
                 S.Gpr[10] = 0x11u; S.Gpr[11] = 0x22u;
