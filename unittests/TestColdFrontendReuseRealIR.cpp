@@ -11351,6 +11351,20 @@ int main() {
                 if (SR < 9U) { ++SpanSubAll[SR]; }
                 InProbe2K = 0; ++RejSpanAll; ++BinEval; continue;
               }
+              bool IsCurStrad2K = false;
+              if (HasP2 && Sp.HasPage2 && Sp.Page2Offset == 0U && Sp.Page2SpanBytes > 0U &&
+                  Sp.Page1Offset + Sp.Page1SpanBytes == 4096U) {
+                const auto* Info59 = Thr2K->FrontendDecoder->GetDecodedBlockInfo();
+                const uint64_t P1E59 = BA + P1Rel + 4096ULL;
+                if (Info59) {
+                  for (const auto& B59 : Info59->Blocks) {
+                    if (B59.Entry < P1E59 && B59.Entry + B59.Size > P1E59) {
+                      IsCurStrad2K = true;
+                      break;
+                    }
+                  }
+                }
+              }
               ColdFrontendReuseKeyView KA {};
               KA.GuestArch = KeyA.GuestArch; KA.EntryPC = EA; KA.BasePC = BA + P1Rel;
               KA.RegionCodeSize = 4096U; KA.DecodedBytes = 4096U;
@@ -11395,23 +11409,13 @@ int main() {
                   CHECK(BytesEqual(GotW, RefW));
                   ++BinAcc; ++Exact2K;
                   Rec.AccOffs.push_back(EOff);
-                  if (HasP2 && Sp.HasPage2 && Sp.Page2Offset == 0U && Sp.Page2SpanBytes > 0U &&
-                      Sp.Page1Offset + Sp.Page1SpanBytes == 4096U) {
-                    const auto* Info59 = Thr2K->FrontendDecoder->GetDecodedBlockInfo();
-                    const uint64_t P1E59 = BA + P1Rel + 4096ULL;
-                    if (Info59) {
-                      for (const auto& B59 : Info59->Blocks) {
-                        if (B59.Entry < P1E59 && B59.Entry + B59.Size > P1E59) {
-                          ++StraddleUnlocked59;
-                          if (!HasStrad59) {
-                            HasStrad59 = true; StradPath59 = Path;
-                            StradRxOff59 = RxFileOff; StradRxSz59 = RxFileSz;
-                            StradLead59 = SegLead; StradMapLen59 = MapLen;
-                            StradEOff59 = EOff; StradP2Span59 = Sp.Page2SpanBytes;
-                          }
-                          break;
-                        }
-                      }
+                  if (IsCurStrad2K) {
+                    ++StraddleUnlocked59;
+                    if (!HasStrad59) {
+                      HasStrad59 = true; StradPath59 = Path;
+                      StradRxOff59 = RxFileOff; StradRxSz59 = RxFileSz;
+                      StradLead59 = SegLead; StradMapLen59 = MapLen;
+                      StradEOff59 = EOff; StradP2Span59 = Sp.Page2SpanBytes;
                     }
                   }
                 } else {
