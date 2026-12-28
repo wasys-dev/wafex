@@ -11000,7 +11000,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.Return();
   };
   auto EmitPrologueWriterPoll = [&](uint32_t BudgetValLocal, bool SkipZeroCheck = false) {
-    if (SystemImports.OmitDirectModuleEpochCheck) {
+    if (SystemImports.OmitDirectModuleEpochCheck && !SystemImports.PollWriterStateOnOmitEpoch) {
       if (!SkipZeroCheck) {
         Function.LocalGet(BudgetValLocal);
         Function.I64Eqz();
@@ -11043,7 +11043,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   };
 
   auto EmitPrologueWriterPollI32 = [&](uint32_t BudgetValLocal, bool SkipZeroCheck = false) {
-    if (SystemImports.OmitDirectModuleEpochCheck) {
+    if (SystemImports.OmitDirectModuleEpochCheck && !SystemImports.PollWriterStateOnOmitEpoch) {
       if (!SkipZeroCheck) {
         Function.LocalGet(BudgetValLocal);
         Function.I32Eqz();

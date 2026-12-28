@@ -71,6 +71,7 @@ bool snapshot_branch_page_allowed();
 bool snapshot_get_page2(uint64_t* out_base, size_t* out_size);
 const uint8_t* snapshot_get_page2_ptr();
 static thread_local bool g_inline_leaf_omit_epoch = false;
+static thread_local bool g_inline_leaf_poll_writer_state = false;
 void snapshot_record_used_page2(uint64_t used_base, uint32_t min_off, uint32_t span_len);
 bool snapshot_has_branch_page_request();
 bool snapshot_try_request_branch_page(uint64_t target_pc);
@@ -559,6 +560,7 @@ struct GuestIRCompiler::Impl {
     bool Active {false};
     bool IsPure {false};
     bool SawDynamicIndirectJump {false};
+    bool SawIndirectJumpExit {false};
     bool SawCallExit {false};
     uint32_t EntryInstructions {};
     uint32_t EntryBytes {};
@@ -568,6 +570,66 @@ struct GuestIRCompiler::Impl {
   };
 
 #if defined(WAFEX_SNAPSHOT_COMPILER)
+  static uint32_t OpSizeBytes(FEXCore::IR::OpSize Sz) noexcept {
+    using FEXCore::IR::OpSize;
+    switch (Sz) {
+    case OpSize::i8Bit: return 1u;
+    case OpSize::i16Bit: return 2u;
+    case OpSize::i32Bit: return 4u;
+    case OpSize::i64Bit: return 8u;
+    case OpSize::i128Bit: return 16u;
+    default: return 16u;
+    }
+  }
+
+  static bool WritesTrapFlag(const FEXCore::IR::IRListView& View,
+                             FEXCore::IR::Ref Node,
+                             const FEXCore::IR::IROp_Header* Op) noexcept {
+    using namespace FEXCore::IR;
+    constexpr uint32_t TFOff =
+      offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_TF_RAW_LOC]);
+    if (Op->Op == OP_STORECONTEXTINDEXED) {
+      return true;
+    }
+    if (Op->Op == OP_STORECONTEXT) {
+      const uint32_t Off = View.GetOp<IROp_StoreContext>(Node)->Offset;
+      const uint32_t Bytes = OpSizeBytes(Op->Size);
+      return Off <= TFOff && Bytes > (TFOff - Off);
+    }
+    if (Op->Op == OP_STORECONTEXTPAIR) {
+      const uint32_t Off = View.GetOp<IROp_StoreContextPair>(Node)->Offset;
+      const uint32_t Bytes = OpSizeBytes(Op->Size) * 2u;
+      return Off <= TFOff && Bytes > (TFOff - Off);
+    }
+    return false;
+  }
+
+  static bool EndsWithIndirectJump(const GuestRegionSpec& Region,
+                                   uint32_t LastOpOffset,
+                                   uint32_t DecodedBytes) noexcept {
+    if (LastOpOffset >= DecodedBytes ||
+        Region.EntryPC < Region.BasePC ||
+        Region.EntryPC - Region.BasePC > Region.CodeSize ||
+        DecodedBytes > Region.CodeSize - (Region.EntryPC - Region.BasePC)) {
+      return false;
+    }
+    const size_t BaseOff = static_cast<size_t>(Region.EntryPC - Region.BasePC) + LastOpOffset;
+    const size_t Len = DecodedBytes - LastOpOffset;
+    if (Len < 2u || Len > 15u) {
+      return false;
+    }
+    const uint8_t* P = Region.Code + BaseOff;
+    size_t Idx = 0;
+    if (P[Idx] >= 0x40u && P[Idx] <= 0x4Fu) {
+      ++Idx;
+    }
+    if (Idx + 1u >= Len || P[Idx] != 0xFFu) {
+      return false;
+    }
+    const uint8_t ModRM = P[Idx + 1u];
+    // Indirect JMP near r/m64 is FF /4; exclude RIP-relative FF 25 disp32.
+    return (ModRM & 0x38u) == 0x20u && (ModRM & 0xC7u) != 0x05u;
+  }
   static bool IsPureForClosedBundle(FEXCore::IR::IROps Op) noexcept {
     using namespace FEXCore::IR;
     switch (Op) {
@@ -713,17 +775,23 @@ struct GuestIRCompiler::Impl {
     const uint64_t PageBase = Region.EntryPC & ~4095ULL;
     const uint64_t EntryEnd = Region.EntryPC + DecodedBytes;
     bool Pure = true;
+    uint32_t LastOpOffset = 0;
+    bool HasGuestOp = false;
     std::vector<uint64_t> RawCands;
 
     for (auto [Block, Header] : View.GetBlocks()) {
       (void)Header;
       for (auto [Node, Op] : View.GetCode(Block)) {
-        if (!IsPureForClosedBundle(Op->Op)) {
+        if (!IsPureForClosedBundle(Op->Op) || WritesTrapFlag(View, Node, Op)) {
           Pure = false;
         }
         if (Op->Op == OP_GUESTOPCODE) {
           const uint32_t Off = View.GetOp<IROp_GuestOpcode>(Node)->GuestEntryOffset;
           if (Off < DecodedBytes) {
+            if (!HasGuestOp || Off > LastOpOffset) {
+              LastOpOffset = Off;
+              HasGuestOp = true;
+            }
             const uint64_t OpPC = Region.EntryPC + Off;
             if (Out.EntryOpPCs.empty() || Out.EntryOpPCs.back() != OpPC) {
               if (Out.EntryOpPCs.size() < 64u) {
@@ -774,12 +842,17 @@ struct GuestIRCompiler::Impl {
     Out.IsPure = Pure;
     Out.EntryInstructions = DecodedInsns;
     Out.EntryBytes = DecodedBytes;
-    if (CollectCandidates && Pure && Out.SawDynamicIndirectJump && !RawCands.empty()) {
+    const bool EndsIndirect =
+      HasGuestOp && !Out.SawCallExit && EndsWithIndirectJump(Region, LastOpOffset, DecodedBytes);
+    Out.SawIndirectJumpExit = Out.SawDynamicIndirectJump || EndsIndirect;
+    if (CollectCandidates && Pure && Out.SawIndirectJumpExit && !RawCands.empty()) {
       for (uint64_t Cand : RawCands) {
-        if (std::find(Out.ConstExitRIPs.begin(), Out.ConstExitRIPs.end(), Cand) ==
-            Out.ConstExitRIPs.end()) {
-          Out.Candidates.push_back(Cand);
+        if (!EndsIndirect &&
+            std::find(Out.ConstExitRIPs.begin(), Out.ConstExitRIPs.end(), Cand) !=
+                Out.ConstExitRIPs.end()) {
+          continue;
         }
+        Out.Candidates.push_back(Cand);
       }
       Out.Active = !Out.Candidates.empty();
     }
@@ -1714,7 +1787,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   // outside the bundle falls straight through EmitDirectReturnDispatch to the
   // full epoch-checked PrivateGlobalMIC / TailCache / ResolveTailTarget path.
   if (memory_snapshot() && !Compat32 && EnableMultiblock && EnableTailChaining &&
-      Arch == FEXCore::GuestArch::X86_64 &&
+      Arch == FEXCore::GuestArch::X86_64 && MaxInstructions > 1u &&
       !snapshot_has_branch_page_request() &&
       !CallSite.Instructions && IndirectSite.Active &&
       Impl_->Thread && Impl_->Thread->FrontendDecoder) {
@@ -1808,7 +1881,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
                   Arch, ProbeHdr, Imports, HdrInsns, nullptr, HdrComp, HdrErr,
                   /*EnableMultiblock=*/true, &HdrBytes, /*Compat32=*/false,
                   nullptr, &HdrSite, /*CollectIndirectCandidates=*/false) &&
-              HdrSite.IsPure && !HdrSite.SawCallExit && HdrSite.SawDynamicIndirectJump &&
+              HdrSite.IsPure && !HdrSite.SawCallExit && HdrSite.SawIndirectJumpExit &&
               HdrInsns > 0 && HdrInsns <= HdrMax && HdrBytes > 0 &&
               FoundHdr + HdrBytes <= PageEnd &&
               FoundHdr + HdrBytes - EntryPC <= CodeSize &&
@@ -1838,13 +1911,16 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       if (PreBundleBytes > 0 && PreBundleBytes <= CodeSize && PreBundleBytes <= 0xffffu &&
           TotalInsns <= BundleInsnCap) {
         const bool PrevOmit = g_inline_leaf_omit_epoch;
+        const bool PrevPoll = g_inline_leaf_poll_writer_state;
         g_inline_leaf_omit_epoch = true;
+        g_inline_leaf_poll_writer_state = true;
         const auto BatchMod = CompileBatchRegionsExternalMM(
             Arch, std::span<const GuestRegionSpec>(BundleRegions.data(), BundleRegions.size()), MemoryPages,
             /*EnableTailChaining=*/true, /*EnableDirectModuleCalls=*/true,
             AddressMode, HoistFastMemHelpers, /*ElideStraightlineBudgetCheck=*/false,
             /*EnableMultiblock=*/true, InlineExternalTLB, Compat32,
             snapshot_reset_batch_region);
+        g_inline_leaf_poll_writer_state = PrevPoll;
         g_inline_leaf_omit_epoch = PrevOmit;
         if (BatchMod.Success && BatchMod.RegionCount == BundleRegions.size() &&
             BatchMod.DecodedInstructions.size() == BundleRegions.size() &&
@@ -2412,6 +2488,7 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
   Pass2Imports.IsX86Guest = Pass1Imports.IsX86Guest;
   Pass2Imports.UseRelaxedFma = UseRelaxedFma;
   Pass2Imports.OmitDirectModuleEpochCheck = g_inline_leaf_omit_epoch; // H1-w306: true only for closed [Caller,Leaf,Cont]!
+  Pass2Imports.PollWriterStateOnOmitEpoch = g_inline_leaf_poll_writer_state;
 
   uint32_t NextImport = 0;
   auto MapField = [&](const std::optional<uint32_t>& Src, std::optional<uint32_t>& Dst, uint32_t OrigIdx, uint32_t MappedIdx) {
