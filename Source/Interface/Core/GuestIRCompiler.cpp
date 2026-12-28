@@ -2131,7 +2131,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   }
   const CodeEmitter::WasmFunctionBody Body {
       Compilation.FunctionBody.data(), Compilation.FunctionBody.size()};
-  if (!Builder.SetCodeBody(FuncIdx, Body)) {
+  if (!Builder.SetCodeBodyRef(FuncIdx, Body)) {
     Result.Error = "Failed to set compiled Wasm64 body";
     return Result;
   }
@@ -2139,7 +2139,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     const uint32_t HelperTypeIdx = Builder.GetOrAddType(Helper.Type);
     const uint32_t HelperIdx = Builder.AddFunction(HelperTypeIdx);
     const CodeEmitter::WasmFunctionBody HelperBody {Helper.Body.data(), Helper.Body.size()};
-    if (!Builder.SetCodeBody(HelperIdx, HelperBody)) {
+    if (!Builder.SetCodeBodyRef(HelperIdx, HelperBody)) {
       Result.Error = "Failed to set compiled Wasm64 internal helper body";
       return Result;
     }

@@ -2551,18 +2551,23 @@ WasmCompiledInternalHelper BuildFastMemHelperWithSharedProbe(WasmFastMemKind Kin
 #endif
 
 const WasmCompiledInternalHelper& GetCachedFastMemHelper(WasmFastMemKind Kind, uint32_t FallbackLocalImport, bool Is32BitFlat, bool UseMem32Table32 = false, bool SinkSnapshotLocation = false) {
-  thread_local fextl::unordered_map<uint64_t, WasmCompiledInternalHelper> Cache;
+  thread_local fextl::vector<std::pair<uint64_t, WasmCompiledInternalHelper>> Cache;
   const uint64_t Key = (static_cast<uint64_t>(Kind) << 35) |
                        (static_cast<uint64_t>(SinkSnapshotLocation ? 1u : 0u) << 34) |
                        (static_cast<uint64_t>(UseMem32Table32 ? 1u : 0u) << 33) |
                        (static_cast<uint64_t>(Is32BitFlat ? 1u : 0u) << 32) |
                        static_cast<uint64_t>(FallbackLocalImport);
-  if (auto It = Cache.find(Key); It != Cache.end()) {
-    return It->second;
+  for (const auto& [K, H] : Cache) {
+    if (K == Key) {
+      return H;
+    }
   }
-  auto [It, Inserted] = Cache.emplace(Key, BuildFastMemHelper(Kind, FallbackLocalImport, Is32BitFlat, UseMem32Table32, SinkSnapshotLocation));
-  (void)Inserted;
-  return It->second;
+  auto Built = BuildFastMemHelper(Kind, FallbackLocalImport, Is32BitFlat, UseMem32Table32, SinkSnapshotLocation);
+  if (Cache.size() >= 128u) {
+    Cache.clear();
+  }
+  Cache.emplace_back(Key, std::move(Built));
+  return Cache.back().second;
 }
 
 WasmCompiledInternalHelper BuildInlineTlbProbeHelper(bool UseMem32Table32 = false) {
@@ -8986,7 +8991,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Locals.resize(kFixedLocalCount);
   }
   thread_local SpillLocalMap SpillLocals;
-  SpillLocals.clear();
+  if (!SpillLocals.empty()) {
+    SpillLocals.clear();
+  }
   uint32_t SHA256LocalBase = 0;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
   uint32_t RmwSavedFlagsBase = 0;

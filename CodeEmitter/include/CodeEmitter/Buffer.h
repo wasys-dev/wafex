@@ -140,6 +140,22 @@ public:
     Append(Other.Data.data(), Other.Data.size());
   }
 
+  void Prepend(void const* Ptr, size_t Size) {
+    if (Size == 0 || Ptr == nullptr) {
+      return;
+    }
+    const size_t Old = Data.size();
+    Data.resize(Old + Size);
+    if (Old != 0) {
+      memmove(Data.data() + Size, Data.data(), Old);
+    }
+    memcpy(Data.data(), Ptr, Size);
+  }
+
+  size_t Capacity() const {
+    return Data.capacity();
+  }
+
   size_t Size() const {
     return Data.size();
   }

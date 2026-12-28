@@ -2246,15 +2246,17 @@ public:
     Body.Emit8(Wasm::End);
     if (IsFirstUseLayout || !LocalMap.empty()) {
       // All call placeholders are patched before prepending the local runs.
-      CodeBuffer Complete;
-      Complete.Reserve(Body.Size() + 5 + 2 * UsedTypes.size());
-      EmitLocalDeclarations(Complete, UsedTypes);
-      const uint32_t PrefixSize = static_cast<uint32_t>(Complete.Size());
+      // Reuse a thread_local prefix buffer and prepend in-place inside Body
+      // to avoid allocating and copying a second full-function CodeBuffer.
+      thread_local CodeBuffer LocalPrefix;
+      LocalPrefix.Clear();
+      LocalPrefix.Reserve(5 + 2 * UsedTypes.size());
+      EmitLocalDeclarations(LocalPrefix, UsedTypes);
+      const uint32_t PrefixSize = static_cast<uint32_t>(LocalPrefix.Size());
       for (auto& Hint : BranchHints) {
         Hint.Offset += PrefixSize;
       }
-      Complete.Append(Body);
-      Body = std::move(Complete);
+      Body.Prepend(LocalPrefix.Ptr(), PrefixSize);
     }
     return WasmFunctionBody {Body.Ptr(), Body.Size()};
   }
@@ -2973,6 +2975,7 @@ public:
   uint32_t AddFunction(uint32_t TypeIndex) {
     FunctionTypeIndices.push_back(TypeIndex);
     CodeBodies.emplace_back();
+    CodeBodyViews.emplace_back();
     HasCodeBody.push_back(0);
     BranchHintsByDefined.emplace_back();
     return NumImportedFunctions + static_cast<uint32_t>(FunctionTypeIndices.size()) - 1;
@@ -3217,6 +3220,24 @@ public:
     return true;
   }
 
+  /**
+   * @brief Inserts a non-owning bare body view for a previously AddFunction'ed index.
+   * Caller guarantees BodyBytes.Data outlives Finalize()/FinalizeWithGlobals().
+   * Eliminates per-function CodeBuffer heap allocation and memcpy in ModuleBuilder.
+   */
+  bool SetCodeBodyRef(uint32_t FuncIndex, WasmFunctionBody BodyBytes) {
+    if (FuncIndex < NumImportedFunctions || FuncIndex >= NumFunctions()) {
+      return false;
+    }
+    if (BodyBytes.Size != 0 && BodyBytes.Data == nullptr) {
+      return false;
+    }
+    const uint32_t DefinedIdx = FuncIndex - NumImportedFunctions;
+    CodeBodyViews[DefinedIdx] = BodyBytes;
+    HasCodeBody[DefinedIdx] = 2;
+    return true;
+  }
+
   bool SetBranchHints(uint32_t FuncIndex, std::span<const BranchHint> Hints) {
     if (FuncIndex < NumImportedFunctions || FuncIndex >= NumFunctions()) {
       return false;
@@ -3258,7 +3279,8 @@ public:
       FunctionSecSize = CodeBuffer::ULEB128Size(FunctionTypeIndices.size());
       for (uint32_t i = 0; i < FunctionTypeIndices.size(); ++i) {
         FunctionSecSize += CodeBuffer::ULEB128Size(FunctionTypeIndices[i]);
-        const size_t EntrySize = HasCodeBody[i] ? CodeBodies[i].Size() : 3;
+        const size_t EntrySize = HasCodeBody[i] == 2 ? CodeBodyViews[i].Size
+                               : HasCodeBody[i] == 1 ? CodeBodies[i].Size() : 3;
         CodeSecSize += CodeBuffer::ULEB128Size(EntrySize) + EntrySize;
       }
     }
@@ -3272,8 +3294,15 @@ public:
     Out.Emit32(0x6D736100);
     Out.Emit32(1);
 
-    CodeBuffer Sec;
-    Sec.Reserve(256);
+    thread_local CodeBuffer Sec;
+    if (Sec.Capacity() > 65536u) {
+      CodeBuffer Fresh;
+      Sec = std::move(Fresh);
+    }
+    Sec.Clear();
+    if (Sec.Capacity() < 256u) {
+      Sec.Reserve(256);
+    }
 
     // The standardized dynamic-linking marker is required to be the first
     // section, so emit it before the ordinary type/import/... sections.
@@ -3465,7 +3494,10 @@ public:
       Out.EmitULEB128(FunctionTypeIndices.size());
       static constexpr uint8_t EmptyBody[3] = {0x00, Wasm::Unreachable, Wasm::End};
       for (uint32_t i = 0; i < FunctionTypeIndices.size(); ++i) {
-        if (HasCodeBody[i]) {
+        if (HasCodeBody[i] == 2) {
+          Out.EmitULEB128(CodeBodyViews[i].Size);
+          Out.Append(CodeBodyViews[i].Data, CodeBodyViews[i].Size);
+        } else if (HasCodeBody[i] == 1) {
           Out.EmitULEB128(CodeBodies[i].Size());
           Out.Append(CodeBodies[i]);
         } else {
@@ -3521,6 +3553,7 @@ private:
   fextl::vector<FunctionImport> FunctionImports;
   fextl::vector<std::pair<WasmName, uint32_t>> Exports;
   fextl::vector<CodeBuffer> CodeBodies;
+  fextl::vector<WasmFunctionBody> CodeBodyViews;
   fextl::vector<uint8_t> HasCodeBody;
   fextl::vector<fextl::vector<BranchHint>> BranchHintsByDefined;
   uint32_t NonEmptyBranchHintCount = 0;
