@@ -5079,7 +5079,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               const uint64_t Hi = BaseElf + 0x10000000ULL;
               auto NormAddr = [&](uint64_t V) noexcept -> uint64_t {
                 if (V >= Lo && V < Hi) return 0xBEEF00000000ULL + (V - BaseElf);
-                if ((V >> 40) == (BaseElf >> 40) && V != 0ULL) ++CirDigestEscaped7f;
+                if ((V >> 40) == (BaseElf >> 40) && V != 0ULL) { ++CirDigestEscaped7f; return 0xCAFE00000000ULL; }
                 return V;
               };
               auto HashRecs = [&](size_t RecOff) noexcept {
