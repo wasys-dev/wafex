@@ -243,6 +243,7 @@ struct ColdProbeFallbackStats {
   uint64_t DiffPCPageCrossRejects {0};
   uint64_t DiffPCBlindPrefixMisses {0};
   uint64_t DiffPCProbes {0};
+  uint64_t ImmediateHandoffHits {0};
 };
 
 // Policy controlling which structurally proven PC-relative shapes are allowed
@@ -637,6 +638,7 @@ private:
   uint32_t Head_ {kInvalidSlotIdx};  // MRU
   uint32_t Tail_ {kInvalidSlotIdx};  // LRU
   uint32_t FreeHead_ {kInvalidSlotIdx};
+  uint32_t LastDeclinedSlotIdx_ {kInvalidSlotIdx}; // O(1) immediate producer->consumer handoff (Z2 W513).
   size_t ActiveCount_ {0};
   uint64_t NextInsertSeq_ {1ULL};
   ColdFrontendReuseStats CacheStats_ {};

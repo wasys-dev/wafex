@@ -1251,6 +1251,17 @@ bool TryRebindFrontendIRToPCInto(const CapturedIRListSnapshot& Source,
     }
     return false;
   }
+  // Defense-in-depth leaf-inline guard (Z2 W516): CallSiteInsns != 0 marks a
+  // caller whose direct call rel32 triggered leaf-inlining in GuestIRCompiler
+  // (which can alter decoded instruction/marker counts across shifted ASLR PCs).
+  // Fail closed on DiffPC rebind; non-inlined CallSiteInsns == 0 direct &
+  // indirect calls remain supported.
+  if (Source.CallSiteInsns != 0U) {
+    if (OutReport) {
+      OutReport->RejectReason = FrontendPCRebindRejectReason::CallExitDisallowed;
+    }
+    return false;
+  }
   const auto SrcView = Source.RestoreIRListView();
   FrontendPCRebindReport Rep =
       AnalyzeFrontendPCRebindabilityWithPolicy(SrcView, SourceEntryPC, Policy);
@@ -1889,6 +1900,9 @@ void ColdProbeFallbackReuseSession::ClearAndRecycleNoRebuild(uint32_t Idx) noexc
   D.Snapshot.SnapshotMarkerFlags = kSnapshotMarkerNone;
   N.Next = FreeHead_;
   FreeHead_ = Idx;
+  if (Idx == LastDeclinedSlotIdx_) {
+    LastDeclinedSlotIdx_ = kInvalidSlotIdx;
+  }
 }
 
 void ColdProbeFallbackReuseSession::ClearAndRecycle(uint32_t Idx, uint64_t OldEntryPC) noexcept {
@@ -2387,6 +2401,8 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
   ++SessionStats_.ProducerStores;
   if (IsExactStore) {
     ++SessionStats_.ExactRepeatableStores;
+  } else {
+    LastDeclinedSlotIdx_ = Target;
   }
   return true;
 }
@@ -2443,7 +2459,36 @@ bool ColdProbeFallbackReuseSession::TryConsumeImpl(
     ++SessionStats_.ConsumerRejects;
     return false;
   }
-  const uint32_t Idx = FindBestCandidate(QueryKey, OutReason, AllowCommonFrontend);
+  uint32_t Idx = kInvalidSlotIdx;
+  // O(1) immediate producer->consumer handoff fast path (Z2 W513 sync).
+  if (LastDeclinedSlotIdx_ != kInvalidSlotIdx &&
+      LastDeclinedSlotIdx_ < Slots_.size() &&
+      Slots_[LastDeclinedSlotIdx_].Active) {
+    const uint32_t Cand = LastDeclinedSlotIdx_;
+    const auto& CD = Slots_[Cand].Data;
+    if (!CD.Key.HasPage2 && CD.Snapshot.Page2BytesSize == 0U &&
+        QueryKey.Page2BytesSize == 0U &&
+        CD.Key.EntryPC == QueryKey.EntryPC &&
+        CD.Key.SessionId == QueryKey.SessionId) {
+      const uint8_t* StoredBytes = CD.Snapshot.CompactStorage ? CD.Snapshot.CompactStorage.get()
+                                                              : CD.Key.GuestBytes.data();
+      const size_t StoredLen = CD.Snapshot.CompactStorage ? CD.Snapshot.GuestBytesSize
+                                                          : CD.Key.GuestBytes.size();
+      if (ColdFrontendReuseCache::ValidateMatchViewWithBytes(
+              CD.Key, StoredBytes, StoredLen, QueryKey, AllowCommonFrontend,
+              &CD.MetaView, Slots_[Cand].BytesHash, 0ULL,
+              Slots_[Cand].Page1SpanSliced, Slots_[Cand].Page1SpanOffset,
+              Slots_[Cand].Page2SpanSliced) == ReuseRejectReason::None) {
+        Idx = Cand;
+        OutReason = ReuseRejectReason::None;
+        LastDeclinedSlotIdx_ = kInvalidSlotIdx;
+        ++SessionStats_.ImmediateHandoffHits;
+      }
+    }
+  }
+  if (Idx == kInvalidSlotIdx) {
+    Idx = FindBestCandidate(QueryKey, OutReason, AllowCommonFrontend);
+  }
   if (Idx == kInvalidSlotIdx) {
     RecordReject(OutReason);
     if (OutReason == ReuseRejectReason::CacheMiss) {
@@ -2546,7 +2591,36 @@ const CapturedIRListSnapshot* ColdProbeFallbackReuseSession::LookupReusableSnaps
     ++SessionStats_.ConsumerRejects;
     return nullptr;
   }
-  const uint32_t Idx = FindBestCandidate(QueryKey, OutReason, AllowCommonFrontend);
+  uint32_t Idx = kInvalidSlotIdx;
+  // O(1) immediate producer->consumer handoff fast path (Z2 W513 sync).
+  if (LastDeclinedSlotIdx_ != kInvalidSlotIdx &&
+      LastDeclinedSlotIdx_ < Slots_.size() &&
+      Slots_[LastDeclinedSlotIdx_].Active) {
+    const uint32_t Cand = LastDeclinedSlotIdx_;
+    const auto& CD = Slots_[Cand].Data;
+    if (!CD.Key.HasPage2 && CD.Snapshot.Page2BytesSize == 0U &&
+        QueryKey.Page2BytesSize == 0U &&
+        CD.Key.EntryPC == QueryKey.EntryPC &&
+        CD.Key.SessionId == QueryKey.SessionId) {
+      const uint8_t* StoredBytes = CD.Snapshot.CompactStorage ? CD.Snapshot.CompactStorage.get()
+                                                              : CD.Key.GuestBytes.data();
+      const size_t StoredLen = CD.Snapshot.CompactStorage ? CD.Snapshot.GuestBytesSize
+                                                          : CD.Key.GuestBytes.size();
+      if (ColdFrontendReuseCache::ValidateMatchViewWithBytes(
+              CD.Key, StoredBytes, StoredLen, QueryKey, AllowCommonFrontend,
+              &CD.MetaView, Slots_[Cand].BytesHash, 0ULL,
+              Slots_[Cand].Page1SpanSliced, Slots_[Cand].Page1SpanOffset,
+              Slots_[Cand].Page2SpanSliced) == ReuseRejectReason::None) {
+        Idx = Cand;
+        OutReason = ReuseRejectReason::None;
+        LastDeclinedSlotIdx_ = kInvalidSlotIdx;
+        ++SessionStats_.ImmediateHandoffHits;
+      }
+    }
+  }
+  if (Idx == kInvalidSlotIdx) {
+    Idx = FindBestCandidate(QueryKey, OutReason, AllowCommonFrontend);
+  }
   if (Idx == kInvalidSlotIdx) {
     RecordReject(OutReason);
     if (OutReason == ReuseRejectReason::CacheMiss) {
@@ -2971,6 +3045,7 @@ size_t ColdProbeFallbackReuseSession::InvalidateAll() noexcept {
     RebuildIndex();
     RebuildFilters();
   }
+  LastDeclinedSlotIdx_ = kInvalidSlotIdx;
   CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
   return Removed;
@@ -2998,6 +3073,7 @@ size_t ColdProbeFallbackReuseSession::InvalidateByPC(uint64_t PC) noexcept {
     RebuildIndex();
     RebuildFilters();
   }
+  LastDeclinedSlotIdx_ = kInvalidSlotIdx;
   CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
   return Removed;
@@ -3025,6 +3101,7 @@ size_t ColdProbeFallbackReuseSession::InvalidateByPageRange(uint64_t Base, uint6
     RebuildIndex();
     RebuildFilters();
   }
+  LastDeclinedSlotIdx_ = kInvalidSlotIdx;
   CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
   return Removed;
@@ -3044,6 +3121,7 @@ size_t ColdProbeFallbackReuseSession::InvalidateBeforeEpoch(uint64_t MinEpoch) n
     RebuildIndex();
     RebuildFilters();
   }
+  LastDeclinedSlotIdx_ = kInvalidSlotIdx;
   CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
   return Removed;
@@ -3063,6 +3141,7 @@ size_t ColdProbeFallbackReuseSession::InvalidateSession(uint64_t SessionId) noex
     RebuildIndex();
     RebuildFilters();
   }
+  LastDeclinedSlotIdx_ = kInvalidSlotIdx;
   CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
   return Removed;
