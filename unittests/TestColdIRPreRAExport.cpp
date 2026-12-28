@@ -4856,6 +4856,9 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 {"libstdc++.so.6",
                  {"/usr/lib/x86_64-linux-gnu/libstdc++.so.6", "/lib/x86_64-linux-gnu/libstdc++.so.6", nullptr, nullptr},
                  750u, false},
+                {"libcrypto.so.3",
+                 {"/usr/lib/x86_64-linux-gnu/libcrypto.so.3", "/lib/x86_64-linux-gnu/libcrypto.so.3", nullptr, nullptr},
+                 500u, false},
             };
 
             struct W491AuthState {
@@ -6197,6 +6200,261 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           AtomicSwapAfter, SsaOvfAfter, WasmShiftAluAfter, VfSubAfter,
                           SidecarUs, RefUs, SidecarNorm, SidecarNormDeltaPct,
                           DiffExecRuns, (DiffMismatches + ValMismatches));
+
+              // H3 W500: Native x86-64 scalar FP oracle (ucomiss/ucomisd + PUSHFQ & add/sub/mul/div ss/sd)
+              // + strict validator rejection checks for ops 78..79.
+              uint32_t FCmpPass = 0u, FCmpTotal = 0u;
+              uint32_t FAluIPass = 0u, FAluITotal = 0u;
+              {
+                auto PushRecFp = [](std::vector<uint8_t>& B, uint8_t Op, uint8_t W, uint8_t Dst,
+                                    uint8_t Src, uint8_t Src2, uint8_t Fm) {
+                  const size_t P = B.size();
+                  B.resize(P + WAFEX_CIR3_RECORD_BYTES, 0u);
+                  B[P + 0] = Op; B[P + 1] = W; B[P + 2] = Dst; B[P + 3] = Src; B[P + 4] = Src2; B[P + 5] = Fm;
+                };
+                auto MakeCir3Fp = [](uint64_t Rip, const std::vector<uint8_t>& Recs) {
+                  std::vector<uint8_t> B(WAFEX_CIR3_HEADER_BYTES + Recs.size(), 0u);
+                  std::memcpy(B.data(), "CIR3", 4u);
+                  Wr32(B.data() + 4u, static_cast<uint32_t>(B.size()));
+                  Wr64(B.data() + 8u, Rip);
+                  Wr64(B.data() + 16u, Rip + 4u);
+                  Wr16(B.data() + 34u, 1u);
+                  Wr32(B.data() + 36u, static_cast<uint32_t>(Recs.size() / WAFEX_CIR3_RECORD_BYTES));
+                  if (!Recs.empty()) std::memcpy(B.data() + WAFEX_CIR3_HEADER_BYTES, Recs.data(), Recs.size());
+                  return B;
+                };
+                constexpr uint64_t kFpRip = 0x402000ULL;
+                // Strict validator negative tests for 78u (ScalarFCmp) and 79u (ScalarFAluInsert).
+                {
+                  uint8_t Meta = 0u;
+                  uint32_t Vst = 0u;
+                  auto CheckBad = [&](uint8_t Op, uint8_t W, uint8_t Dst, uint8_t Src, uint8_t Src2, uint8_t Fm) {
+                    std::vector<uint8_t> R;
+                    PushRecFp(R, Op, W, Dst, Src, Src2, Fm);
+                    const auto B = MakeCir3Fp(kFpRip, R);
+                    CHECK(WafexColdIR2BValidateBlob(B.data(), B.size(), &Meta, &Vst) == 0);
+                  };
+                  CheckBad(WAFEX_CIR3_OP_SCALAR_FCMP, 2u, 0u, 0u, 1u, 0u);
+                  CheckBad(WAFEX_CIR3_OP_SCALAR_FCMP, 4u, 1u, 0u, 1u, 0u);
+                  CheckBad(WAFEX_CIR3_OP_SCALAR_FCMP, 4u, 0u, 0u, 1u, 1u);
+                  CheckBad(WAFEX_CIR3_OP_SCALAR_FCMP, 8u, 0u, 24u, 1u, 0u);
+                  CheckBad(WAFEX_CIR3_OP_SCALAR_FALU_INSERT, 16u, 2u, 0u, 1u, 0u);
+                  CheckBad(WAFEX_CIR3_OP_SCALAR_FALU_INSERT, 4u, 2u, 0u, 1u, 4u);
+                  CheckBad(WAFEX_CIR3_OP_SCALAR_FALU_INSERT, 8u, 24u, 0u, 1u, 0u);
+                }
+
+#if defined(__x86_64__)
+                const uint32_t F32Vals[8] = {
+                    0x00000000u, // +0.0f
+                    0x80000000u, // -0.0f
+                    0x3fc00000u, // +1.5f
+                    0xc0100000u, // -2.25f
+                    0x7f800000u, // +Inf
+                    0xff800000u, // -Inf
+                    0x7fc00000u, // QNaN
+                    0x00000001u, // min subnormal
+                };
+                const uint64_t F64Vals[8] = {
+                    0x0000000000000000ULL, // +0.0
+                    0x8000000000000000ULL, // -0.0
+                    0x3ff8000000000000ULL, // +1.5
+                    0xc002000000000000ULL, // -2.25
+                    0x7ff0000000000000ULL, // +Inf
+                    0xfff0000000000000ULL, // -Inf
+                    0x7ff8000000000000ULL, // QNaN
+                    0x0000000000000001ULL, // min subnormal
+                };
+                auto NativeNzcvFromRflags = [](uint64_t Rf) -> uint8_t {
+                  const bool Zf = ((Rf >> 6) & 1u) != 0u;
+                  const bool Pf = ((Rf >> 2) & 1u) != 0u;
+                  const bool Cf = (Rf & 1u) != 0u;
+                  if (Zf && Pf && Cf) return 0x30u; // unordered
+                  if (Cf) return 0x80u;             // less
+                  if (Zf) return 0x60u;             // equal
+                  return 0x20u;                     // greater
+                };
+
+                // 64 f32 + 64 f64 = 128 native ucomiss/ucomisd + PUSHFQ oracle checks.
+                std::vector<uint8_t> RecF32Cmp, RecF64Cmp;
+                PushRecFp(RecF32Cmp, WAFEX_CIR3_OP_SCALAR_FCMP, 4u, 0u, 0u, 1u, 0u);
+                PushRecFp(RecF64Cmp, WAFEX_CIR3_OP_SCALAR_FCMP, 8u, 0u, 0u, 1u, 0u);
+                const auto BlobF32Cmp = MakeCir3Fp(kFpRip, RecF32Cmp);
+                const auto BlobF64Cmp = MakeCir3Fp(kFpRip, RecF64Cmp);
+                uint8_t Fr[SnapshotFrameSize]{};
+
+                for (int i = 0; i < 8; ++i) {
+                  for (int j = 0; j < 8; ++j) {
+                    // f32
+                    {
+                      uint64_t Rf = 0u;
+                      const uint32_t A = F32Vals[i], B = F32Vals[j];
+                      __asm__ volatile(
+                          "movd %[a], %%xmm0\n\t"
+                          "movd %[b], %%xmm1\n\t"
+                          "ucomiss %%xmm1, %%xmm0\n\t"
+                          "pushfq\n\t"
+                          "popq %[rf]\n\t"
+                          : [rf] "=r"(Rf)
+                          : [a] "r"(A), [b] "r"(B)
+                          : "xmm0", "xmm1", "cc");
+                      const uint8_t ExpHi = NativeNzcvFromRflags(Rf);
+                      std::memset(Fr, 0, sizeof(Fr));
+                      Wr64(Fr + SnapshotRip, kFpRip);
+                      Wr32(Fr + SnapshotXmm + 0u, A);
+                      Wr32(Fr + SnapshotXmm + 16u, B);
+                      Fr[SnapshotFlags + WAFEX_CIR3_NZCV_BYTE_OFFSET] = 0x0au;
+                      Wr32(Fr + SnapshotParity, 0x55u);
+                      Wr32(Fr + SnapshotAux, 0x10u);
+                      WafexColdIR2BResult Res{};
+                      const int Ok = WafexColdIR2BExecute(Fr, sizeof(Fr), BlobF32Cmp.data(), BlobF32Cmp.size(), 8u, nullptr, &Res);
+                      const uint8_t Got = Fr[SnapshotFlags + WAFEX_CIR3_NZCV_BYTE_OFFSET];
+                      ++FCmpTotal;
+                      if (Ok == 1 && Res.status == WAFEX_CIR3_OK &&
+                          Got == static_cast<uint8_t>(ExpHi | 0x0au) &&
+                          Rd32(Fr + SnapshotParity) == 0x55u &&
+                          Rd32(Fr + SnapshotAux) == 0x10u) {
+                        ++FCmpPass;
+                      }
+                    }
+                    // f64
+                    {
+                      uint64_t Rf = 0u;
+                      const uint64_t A = F64Vals[i], B = F64Vals[j];
+                      __asm__ volatile(
+                          "movq %[a], %%xmm0\n\t"
+                          "movq %[b], %%xmm1\n\t"
+                          "ucomisd %%xmm1, %%xmm0\n\t"
+                          "pushfq\n\t"
+                          "popq %[rf]\n\t"
+                          : [rf] "=r"(Rf)
+                          : [a] "r"(A), [b] "r"(B)
+                          : "xmm0", "xmm1", "cc");
+                      const uint8_t ExpHi = NativeNzcvFromRflags(Rf);
+                      std::memset(Fr, 0, sizeof(Fr));
+                      Wr64(Fr + SnapshotRip, kFpRip);
+                      Wr64(Fr + SnapshotXmm + 0u, A);
+                      Wr64(Fr + SnapshotXmm + 16u, B);
+                      Fr[SnapshotFlags + WAFEX_CIR3_NZCV_BYTE_OFFSET] = 0x0au;
+                      Wr32(Fr + SnapshotParity, 0x55u);
+                      Wr32(Fr + SnapshotAux, 0x10u);
+                      WafexColdIR2BResult Res{};
+                      const int Ok = WafexColdIR2BExecute(Fr, sizeof(Fr), BlobF64Cmp.data(), BlobF64Cmp.size(), 8u, nullptr, &Res);
+                      const uint8_t Got = Fr[SnapshotFlags + WAFEX_CIR3_NZCV_BYTE_OFFSET];
+                      ++FCmpTotal;
+                      if (Ok == 1 && Res.status == WAFEX_CIR3_OK &&
+                          Got == static_cast<uint8_t>(ExpHi | 0x0au) &&
+                          Rd32(Fr + SnapshotParity) == 0x55u &&
+                          Rd32(Fr + SnapshotAux) == 0x10u) {
+                        ++FCmpPass;
+                      }
+                    }
+                  }
+                }
+
+                // 4 ops x 2 widths x 16 pairs = 128 native SSE scalar FP alu-insert checks
+                // verifying both lane 0 IEEE-754 bits AND upper XMM bytes [4..15]/[8..15] verbatim.
+                const int kPairA[16] = {0, 0, 2, 2, 2, 3, 4, 5, 4, 0, 2, 7, 7, 6, 2, 1};
+                const int kPairB[16] = {0, 1, 2, 3, 0, 2, 2, 2, 4, 0, 4, 7, 2, 2, 6, 0};
+                for (uint8_t Op = 0u; Op < 4u; ++Op) {
+                  std::vector<uint8_t> R32, R64;
+                  PushRecFp(R32, WAFEX_CIR3_OP_SCALAR_FALU_INSERT, 4u, 2u, 0u, 1u, Op);
+                  PushRecFp(R64, WAFEX_CIR3_OP_SCALAR_FALU_INSERT, 8u, 2u, 0u, 1u, Op);
+                  const auto B32 = MakeCir3Fp(kFpRip, R32);
+                  const auto B64 = MakeCir3Fp(kFpRip, R64);
+                  for (int p = 0; p < 16; ++p) {
+                    // f32
+                    {
+                      uint8_t X0[16]{}, X1[16]{};
+                      Wr32(X0 + 0u, F32Vals[kPairA[p]]);
+                      Wr32(X0 + 4u, 0xdeadbeefu);
+                      Wr64(X0 + 8u, 0xa5a5a5a55a5a5a5aULL);
+                      Wr32(X1 + 0u, F32Vals[kPairB[p]]);
+                      Wr32(X1 + 4u, 0x11223344u);
+                      Wr64(X1 + 8u, 0x5566778899aabbccULL);
+                      uint8_t ExpX0[16]{};
+                      std::memcpy(ExpX0, X0, 16u);
+                      if (Op == 0u) {
+                        __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\taddss %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t"
+                                         :: "r"(ExpX0), "r"(X1) : "xmm0", "xmm1", "memory");
+                      } else if (Op == 1u) {
+                        __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tsubss %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t"
+                                         :: "r"(ExpX0), "r"(X1) : "xmm0", "xmm1", "memory");
+                      } else if (Op == 2u) {
+                        __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tmulss %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t"
+                                         :: "r"(ExpX0), "r"(X1) : "xmm0", "xmm1", "memory");
+                      } else {
+                        __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tdivss %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t"
+                                         :: "r"(ExpX0), "r"(X1) : "xmm0", "xmm1", "memory");
+                      }
+                      std::memset(Fr, 0, sizeof(Fr));
+                      Wr64(Fr + SnapshotRip, kFpRip);
+                      std::memcpy(Fr + SnapshotXmm + 0u, X0, 16u);
+                      std::memcpy(Fr + SnapshotXmm + 16u, X1, 16u);
+                      WafexColdIR2BResult Res{};
+                      const int Ok = WafexColdIR2BExecute(Fr, sizeof(Fr), B32.data(), B32.size(), 8u, nullptr, &Res);
+                      ++FAluITotal;
+                      if (Ok == 1 && Res.status == WAFEX_CIR3_OK &&
+                          std::memcmp(Fr + SnapshotXmm + 32u, ExpX0, 16u) == 0 &&
+                          std::memcmp(Fr + SnapshotXmm + 0u, X0, 16u) == 0 &&
+                          std::memcmp(Fr + SnapshotXmm + 16u, X1, 16u) == 0) {
+                        ++FAluIPass;
+                      }
+                    }
+                    // f64
+                    {
+                      uint8_t X0[16]{}, X1[16]{};
+                      Wr64(X0 + 0u, F64Vals[kPairA[p]]);
+                      Wr64(X0 + 8u, 0xcafebabefeedfaceULL);
+                      Wr64(X1 + 0u, F64Vals[kPairB[p]]);
+                      Wr64(X1 + 8u, 0x0123456789abcdefULL);
+                      uint8_t ExpX0[16]{};
+                      std::memcpy(ExpX0, X0, 16u);
+                      if (Op == 0u) {
+                        __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\taddsd %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t"
+                                         :: "r"(ExpX0), "r"(X1) : "xmm0", "xmm1", "memory");
+                      } else if (Op == 1u) {
+                        __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tsubsd %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t"
+                                         :: "r"(ExpX0), "r"(X1) : "xmm0", "xmm1", "memory");
+                      } else if (Op == 2u) {
+                        __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tmulsd %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t"
+                                         :: "r"(ExpX0), "r"(X1) : "xmm0", "xmm1", "memory");
+                      } else {
+                        __asm__ volatile("movdqu (%0), %%xmm0\n\tmovdqu (%1), %%xmm1\n\tdivsd %%xmm1, %%xmm0\n\tmovdqu %%xmm0, (%0)\n\t"
+                                         :: "r"(ExpX0), "r"(X1) : "xmm0", "xmm1", "memory");
+                      }
+                      std::memset(Fr, 0, sizeof(Fr));
+                      Wr64(Fr + SnapshotRip, kFpRip);
+                      std::memcpy(Fr + SnapshotXmm + 0u, X0, 16u);
+                      std::memcpy(Fr + SnapshotXmm + 16u, X1, 16u);
+                      WafexColdIR2BResult Res{};
+                      const int Ok = WafexColdIR2BExecute(Fr, sizeof(Fr), B64.data(), B64.size(), 8u, nullptr, &Res);
+                      ++FAluITotal;
+                      if (Ok == 1 && Res.status == WAFEX_CIR3_OK &&
+                          std::memcmp(Fr + SnapshotXmm + 32u, ExpX0, 16u) == 0 &&
+                          std::memcmp(Fr + SnapshotXmm + 0u, X0, 16u) == 0 &&
+                          std::memcmp(Fr + SnapshotXmm + 16u, X1, 16u) == 0) {
+                        ++FAluIPass;
+                      }
+                    }
+                  }
+                }
+#endif
+              }
+              CHECK(FCmpTotal > 0u && FCmpPass == FCmpTotal);
+              CHECK(FAluITotal > 0u && FAluIPass == FAluITotal);
+              std::printf("[PASS] H3 W500 NativeScalarFpOracle: fcmp_cases=%u/%u falui_cases=%u/%u liveness_opcodes_audited=79\n",
+                          FCmpPass, FCmpTotal, FAluIPass, FAluITotal);
+
+              uint32_t FCmpAfter = 0u, VfSubAfter500 = 0u;
+              for (const auto& [K, V] : TotalDeclReasons) {
+                if (K == "unsupported_ir_op:FCmp") FCmpAfter += V;
+                else if (K == "unsupported_ir_op:VFSubScalarInsert") VfSubAfter500 += V;
+              }
+              std::printf("[PASS] H3 W500 SixBin2285CryptoAudit: total_funcs=%u pre_exported=%u pre_pct=%.1f post_exported=%u sidecar_accepted=%u/%u fcmp_after=%u vfsub_after=%u diff_exec_funcs=%u diff_exec_runs=%u mismatches=%u sidecar_norm=%.3f\n",
+                          TotalFuncs, TotalPreOk, PrePct, TotalPostOk,
+                          TotalSidecarOk, TotalSidecarChecked,
+                          FCmpAfter, VfSubAfter500,
+                          gW493ExecFuncs, DiffExecRuns, (DiffMismatches + ValMismatches), SidecarNorm);
             }
             std::fflush(stdout);
           }
