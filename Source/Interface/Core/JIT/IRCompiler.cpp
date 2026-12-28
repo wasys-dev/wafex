@@ -11289,18 +11289,19 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           BestSucc = MaxPathFrom[TargetIdx];
         }
       };
-      for (auto [CodeNode, IROp] : BlockFullOps(I)) {
-        if (IROp->Op == IR::IROps::OP_JUMP) {
+      // Z2 W549: O(1) precomputed terminator fast-path (BlockFullOps only as fallback for non-jump BreakTerm).
+      auto HandleFwdTerm = [&](IR::Ref TermNode, IR::IROps Op) {
+        if (Op == IR::IROps::OP_JUMP) {
           HasExplicitTerm = true;
-          const auto* Jump = IR.GetOp<IR::IROp_Jump>(CodeNode);
+          const auto* Jump = IR.GetOp<IR::IROp_Jump>(TermNode);
           if (const int32_t T = BlockIndexByNode.Find(Jump->TargetBlock.ID().Value); T >= 0) {
             AddForwardEdge(static_cast<uint32_t>(T));
           } else {
             IsForwardDag = false;
           }
-        } else if (IROp->Op == IR::IROps::OP_CONDJUMP) {
+        } else if (Op == IR::IROps::OP_CONDJUMP) {
           HasExplicitTerm = true;
-          const auto* Jump = IR.GetOp<IR::IROp_CondJump>(CodeNode);
+          const auto* Jump = IR.GetOp<IR::IROp_CondJump>(TermNode);
           const int32_t TT = BlockIndexByNode.Find(Jump->TrueBlock.ID().Value);
           const int32_t TF = BlockIndexByNode.Find(Jump->FalseBlock.ID().Value);
           if (TT >= 0 && TF >= 0) {
@@ -11309,11 +11310,20 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           } else {
             IsForwardDag = false;
           }
-        } else if (IROp->Op == IR::IROps::OP_EXITFUNCTION) {
+        } else if (Op == IR::IROps::OP_EXITFUNCTION) {
           HasExplicitTerm = true;
           if (UncondSucc[I].has_value()) {
             AddForwardEdge(*UncondSucc[I]);
           }
+        }
+      };
+      const IR::IROps FastTermOp = Blocks[I].TermOp;
+      if (FastTermOp == IR::IROps::OP_JUMP || FastTermOp == IR::IROps::OP_CONDJUMP ||
+          FastTermOp == IR::IROps::OP_EXITFUNCTION) {
+        HandleFwdTerm(Blocks[I].TermNode, FastTermOp);
+      } else if (FastTermOp != IR::IROps::OP_DUMMY) {
+        for (auto [CodeNode, IROp] : BlockFullOps(I)) {
+          HandleFwdTerm(CodeNode, IROp->Op);
         }
       }
       if (!HasExplicitTerm && UncondSucc[I].has_value()) {
@@ -11400,18 +11410,19 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           BestSucc = MaxPathFromHeader[TargetIdx];
         }
       };
-      for (auto [CodeNode, IROp] : BlockFullOps(I)) {
-        if (IROp->Op == IR::IROps::OP_JUMP) {
+      // Z2 W549: O(1) precomputed terminator fast-path (BlockFullOps only as fallback for non-jump BreakTerm).
+      auto HandleHdrTerm = [&](IR::Ref TermNode, IR::IROps Op) {
+        if (Op == IR::IROps::OP_JUMP) {
           HasExplicitTerm = true;
-          const auto* Jump = IR.GetOp<IR::IROp_Jump>(CodeNode);
+          const auto* Jump = IR.GetOp<IR::IROp_Jump>(TermNode);
           if (const int32_t T = BlockIndexByNode.Find(Jump->TargetBlock.ID().Value); T >= 0) {
             AddEdge(static_cast<uint32_t>(T));
           } else {
             ValidHeaderHoist = false;
           }
-        } else if (IROp->Op == IR::IROps::OP_CONDJUMP) {
+        } else if (Op == IR::IROps::OP_CONDJUMP) {
           HasExplicitTerm = true;
-          const auto* Jump = IR.GetOp<IR::IROp_CondJump>(CodeNode);
+          const auto* Jump = IR.GetOp<IR::IROp_CondJump>(TermNode);
           const int32_t TT = BlockIndexByNode.Find(Jump->TrueBlock.ID().Value);
           const int32_t TF = BlockIndexByNode.Find(Jump->FalseBlock.ID().Value);
           if (TT >= 0 && TF >= 0) {
@@ -11420,11 +11431,20 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           } else {
             ValidHeaderHoist = false;
           }
-        } else if (IROp->Op == IR::IROps::OP_EXITFUNCTION) {
+        } else if (Op == IR::IROps::OP_EXITFUNCTION) {
           HasExplicitTerm = true;
           if (UncondSucc[I].has_value()) {
             AddEdge(*UncondSucc[I]);
           }
+        }
+      };
+      const IR::IROps FastTermOp = Blocks[I].TermOp;
+      if (FastTermOp == IR::IROps::OP_JUMP || FastTermOp == IR::IROps::OP_CONDJUMP ||
+          FastTermOp == IR::IROps::OP_EXITFUNCTION) {
+        HandleHdrTerm(Blocks[I].TermNode, FastTermOp);
+      } else if (FastTermOp != IR::IROps::OP_DUMMY) {
+        for (auto [CodeNode, IROp] : BlockFullOps(I)) {
+          HandleHdrTerm(CodeNode, IROp->Op);
         }
       }
       if (!HasExplicitTerm && UncondSucc[I].has_value()) {

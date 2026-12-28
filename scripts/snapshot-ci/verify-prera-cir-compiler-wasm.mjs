@@ -146,6 +146,7 @@ const STAT_HOT_ENTRIES = 18;
 const STAT_HOT_BYTES = 19;
 const STAT_HOT_HITS = 20;
 const STAT_HOT_MISSES = 21;
+const STAT_H1_W306_SKIPPED = 22;
 
 // Verified real x86-64 guest sequences:
 //   HIT:     mov %rdi, %rax; mov %rsi, %rcx; jmp +0x20 (v1 Pre-RA CIR3 hit, no flags)
@@ -2530,6 +2531,7 @@ try {
           let inspanExact = 0;
           let inspanDec = 0;
           let inspanRa = 0;
+          let inspanSkippedDouble = 0;
           const aIn = makeTrackedInst();
           try {
             assert.equal(aIn.inst.setFrontendInMemoryLZ(true), 1);
@@ -2586,6 +2588,7 @@ try {
               const hits = rs(STAT_DIFF_PC_HITS) - h0;
               const decs = rs(STAT_TOTAL_DECODES) - d0;
               const ras = rs(STAT_TOTAL_RA_RUNS) - r0;
+              const skippedDouble = rs(STAT_H1_W306_SKIPPED);
               assert.equal(rs(STAT_REUSE_STORES) - st0, 0);
               assert.equal(rs(STAT_EXACT_REPEAT_HITS), 0);
               let exact = 0;
@@ -2596,7 +2599,7 @@ try {
                   `inspan RO mismatch (lz=${enableLz}, idx=${verified500[k]})`);
                 ++exact;
               }
-              return { netMs, execMs: netMs - deserMs, hits, decs, ras, exact };
+              return { netMs, execMs: netMs - deserMs, hits, decs, ras, skippedDouble, exact };
             } finally {
               ri.inst.close();
             }
@@ -2611,6 +2614,7 @@ try {
                 sInRrExec += res.execMs; sInRrNet += res.netMs;
                 inspanHits = res.hits; inspanExact = res.exact;
                 inspanDec = res.decs; inspanRa = res.ras;
+                inspanSkippedDouble = res.skippedDouble;
               } else {
                 const res = runInspanRo(true);
                 sInRlNet += res.netMs;
@@ -2720,7 +2724,7 @@ try {
             `AUDIT [W548_INSPAN_DETAIL] stored_before=${storedInA500.size} stored_after=${inspanStored} entries=${inspanEntries} ro_raw_dec=${inspanDec} ro_raw_ra=${inspanRa} neg_mut_miss=${negMutMiss} neg_mut_compiled=${negMutCompiled} neg_out_of_span_rej=${negOutOfSpanRej} neg_oos_compiled=${negOosCompiled} neg_32to64_rej=${neg32to64Rej} neg_32to64_compiled=${neg32to64Compiled}`
           );
           console.log(
-            `PASS [REAL_ELF_WASM64_INSPAN_CALL] funcs=${verified500.length} hits_before=${hitsBefore} hits_after=${inspanHits} exact=${inspanExact}/${verified500.length} wasm64_inspan_call_neg_ok=${inspanNegOk} ro_raw_exec_saved_pct=${inRrExecPct.toFixed(1)} ro_raw_net_saved_pct=${inRrNetPct.toFixed(1)} ro_lz_net_saved_pct=${inRlNetPct.toFixed(1)}`
+            `PASS [REAL_ELF_WASM64_INSPAN_CALL] funcs=${verified500.length} hits_before=${hitsBefore} hits_after=${inspanHits} h1_w306_skipped_double_compile=${inspanSkippedDouble} exact=${inspanExact}/${verified500.length} wasm64_inspan_call_neg_ok=${inspanNegOk} ro_raw_exec_saved_pct=${inRrExecPct.toFixed(1)} ro_raw_net_saved_pct=${inRrNetPct.toFixed(1)} ro_lz_net_saved_pct=${inRlNetPct.toFixed(1)}`
           );
         }
       }

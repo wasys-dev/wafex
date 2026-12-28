@@ -130,6 +130,10 @@ void snapshot_end_leaf_batch() {
   report_markers = saved_leaf_report_markers;
   in_batch_compile = saved_leaf_in_batch;
 }
+static uint64_t h1_w306_skipped_double_compile = 0u;
+void snapshot_inc_h1_w306_skipped_double_compile() {
+  ++h1_w306_skipped_double_compile;
+}
 extern "C" __attribute__((import_module("pilot"), import_name("marker")))
 void report_marker(uint32_t, uint32_t);
 void set_snapshot_marker_base(uint64_t entry_pc) {
@@ -878,6 +882,7 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     pre_ra_cold_ir_gen = 0u;
     pre_ra_cold_ir_cache_hits = 0u;
     pre_ra_wasm_module_emit_count = 0u;
+    h1_w306_skipped_double_compile = 0u;
     clear_cir3_cache();
     (void)get_pre_ra_reuse_session().InvalidateAll();
     pre_ra_stats_base = get_pre_ra_reuse_session().SessionStats();
@@ -949,6 +954,7 @@ uint64_t pre_ra_cold_stats(uint32_t metric) {
     if (metric == 20u) return hot_hits;
     return hot_misses;
   }
+  case 22u: return h1_w306_skipped_double_compile;
   default: return 0u;
   }
 }

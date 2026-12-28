@@ -1455,6 +1455,16 @@ int main() {
       const double W548Ratio = Sb.FlagsLiveMs / std::max(Sb.TempGprMs + Sb.OpLoopMs, 0.01);
       const double W548RefRatio = 0.28 / 6.91;
       const double W548NormPct = 100.0 * (W548Ratio - W548RefRatio) / W548RefRatio;
+      // W548 baseline (aee00f1f1, CI 52400522965):
+      // SB32: defuse=0.20ms, untouched tempgpr+op_loop=0.20+3.83=4.03ms
+      const double W549Ratio = Sb.DefUseMs / std::max(Sb.TempGprMs + Sb.OpLoopMs, 0.01);
+      const double W549RefRatio = 0.20 / 4.03;
+      const double W549NormPct = 100.0 * (W549Ratio - W549RefRatio) / W549RefRatio;
+      std::printf(
+          "[PASS] Z2 W549 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=defuse before_ms=0.20 after_ms=%.2f norm_pct=%.1f z3_w469_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.DefUseMs, W549NormPct);
       std::printf(
           "[PASS] Z2 W548 Opt: funcs=%zu byte_exact=%zu/%zu "
           "target=flagslive before_ms=0.28 after_ms=%.2f norm_pct=%.1f h3_w511_folded=1\n",

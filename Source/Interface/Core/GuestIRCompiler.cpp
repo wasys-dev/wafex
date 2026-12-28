@@ -89,6 +89,7 @@ unsigned snapshot_get_markers();
 void snapshot_begin_leaf_batch();
 void snapshot_end_leaf_batch();
 void snapshot_reset_batch_region(uint64_t entry_pc);
+void snapshot_inc_h1_w306_skipped_double_compile();
 #endif
 
 namespace Wafex::GuestIR {
@@ -2043,180 +2044,9 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     ReuseView.SessionId = Impl_->ReuseSessionId;
   }
 
-  bool ReusedFromCache = false;
-  if (CanUseReuse && !Impl_->PreRACir3Mode.Enabled && AutoGuard.ImplPtr == nullptr &&
-      Impl_->PreRAProbe == nullptr) {
-    thread_local CapturedIRListSnapshot DiffPCScratchSnap {};
-    CapturedIRListSnapshot& Snap = DiffPCScratchSnap;
-    std::optional<FEXCore::IR::IRListView> RepeatableView {};
-    ColdFrontendSnapshotMeta OutMeta {};
-    ReuseRejectReason Reason = ReuseRejectReason::None;
-    bool GotSnap = false;
-    bool GotRepeatable = false;
-    if (Impl_->ReuseSession != nullptr) {
-      if (Impl_->ReuseSession->MayContainEntryPC(EntryPC)) {
-        if (Impl_->ReuseExactFrontendCapture) {
-          GotRepeatable = Impl_->ReuseSession->TryReuseExactRepeatableView(
-              ReuseView, RepeatableView, OutMeta, Reason);
-        }
-        if (!GotRepeatable) {
-          GotRepeatable = Impl_->ReuseSession->TryReuseCommonFrontendRepeatableView(
-              ReuseView, RepeatableView, OutMeta, Reason);
-        }
-      }
-      if (!GotRepeatable && Impl_->ReuseDiffPCFrontendReuse && EnableMultiblock &&
-          Impl_->ReuseSession->MayContainContentPrefix(Code, CodeSize)) {
-        const FrontendPCRebindPolicy PiePol{
-            /*AllowRipRelativeData=*/true,
-            /*AllowExact64Call=*/true,
-            /*AllowSyscall=*/false,
-            /*AllowInSpanInlinedCall=*/Impl_->ReuseInSpanInlinedCall};
-        GotSnap = Impl_->ReuseSession->TryReuseByContentBlindDifferentPCView(
-            ReuseView, Snap, OutMeta, Reason, &PiePol);
-      }
-    } else {
-      ColdFrontendReuseKey LegacyKey {};
-      LegacyKey.GuestArch = ReuseView.GuestArch;
-      LegacyKey.EntryPC = ReuseView.EntryPC;
-      LegacyKey.BasePC = ReuseView.BasePC;
-      LegacyKey.RegionCodeSize = ReuseView.RegionCodeSize;
-      LegacyKey.DecodedBytes = ReuseView.DecodedBytes;
-      LegacyKey.HasPage2 = ReuseView.HasPage2;
-      LegacyKey.Page2Base = ReuseView.Page2Base;
-      LegacyKey.Page2Size = ReuseView.Page2Size;
-      LegacyKey.GuestBytes.assign(Code, Code + CodeSize);
-      LegacyKey.MaxInstructions = ReuseView.MaxInstructions;
-      LegacyKey.BudgetContextSafe = ReuseView.BudgetContextSafe;
-      LegacyKey.BudgetMemoryPages = ReuseView.BudgetMemoryPages;
-      LegacyKey.Compat32 = ReuseView.Compat32;
-      LegacyKey.EnableMultiblock = ReuseView.EnableMultiblock;
-      LegacyKey.EnableTailChaining = ReuseView.EnableTailChaining;
-      LegacyKey.HoistFastMemHelpers = ReuseView.HoistFastMemHelpers;
-      LegacyKey.ElideStraightlineBudgetCheck = ReuseView.ElideStraightlineBudgetCheck;
-      LegacyKey.InlineExternalTLB = ReuseView.InlineExternalTLB;
-      LegacyKey.ReadOnlyMemory = ReuseView.ReadOnlyMemory;
-      LegacyKey.TrapFlagOrSingleStep = ReuseView.TrapFlagOrSingleStep;
-      LegacyKey.AddressMode = ReuseView.AddressMode;
-      LegacyKey.DispatchMode = ReuseView.DispatchMode;
-      LegacyKey.RegionKind = ReuseView.RegionKind;
-      LegacyKey.CodePageEpoch = ReuseView.CodePageEpoch;
-      LegacyKey.PageAuthFlags = ReuseView.PageAuthFlags;
-      LegacyKey.SessionId = ReuseView.SessionId;
-      ColdFrontendArtifact CachedArt {};
-      if (Impl_->ReuseCache->TakeCommonFrontend(LegacyKey, CachedArt, Reason)) {
-        GotSnap = CapturedIRListSnapshot::RestoreFromArtifact(CachedArt, Snap);
-        OutMeta.DecodedInstructions = Snap.DecodedInstructions;
-        OutMeta.ExactExceptionBoundaryPC = Snap.ExactExceptionBoundaryPC;
-        OutMeta.VerifiedSnapshotReads = Snap.VerifiedSnapshotReads;
-        OutMeta.VerifiedMarkerCount = Snap.VerifiedMarkerCount;
-        OutMeta.MultiblockClosed = Snap.MultiblockClosed;
-      }
-    }
-    const uint32_t ExactDecodedBytes =
-        ((GotRepeatable || GotSnap) && OutMeta.ExactExceptionBoundaryPC > EntryPC &&
-         OutMeta.ExactExceptionBoundaryPC - EntryPC <= CodeSize)
-            ? static_cast<uint32_t>(OutMeta.ExactExceptionBoundaryPC - EntryPC)
-            : 0u;
-    const bool ViewPostRA = GotRepeatable
-        ? (RepeatableView.has_value() && RepeatableView->PostRA())
-        : (GotSnap && Snap.WasPostRA);
-    const uint32_t ViewInsns = GotRepeatable ? OutMeta.DecodedInstructions : Snap.DecodedInstructions;
-    if (ViewPostRA && ExactDecodedBytes > 0u) {
-      bool BoundSnapshot = true;
+  bool AlreadyTriedInlinedLeaf = false;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
-      BoundSnapshot = bind_snapshot(BasePC, Code, CodeSize);
-      if (BoundSnapshot) {
-        reset_snapshot_markers();
-        set_snapshot_marker_base(EntryPC);
-        set_snapshot_decoded_end(ExactDecodedBytes);
-        set_isolated_rmw((OutMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedRmw) != 0u);
-        set_isolated_split_store((OutMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedSplitStore) != 0u);
-      }
-      if (BoundSnapshot && OutMeta.CallSiteInsns != 0u && EnableMultiblock &&
-          EnableTailChaining && memory_snapshot() && snapshot_branch_page_allowed()) {
-        CallSite = {OutMeta.CallSiteInsns, OutMeta.CallSiteBytes, OutMeta.CallSiteTarget};
-        if (snapshot_try_request_branch_page(CallSite.Target)) {
-          return Result;
-        }
-      }
-#endif
-      if (BoundSnapshot) {
-        auto RestoredView = GotRepeatable ? *RepeatableView : Snap.RestoreIRListView();
-#if defined(WAFEX_SNAPSHOT_COMPILER)
-        CollectIRTelemetry(RestoredView, Result.Telemetry, true, ViewInsns, true);
-#else
-        CollectIRTelemetry(RestoredView, Result.Telemetry, true, ViewInsns, false);
-#endif
-        auto BlockImports = Imports;
-        if (Impl_->Thread && Impl_->Thread->CurrentFrame) {
-          BlockImports.NamedVectorConstants = Impl_->Thread->CurrentFrame->Pointers.NamedVectorConstants;
-        }
-        Compilation = FEXCore::CPU::CompileWasm64IR(
-            RestoredView, EntryPC, false, std::nullopt, BlockImports,
-            FEXCore::IR::OpSize::i64Bit);
-        Result.DecodedInstructions = ViewInsns;
-        Result.DecodedBytes = ExactDecodedBytes;
-        Result.Telemetry.PostRA = true;
-        Result.Telemetry.ReusedFrontendIR = true;
-        Result.Telemetry.FrontendDecodeCount = 0u;
-        Result.Telemetry.RARunCount = 0u;
-        Result.Telemetry.VerifiedSnapshotReads = OutMeta.VerifiedSnapshotReads;
-        Result.Telemetry.VerifiedMarkerCount = OutMeta.VerifiedMarkerCount;
-        ReusedFromCache = true;
-      }
-    }
-  }
-
-  if (!ReusedFromCache) {
-    if (!Impl_->CompileSingleRegionIR(
-            Arch, Spec, Imports,
-            Result.DecodedInstructions, &Result.Telemetry, Compilation, Result.Error,
-            EnableMultiblock && Arch == FEXCore::GuestArch::X86_64, &Result.DecodedBytes, Compat32,
-            EnableTailChaining ? &CallSite : nullptr,
-            Impl_->PreRAProbe != nullptr ? &PreRAPayload : nullptr,
-            CanUseReuse ? &ReuseView : nullptr)) {
-      return Result;
-    }
-    if (!BuiltinCtx.RejectReason.empty()) {
-      Result.PreRARejectReason = std::move(BuiltinCtx.RejectReason);
-      Result.PreRARejectOpName = std::move(BuiltinCtx.RejectOpName);
-    }
-    if (Result.Telemetry.ShortCircuitedBeforeRA) {
-#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
-      if (auto* Dest = snapshot_cold_destination(); Dest != nullptr) {
-        *Dest = PreRAPayload;
-      }
-#endif
-      Result.Success = true;
-      Result.ShortCircuitedBeforeRA = true;
-      Result.PreRAPayloadBytes = std::move(PreRAPayload);
-      return Result;
-    }
-  }
-#else
-  if (!Impl_->CompileSingleRegionIR(
-          Arch, Spec, Imports,
-          Result.DecodedInstructions, &Result.Telemetry, Compilation, Result.Error,
-          EnableMultiblock && Arch == FEXCore::GuestArch::X86_64, &Result.DecodedBytes, Compat32,
-          EnableTailChaining ? &CallSite : nullptr,
-          Impl_->PreRAProbe != nullptr ? &PreRAPayload : nullptr)) {
-    return Result;
-  }
-  if (Result.Telemetry.ShortCircuitedBeforeRA) {
-    Result.Success = true;
-    Result.ShortCircuitedBeforeRA = true;
-    Result.PreRAPayloadBytes = std::move(PreRAPayload);
-    return Result;
-  }
-#endif
-#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
-  if (const auto* Dest = snapshot_cold_destination(); Dest && !Dest->empty()) {
-    Result.Success = true;
-    return Result;
-  }
-#endif
-
-#if defined(WAFEX_SNAPSHOT_COMPILER)
+  auto TryEmitInlinedLeaf = [&]() -> bool {
   // H1-w306 (v1.9.40): Direct `call rel32` leaf inlining (same-page or 2-page via H1-w303).
   // Reuses CompileBatchRegionsExternalMM([Caller, Leaf, Cont]) with direct intra-module
   // return_call $Leaf and return_call $Cont while preserving literal `push fallthroughPC`
@@ -2355,16 +2185,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
                       Result.DecodedInstructions =
                           CallerInsns + LeafMod.DecodedInstructions[1] + LeafMod.DecodedInstructions[2];
                       Result.DecodedBytes = CallerBytes + LeafMod.DecodedBytes[2];
-                      if (Result.Telemetry.ReusedFrontendIR) {
-                        // Z2 W548: H1-w306 replaced the caller-only reused module
-                        // with a live 3-region [Caller, Leaf, Cont] compile; report
-                        // honest non-reused telemetry so main.cpp validates the real
-                        // path instead of tripping reuse_check_failed (markers=Cont).
-                        Result.Telemetry.ReusedFrontendIR = false;
-                        Result.Telemetry.FrontendDecodeCount += 3u;
-                        Result.Telemetry.RARunCount += 3u;
-                      }
-                      return Result;
+                      return true;
                     }
                   }
                 }
@@ -2374,6 +2195,208 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
         }
       }
     }
+  }
+    return false;
+  };
+#endif
+  bool ReusedFromCache = false;
+  if (CanUseReuse && !Impl_->PreRACir3Mode.Enabled && AutoGuard.ImplPtr == nullptr &&
+      Impl_->PreRAProbe == nullptr) {
+    thread_local CapturedIRListSnapshot DiffPCScratchSnap {};
+    CapturedIRListSnapshot& Snap = DiffPCScratchSnap;
+    std::optional<FEXCore::IR::IRListView> RepeatableView {};
+    ColdFrontendSnapshotMeta OutMeta {};
+    ReuseRejectReason Reason = ReuseRejectReason::None;
+    bool GotSnap = false;
+    bool GotRepeatable = false;
+    if (Impl_->ReuseSession != nullptr) {
+      if (Impl_->ReuseSession->MayContainEntryPC(EntryPC)) {
+        if (Impl_->ReuseExactFrontendCapture) {
+          GotRepeatable = Impl_->ReuseSession->TryReuseExactRepeatableView(
+              ReuseView, RepeatableView, OutMeta, Reason);
+        }
+        if (!GotRepeatable) {
+          GotRepeatable = Impl_->ReuseSession->TryReuseCommonFrontendRepeatableView(
+              ReuseView, RepeatableView, OutMeta, Reason);
+        }
+      }
+      if (!GotRepeatable && Impl_->ReuseDiffPCFrontendReuse && EnableMultiblock &&
+          Impl_->ReuseSession->MayContainContentPrefix(Code, CodeSize)) {
+        const FrontendPCRebindPolicy PiePol{
+            /*AllowRipRelativeData=*/true,
+            /*AllowExact64Call=*/true,
+            /*AllowSyscall=*/false,
+            /*AllowInSpanInlinedCall=*/Impl_->ReuseInSpanInlinedCall};
+        GotSnap = Impl_->ReuseSession->TryReuseByContentBlindDifferentPCView(
+            ReuseView, Snap, OutMeta, Reason, &PiePol);
+      }
+    } else {
+      ColdFrontendReuseKey LegacyKey {};
+      LegacyKey.GuestArch = ReuseView.GuestArch;
+      LegacyKey.EntryPC = ReuseView.EntryPC;
+      LegacyKey.BasePC = ReuseView.BasePC;
+      LegacyKey.RegionCodeSize = ReuseView.RegionCodeSize;
+      LegacyKey.DecodedBytes = ReuseView.DecodedBytes;
+      LegacyKey.HasPage2 = ReuseView.HasPage2;
+      LegacyKey.Page2Base = ReuseView.Page2Base;
+      LegacyKey.Page2Size = ReuseView.Page2Size;
+      LegacyKey.GuestBytes.assign(Code, Code + CodeSize);
+      LegacyKey.MaxInstructions = ReuseView.MaxInstructions;
+      LegacyKey.BudgetContextSafe = ReuseView.BudgetContextSafe;
+      LegacyKey.BudgetMemoryPages = ReuseView.BudgetMemoryPages;
+      LegacyKey.Compat32 = ReuseView.Compat32;
+      LegacyKey.EnableMultiblock = ReuseView.EnableMultiblock;
+      LegacyKey.EnableTailChaining = ReuseView.EnableTailChaining;
+      LegacyKey.HoistFastMemHelpers = ReuseView.HoistFastMemHelpers;
+      LegacyKey.ElideStraightlineBudgetCheck = ReuseView.ElideStraightlineBudgetCheck;
+      LegacyKey.InlineExternalTLB = ReuseView.InlineExternalTLB;
+      LegacyKey.ReadOnlyMemory = ReuseView.ReadOnlyMemory;
+      LegacyKey.TrapFlagOrSingleStep = ReuseView.TrapFlagOrSingleStep;
+      LegacyKey.AddressMode = ReuseView.AddressMode;
+      LegacyKey.DispatchMode = ReuseView.DispatchMode;
+      LegacyKey.RegionKind = ReuseView.RegionKind;
+      LegacyKey.CodePageEpoch = ReuseView.CodePageEpoch;
+      LegacyKey.PageAuthFlags = ReuseView.PageAuthFlags;
+      LegacyKey.SessionId = ReuseView.SessionId;
+      ColdFrontendArtifact CachedArt {};
+      if (Impl_->ReuseCache->TakeCommonFrontend(LegacyKey, CachedArt, Reason)) {
+        GotSnap = CapturedIRListSnapshot::RestoreFromArtifact(CachedArt, Snap);
+        OutMeta.DecodedInstructions = Snap.DecodedInstructions;
+        OutMeta.ExactExceptionBoundaryPC = Snap.ExactExceptionBoundaryPC;
+        OutMeta.VerifiedSnapshotReads = Snap.VerifiedSnapshotReads;
+        OutMeta.VerifiedMarkerCount = Snap.VerifiedMarkerCount;
+        OutMeta.MultiblockClosed = Snap.MultiblockClosed;
+      }
+    }
+    const uint32_t ExactDecodedBytes =
+        ((GotRepeatable || GotSnap) && OutMeta.ExactExceptionBoundaryPC > EntryPC &&
+         OutMeta.ExactExceptionBoundaryPC - EntryPC <= CodeSize)
+            ? static_cast<uint32_t>(OutMeta.ExactExceptionBoundaryPC - EntryPC)
+            : 0u;
+    const bool ViewPostRA = GotRepeatable
+        ? (RepeatableView.has_value() && RepeatableView->PostRA())
+        : (GotSnap && Snap.WasPostRA);
+    const uint32_t ViewInsns = GotRepeatable ? OutMeta.DecodedInstructions : Snap.DecodedInstructions;
+    if (ViewPostRA && ExactDecodedBytes > 0u) {
+      bool BoundSnapshot = true;
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+      BoundSnapshot = bind_snapshot(BasePC, Code, CodeSize);
+      if (BoundSnapshot) {
+        reset_snapshot_markers();
+        set_snapshot_marker_base(EntryPC);
+        set_snapshot_decoded_end(ExactDecodedBytes);
+        set_isolated_rmw((OutMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedRmw) != 0u);
+        set_isolated_split_store((OutMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedSplitStore) != 0u);
+      }
+      if (BoundSnapshot && OutMeta.CallSiteInsns != 0u && EnableMultiblock &&
+          EnableTailChaining && memory_snapshot() && snapshot_branch_page_allowed()) {
+        CallSite = {OutMeta.CallSiteInsns, OutMeta.CallSiteBytes, OutMeta.CallSiteTarget};
+        if (snapshot_try_request_branch_page(CallSite.Target)) {
+          return Result;
+        }
+      }
+#endif
+      if (BoundSnapshot) {
+        auto RestoredView = GotRepeatable ? *RepeatableView : Snap.RestoreIRListView();
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+        CollectIRTelemetry(RestoredView, Result.Telemetry, true, ViewInsns, true);
+#else
+        CollectIRTelemetry(RestoredView, Result.Telemetry, true, ViewInsns, false);
+#endif
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+        if (CallSite.Instructions != 0u) {
+          // Z2 W549: Try H1-w306 leaf-inlining BEFORE running caller-only CompileWasm64IR
+          // so we skip the discarded double-compile completely while reporting honest
+          // non-reused decode/RA counts (zero relaxation to main.cpp:750).
+          AlreadyTriedInlinedLeaf = true;
+          if (TryEmitInlinedLeaf()) {
+            snapshot_inc_h1_w306_skipped_double_compile();
+            Result.Telemetry.PostRA = true;
+            Result.Telemetry.ReusedFrontendIR = false;
+            Result.Telemetry.FrontendDecodeCount += 3u;
+            Result.Telemetry.RARunCount += 3u;
+            return Result;
+          }
+          // Declined leaf: restore snapshot marker state in case CompileBatchRegionsExternalMM ran.
+          reset_snapshot_markers();
+          set_snapshot_marker_base(EntryPC);
+          set_snapshot_decoded_end(ExactDecodedBytes);
+          set_isolated_rmw((OutMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedRmw) != 0u);
+          set_isolated_split_store((OutMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedSplitStore) != 0u);
+        }
+#endif
+        auto BlockImports = Imports;
+        if (Impl_->Thread && Impl_->Thread->CurrentFrame) {
+          BlockImports.NamedVectorConstants = Impl_->Thread->CurrentFrame->Pointers.NamedVectorConstants;
+        }
+        Compilation = FEXCore::CPU::CompileWasm64IR(
+            RestoredView, EntryPC, false, std::nullopt, BlockImports,
+            FEXCore::IR::OpSize::i64Bit);
+        Result.DecodedInstructions = ViewInsns;
+        Result.DecodedBytes = ExactDecodedBytes;
+        Result.Telemetry.PostRA = true;
+        Result.Telemetry.ReusedFrontendIR = true;
+        Result.Telemetry.FrontendDecodeCount = 0u;
+        Result.Telemetry.RARunCount = 0u;
+        Result.Telemetry.VerifiedSnapshotReads = OutMeta.VerifiedSnapshotReads;
+        Result.Telemetry.VerifiedMarkerCount = OutMeta.VerifiedMarkerCount;
+        ReusedFromCache = true;
+      }
+    }
+  }
+
+  if (!ReusedFromCache) {
+    if (!Impl_->CompileSingleRegionIR(
+            Arch, Spec, Imports,
+            Result.DecodedInstructions, &Result.Telemetry, Compilation, Result.Error,
+            EnableMultiblock && Arch == FEXCore::GuestArch::X86_64, &Result.DecodedBytes, Compat32,
+            EnableTailChaining ? &CallSite : nullptr,
+            Impl_->PreRAProbe != nullptr ? &PreRAPayload : nullptr,
+            CanUseReuse ? &ReuseView : nullptr)) {
+      return Result;
+    }
+    if (!BuiltinCtx.RejectReason.empty()) {
+      Result.PreRARejectReason = std::move(BuiltinCtx.RejectReason);
+      Result.PreRARejectOpName = std::move(BuiltinCtx.RejectOpName);
+    }
+    if (Result.Telemetry.ShortCircuitedBeforeRA) {
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+      if (auto* Dest = snapshot_cold_destination(); Dest != nullptr) {
+        *Dest = PreRAPayload;
+      }
+#endif
+      Result.Success = true;
+      Result.ShortCircuitedBeforeRA = true;
+      Result.PreRAPayloadBytes = std::move(PreRAPayload);
+      return Result;
+    }
+  }
+#else
+  if (!Impl_->CompileSingleRegionIR(
+          Arch, Spec, Imports,
+          Result.DecodedInstructions, &Result.Telemetry, Compilation, Result.Error,
+          EnableMultiblock && Arch == FEXCore::GuestArch::X86_64, &Result.DecodedBytes, Compat32,
+          EnableTailChaining ? &CallSite : nullptr,
+          Impl_->PreRAProbe != nullptr ? &PreRAPayload : nullptr)) {
+    return Result;
+  }
+  if (Result.Telemetry.ShortCircuitedBeforeRA) {
+    Result.Success = true;
+    Result.ShortCircuitedBeforeRA = true;
+    Result.PreRAPayloadBytes = std::move(PreRAPayload);
+    return Result;
+  }
+#endif
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  if (const auto* Dest = snapshot_cold_destination(); Dest && !Dest->empty()) {
+    Result.Success = true;
+    return Result;
+  }
+#endif
+
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  if (!AlreadyTriedInlinedLeaf && TryEmitInlinedLeaf()) {
+    return Result;
   }
 #endif
 
