@@ -968,8 +968,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       0x48u, 0x8du, 0x42u, 0x01u,
       0x48u, 0x0fu, 0x45u, 0xc2u,
       0xebu, 0x20u};
-  // 61. mov ah, dil; jmp +0x20
-  const uint8_t MovAhDilCode[] = {0x40u, 0x88u, 0xfcu, 0xebu, 0x20u};
+  // 61. mov ah, cl; mov dl, ah; jmp +0x20 (no REX: 0x88 0xcc = mov ah,cl; 0x88 0xe2 = mov dl,ah)
+  const uint8_t MovAhClCode[] = {0x88u, 0xccu, 0x88u, 0xe2u, 0xebu, 0x20u};
 
   std::memcpy(CodePage + 0x000u, MovCopyCode, sizeof(MovCopyCode));
   std::memcpy(CodePage + 0x040u, ZeroExtConstCode, sizeof(ZeroExtConstCode));
@@ -1031,7 +1031,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   std::memcpy(CodePage + 0xf40u, PslldVarCode, sizeof(PslldVarCode));
   std::memcpy(CodePage + 0xf60u, PsrldPsradVarCode, sizeof(PsrldPsradVarCode));
   std::memcpy(CodePage + 0xf80u, CmovIncCode, sizeof(CmovIncCode));
-  std::memcpy(CodePage + 0xfa0u, MovAhDilCode, sizeof(MovAhDilCode));
+  std::memcpy(CodePage + 0xfa0u, MovAhClCode, sizeof(MovAhClCode));
   const uint64_t RipMagic1 = 0x1122334455667788ULL;
   Wr64(CodePage + 0x527u, RipMagic1);
 
@@ -2112,15 +2112,18 @@ void TestRealFEXPreRAAndDifferentialOracle() {
     CHECK(OutS.Gpr[0] == 42ULL);
   }
 
-  // Case 60: mov ah, dil; jmp +0x20 (OP_BFXIL)
+  // Case 60: mov ah, cl; mov dl, ah; jmp +0x20 (high-byte insert/extract preserving upper bits)
   {
     const uint64_t Entry = CodeBase + 0xfa0u;
-    const auto Both = CaptureBoth("MovAhDil", Entry, sizeof(MovAhDilCode), 2u);
+    const auto Both = CaptureBoth("MovAhCl", Entry, sizeof(MovAhClCode), 3u);
     ExecState InS {}, OutS {};
-    InS.Gpr[0] = 0x1122'3344'5566'0077ULL; InS.Gpr[7] = 0xaau;
-    AssertPreRAPostRADiffMatch("MovAhDil", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
-                               1, Entry + sizeof(MovAhDilCode) + 0x20ULL, 2u, OutS);
-    CHECK(OutS.Gpr[0] == 0xaa77ULL || OutS.Gpr[0] == 0x1122'3344'5566'aa77ULL);
+    InS.Gpr[0] = 0x1122'3344'5566'0077ULL;
+    InS.Gpr[1] = 0xaau;
+    InS.Gpr[2] = 0xdead'beef'1234'5600ULL;
+    AssertPreRAPostRADiffMatch("MovAhCl", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                               1, Entry + sizeof(MovAhClCode) + 0x20ULL, 3u, OutS);
+    CHECK(OutS.Gpr[0] == 0x1122'3344'5566'aa77ULL);
+    CHECK(OutS.Gpr[2] == 0xdead'beef'1234'56aaULL);
   }
 
   Ctx->DestroyThread(Thread);
