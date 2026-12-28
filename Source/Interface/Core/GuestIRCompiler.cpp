@@ -5,7 +5,8 @@
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
 #include "Interpreter/ColdIR2BExport.h"
 #include "Interface/Core/JIT/LinkedGuestPCProof.h"
-void snapshot_observe_linked_pc(uint64_t Entry, uint32_t Status);
+bool snapshot_linked_pc_requested();
+void snapshot_observe_linked_pc(uint64_t Entry, uint32_t Status, int64_t Offset);
 // A non-null destination exists only for the separate CIR trial entry.
 std::vector<uint8_t>* snapshot_cold_destination();
 bool snapshot_cold_probe_active();
@@ -1138,13 +1139,15 @@ struct GuestIRCompiler::Impl {
       }
 #endif
 #if defined(WAFEX_SNAPSHOT_COMPILER) && defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
-      // Track only the actual post-RA input to this lowering. Never change
-      // compilation options or feed the result back into the compiler.
       if (!Compat32 && OutDecodedBytes && !snapshot_cold_destination()) {
         FEXCore::CPU::LinkedPCProofStatus Status {};
-        (void)FEXCore::CPU::ProveLinkedGuestPC(
+        const auto Offset = FEXCore::CPU::ProveLinkedGuestPC(
             *Generated.IRView, Region.EntryPC, *OutDecodedBytes, OutDecodedInsns, &Status);
-        snapshot_observe_linked_pc(Region.EntryPC, static_cast<uint32_t>(Status));
+        BlockImports.RelocatableGuestPC = Imports.RequestRelocatableGuestPC && Offset.has_value() &&
+            !Imports.DirectFunctionBaseIndex && Imports.DirectModuleTargets.empty() &&
+            Imports.DirectModuleReturnTargets.empty() && Imports.DirectModuleIndirectTargets.empty();
+        snapshot_observe_linked_pc(Region.EntryPC, static_cast<uint32_t>(Status),
+                                   BlockImports.RelocatableGuestPC ? *Offset : 0);
       }
 #endif
       OutCompilation = FEXCore::CPU::CompileWasm64IR(
@@ -1466,7 +1469,13 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   // Optional cross-execve persistent block cache (enabled via WAFEX_PERSISTENT_BLOCK_CACHE_DIR).
   // Key covers every input determining the emitted self-contained Wasm64 bytes.
   auto& BlockCache = FEXCore::CPU::PersistentBlockCache::Default();
-  const bool CacheActive = BlockCache.Enabled() && Code != nullptr && CodeSize > 0 && Impl_->PreRAProbe == nullptr;
+  bool RelocatableRequest = false;
+#if defined(WAFEX_SNAPSHOT_COMPILER) && defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  RelocatableRequest = snapshot_linked_pc_requested() && !Compat32 && LiveSpecGPRs.empty() &&
+      memory_snapshot() && dispatch_snapshot() && Arch == FEXCore::GuestArch::X86_64;
+#endif
+  const bool CacheActive = !RelocatableRequest && BlockCache.Enabled() && Code != nullptr &&
+      CodeSize > 0 && Impl_->PreRAProbe == nullptr;
   uint64_t CacheKeyHi = 0;
   uint64_t CacheKeyLo = 0;
   if (CacheActive) {
@@ -1555,6 +1564,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   const uint32_t BlockTypeIdx = Builder.GetOrAddType(CodeEmitter::BlockABIType());
 
   FEXCore::CPU::WasmSystemImports Imports {};
+  Imports.RequestRelocatableGuestPC = RelocatableRequest;
   Imports.DirectFlatGuestMemory = true;
   Imports.UseMem32Table32 = UseMem32;
   Imports.ElideStraightlineBudgetCheck = ElideStraightlineBudgetCheck && !EnableTailChaining;
