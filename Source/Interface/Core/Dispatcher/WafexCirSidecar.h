@@ -1401,7 +1401,24 @@ static inline void wafex_cir_sync_run_from_frame(const uint8_t *frame,
 }
 
 #if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
-/* WafexColdIR2BExecute declared solely in ColdIR2BExecute.h. */
+/* WafexColdIR2BExecute / ValidateBlob / ExecuteValidated declared solely in ColdIR2BExecute.h.
+ * On non-Wasm GCC/Clang builds, mark the optional fast-path symbols weak so standalone
+ * sidecar unit tests that stub WafexColdIR2BExecute without linking ColdIR2BExecute.c
+ * still link cleanly and fall back to WafexColdIR2BExecute. */
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__wasm__) && !defined(__cplusplus)
+extern int WafexColdIR2BValidateBlob(const uint8_t *buf, size_t buf_len,
+                                     uint8_t *out_meta_flags,
+                                     uint32_t *out_status) __attribute__((weak));
+extern int WafexColdIR2BExecuteValidated(uint8_t *frame, size_t frame_size,
+                                         const uint8_t *buf, size_t buf_len,
+                                         uint8_t meta_flags, uint32_t budget,
+                                         const WafexColdIRMemOps *mem_ops,
+                                         WafexColdIR2BResult *out_result) __attribute__((weak));
+#define WAFEX_CIR_HAS_PREVALIDATED_FN() \
+    (WafexColdIR2BValidateBlob != NULL && WafexColdIR2BExecuteValidated != NULL)
+#else
+#define WAFEX_CIR_HAS_PREVALIDATED_FN() (1)
+#endif
 #endif
 
 /* Single-pass equivalent of TryExec's pre-PTE short-circuit predicates. */
@@ -1688,20 +1705,25 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
                               step_budget, &sc->auth.mem_ops, &cres);
     } else {
 #if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
-        if ((rec->validated_meta & (uint8_t)WAFEX_CIR3_META_VALIDATED) == 0u) {
-            uint8_t meta = 0u;
-            uint32_t vst = 0u;
-            if (!WafexColdIR2BValidateBlob(rec->blob, rec->blob_len, &meta, &vst)) {
-                ok = 0;
-                cres.status = vst;
+        if (WAFEX_CIR_HAS_PREVALIDATED_FN()) {
+            if ((rec->validated_meta & (uint8_t)WAFEX_CIR3_META_VALIDATED) == 0u) {
+                uint8_t meta = 0u;
+                uint32_t vst = 0u;
+                if (!WafexColdIR2BValidateBlob(rec->blob, rec->blob_len, &meta, &vst)) {
+                    ok = 0;
+                    cres.status = vst;
+                } else {
+                    rec->validated_meta = meta;
+                    ok = WafexColdIR2BExecuteValidated(frame, frame_size, rec->blob, rec->blob_len,
+                                                       meta, step_budget, &sc->auth.mem_ops, &cres);
+                }
             } else {
-                rec->validated_meta = meta;
                 ok = WafexColdIR2BExecuteValidated(frame, frame_size, rec->blob, rec->blob_len,
-                                                   meta, step_budget, &sc->auth.mem_ops, &cres);
+                                                   rec->validated_meta, step_budget, &sc->auth.mem_ops, &cres);
             }
         } else {
-            ok = WafexColdIR2BExecuteValidated(frame, frame_size, rec->blob, rec->blob_len,
-                                               rec->validated_meta, step_budget, &sc->auth.mem_ops, &cres);
+            ok = WafexColdIR2BExecute(frame, frame_size, rec->blob, rec->blob_len,
+                                      step_budget, &sc->auth.mem_ops, &cres);
         }
 #else
         ok = 0;
