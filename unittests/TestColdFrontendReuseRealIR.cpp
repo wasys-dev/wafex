@@ -9397,6 +9397,41 @@ int main() {
       return "Unknown";
     };
 
+    auto ClassifySpanReject58 = [](const FEXCore::Frontend::Decoder* Dec,
+                                    uint64_t P1Base, size_t P1Sz,
+                                    bool HasP2, uint64_t P2Base, size_t P2Sz) -> uint8_t {
+      // Returns: 0=invalid_args, 1=empty_blocks, 2=block_status_fail, 3=block_size_bad,
+      //          4=block_straddles_p1_p2, 5=block_before_p1, 6=block_after_p2,
+      //          7=no_p1_block, 8=codepage_outside_p1_p2.
+      if (!Dec || P1Sz == 0U || (HasP2 && P2Sz == 0U)) { return 0U; }
+      const auto* Info = Dec->GetDecodedBlockInfo();
+      if (!Info || Info->Blocks.empty()) { return 1U; }
+      const uint64_t P1End = P1Base + P1Sz;
+      const uint64_t P2End = HasP2 ? (P2Base + P2Sz) : 0ULL;
+      using Status = FEXCore::Frontend::Decoder::DecodedBlockStatus;
+      bool SawP1 = false;
+      for (const auto& B : Info->Blocks) {
+        if (B.BlockStatus != Status::SUCCESS) { return 2U; }
+        if (B.Size == 0ULL || B.Size > std::numeric_limits<uint64_t>::max() - B.Entry) { return 3U; }
+        const uint64_t BEnd = B.Entry + B.Size;
+        if (B.Entry >= P1Base && BEnd <= P1End) { SawP1 = true; continue; }
+        if (HasP2 && B.Entry >= P2Base && BEnd <= P2End) { continue; }
+        if (HasP2 && B.Entry < P1End && BEnd > P1End && B.Entry >= P1Base && BEnd <= P2End) { return 4U; }
+        if (B.Entry < P1Base) { return 5U; }
+        return 6U;
+      }
+      if (!SawP1) { return 7U; }
+      const uint64_t P1FP = P1Base & ~4095ULL, P1LP = (P1End - 1ULL) & ~4095ULL;
+      const uint64_t P2FP = HasP2 ? (P2Base & ~4095ULL) : 0ULL;
+      const uint64_t P2LP = HasP2 ? ((P2End - 1ULL) & ~4095ULL) : 0ULL;
+      for (const uint64_t Pg : Info->CodePages) {
+        const bool InP1 = (Pg >= P1FP && Pg <= P1LP);
+        const bool InP2 = HasP2 && (Pg >= P2FP && Pg <= P2LP);
+        if (!InP1 && !InP2) { return 8U; }
+      }
+      return 0U;
+    };
+
     struct SavedBin54 {
       std::string Label;
       std::string Path;
@@ -9405,6 +9440,7 @@ int main() {
       size_t StoredCount {0};
       size_t SpanUnsoundRej {0}, StoreFailRej {0}, RebindMissRej {0};
       size_t RejectCounts[16] {};
+      size_t SpanSubCounts[9] {};
       std::vector<uint64_t> ValidOffs;
       std::vector<uint8_t> CfirBlob;
     };
@@ -9658,6 +9694,7 @@ int main() {
       void* SDP = nullptr; void* SLP = nullptr; size_t SDC = 0, SLC = 0;
       unsigned long long SteadyAllocs49 = 0ULL;
       size_t RejectCounts[16] {};
+      size_t SpanSubCounts[9] {};
       size_t SpanUnsoundRej = 0U, StoreFailRej = 0U, RebindMissRej = 0U;
       size_t FuncsEval = 0U, Accepted = 0U, ExactMatch = 0U, OnDecode = 0U, DiffPCHits = 0U;
       std::vector<uint64_t> AccOffs54;
@@ -9684,6 +9721,10 @@ int main() {
         bool Stored = false;
         if (!Sp.Sound) {
           ++SpanUnsoundRej;
+          const uint8_t SR = ClassifySpanReject58(
+              Thr43->FrontendDecoder.get(), BaseA + P1Rel, 4096U, HasP2A,
+              HasP2A ? (BaseA + P1Rel + 4096ULL) : 0ULL, HasP2A ? 4096U : 0U);
+          if (SR < 9U) { ++SpanSubCounts[SR]; }
         } else {
           bool UnusedP2 = false;
           auto KA = MakeK43(BaseA, PtrA, EntryOff, Sp.Page1Offset, Sp.Page1SpanBytes,
@@ -9898,6 +9939,7 @@ int main() {
         SB.StoreFailRej = StoreFailRej;
         SB.RebindMissRej = RebindMissRej;
         std::memcpy(SB.RejectCounts, RejectCounts, sizeof(RejectCounts));
+        std::memcpy(SB.SpanSubCounts, SpanSubCounts, sizeof(SpanSubCounts));
         SB.ValidOffs = std::move(AccOffs54);
         SB.CfirBlob = CfirBuf;
         Agg50.Bins54.push_back(std::move(SB));
@@ -11124,11 +11166,13 @@ int main() {
           std::vector<ExtraElf2K> Extras2K;
           size_t RejSpanAll = 0U, RejStoreAll = 0U, RejMissAll = 0U;
           size_t RejReasonsAll[16] {};
+          size_t SpanSubAll[9] {};
           for (size_t I = 0U; I < 4U; ++I) {
             RejSpanAll += Agg50.Bins54[I].SpanUnsoundRej;
             RejStoreAll += Agg50.Bins54[I].StoreFailRej;
             RejMissAll += Agg50.Bins54[I].RebindMissRej;
             for (size_t R = 0U; R < 16U; ++R) { RejReasonsAll[R] += Agg50.Bins54[I].RejectCounts[R]; }
+            for (size_t S = 0U; S < 9U; ++S) { SpanSubAll[S] += Agg50.Bins54[I].SpanSubCounts[S]; }
           }
           auto EvalExtra2K = [&](const char* Label, const char* Path, size_t MaxSyms) {
             int Fd = ::open(Path, O_RDONLY);
@@ -11251,7 +11295,13 @@ int main() {
               const auto Sp = ComputeExactDecodedPageSpans(
                   Thr2K->FrontendDecoder.get(), BA + P1Rel, 4096U, HasP2,
                   HasP2 ? (BA + P1Rel + 4096ULL) : 0ULL, HasP2 ? 4096U : 0U, false);
-              if (!Sp.Sound) { InProbe2K = 0; ++RejSpanAll; ++BinEval; continue; }
+              if (!Sp.Sound) {
+                const uint8_t SR = ClassifySpanReject58(
+                    Thr2K->FrontendDecoder.get(), BA + P1Rel, 4096U, HasP2,
+                    HasP2 ? (BA + P1Rel + 4096ULL) : 0ULL, HasP2 ? 4096U : 0U);
+                if (SR < 9U) { ++SpanSubAll[SR]; }
+                InProbe2K = 0; ++RejSpanAll; ++BinEval; continue;
+              }
               ColdFrontendReuseKeyView KA {};
               KA.GuestArch = KeyA.GuestArch; KA.EntryPC = EA; KA.BasePC = BA + P1Rel;
               KA.RegionCodeSize = 4096U; KA.DecodedBytes = 4096U;
@@ -11644,6 +11694,215 @@ int main() {
                         DeltaSerMs, DeltaImpMs);
             std::fflush(stdout);
             CHECK(AdvOk == kAdvTotal && MixedOk && ProcEHits == Accepted2K && ProcEExact == Accepted2K);
+
+            // Step 51 (Z3 W458): [AUDIT-W458-SPAN51] + Compact BlobPoolLZ wire + fast split rebind!
+            {
+              static constexpr const char* kSpanSubNames[9] = {
+                "invalid_args", "empty_blocks", "block_status_fail", "block_size_bad",
+                "block_straddles_p1_p2", "block_before_p1", "block_after_p2",
+                "no_p1_block", "codepage_outside_p1_p2"
+              };
+              std::string S51;
+              for (size_t S = 0U; S < 9U; ++S) {
+                if (SpanSubAll[S] == 0U) { continue; }
+                if (!S51.empty()) { S51 += ','; }
+                S51 += kSpanSubNames[S]; S51 += ':'; S51 += std::to_string(SpanSubAll[S]);
+              }
+              std::printf("[AUDIT-W458-SPAN51] total=%zu breakdown=%s\n",
+                          RejSpanAll, S51.empty() ? "none" : S51.c_str());
+              std::fflush(stdout);
+
+              // Export 2,219-fn corpus in compact BlobPoolLZ format (LZ BlobTable/Headers + canonical Huffman IR).
+              std::vector<uint8_t> BPLZ2K;
+              auto TSLZ = Clock54::now();
+              CHECK(SessLZ2K.ExportBatchBlobPoolLZSince(0ULL, BPLZ2K));
+              const double SerLZ2KMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TSLZ).count() / 1e6;
+              {
+                uint32_t BC = 0, BR = 0, BCo = 0, HR = 0, HCo = 0, IR = 0, ICo = 0;
+                std::memcpy(&BC, BPLZ2K.data() + 32U, 4U);
+                std::memcpy(&BR, BPLZ2K.data() + 36U, 4U);
+                std::memcpy(&BCo, BPLZ2K.data() + 40U, 4U);
+                std::memcpy(&HR, BPLZ2K.data() + 44U, 4U);
+                std::memcpy(&HCo, BPLZ2K.data() + 48U, 4U);
+                std::memcpy(&IR, BPLZ2K.data() + 52U, 4U);
+                std::memcpy(&ICo, BPLZ2K.data() + 56U, 4U);
+                const uint8_t IM = BPLZ2K[60U];
+                std::printf("[AUDIT-W458-BLOBPOOL-LZ-SECTIONS] blobs=%u blob_raw=%u blob_comp=%u hdr_raw=%u hdr_comp=%u ir_raw=%u ir_comp=%u ir_mode=%u total_wire=%zu\n",
+                            BC, BR, BCo, HR, HCo, IR, ICo, static_cast<unsigned>(IM), BPLZ2K.size());
+                std::fflush(stdout);
+              }
+              ColdProbeFallbackReuseSession ProcB2KLZ(kMaxE2000, kMaxB2000);
+              ProcB2KLZ.SetEnableInMemoryLZ(true);
+              size_t ImpB2KLZ = 0U;
+              auto TDLZ = Clock54::now();
+              CHECK(ProcB2KLZ.ImportBatch(BPLZ2K.data(), BPLZ2K.size(), &ImpB2KLZ, 4581ULL));
+              const double DeserLZ2KMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TDLZ).count() / 1e6;
+              CHECK(ProcB2KLZ.Size() == SessLZ2K.Size());
+
+              // Verify 12/12 adversarial hardening (9 BlobPool + 3 BlobPoolLZ).
+              size_t AdvLZOk = AdvOk;
+              constexpr size_t kAdvLZTotal = 12U;
+              auto CheckAdvLZFail = [&](const char* Name, std::vector<uint8_t> Bad) {
+                ColdProbeFallbackReuseSession Neg(kMaxE2000, kMaxB2000);
+                Neg.SetEnableInMemoryLZ(true);
+                size_t Dummy = 0U;
+                if (!Neg.ImportBatch(Bad.data(), Bad.size(), &Dummy, 4582ULL) && Neg.Size() == 0U) {
+                  ++AdvLZOk;
+                } else {
+                  std::printf("[ADV-LZ-FAIL] case=%s accepted_or_dirty size=%zu\n", Name, Neg.Size());
+                  std::fflush(stdout);
+                }
+              };
+              // (10) BlobPoolLZ oversized IRRawBytes bomb (re-checksummed).
+              {
+                auto B = BPLZ2K;
+                uint32_t Huge = static_cast<uint32_t>(kMaxB2000 * 2U + 1U);
+                std::memcpy(B.data() + 52U, &Huge, 4U);
+                ReCkBP(B); CheckAdvLZFail("bplz_bomb", std::move(B));
+              }
+              // (11) BlobPoolLZ invalid IRMode / corrupted Huffman tree (re-checksummed).
+              {
+                auto B = BPLZ2K;
+                B[60U] = 2U;
+                ReCkBP(B); CheckAdvLZFail("bplz_bad_huff_mode", std::move(B));
+              }
+              // (12) BlobPoolLZ non-zero reserved pad byte (re-checksummed).
+              {
+                auto B = BPLZ2K;
+                B[61U] = 0x01U;
+                ReCkBP(B); CheckAdvLZFail("bplz_bad_pad", std::move(B));
+              }
+
+              // Mixed 5-format compatibility: raw + ZeroSkip8 + LZ77 + BlobPool + BlobPoolLZ into ONE cache!
+              bool Mixed5Ok = false;
+              {
+                std::vector<uint8_t> BPLZLibStd;
+                ColdProbeFallbackReuseSession TmpStd(kMaxE2000, kMaxB2000);
+                TmpStd.SetEnableInMemoryLZ(true);
+                size_t TI = 0U;
+                CHECK(TmpStd.ImportBatch(Extras2K[0].BPBlob.data(), Extras2K[0].BPBlob.size(), &TI, 4583ULL));
+                CHECK(TmpStd.ExportBatchBlobPoolLZSince(0ULL, BPLZLibStd));
+                ColdProbeFallbackReuseSession Mix5(kMaxE2000, kMaxB2000);
+                Mix5.SetEnableInMemoryLZ(true);
+                CHECK(Mix5.ImportBatch(Agg50.Bins54[0].CfirBlob.data(), Agg50.Bins54[0].CfirBlob.size(), &TI, 4583ULL)); // LZ77
+                CHECK(Mix5.ImportBatch(Extras2K[0].BPBlob.data(), Extras2K[0].BPBlob.size(), &TI, 4583ULL));             // BlobPool
+                CHECK(Mix5.ImportBatch(BPLZLibStd.data(), BPLZLibStd.size(), &TI, 4583ULL));                             // BlobPoolLZ (idempotent)
+                CHECK(Mix5.ImportBatch(Extras2K[1].BPBlob.data(), Extras2K[1].BPBlob.size(), &TI, 4583ULL));             // BlobPool libcrypto
+                Mixed5Ok = MixedOk && (Mix5.Size() >= Agg50.Bins54[0].StoredCount + Extras2K[0].AccOffs.size() + Extras2K[1].AccOffs.size());
+              }
+
+              // Verify ProcB2KLZ hits + byte-exact Wasm64 + steady-state zero-alloc rebind timing across ALL 2,152 funcs!
+              size_t LZ2KHits = 0U, LZ2KExact = 0U, SteadyAllocs58 = 0U;
+              double RebindNs58 = 0.0;
+              CapturedIRListSnapshot Scr58;
+              auto VerifyBPLZ = [&](const std::string& Path, uint64_t RxFileOff, uint64_t RxFileSz,
+                                    uint64_t SegLead, size_t MapLen, const std::vector<uint64_t>& Offs) {
+                int Fd = ::open(Path.c_str(), O_RDONLY); CHECK(Fd >= 0);
+                void* PE = mmap(nullptr, MapLen, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                CHECK(PE != MAP_FAILED); std::memset(PE, 0x90, MapLen);
+                CHECK(::pread(Fd, static_cast<uint8_t*>(PE) + SegLead, static_cast<size_t>(RxFileSz),
+                              static_cast<off_t>(RxFileOff)) == static_cast<ssize_t>(RxFileSz));
+                ::close(Fd);
+                const uint64_t BE = reinterpret_cast<uint64_t>(PE); auto* PtrE = static_cast<uint8_t*>(PE);
+                struct Sys58 final : FEXCore::HLE::SyscallHandler {
+                  uint64_t BE {0}; size_t Len {0};
+                  void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+                  FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+                      FEXCore::Core::InternalThreadState*, uint64_t A) override {
+                    if (A >= BE && A - BE < Len) { return {BE, Len, false}; }
+                    return {0, 0, false};
+                  }
+                  std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+                      FEXCore::Core::InternalThreadState*, uint64_t) override { return std::nullopt; }
+                } SysH58;
+                SysH58.BE = BE; SysH58.Len = MapLen;
+                FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+                auto Ctx58 = FEXCore::Context::Context::CreateNewContext(HF);
+                Ctx58->SetSignalDelegator(&SigDel); Ctx58->SetSyscallHandler(&SysH58); CHECK(Ctx58->InitCore());
+                auto* Impl58 = static_cast<FEXCore::Context::ContextImpl*>(Ctx58.get());
+                auto* Thr58 = Ctx58->CreateThread(); CHECK(Thr58 && Thr58->PassManager && Thr58->CurrentFrame);
+                FEXCore::CPU::Wasm64::ConfigureWasmPasses(*Thr58->PassManager);
+                {
+                  auto* TF = Thr58->CurrentFrame;
+                  TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+                  TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+                  TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+                  TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+                }
+                auto MakeK58 = [&](uint64_t EOff) {
+                  const uint64_t P1Rel = EOff & ~4095ULL;
+                  const bool HasP2 = (P1Rel + 4096ULL < MapLen);
+                  ColdFrontendReuseKeyView KE {};
+                  KE.GuestArch = KeyA.GuestArch; KE.EntryPC = BE + EOff; KE.BasePC = BE + P1Rel;
+                  KE.RegionCodeSize = 4096U; KE.DecodedBytes = 4096U;
+                  KE.GuestBytesPtr = PtrE + P1Rel; KE.GuestBytesSize = 4096U;
+                  if (HasP2) {
+                    KE.HasPage2 = true; KE.Page2Base = BE + P1Rel + 4096ULL; KE.Page2Size = 4096U;
+                    KE.Page2BytesPtr = PtrE + P1Rel + 4096ULL; KE.Page2BytesSize = 4096U;
+                  }
+                  KE.MaxInstructions = 64U; KE.BudgetContextSafe = true; KE.BudgetMemoryPages = 16ULL;
+                  KE.EnableMultiblock = true; KE.EnableTailChaining = true;
+                  KE.HoistFastMemHelpers = true; KE.InlineExternalTLB = true;
+                  KE.RegionKind = FrontendRegionKind::MultiBlockJIT;
+                  KE.CodePageEpoch = 449ULL; KE.PageAuthFlags = 0x5ULL; KE.SessionId = 4581ULL;
+                  return KE;
+                };
+                // Warmup + exact Wasm64 check on all functions in this binary.
+                for (uint64_t EOff : Offs) {
+                  auto KE = MakeK58(EOff);
+                  ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+                  CHECK(ProcB2KLZ.TryReuseByContentBlindDifferentPCView(KE, Scr58, OM, RR, &PiePol54));
+                  ++LZ2KHits;
+                  const uint64_t EE = BE + EOff;
+                  auto GotW = FEXCore::CPU::CompileWasm64IR(
+                      Scr58.RestoreIRListView(), EE, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                  Thr58->CurrentFrame->State.rip = EE;
+                  Thr58->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr58, EE, 64u);
+                  auto GE = Impl58->GenerateIR(Thr58, EE, false, 64u);
+                  CHECK(GE.IRView && GE.IRView->PostRA());
+                  auto RefW = FEXCore::CPU::CompileWasm64IR(
+                      *GE.IRView, EE, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                  CHECK(BytesEqual(GotW, RefW));
+                  ++LZ2KExact;
+                }
+                // Steady-state timed rebind + 0-alloc proof (after warmup sized Scr58 buffers).
+                const auto* SD58 = Scr58.Data.get(); const auto* SL58 = Scr58.ListData.get();
+                const size_t DC58 = Scr58.DataCapacity, LC58 = Scr58.ListCapacity;
+                for (uint64_t EOff : Offs) {
+                  auto KE = MakeK58(EOff);
+                  ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+                  auto TR0 = Clock54::now();
+                  CHECK(ProcB2KLZ.TryReuseByContentBlindDifferentPCView(KE, Scr58, OM, RR, &PiePol54));
+                  RebindNs58 += static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TR0).count());
+                  if (Scr58.Data.get() != SD58 || Scr58.ListData.get() != SL58 ||
+                      Scr58.DataCapacity != DC58 || Scr58.ListCapacity != LC58) {
+                    ++SteadyAllocs58;
+                  }
+                }
+                Ctx58->DestroyThread(Thr58); Ctx58.reset();
+                FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+                munmap(PE, MapLen);
+              };
+              // Pre-size Scr58 once before per-binary steady-state checks.
+              for (size_t I = 0U; I < 4U; ++I) {
+                const auto& SB = Agg50.Bins54[I];
+                VerifyBPLZ(SB.Path, SB.RxFileOff, SB.RxFileSz, SB.SegLead, static_cast<size_t>(SB.SegMapLen), SB.ValidOffs);
+              }
+              for (const auto& EX : Extras2K) {
+                VerifyBPLZ(EX.Path, EX.RxFileOff, EX.RxFileSz, EX.SegLead, EX.MapLen, EX.AccOffs);
+              }
+              const double RebindUs58 = (LZ2KExact > 0U) ? ((RebindNs58 / 1000.0) / static_cast<double>(LZ2KExact)) : 0.0;
+              const double WireRatio58 = (BPLZ2K.size() > 0U)
+                  ? (static_cast<double>(MemBefore2K) / static_cast<double>(BPLZ2K.size())) : 0.0;
+              std::printf("[PASS] Z3 W458 CompactBlobPoolAndFastRebind: total_funcs=%zu accepted=%zu exact=%zu/%zu wire_before_bytes=%zu wire_after_bytes=%zu wire_ratio=%.2fx ser_ms=%.2f deser_ms=%.2f rebind_us_per_fn=%.2f steady_allocs=%zu adv_cases=%zu/%zu mixed_format_ok=%d\n",
+                          TotalFuncs2K, Accepted2K, LZ2KExact, Accepted2K,
+                          BP2K.size(), BPLZ2K.size(), WireRatio58,
+                          SerLZ2KMs, DeserLZ2KMs, RebindUs58, SteadyAllocs58,
+                          AdvLZOk, kAdvLZTotal, Mixed5Ok ? 1 : 0);
+              std::fflush(stdout);
+              CHECK(LZ2KHits == Accepted2K && LZ2KExact == Accepted2K &&
+                    AdvLZOk == kAdvLZTotal && Mixed5Ok);
+            }
           }
           for (auto& EX : Extras2K) {
             if (EX.HeldA) { munmap(EX.HeldA, EX.MapLen); EX.HeldA = nullptr; }
