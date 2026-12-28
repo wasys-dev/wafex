@@ -4927,18 +4927,21 @@ int main() {
     const uint64_t BaseA = ExecBases[0];
     const uint64_t BaseB = ExecBases[1];
 
-    struct LocalSysH30 : public FEXCore::HLE::SyscallHandler {
+    struct LocalSysH30 final : public FEXCore::HLE::SyscallHandler {
       uint64_t Bases[4] {};
-      uint64_t HandleSyscall(FEXCore::Core::CpuStateFrame*, FEXCore::HLE::SyscallArguments*) override { return 0; }
-      std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
-          FEXCore::Core::InternalThreadState*, uint64_t) override { return std::nullopt; }
-      bool IsAddressRangeExecutable(uint64_t Addr, uint64_t Size) override {
+      void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+      FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+          FEXCore::Core::InternalThreadState*, uint64_t Address) override {
         for (size_t E = 0; E < 4U; ++E) {
-          if (Addr >= Bases[E] && Size <= 4096ULL && Addr + Size <= Bases[E] + 4096ULL) {
-            return true;
+          if (Address >= Bases[E] && Address - Bases[E] < 4096ULL) {
+            return {Bases[E], 4096ULL, false};
           }
         }
-        return false;
+        return {0, 0, false};
+      }
+      std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+          FEXCore::Core::InternalThreadState*, uint64_t) override {
+        return std::nullopt;
       }
     } SysH30;
     for (size_t E = 0; E < 4U; ++E) { SysH30.Bases[E] = ExecBases[E]; }
