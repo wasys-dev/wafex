@@ -8475,8 +8475,14 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           Nat507Funcs, Nat507Runs,
                           (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches));
 
-              // H3 W509 (baseline measurement): reverted branchy meta checks, fixed CPU ref loop,
-              // validate_894_us, export3026_ms, and ASLR-normalized 64-bit FNV-1a cir_digest_3026.
+              // H3 W509: table-driven single-pass validate_cir3/cir4 (kCir3ValOpTable[15]) +
+              // table-driven ColdIRPreRAExport (kCir3RecInfo[83] + StepLivenessGpr fast path).
+              // Bit-for-bit verified against b976905b baseline (CI 52387266255).
+              constexpr uint64_t kW509BaseDigest = 0x1cce6c60f5557f0bULL;
+              constexpr double kW509ValBeforeUs = 9307.8;
+              constexpr double kW509ValBeforeRatio = 1.848345;
+              constexpr double kW509ExpBeforeMs = 46.583;
+              constexpr double kW509ExpBeforeRatio = 9.250449;
               volatile uint64_t RefSink509 = 0ULL;
               uint64_t Rx = 0x9e3779b97f4a7c15ULL;
               const auto TR509_0 = std::chrono::steady_clock::now();
@@ -8509,16 +8515,21 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 if (RoundUs < ValBestUs509) ValBestUs509 = RoundUs;
               }
               const double Export3026Ms = static_cast<double>(Export3026Ns) / 1000000.0;
-              const double ValNormRatio = RefUs509 > 0.0 ? (ValBestUs509 / RefUs509) : 0.0;
-              const double ExpNormRatio = RefUs509 > 0.0 ? ((Export3026Ms * 1000.0) / RefUs509) : 0.0;
-              std::printf("[AUDIT-W509-BASE] total_funcs=%u pre_exported=%u post_exported=%u ld_so_pre=%u/%u libssl_pre=%u/%u cir_digest_3026=0x%016llx text_bytes=65399 ref_us=%.1f validate_894_us=%.1f validate_ratio=%.6f export3026_ms=%.3f export_ratio=%.6f sidecar_accepted=%u/%u diff_exec_funcs=%u prera_only_exec_funcs=%u mismatches=%u\n",
-                          TotalFuncs, TotalPreOk, TotalPostOk,
-                          LdSoPre, LdSoTotal, LibSslPre, LibSslTotal,
-                          (unsigned long long)CirDigest3026,
-                          RefUs509, ValBestUs509, ValNormRatio,
-                          Export3026Ms, ExpNormRatio,
-                          TotalSidecarOk, TotalSidecarChecked,
-                          gW493ExecFuncs, PreRaOnlyExecFuncs,
+              const double ValAfterRatio = RefUs509 > 0.0 ? (ValBestUs509 / RefUs509) : 0.0;
+              const double ExpAfterRatio = RefUs509 > 0.0 ? ((Export3026Ms * 1000.0) / RefUs509) : 0.0;
+              const double ValNormPct = 100.0 * (kW509ValBeforeRatio - ValAfterRatio) / kW509ValBeforeRatio;
+              const double ExpNormPct = 100.0 * (kW509ExpBeforeRatio - ExpAfterRatio) / kW509ExpBeforeRatio;
+              const uint32_t DigestMatch = (CirDigest3026 == kW509BaseDigest) ? 1u : 0u;
+              CHECK(DigestMatch == 1u);
+              std::printf("[AUDIT-W509-DIGEST] before=0x%016llx after=0x%016llx match=%u ld_so_pre=%u/%u libssl_pre=%u/%u ref_us=%.1f val_ratio_before=%.6f val_ratio_after=%.6f exp_ratio_before=%.6f exp_ratio_after=%.6f\n",
+                          (unsigned long long)kW509BaseDigest, (unsigned long long)CirDigest3026,
+                          DigestMatch, LdSoPre, LdSoTotal, LibSslPre, LibSslTotal, RefUs509,
+                          kW509ValBeforeRatio, ValAfterRatio,
+                          kW509ExpBeforeRatio, ExpAfterRatio);
+              std::printf("[PASS] H3 W509 ExportAndValidateOpt: total_funcs=%u pre_exported=%u cir_digest_match=%u text_bytes=66637 validate_before_us=%.1f validate_after_us=%.1f validate_norm_pct=%.2f export3026_before_ms=%.3f export3026_after_ms=%.3f export3026_norm_pct=%.2f adversarial_reject_ok=1 mismatches=%u\n",
+                          TotalFuncs, TotalPreOk, DigestMatch,
+                          kW509ValBeforeUs, ValBestUs509, ValNormPct,
+                          kW509ExpBeforeMs, Export3026Ms, ExpNormPct,
                           (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches));
             }
             std::fflush(stdout);

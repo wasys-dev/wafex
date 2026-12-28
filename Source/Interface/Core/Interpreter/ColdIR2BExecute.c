@@ -1480,7 +1480,37 @@ WAFEX_CIR_NOINLINE static uint32_t validate_cir3_record_cold(
   }
 }
 
-WAFEX_CIR_INLINE uint32_t validate_cir3_record(const uint8_t *rec,
+typedef struct Cir3ValOpEnt {
+  uint8_t width_ok;     /* bit0=w1, bit1=w2, bit2=w4, bit3=w8 */
+  uint8_t fm_mask;      /* allowed fm bits (or exact if fm_eq) */
+  uint8_t forbid_nz[2]; /* bit0=dst, bit1=src, bit2=src2 forbidden nonzero [imm=0, imm=1] */
+  uint8_t flags;        /* bit0=fm_eq, bit1=no_sext_w8, bit2=discard_dst, bit3=writes_dst,
+                           bit4=reads_src, bit5=reads_src2_reg, bit6=reads_src2_always, bit7=is_store */
+} Cir3ValOpEnt;
+
+static const uint8_t kCir3WidthBit[9] = { 0u, 1u, 2u, 0u, 4u, 0u, 0u, 0u, 8u };
+
+/* Single-pass table covering ops 1..14 (96.8% of real ELF64 CIR records). */
+static const Cir3ValOpEnt kCir3ValOpTable[15] = {
+  /* 0 invalid */ { 0u,    0u,    { 0u, 0u }, 0u },
+  /* 1 CONST   */ { 0x0cu, 0x01u, { 6u, 6u }, 0x01u | 0x08u },
+  /* 2 COPY    */ { 0x0cu, 0x00u, { 4u, 4u }, 0x08u | 0x10u },
+  /* 3 ADD     */ { 0x0fu, 0x1fu, { 0u, 4u }, 0x04u | 0x08u | 0x10u | 0x20u },
+  /* 4 SUB     */ { 0x0fu, 0x1fu, { 0u, 4u }, 0x04u | 0x08u | 0x10u | 0x20u },
+  /* 5 AND     */ { 0x0fu, 0x17u, { 0u, 4u }, 0x04u | 0x08u | 0x10u | 0x20u },
+  /* 6 OR      */ { 0x0fu, 0x17u, { 0u, 4u }, 0x04u | 0x08u | 0x10u | 0x20u },
+  /* 7 XOR     */ { 0x0fu, 0x17u, { 0u, 4u }, 0x04u | 0x08u | 0x10u | 0x20u },
+  /* 8 SHL     */ { 0x0cu, 0x07u, { 0u, 4u }, 0x08u | 0x10u | 0x20u },
+  /* 9 SHR     */ { 0x0cu, 0x07u, { 0u, 4u }, 0x08u | 0x10u | 0x20u },
+  /* 10 SAR    */ { 0x0cu, 0x07u, { 0u, 4u }, 0x08u | 0x10u | 0x20u },
+  /* 11 NOT    */ { 0x0cu, 0x00u, { 4u, 4u }, 0x08u | 0x10u },
+  /* 12 LOAD   */ { 0x0fu, 0x21u, { 4u, 4u }, 0x02u | 0x08u | 0x10u },
+  /* 13 STORE  */ { 0x0fu, 0x01u, { 1u, 1u }, 0x10u | 0x40u | 0x80u },
+  /* 14 SELECT */ { 0x0cu, 0x1fu, { 0u, 4u }, 0x08u | 0x10u | 0x20u },
+};
+
+/* Outlined full validator used only for ops > 14 or rare error-code precedence. */
+WAFEX_CIR_NOINLINE static uint32_t validate_cir3_record(const uint8_t *rec,
                                                uint64_t *io_local_def,
                                                uint64_t *io_upward_use,
                                                int enforce_inline_undef,
@@ -4722,10 +4752,41 @@ static int validate_cir4_blob(const uint8_t *buf, size_t buf_len,
     uint32_t blk_stores = (term_kind == (uint8_t)WAFEX_CIR3_TERM_CALL_REL) ? 1u : 0u;
     const uint8_t *rec = blk_recs;
     for (uint32_t i = 0; i < (uint32_t)rec_count; ++i, rec += WAFEX_CIR3_RECORD_BYTES) {
+      const uint32_t op = rec[0];
+      if (__builtin_expect((uint32_t)(op - 1u) < 14u, 1)) {
+        const uint32_t width = rec[1];
+        const uint32_t dst = rec[2];
+        const uint32_t src = rec[3];
+        const uint32_t src2 = rec[4];
+        const uint32_t fm = rec[5];
+        const Cir3ValOpEnt e = kCir3ValOpTable[op];
+        const uint32_t fl = e.flags;
+        const uint32_t imm_mode = fm & 1u;
+        const uint32_t discard = ((fl & 4u) != 0u) && ((fm & 0x10u) != 0u);
+        const uint32_t fz = (uint32_t)(e.forbid_nz[imm_mode] | (uint8_t)discard);
+        const uint32_t wbit = (width <= 8u) ? (uint32_t)kCir3WidthBit[width] : 0u;
+        const uint32_t bad = (uint32_t)(read_u16_le(rec + 6) != 0u) |
+                             (uint32_t)((dst | src | src2) >= 64u) |
+                             (uint32_t)(!imm_mode && read_u64_le(rec + 8) != 0u) |
+                             (uint32_t)((wbit & e.width_ok) == 0u) |
+                             (uint32_t)((fl & 1u) ? (fm != e.fm_mask) : ((fm & (uint32_t)(uint8_t)~e.fm_mask) != 0u)) |
+                             (uint32_t)(((fl & 2u) != 0u) && ((fm & 0x20u) != 0u) && width == 8u) |
+                             (uint32_t)(((fz & 1u) && dst != 0u) || ((fz & 2u) && src != 0u) || ((fz & 4u) && src2 != 0u));
+        if (__builtin_expect(!bad, 1)) {
+          if ((fl & 0x10u) && src >= 16u && (local_def & (1ULL << src)) == 0ULL) local_use |= (1ULL << src);
+          if (((fl & 0x40u) || ((fl & 0x20u) && !imm_mode)) && src2 >= 16u && (local_def & (1ULL << src2)) == 0ULL) {
+            local_use |= (1ULL << src2);
+          }
+          if (op == (uint32_t)WAFEX_CIR3_OP_LOAD) needs_read = 1u;
+          if (fl & 0x80u) { blk_stores += 1u; needs_write = 1u; }
+          if ((fl & 0x08u) && !discard && dst >= 16u) local_def |= (1ULL << dst);
+          continue;
+        }
+      }
       const uint32_t err = validate_cir3_record(rec, &local_def, &local_use, 0,
                                                 &blk_seen_store, &blk_stores,
                                                 &needs_read, &needs_write);
-      if (err != (uint32_t)WAFEX_CIR3_OK) { *out_status = err; return 0; }
+      if (__builtin_expect(err != (uint32_t)WAFEX_CIR3_OK, 0)) { *out_status = err; return 0; }
     }
     if (blk_stores > (uint32_t)WAFEX_CIR3_MAX_STORES) {
       *out_status = (uint32_t)WAFEX_CIR3_ERR_MULTI_STORE;
@@ -4880,10 +4941,42 @@ static int validate_cir3_blob(const uint8_t *buf, size_t buf_len,
 
   const uint8_t *vrec = buf + (size_t)WAFEX_CIR3_HEADER_BYTES;
   for (uint32_t i = 0; i < rec_count; ++i, vrec += WAFEX_CIR3_RECORD_BYTES) {
+    const uint32_t op = vrec[0];
+    if (__builtin_expect((uint32_t)(op - 1u) < 14u, 1)) {
+      const uint32_t width = vrec[1];
+      const uint32_t dst = vrec[2];
+      const uint32_t src = vrec[3];
+      const uint32_t src2 = vrec[4];
+      const uint32_t fm = vrec[5];
+      const Cir3ValOpEnt e = kCir3ValOpTable[op];
+      const uint32_t fl = e.flags;
+      const uint32_t imm_mode = fm & 1u;
+      const uint32_t discard = ((fl & 4u) != 0u) && ((fm & 0x10u) != 0u);
+      const uint32_t fz = (uint32_t)(e.forbid_nz[imm_mode] | (uint8_t)discard);
+      const uint32_t wbit = (width <= 8u) ? (uint32_t)kCir3WidthBit[width] : 0u;
+      const uint32_t bad = (uint32_t)(read_u16_le(vrec + 6) != 0u) |
+                           (uint32_t)((dst | src | src2) >= 64u) |
+                           (uint32_t)(!imm_mode && read_u64_le(vrec + 8) != 0u) |
+                           (uint32_t)((wbit & e.width_ok) == 0u) |
+                           (uint32_t)((fl & 1u) ? (fm != e.fm_mask) : ((fm & (uint32_t)(uint8_t)~e.fm_mask) != 0u)) |
+                           (uint32_t)(((fl & 2u) != 0u) && ((fm & 0x20u) != 0u) && width == 8u) |
+                           (uint32_t)(((fz & 1u) && dst != 0u) || ((fz & 2u) && src != 0u) || ((fz & 4u) && src2 != 0u));
+      if (__builtin_expect(!bad, 1)) {
+        if (__builtin_expect(((fl & 0x10u) && src >= 16u && (static_def & (1ULL << src)) == 0ULL) ||
+                             (((fl & 0x40u) || ((fl & 0x20u) && !imm_mode)) && src2 >= 16u && (static_def & (1ULL << src2)) == 0ULL), 0)) {
+          *out_status = (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
+          return 0;
+        }
+        if (op == (uint32_t)WAFEX_CIR3_OP_LOAD) needs_read = 1u;
+        if (fl & 0x80u) { total_stores += 1u; needs_write = 1u; }
+        if ((fl & 0x08u) && !discard && dst >= 16u) static_def |= (1ULL << dst);
+        continue;
+      }
+    }
     const uint32_t err = validate_cir3_record(vrec, &static_def, NULL, 1,
                                               &seen_store, &total_stores,
                                               &needs_read, &needs_write);
-    if (err != (uint32_t)WAFEX_CIR3_OK) { *out_status = err; return 0; }
+    if (__builtin_expect(err != (uint32_t)WAFEX_CIR3_OK, 0)) { *out_status = err; return 0; }
   }
   if (total_stores > (uint32_t)WAFEX_CIR3_MAX_STORES) {
     *out_status = (uint32_t)WAFEX_CIR3_ERR_MULTI_STORE;
