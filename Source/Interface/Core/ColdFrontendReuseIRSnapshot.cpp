@@ -870,7 +870,12 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendView(
     ++SessionStats_.ProducerRejects;
     return false;
   }
-  if (Key.HasPage2 &&
+  // Require full Page2 bytes for MultiBlockJIT HasPage2 entries (and whenever
+  // Page2BytesSize is supplied). Legacy SingleBlockColdProbe metadata-only
+  // HasPage2 remains accepted (and stays strictly rejected by BudgetProof).
+  const bool RequirePage2Bytes =
+      Key.RegionKind == FrontendRegionKind::MultiBlockJIT || Key.Page2BytesSize > 0U;
+  if (Key.HasPage2 && RequirePage2Bytes &&
       (Key.Page2Size == 0U || Key.Page2BytesPtr == nullptr ||
        Key.Page2BytesSize != static_cast<size_t>(Key.Page2Size))) {
     ++SessionStats_.ProducerRejects;
