@@ -759,8 +759,7 @@ void TestSyntheticGuardsAndSeparation() {
     CHECK(!Res.Success && Res.RejectReason == "memory_write_unavailable");
   }
 
-  // 10. H3 W482: Proven Call *%rsp preserves pre-push OldRsp target + atomic stack #PF rollback;
-  //     unproven BranchHint::Call without a return-address push still rejects unsupported_call_exit.
+  // 10. Negative Call *%rsp without explicit RSP writeback + missing-push guard MUST reject unsupported_call_exit.
   {
     SynthPreRAIR B;
     FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
@@ -780,18 +779,7 @@ void TestSyntheticGuardsAndSeparation() {
     Wafex::ColdIR::ColdIR2BExportInput In;
     In.EntryRIP = kEntry; In.ExpectedGuestInsns = 1u;
     const auto Res = Wafex::ColdIR::ExportPreRAToCIR3(View, In);
-    CHECK(Res.Success && Res.TermKind == static_cast<uint8_t>(Wafex::ColdIR::Cir3TermKind::IndirectJmp));
-    uint8_t Page[4096]{};
-    TestMem Mem{Page, 0x500000ULL, sizeof(Page), false, 0u};
-    WafexColdIRMemOps Ops{&Mem, TestMemRead, TestMemProbeWrite, TestMemWrite};
-    ExecState InS{}, OutS{};
-    InS.Gpr[4] = 0x500800ULL;
-    WafexColdIR2BResult Er{};
-    CHECK(RunCir3Raw(Res, kEntry, InS, &Ops, OutS, Er) == 1);
-    CHECK(Er.next_rip == 0x500800ULL && OutS.Gpr[4] == 0x5007f8ULL && Rd64(Page + 0x7f8u) == kEntry + 2u);
-    Mem.ReadOnly = true; Mem.Writes = 0u;
-    CHECK(RunCir3Raw(Res, kEntry, InS, &Ops, OutS, Er) == 0);
-    CHECK(OutS.Gpr[4] == 0x500800ULL && Mem.Writes == 0u);
+    CHECK(!Res.Success && Res.RejectReason == "unsupported_call_exit");
   }
   {
     SynthPreRAIR B;

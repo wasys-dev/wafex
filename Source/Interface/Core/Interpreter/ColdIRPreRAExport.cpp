@@ -6203,6 +6203,11 @@ template<bool AllowMultiBlock>
           // ColdIR2BExecute.c probes stack writability in Phase 2 and rolls back
           // RIP/RSP/GPRs/flags with zero partial writes on #PF, then exit via IndirectJmp.
           if (PendingStoreRip) return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
+          const bool RspUpdated = (LastPush->PushDstSlot == kGuestRspSlot) || LastPush->RspCopyRecIdx.has_value();
+          if (!RspUpdated) {
+            // IndirectJmp does not implicitly decrement RSP; require explicit RSP = OldRsp - 8 writeback.
+            return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
+          }
           auto TargetSlot = ResolveSsaSlot(E->NewRIP);
           if (!TargetSlot) return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
           const size_t PushStart = std::min(LastPush->StoreRecIdx, LastPush->SubRecIdx);
