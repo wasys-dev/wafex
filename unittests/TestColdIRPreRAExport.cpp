@@ -4931,6 +4931,15 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             uint32_t PyPre = 0u, PyTotal = 0u, Z3Pre = 0u, Z3Total = 0u;
             uint32_t TarPre = 0u, TarTotal = 0u, GrepPre = 0u, GrepTotal = 0u;
             std::map<std::string, uint32_t> AppDeclReasons;
+            struct W511Blob {
+              std::vector<uint8_t> CirBytes;
+              std::vector<uint8_t> GuestBytes;
+              uint64_t EntryPC = 0ULL;
+              uint32_t GuestInsns = 0u;
+              bool IsCir4 = false;
+            };
+            std::vector<W511Blob> AllBlobs511;
+            AllBlobs511.reserve(4100u);
             size_t SpecIdx = 0u;
 
             struct W491AuthState {
@@ -5321,6 +5330,14 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   const uint64_t Pfn0 = (EntryPC >> 12);
                   const uint64_t LastPfn = ((EntryPC + static_cast<uint64_t>(ScLen) - 1ULL) >> 12);
                   if (LastPfn <= Pfn0 + 1ULL) {
+                    W511Blob B511;
+                    B511.CirBytes = PreR.Cir3Bytes;
+                    B511.EntryPC = EntryPC;
+                    B511.GuestInsns = static_cast<uint32_t>(PreR.GuestInsns);
+                    B511.IsCir4 = IsC4;
+                    const auto* Gp = reinterpret_cast<const uint8_t*>(EntryPC);
+                    B511.GuestBytes.assign(Gp, Gp + ScLen);
+                    AllBlobs511.push_back(std::move(B511));
                     ++SidecarChecked; ++TotalSidecarChecked;
                     WafexCirSidecarInit(&ScElf, &EAuth, /*enabled=*/1u, /*promote_threshold=*/16u);
                     const int St = WafexCirSidecarStageDraft(
@@ -8617,6 +8634,406 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           TotalSidecarOk, TotalSidecarChecked,
                           DiffExecFuncs, DiffExecRuns, PreRaOnlyExecFuncs,
                           (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches));
+
+              // H3 W511: End-to-end WafexCirSidecar 3,999+-blob stress, latency & invariants
+              // + native x86-64 divq/idivq 128/64 signed/unsigned parity & #DE checks.
+              struct W511AuthSt {
+                uint64_t Asid = 1u, CodeGen = 1u, LinkEpoch = 1u;
+                bool ForceFail = false;
+              };
+              static W511AuthSt sW511Auth;
+              sW511Auth = W511AuthSt{};
+              WafexCirPageAuthOps Auth511{};
+              Auth511.ctx = &sW511Auth;
+              Auth511.sync_and_get_epoch = [](void* C, uint64_t* A, uint64_t* G, uint64_t* E) -> int {
+                auto* S = static_cast<W511AuthSt*>(C);
+                if (S->ForceFail) return 0;
+                *A = S->Asid; *G = S->CodeGen; *E = S->LinkEpoch;
+                return 1;
+              };
+              Auth511.authorize_exec_block = [](void*, uint64_t Pc, uint32_t GLen, const uint8_t*,
+                                                uint64_t ExpPfn0, uint64_t ExpPfn1,
+                                                uint64_t* OutPfn0, uint64_t* OutPfn1) -> int {
+                const uint64_t Pfn0 = (Pc >> 12);
+                const uint64_t LastPfn = ((Pc + (GLen ? static_cast<uint64_t>(GLen) - 1ULL : 0ULL)) >> 12);
+                if (LastPfn > Pfn0 + 1ULL) return 0;
+                const uint64_t Pfn1 = (LastPfn > Pfn0) ? LastPfn : 0ULL;
+                if (ExpPfn0 != 0ULL && ExpPfn0 != Pfn0) return 0;
+                if (ExpPfn1 != 0ULL && ExpPfn1 != Pfn1) return 0;
+                if (OutPfn0) *OutPfn0 = Pfn0;
+                if (OutPfn1) *OutPfn1 = Pfn1;
+                return 1;
+              };
+              Auth511.exec_fn = nullptr;
+              Auth511.mem_ops = WafexColdIRMemOps{};
+
+              auto ScPtr511 = std::make_unique<WafexCirSidecar>();
+              WafexCirSidecar* Sc511 = ScPtr511.get();
+              WafexCirSidecarInit(Sc511, &Auth511, /*enabled=*/1u, /*promote_threshold=*/16u);
+              auto RegOne511 = [&](const W511Blob& B, uint64_t PcOverride = 0ULL) -> int {
+                const uint64_t Pc = PcOverride ? PcOverride : B.EntryPC;
+                if (B.IsCir4) {
+                  return WafexCirSidecarRegisterCir4Ex(
+                      Sc511, Pc, B.GuestBytes.data(), static_cast<uint32_t>(B.GuestBytes.size()),
+                      B.CirBytes.data(), static_cast<uint32_t>(B.CirBytes.size()),
+                      B.GuestInsns, WAFEX_CIR_SRC_REAL_FEX_IR);
+                }
+                return WafexCirSidecarRegisterRecordEx(
+                    Sc511, Pc, B.GuestBytes.data(), static_cast<uint32_t>(B.GuestBytes.size()),
+                    B.CirBytes.data(), static_cast<uint32_t>(B.CirBytes.size()),
+                    WAFEX_CIR_SRC_REAL_FEX_IR);
+              };
+
+              // (a) Tight-cap over-subscription: stream ALL AllBlobs511 (~3,999 blobs) through CAP=256.
+              uint32_t RegOk511 = 0u;
+              const auto TReg0 = std::chrono::steady_clock::now();
+              for (const auto& B : AllBlobs511) {
+                RegOk511 += static_cast<uint32_t>(RegOne511(B) == 1);
+              }
+              const auto TReg1 = std::chrono::steady_clock::now();
+              CHECK(RegOk511 == static_cast<uint32_t>(AllBlobs511.size()));
+              const double RegNs511 = AllBlobs511.empty() ? 0.0
+                  : static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(TReg1 - TReg0).count()) /
+                    static_cast<double>(AllBlobs511.size());
+
+              // Measure hit_ns & miss_ns at populated 256-cap table using synthetic unique guest PCs.
+              WafexCirSidecarInit(Sc511, &Auth511, /*enabled=*/1u, /*promote_threshold=*/16u);
+              constexpr uint32_t kFill511 = 256u;
+              const uint32_t NFill511 = std::min<uint32_t>(kFill511, static_cast<uint32_t>(AllBlobs511.size()));
+              for (uint32_t i = 0u; i < NFill511; ++i) {
+                const uint64_t Pc = 0x60000000ULL + (static_cast<uint64_t>(i) << 12);
+                CHECK(RegOne511(AllBlobs511[i], Pc) == 1);
+              }
+              volatile uint32_t LkSink511 = 0u;
+              constexpr uint32_t kLkRounds511 = 200u;
+              const auto THit0 = std::chrono::steady_clock::now();
+              for (uint32_t r = 0u; r < kLkRounds511; ++r) {
+                for (uint32_t i = 0u; i < NFill511; ++i) {
+                  const uint64_t Pc = 0x60000000ULL + (static_cast<uint64_t>(i) << 12);
+                  LkSink511 = LkSink511 + wafex_cir_pc_hash_find(Sc511, 1u, Pc);
+                }
+              }
+              const auto THit1 = std::chrono::steady_clock::now();
+              const double HitNs511 =
+                  static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(THit1 - THit0).count()) /
+                  static_cast<double>(kLkRounds511 * NFill511);
+
+              const auto TMiss0 = std::chrono::steady_clock::now();
+              for (uint32_t r = 0u; r < kLkRounds511; ++r) {
+                for (uint32_t i = 0u; i < NFill511; ++i) {
+                  const uint64_t Pc = 0x70000000ULL + (static_cast<uint64_t>(i) << 12);
+                  LkSink511 = LkSink511 + wafex_cir_pc_hash_find(Sc511, 1u, Pc);
+                }
+              }
+              const auto TMiss1 = std::chrono::steady_clock::now();
+              const double MissNs511 =
+                  static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(TMiss1 - TMiss0).count()) /
+                  static_cast<double>(kLkRounds511 * NFill511);
+
+              // (c) Single-page invalidation latency & zero stale hits.
+              uint32_t StaleSidecarHits = 0u;
+              const auto TInv0 = std::chrono::steady_clock::now();
+              for (uint32_t i = 0u; i < NFill511; ++i) {
+                const uint64_t Pc = 0x60000000ULL + (static_cast<uint64_t>(i) << 12);
+                (void)WafexCirSidecarInvalidatePfn(Sc511, Pc >> 12);
+              }
+              const auto TInv1 = std::chrono::steady_clock::now();
+              for (uint32_t i = 0u; i < NFill511; ++i) {
+                const uint64_t Pc = 0x60000000ULL + (static_cast<uint64_t>(i) << 12);
+                if (wafex_cir_pc_hash_find(Sc511, 1u, Pc) != WAFEX_CIR_SIDECAR_SLOT_NONE) {
+                  ++StaleSidecarHits;
+                }
+              }
+              CHECK(StaleSidecarHits == 0u);
+              const double InvPageNs511 = NFill511 ? (
+                  static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(TInv1 - TInv0).count()) /
+                  static_cast<double>(NFill511)) : 0.0;
+
+              // (b) Promotion lifecycle + Codex 054d739 invariant:
+              //     promote_threshold=4 -> PROMOTE/FALLBACK -> invalidate PFN -> re-insert -> executes again!
+              uint32_t SidecarInvOk = 1u;
+              {
+                const uint64_t kPcP = 0x80000000ULL;
+                const uint8_t kGuestP[4] = {0x48, 0x83, 0xc0, 0x01};
+                uint8_t kCirP[WAFEX_CIR3_HEADER_BYTES + WAFEX_CIR3_RECORD_BYTES]{};
+                std::memcpy(kCirP, "CIR3", 4u);
+                Wr32(kCirP + 4u, sizeof(kCirP));
+                Wr64(kCirP + 8u, kPcP);
+                Wr64(kCirP + 16u, kPcP + 4u);
+                kCirP[32] = static_cast<uint8_t>(WAFEX_CIR3_TERM_DIRECT_JMP);
+                Wr16(kCirP + 34u, 1u);
+                Wr32(kCirP + 36u, 1u);
+                MakeCir3Rec(kCirP + 40u, WAFEX_CIR3_OP_ADD, 8u, 0u, 0u, 0u, 1u, 0u, 1ULL);
+                WafexCirSidecarInit(Sc511, &Auth511, /*enabled=*/1u, /*promote_threshold=*/4u);
+                if (WafexCirSidecarRegisterRecordEx(Sc511, kPcP, kGuestP, 4u, kCirP, sizeof(kCirP),
+                                                    WAFEX_CIR_SRC_REAL_FEX_IR) != 1) SidecarInvOk = 0u;
+                uint64_t GprP[16]{}, XmmP[16][2]{};
+                uint8_t FrP[SnapshotFrameSize]{};
+                WafexRun RunP{}; WafexStop StopP = WafexSlice;
+                for (uint32_t h = 0u; h < 4u; ++h) {
+                  std::memset(FrP, 0, sizeof(FrP));
+                  Wr64(FrP + SnapshotRip, kPcP);
+                  RunP = WafexRun{}; RunP.gpr = GprP; RunP.xmm = XmmP; RunP.pc = kPcP; RunP.budget = 16u;
+                  if (WafexCirSidecarTryExec(Sc511, FrP, sizeof(FrP), &RunP, kGuestP, 4u, &StopP) != WAFEX_CIR_STEP_EXECUTED) {
+                    SidecarInvOk = 0u;
+                  }
+                }
+                std::memset(FrP, 0, sizeof(FrP));
+                Wr64(FrP + SnapshotRip, kPcP);
+                RunP = WafexRun{}; RunP.gpr = GprP; RunP.xmm = XmmP; RunP.pc = kPcP; RunP.budget = 16u;
+                if (WafexCirSidecarTryExec(Sc511, FrP, sizeof(FrP), &RunP, kGuestP, 4u, &StopP) != WAFEX_CIR_STEP_FALLBACK_JIT ||
+                    Sc511->pending_promote_valid != 1u) {
+                  SidecarInvOk = 0u;
+                }
+                // Invalidate PFN, re-insert, clear stale promote mark, must execute cleanly again!
+                (void)WafexCirSidecarInvalidatePfn(Sc511, kPcP >> 12);
+                Sc511->pending_promote_valid = 0u;
+                if (WafexCirSidecarRegisterRecordEx(Sc511, kPcP, kGuestP, 4u, kCirP, sizeof(kCirP),
+                                                    WAFEX_CIR_SRC_REAL_FEX_IR) != 1) SidecarInvOk = 0u;
+                std::memset(FrP, 0, sizeof(FrP));
+                Wr64(FrP + SnapshotRip, kPcP);
+                GprP[0] = 41ULL;
+                RunP = WafexRun{}; RunP.gpr = GprP; RunP.xmm = XmmP; RunP.pc = kPcP; RunP.budget = 16u;
+                if (WafexCirSidecarTryExec(Sc511, FrP, sizeof(FrP), &RunP, kGuestP, 4u, &StopP) != WAFEX_CIR_STEP_EXECUTED ||
+                    GprP[0] != 42ULL) {
+                  SidecarInvOk = 0u;
+                }
+              }
+
+              // (d) W176b ROLLBACK_FAILED contract: write#0 ok, write#1 fails, undo#0 fails -> FATAL!
+              {
+                struct RbCtx511 { int Writes = 0; } RbSt{};
+                WafexCirPageAuthOps RbAuth = Auth511;
+                RbAuth.mem_ops.ctx = &RbSt;
+                RbAuth.mem_ops.read = [](void*, uint64_t, uint8_t, uint64_t* Out) -> int { *Out = 0x11223344ULL; return 0; };
+                RbAuth.mem_ops.probe = [](void*, uint64_t, uint8_t, int) -> int { return 0; };
+                RbAuth.mem_ops.write = [](void* C, uint64_t, uint8_t, uint64_t) -> int {
+                  auto* S = static_cast<RbCtx511*>(C);
+                  return (S->Writes++ == 0) ? 0 : -1;
+                };
+                const uint64_t kPcRb = 0x81000000ULL;
+                const uint8_t kGuestRb[4] = {0x90, 0x90, 0x90, 0x90};
+                uint8_t kCirRb[WAFEX_CIR3_HEADER_BYTES + 2u * WAFEX_CIR3_RECORD_BYTES]{};
+                std::memcpy(kCirRb, "CIR3", 4u);
+                Wr32(kCirRb + 4u, sizeof(kCirRb));
+                Wr64(kCirRb + 8u, kPcRb);
+                Wr64(kCirRb + 16u, kPcRb + 4u);
+                kCirRb[32] = static_cast<uint8_t>(WAFEX_CIR3_TERM_DIRECT_JMP);
+                Wr16(kCirRb + 34u, 2u);
+                Wr32(kCirRb + 36u, 2u);
+                MakeCir3Rec(kCirRb + 40u, WAFEX_CIR3_OP_STORE, 8u, 0u, 7u, 0u, 1u, 0u, 0ULL);
+                MakeCir3Rec(kCirRb + 56u, WAFEX_CIR3_OP_STORE, 8u, 0u, 7u, 0u, 1u, 0u, 8ULL);
+                WafexCirSidecarInit(Sc511, &RbAuth, /*enabled=*/1u, /*promote_threshold=*/16u);
+                if (WafexCirSidecarRegisterRecordEx(Sc511, kPcRb, kGuestRb, 4u, kCirRb, sizeof(kCirRb),
+                                                    WAFEX_CIR_SRC_REAL_FEX_IR) != 1) SidecarInvOk = 0u;
+                uint64_t GprRb[16]{}, XmmRb[16][2]{};
+                GprRb[7] = 0x50000000ULL;
+                uint8_t FrRb[SnapshotFrameSize]{};
+                Wr64(FrRb + SnapshotRip, kPcRb);
+                Wr64(FrRb + SnapshotGpr + 7u * 8u, 0x50000000ULL);
+                WafexRun RunRb{}; RunRb.gpr = GprRb; RunRb.xmm = XmmRb; RunRb.pc = kPcRb; RunRb.budget = 16u;
+                WafexStop StopRb = WafexSlice;
+                const auto StRb = WafexCirSidecarTryExec(Sc511, FrRb, sizeof(FrRb), &RunRb, kGuestRb, 4u, &StopRb);
+                if (StRb != WAFEX_CIR_STEP_FATAL || StopRb != WafexUnsupported || Sc511->stats.rollback_failed != 1u) {
+                  SidecarInvOk = 0u;
+                }
+              }
+              CHECK(SidecarInvOk == 1u);
+
+              // End-to-end 1,114-func parity: WafexCirSidecarTryExec vs direct WafexColdIR2BExecute!
+              uint32_t SidecarE2eMismatches = 0u;
+              uint32_t SidecarE2eExec = 0u;
+              for (const auto& P : DiffExecPairs) {
+                const bool IsC4 = P.PreBytes.size() >= WAFEX_CIR4_HEADER_BYTES &&
+                                  std::memcmp(P.PreBytes.data(), "CIR4", 4u) == 0;
+                uint8_t GuestDummy[4] = {0x90, 0x90, 0x90, 0x90};
+                uint16_t GInsns = 1u;
+                if (!IsC4 && P.PreBytes.size() >= WAFEX_CIR3_HEADER_BYTES) {
+                  std::memcpy(&GInsns, P.PreBytes.data() + 34u, 2u);
+                } else if (IsC4) {
+                  const uint32_t Blks = P.PreBytes[16];
+                  uint32_t Sum = 0u;
+                  for (uint32_t b = 0u; b < Blks; ++b) Sum += P.PreBytes[WAFEX_CIR4_HEADER_BYTES + b * 24u + 7u];
+                  GInsns = static_cast<uint16_t>(std::max<uint32_t>(1u, Sum));
+                }
+                SandMem MDir, MSc;
+                MDir.Reset(0u); MSc.Reset(0u);
+                WafexCirPageAuthOps ScAuth = Auth511;
+                ScAuth.mem_ops = WafexColdIRMemOps{&MSc, SandRead, SandProbe, SandWrite};
+                WafexCirSidecarInit(Sc511, &ScAuth, /*enabled=*/1u, /*promote_threshold=*/16u);
+                const int RegOk = IsC4
+                    ? WafexCirSidecarRegisterCir4Ex(Sc511, P.EntryPC, GuestDummy, 4u,
+                                                    P.PreBytes.data(), static_cast<uint32_t>(P.PreBytes.size()),
+                                                    GInsns, WAFEX_CIR_SRC_REAL_FEX_IR)
+                    : WafexCirSidecarRegisterRecordEx(Sc511, P.EntryPC, GuestDummy, 4u,
+                                                      P.PreBytes.data(), static_cast<uint32_t>(P.PreBytes.size()),
+                                                      WAFEX_CIR_SRC_REAL_FEX_IR);
+                if (RegOk != 1) { ++SidecarE2eMismatches; continue; }
+                uint8_t FDir[SnapshotFrameSize]{}, FSc[SnapshotFrameSize]{};
+                const ExecState& S0 = InS0[0];
+                auto InitFr511 = [&](uint8_t* F) {
+                  Wr64(F + SnapshotRip, P.EntryPC);
+                  for (size_t r = 0u; r < 16u; ++r) Wr64(F + SnapshotGpr + r * 8u, S0.Gpr[r]);
+                  Wr32(F + static_cast<size_t>(SnapshotFlags) + static_cast<size_t>(FEXCore::X86State::RFLAG_NZCV_LOC), S0.Nzcv);
+                  Wr32(F + SnapshotParity, S0.PfRaw);
+                  Wr32(F + SnapshotAux, S0.AfRaw);
+                  F[SnapshotFlags + 10] = S0.DfRaw;
+                  for (size_t x = 0u; x < 16u; ++x) std::memcpy(F + SnapshotXmm + x * 16u, S0.Xmm[x].data(), 16u);
+                };
+                InitFr511(FDir); InitFr511(FSc);
+                WafexColdIRMemOps DirOps{&MDir, SandRead, SandProbe, SandWrite};
+                WafexColdIR2BResult RDir{};
+                const int OkDir = WafexColdIR2BExecute(FDir, sizeof(FDir), P.PreBytes.data(), P.PreBytes.size(), 64u, &DirOps, &RDir);
+                uint64_t GprSc[16]{}, XmmSc[16][2]{};
+                for (size_t r = 0u; r < 16u; ++r) GprSc[r] = S0.Gpr[r];
+                for (size_t x = 0u; x < 16u; ++x) std::memcpy(XmmSc[x], S0.Xmm[x].data(), 16u);
+                WafexRun RunSc{}; RunSc.gpr = GprSc; RunSc.xmm = XmmSc; RunSc.pc = P.EntryPC; RunSc.budget = 64u;
+                WafexStop StopSc = WafexSlice;
+                const auto StSc = WafexCirSidecarTryExec(Sc511, FSc, sizeof(FSc), &RunSc, GuestDummy, 4u, &StopSc);
+                if (OkDir == 1) {
+                  ++SidecarE2eExec;
+                  if (StSc != WAFEX_CIR_STEP_EXECUTED || RunSc.pc != RDir.next_rip ||
+                      std::memcmp(FDir + SnapshotGpr, FSc + SnapshotGpr, 16u * 8u) != 0 ||
+                      MDir.Data != MSc.Data || MDir.Stack != MSc.Stack) {
+                    ++SidecarE2eMismatches;
+                  }
+                } else if (StSc != WAFEX_CIR_STEP_FALLBACK_JIT) {
+                  ++SidecarE2eMismatches;
+                }
+              }
+              CHECK(SidecarE2eMismatches == 0u && SidecarE2eExec > 0u);
+
+              // Native x86-64 divq/idivq 128/64 parity oracle + #DE negative checks!
+              uint32_t DivPass = 0u, DivTotal = 0u, DivDeOk = 1u;
+#if defined(__x86_64__)
+              auto RunCirDiv = [&](uint8_t Width, uint64_t Hi, uint64_t Lo, uint64_t Div,
+                                   bool IsSigned, bool IsRem, uint64_t* OutVal, uint32_t* OutStatus) -> int {
+                uint8_t B[WAFEX_CIR3_HEADER_BYTES + WAFEX_CIR3_RECORD_BYTES]{};
+                std::memcpy(B, "CIR3", 4u);
+                Wr32(B + 4u, sizeof(B));
+                Wr64(B + 8u, 0x400000ULL);
+                Wr64(B + 16u, 0x400004ULL);
+                B[32] = static_cast<uint8_t>(WAFEX_CIR3_TERM_DIRECT_JMP);
+                Wr16(B + 34u, 1u);
+                Wr32(B + 36u, 1u);
+                const uint8_t Fm = static_cast<uint8_t>(0x80u | (IsSigned ? 0x20u : 0x00u) | (IsRem ? 0x40u : 0x00u));
+                MakeCir3Rec(B + 40u, WAFEX_CIR3_OP_DIV_REM, Width, 0u, 1u, 3u, Fm, 2u, 0ULL);
+                uint8_t Fr[SnapshotFrameSize]{};
+                Wr64(Fr + SnapshotRip, 0x400000ULL);
+                Wr64(Fr + SnapshotGpr + 1u * 8u, Lo);
+                Wr64(Fr + SnapshotGpr + 2u * 8u, Hi);
+                Wr64(Fr + SnapshotGpr + 3u * 8u, Div);
+                WafexColdIR2BResult Res{};
+                const int Ok = WafexColdIR2BExecute(Fr, sizeof(Fr), B, sizeof(B), 8u, nullptr, &Res);
+                if (OutStatus) *OutStatus = Res.status;
+                if (OutVal) std::memcpy(OutVal, Fr + SnapshotGpr, 8u);
+                return Ok;
+              };
+              struct DivCase { uint64_t Hi, Lo, D; bool Signed; };
+              const DivCase kDivCases[] = {
+                {0ULL, 100ULL, 7ULL, false},
+                {1ULL, 0ULL, 3ULL, false},
+                {2ULL, 0xdeadbeefULL, 5ULL, false},
+                {0x1234ULL, 0x56789abcdef0ULL, 0x1235ULL, false},
+                {0x7ffffffffffffffeULL, 0xffffffffffffffffULL, 0x7fffffffffffffffULL, false},
+                {0x00000000ffffffffULL, 0xffffffffffffffffULL, 0x100000000ULL, false},
+                {0ULL, 1ULL, 0xffffffffffffffffULL, false},
+                {0xfffffffeULL, 0ULL, 0xffffffffULL, false},
+                {0ULL, 100ULL, 7ULL, true},
+                {0ULL, 100ULL, static_cast<uint64_t>(-7LL), true},
+                {0xffffffffffffffffULL, static_cast<uint64_t>(-100LL), 7ULL, true},
+                {0xffffffffffffffffULL, static_cast<uint64_t>(-100LL), static_cast<uint64_t>(-7LL), true},
+                {0xffffffffffffffffULL, 0x8000000000000000ULL, 1ULL, true},
+                {0x3fffffffffffffffULL, 0xffffffffffffffffULL, 0x8000000000000000ULL, true},
+                {0x4000000000000000ULL, 0ULL, 0x8000000000000000ULL, true},
+                {0xffffffffffffffffULL, 0x8000000000000001ULL, static_cast<uint64_t>(-1LL), true},
+                {0ULL, 0x7fffffffffffffffULL, static_cast<uint64_t>(-1LL), true},
+                {0x12345ULL, 0xfedcba9876543210ULL, 0x123456ULL, true},
+                {0xffffffffffedcbaULL, 0x123456789abcdef0ULL, 0x2345678ULL, true},
+                {0x0000000000000001ULL, 0ULL, static_cast<uint64_t>(-3LL), true},
+              };
+              for (const auto& C : kDivCases) {
+                uint64_t NatQ = 0ULL, NatR = 0ULL;
+                if (!C.Signed) {
+                  __asm__ volatile("divq %4" : "=a"(NatQ), "=d"(NatR) : "a"(C.Lo), "d"(C.Hi), "r"(C.D));
+                } else {
+                  __asm__ volatile("idivq %4" : "=a"(NatQ), "=d"(NatR) : "a"(C.Lo), "d"(C.Hi), "r"(C.D));
+                }
+                uint64_t GotQ = 0ULL, GotR = 0ULL;
+                uint32_t StQ = 0u, StR = 0u;
+                const int OkQ = RunCirDiv(8u, C.Hi, C.Lo, C.D, C.Signed, false, &GotQ, &StQ);
+                const int OkR = RunCirDiv(8u, C.Hi, C.Lo, C.D, C.Signed, true, &GotR, &StR);
+                ++DivTotal;
+                if (OkQ == 1 && GotQ == NatQ) ++DivPass;
+                ++DivTotal;
+                if (OkR == 1 && GotR == NatR) ++DivPass;
+              }
+              // Add 16 deterministic pseudorandom 64b signed & unsigned pairs (32 more checks -> >= 72 total!)
+              uint64_t DRng = 0xcafebabe12345678ULL;
+              auto DRnd = [&]() { DRng ^= DRng >> 12; DRng ^= DRng << 25; DRng ^= DRng >> 27; return DRng * 2685821657736338717ULL; };
+              for (int k = 0; k < 16; ++k) {
+                const bool S = (k & 1) != 0;
+                const uint64_t D = (DRnd() | 1ULL) & (S ? 0x7fffffffffffffffULL : ~0ULL);
+                uint64_t Hi = DRnd() % (S ? (D >> 1) + 1ULL : D);
+                const uint64_t Lo = DRnd();
+                if (S && (k & 2) != 0) {
+                  // negate 128-bit numerator
+                  const uint64_t NLo = ~Lo + 1ULL;
+                  Hi = ~Hi + ((NLo == 0ULL) ? 1ULL : 0ULL);
+                  uint64_t NatQ = 0ULL, NatR = 0ULL, GotQ = 0ULL, GotR = 0ULL;
+                  __asm__ volatile("idivq %4" : "=a"(NatQ), "=d"(NatR) : "a"(NLo), "d"(Hi), "r"(D));
+                  const int OkQ = RunCirDiv(8u, Hi, NLo, D, true, false, &GotQ, nullptr);
+                  const int OkR = RunCirDiv(8u, Hi, NLo, D, true, true, &GotR, nullptr);
+                  DivTotal += 2u;
+                  if (OkQ == 1 && GotQ == NatQ) ++DivPass;
+                  if (OkR == 1 && GotR == NatR) ++DivPass;
+                } else {
+                  uint64_t NatQ = 0ULL, NatR = 0ULL, GotQ = 0ULL, GotR = 0ULL;
+                  if (!S) __asm__ volatile("divq %4" : "=a"(NatQ), "=d"(NatR) : "a"(Lo), "d"(Hi), "r"(D));
+                  else __asm__ volatile("idivq %4" : "=a"(NatQ), "=d"(NatR) : "a"(Lo), "d"(Hi), "r"(D));
+                  const int OkQ = RunCirDiv(8u, Hi, Lo, D, S, false, &GotQ, nullptr);
+                  const int OkR = RunCirDiv(8u, Hi, Lo, D, S, true, &GotR, nullptr);
+                  DivTotal += 2u;
+                  if (OkQ == 1 && GotQ == NatQ) ++DivPass;
+                  if (OkR == 1 && GotR == NatR) ++DivPass;
+                }
+              }
+              // #DE negative checks (must fail closed with WAFEX_CIR3_ERR_DIV_FAULT)
+              const DivCase kDeCases[] = {
+                {0ULL, 10ULL, 0ULL, false},
+                {0ULL, 10ULL, 0ULL, true},
+                {5ULL, 0ULL, 5ULL, false},
+                {6ULL, 0ULL, 5ULL, false},
+                {0x8000000000000000ULL, 0ULL, static_cast<uint64_t>(-1LL), true},
+                {0xffffffffffffffffULL, 0x8000000000000000ULL, static_cast<uint64_t>(-1LL), true},
+                {0x4000000000000000ULL, 0ULL, 0x7fffffffffffffffULL, true},
+              };
+              for (const auto& C : kDeCases) {
+                uint32_t St = 0u;
+                if (RunCirDiv(8u, C.Hi, C.Lo, C.D, C.Signed, false, nullptr, &St) != 0 ||
+                    St != static_cast<uint32_t>(WAFEX_CIR3_ERR_DIV_FAULT)) {
+                  DivDeOk = 0u;
+                }
+              }
+              // w=4 signed INT64_MIN / -1 must also fail closed without SIGFPE!
+              {
+                uint32_t St4 = 0u;
+                if (RunCirDiv(4u, 0x80000000ULL, 0ULL, 0xffffffffULL, true, false, nullptr, &St4) != 0 ||
+                    St4 != static_cast<uint32_t>(WAFEX_CIR3_ERR_DIV_FAULT)) {
+                  DivDeOk = 0u;
+                }
+              }
+#endif
+              CHECK(DivTotal >= 64u && DivPass == DivTotal && DivDeOk == 1u);
+              const uint32_t DivUpperAfter =
+                  TotalDeclReasons.count("unsupported_div_upper:Div")
+                      ? TotalDeclReasons["unsupported_div_upper:Div"] : 0u;
+              std::printf("[PASS] H3 W511 Sidecar3999StressAndDivUpper: blobs=%zu reg_ns=%.1f hit_ns=%.1f miss_ns=%.1f inv_page_ns=%.1f sidecar_inv_ok=%u stale_sidecar_hits=%u sidecar_e2e_mismatches=%u div_upper_native_cases=%u/%u div_upper_de_ok=%u div_upper_after=%u total_funcs=%u pre_exported=%u pre_pct=%.1f mismatches=%u\n",
+                          AllBlobs511.size(), RegNs511, HitNs511, MissNs511, InvPageNs511,
+                          SidecarInvOk, StaleSidecarHits, SidecarE2eMismatches,
+                          DivPass, DivTotal, DivDeOk, DivUpperAfter,
+                          TotalFuncs, TotalPreOk, PrePct,
+                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches));
             }
             std::fflush(stdout);
           }

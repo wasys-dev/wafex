@@ -6439,6 +6439,21 @@ template<bool AllowMultiBlock>
               UpperOk = true;
             }
           }
+          if (!UpperOk && UpS) {
+            HasUpper = true;
+            UpRsv = static_cast<uint16_t>(*UpS);
+            UpperOk = true;
+          } else if (!UpperOk && UpC) {
+            const auto UpTmp = AllocRawTemp();
+            if (!UpTmp) return Reject(Input.EntryRIP, "temp_slot_overflow", OpName);
+            const uint8_t CW = (*W < 4u) ? uint8_t{4u} : *W;
+            if (const char* E = Emit(Cir3Op::Const, CW, *UpTmp, 0u, 0u, kCir3FlagImmMode, UpC->Value & WidthMask(*W)); E) {
+              return Reject(Input.EntryRIP, E, OpName);
+            }
+            HasUpper = true;
+            UpRsv = static_cast<uint16_t>(*UpTmp);
+            UpperOk = true;
+          }
         }
         if (!UpperOk) return Reject(Input.EntryRIP, "unsupported_div_upper", OpName);
       }
