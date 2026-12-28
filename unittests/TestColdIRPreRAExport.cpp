@@ -3486,10 +3486,10 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       ExecState PreOut{}, PostOut{};
       const int PreRc = RunCir3Raw(Both.Pre, Entry, InS, nullptr, PreOut, PreEr);
       if (PreRc != 1) {
-        std::printf("[DIAG-LOOP] PreRc=%d magic=%.4s blks=%u recs=%u status=%u next=0x%llx n=%u\n",
+        std::printf("[DIAG-LOOP] PreRc=%d magic=%.4s recs=%u status=%u next=0x%llx n=%u\n",
                     PreRc,
                     Both.Pre.Cir3Bytes.size() >= 4u ? reinterpret_cast<const char*>(Both.Pre.Cir3Bytes.data()) : "?",
-                    Both.Pre.BlockCount, Both.Pre.RecordCount,
+                    Both.Pre.RecordCount,
                     PreEr.status, (unsigned long long)PreEr.next_rip, PreEr.completed_insns);
         std::fflush(stdout);
       }
