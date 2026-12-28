@@ -1629,15 +1629,32 @@ try {
       const deserMs = performance.now() - tD0;
       assert.equal(importedD, entryCountC, `Inst D imported ${importedD} != ${entryCountC}`);
       let exact500 = 0;
+      let mismatch500 = 0;
       const tRun0 = performance.now();
       for (let k = 0; k < verified500.length; ++k) {
         const i = verified500[k];
         const pc = BASE_D + BigInt(i) * 0x10000n + 0x100n;
+        const dh0 = ds(STAT_DIFF_PC_HITS);
+        const dd0 = ds(STAT_TOTAL_DECODES);
+        const dr0 = ds(STAT_TOTAL_RA_RUNS);
         const r = d500.inst.compile(pc, realElf500[i].code, 64, 8192, elfOpts);
         assert(r && r.block && WebAssembly.validate(r.block));
-        assert.equal(Buffer.compare(Buffer.from(r.block), refBlocks500[k]), 0,
-          `REAL_ELF_WASM64_500_CHAIN mismatch at idx=${i}`);
-        ++exact500;
+        const gotBuf = Buffer.from(r.block);
+        const refBuf = refBlocks500[k];
+        if (Buffer.compare(gotBuf, refBuf) === 0) {
+          ++exact500;
+        } else {
+          ++mismatch500;
+          let off = -1;
+          const minL = Math.min(gotBuf.length, refBuf.length);
+          for (let b = 0; b < minL; ++b) {
+            if (gotBuf[b] !== refBuf[b]) { off = b; break; }
+          }
+          if (mismatch500 <= 5) {
+            const hex = Buffer.from(realElf500[i].code.subarray(0, 32)).toString("hex");
+            console.log(`DIAG_MISMATCH_500 idx=${i} va=0x${realElf500[i].va.toString(16)} got_b=${gotBuf.length} ref_b=${refBuf.length} diff_off=${off} got_v=${off >= 0 ? gotBuf[off].toString(16) : "na"} ref_v=${off >= 0 ? refBuf[off].toString(16) : "na"} d_hit=${ds(STAT_DIFF_PC_HITS) - dh0} d_dec=${ds(STAT_TOTAL_DECODES) - dd0} d_ra=${ds(STAT_TOTAL_RA_RUNS) - dr0} bytes=${hex}`);
+          }
+        }
       }
       const instDMs = performance.now() - tRun0;
       const dDec = ds(STAT_TOTAL_DECODES);
@@ -1660,6 +1677,7 @@ try {
       console.log(
         `PASS [REAL_ELF_WASM64_500_BLOBPOOL_LZ] funcs=${realElf500.length} accepted=${verified500.length} exact=${exact500}/${verified500.length} rejects=${topRej500} blob_raw_bytes=${blobRawBytes} blob_lz_bytes=${blobA.byteLength} wire_saved_pct=${wireSavedPct.toFixed(1)} ser_ms=${serMs.toFixed(2)} deser_ms=${deserMs.toFixed(2)} instA_ms=${instAMs.toFixed(1)} instD_ms=${instDMs.toFixed(1)} instD_saved_pct=${savedPct500.toFixed(1)} cache_kb_off=${cacheOffKb} cache_kb_lz=${cacheLzKb}`
       );
+      assert.equal(mismatch500, 0, `REAL_ELF_WASM64_500_CHAIN had ${mismatch500} mismatch(es)`);
     } finally {
       d500.inst.close();
     }
