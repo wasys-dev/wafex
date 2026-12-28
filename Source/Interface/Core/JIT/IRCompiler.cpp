@@ -10914,6 +10914,18 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     return (kDefUseOpFlags[static_cast<size_t>(Op)] & kDuRegOnly) != 0u;
   };
 
+  // Z2 W544: Single L1-resident op metadata table replacing out-of-line
+  // IR::GetRAArgs() and IR::GetHasDest() calls inside fn_pro/defuse.
+  static const auto kDefUseExtra = []() {
+    std::array<uint8_t, kTgpTableSize> T {};
+    for (size_t I = 0; I < static_cast<size_t>(IR::IROps::OP_LAST) && I < kTgpTableSize; ++I) {
+      const auto Op = static_cast<IR::IROps>(I);
+      const uint8_t Args = static_cast<uint8_t>(std::min<uint8_t>(IR::GetRAArgs(Op), 15u));
+      const uint8_t HasD = (IR::GetHasDest(Op) || Op == IR::IROps::OP_STOREREGISTER) ? 0x10u : 0u;
+      T[I] = static_cast<uint8_t>(Args | HasD);
+    }
+    return T;
+  }();
   // Prune dead prologue loads for single-entry functions: any register or flag
   // unconditionally defined in the entry block before any read and before any
   // instruction that can fault, branch, or access memory/context does not need
@@ -10995,7 +11007,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         break;
       }
       // First mark all inputs read by this op.
-      const uint8_t NumArgs = IR::GetRAArgs(IROp->Op);
+      const uint8_t DuEx = kDefUseExtra[static_cast<size_t>(IROp->Op)];
+      const uint8_t NumArgs = static_cast<uint8_t>(DuEx & 0x0Fu);
       for (uint8_t ArgIdx = 0; ArgIdx < NumArgs; ++ArgIdx) {
         const auto Arg = IROp->Args[ArgIdx];
         if (Arg.IsInvalid()) continue;
@@ -11029,7 +11042,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         SeenRead.NZCV = true;
       }
       // Then mark unconditional definitions that have not yet been read.
-      if (IR::GetHasDest(IROp->Op) || IROp->Op == IR::IROps::OP_STOREREGISTER) {
+      if ((DuEx & 0x10u) != 0u) {
         MarkDefIfUnread(IR::PhysicalRegister(CodeNode), IROp->Size);
       }
       if (PassedPureReadLoad) {

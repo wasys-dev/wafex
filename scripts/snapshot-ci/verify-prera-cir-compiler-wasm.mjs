@@ -2326,6 +2326,159 @@ try {
         console.log(
           `PASS [REAL_ELF_WASM64_REUSE_DECOMP] funcs=${verified500.length} rounds=${decompRounds} jit_mb_ms=${jMs.toFixed(1)} ro_raw_ms=${rrMs.toFixed(1)} ro_raw_saved_pct=${rrSaved.toFixed(1)} ro_lz_ms=${rlMs.toFixed(1)} ro_lz_saved_pct=${rlSaved.toFixed(1)} rw_lz_peek_ms=${rwMs.toFixed(1)} deser_ms=${rlDeserMs.toFixed(2)} exact=${roRawExact}/${verified500.length}`
         );
+
+        // Z2 W544: Split ro_raw's +28.2ms overhead into exact HITs vs MISSes vs jit_mb
+        // (same rotated fresh-instance cold runs + exact call counts + decoded/RA + byte counts).
+        const compileCounted = (inst, base, i, opts) => {
+          const fn = realElf500[i];
+          const pageOff = fn.va & 0xfffn;
+          const pc = base + BigInt(i) * 0x100000n + pageOff;
+          const p1PageBase = pc & ~4095n;
+          const maxP1 = 4096 - Number(pageOff);
+          const p1Code = fn.code.length > maxP1 ? fn.code.subarray(0, maxP1) : fn.code;
+          let calls = 0;
+          inst.clearBranchPage();
+          try {
+            if (fn.code.length > maxP1) {
+              const nextBytes = fn.readPage4k((fn.va & ~4095n) + 4096n);
+              if (nextBytes) inst.stageBranchPage(p1PageBase + 4096n, nextBytes);
+            }
+            ++calls;
+            let r = inst.compile(pc, p1Code, 64, 8192, opts);
+            if (r && r.needBranchPage !== undefined) {
+              const p2Base = r.needBranchPage & ~4095n;
+              if (p2Base !== p1PageBase) {
+                const p2Bytes = fn.readPage4k(p2Base - (pc - fn.va));
+                if (p2Bytes) {
+                  inst.stageBranchPage(p2Base, p2Bytes);
+                  ++calls;
+                  r = inst.compile(pc, p1Code, 64, 8192, opts);
+                }
+              }
+            }
+            return { r, calls };
+          } finally {
+            inst.clearBranchPage();
+          }
+        };
+        const hitList = [];
+        const missList = [];
+        let roRawCacheKb = 0;
+        let roLzCacheKb = 0;
+        {
+          const probeRo = makeTrackedInst();
+          try {
+            const ps = (m) => Number(probeRo.inst.preRAColdStats(m));
+            assert.equal(probeRo.inst.setFrontendInMemoryLZ(false), 0);
+            assert.equal(probeRo.inst.preRAColdControl(CTRL_SET_FLAGS, CTRL_RO_CONSUMER), CTRL_RO_CONSUMER);
+            probeRo.inst.preRAColdControl(CTRL_RESET, 0n);
+            for (let ci = 0; ci < chunks500.length; ++ci) {
+              assert(probeRo.inst.importFrontendBatch(chunks500[ci].blob, 12n, ci > 0) >= 0);
+            }
+            roRawCacheKb = Math.round(ps(STAT_CACHE_STORAGE_BYTES) / 1024);
+            for (let k = 0; k < verified500.length; ++k) {
+              const i = verified500[k];
+              const h0 = ps(STAT_DIFF_PC_HITS);
+              const { r } = compileCounted(probeRo.inst, BASE_D, i, elfOpts);
+              assert(r && r.block);
+              if (ps(STAT_DIFF_PC_HITS) > h0) hitList.push(k);
+              else missList.push(k);
+            }
+          } finally {
+            probeRo.inst.close();
+          }
+          const probeLz = makeTrackedInst();
+          try {
+            assert.equal(probeLz.inst.setFrontendInMemoryLZ(true), 1);
+            assert.equal(probeLz.inst.preRAColdControl(CTRL_SET_FLAGS, CTRL_RO_CONSUMER), CTRL_RO_CONSUMER);
+            probeLz.inst.preRAColdControl(CTRL_RESET, 0n);
+            for (let ci = 0; ci < chunks500.length; ++ci) {
+              assert(probeLz.inst.importFrontendBatch(chunks500[ci].blob, 13n, ci > 0) >= 0);
+            }
+            roLzCacheKb = Math.round(Number(probeLz.inst.preRAColdStats(STAT_CACHE_STORAGE_BYTES)) / 1024);
+          } finally {
+            probeLz.inst.close();
+          }
+        }
+        let sJitHitMs = 0, sJitMissMs = 0, sRoHitMs = 0, sRoMissMs = 0;
+        let jitCalls = 0, roCalls = 0;
+        let jitHitDec = 0, jitMissDec = 0, roHitDec = 0, roMissDec = 0;
+        let roHitRa = 0, roMissRa = 0;
+        let jitHitBytes = 0, roHitBytes = 0, jitMissBytes = 0, roMissBytes = 0;
+        for (let rd = 0; rd < decompRounds; ++rd) {
+          const runSplit = (isRo) => {
+            const instObj = makeTrackedInst();
+            try {
+              const rs = (m) => Number(instObj.inst.preRAColdStats(m));
+              if (isRo) {
+                assert.equal(instObj.inst.setFrontendInMemoryLZ(false), 0);
+                assert.equal(instObj.inst.preRAColdControl(CTRL_SET_FLAGS, CTRL_RO_CONSUMER), CTRL_RO_CONSUMER);
+                instObj.inst.preRAColdControl(CTRL_RESET, 0n);
+                for (let ci = 0; ci < chunks500.length; ++ci) {
+                  assert(instObj.inst.importFrontendBatch(chunks500[ci].blob, 14n, ci > 0) >= 0);
+                }
+              } else {
+                assert.equal(instObj.inst.preRAColdControl(CTRL_SET_FLAGS, 0n), 0n);
+                instObj.inst.preRAColdControl(CTRL_RESET, 0n);
+              }
+              let hCalls = 0, mCalls = 0, hBytes = 0, mBytes = 0;
+              const d0 = rs(STAT_TOTAL_DECODES);
+              const r0 = rs(STAT_TOTAL_RA_RUNS);
+              const tH0 = performance.now();
+              for (const k of hitList) {
+                const { r, calls } = compileCounted(instObj.inst, BASE_D, verified500[k], elfOpts);
+                assert(r && r.block);
+                hCalls += calls;
+                hBytes += r.block.byteLength;
+              }
+              const hMs = performance.now() - tH0;
+              const d1 = rs(STAT_TOTAL_DECODES);
+              const r1 = rs(STAT_TOTAL_RA_RUNS);
+              const tM0 = performance.now();
+              for (const k of missList) {
+                const { r, calls } = compileCounted(instObj.inst, BASE_D, verified500[k], elfOpts);
+                assert(r && r.block);
+                mCalls += calls;
+                mBytes += r.block.byteLength;
+              }
+              const mMs = performance.now() - tM0;
+              const d2 = rs(STAT_TOTAL_DECODES);
+              const r2 = rs(STAT_TOTAL_RA_RUNS);
+              if (isRo) {
+                sRoHitMs += hMs; sRoMissMs += mMs;
+                if (rd === 0) {
+                  roCalls = hCalls + mCalls;
+                  roHitDec = d1 - d0; roMissDec = d2 - d1;
+                  roHitRa = r1 - r0; roMissRa = r2 - r1;
+                  roHitBytes = hBytes; roMissBytes = mBytes;
+                }
+              } else {
+                sJitHitMs += hMs; sJitMissMs += mMs;
+                if (rd === 0) {
+                  jitCalls = hCalls + mCalls;
+                  jitHitDec = d1 - d0; jitMissDec = d2 - d1;
+                  jitHitBytes = hBytes; jitMissBytes = mBytes;
+                }
+              }
+            } finally {
+              instObj.inst.close();
+            }
+          };
+          if (rd % 2 === 0) { runSplit(false); runSplit(true); }
+          else { runSplit(true); runSplit(false); }
+        }
+        const jhMs = sJitHitMs / decompRounds;
+        const rhMs = sRoHitMs / decompRounds;
+        const jmMs = sJitMissMs / decompRounds;
+        const rmMs = sRoMissMs / decompRounds;
+        const hitsSavedPct = jhMs > 0 ? ((jhMs - rhMs) / jhMs) * 100 : 0;
+        const missOverheadPct = jmMs > 0 ? ((rmMs - jmMs) / jmMs) * 100 : 0;
+        console.log(
+          `AUDIT [W544_RORAW_SPLIT] jit_hits282_ms=${jhMs.toFixed(1)} ro_raw_hits282_ms=${rhMs.toFixed(1)} hits_saved_pct=${hitsSavedPct.toFixed(1)} jit_miss218_ms=${jmMs.toFixed(1)} ro_raw_miss218_ms=${rmMs.toFixed(1)} miss_overhead_pct=${missOverheadPct.toFixed(1)} jit_calls=${jitCalls} ro_raw_calls=${roCalls}`
+        );
+        console.log(
+          `AUDIT [W544_RORAW_COUNTS] hits=${hitList.length} misses=${missList.length} jit_hit_dec=${jitHitDec} ro_hit_dec=${roHitDec} ro_hit_ra=${roHitRa} jit_miss_dec=${jitMissDec} ro_miss_dec=${roMissDec} ro_miss_ra=${roMissRa} jit_hit_b=${jitHitBytes} ro_hit_b=${roHitBytes} jit_miss_b=${jitMissBytes} ro_miss_b=${roMissBytes} ro_raw_cache_kb=${roRawCacheKb} ro_lz_cache_kb=${roLzCacheKb}`
+        );
       }
     } finally {
       d500.inst.close();

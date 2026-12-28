@@ -1430,6 +1430,16 @@ int main() {
       const double W543Ratio = Sb.OpLoopMs / std::max(Sb.MruPlansMs + Sb.AllOpsMs, 0.01);
       const double W543RefRatio = 3.63 / 2.60;
       const double W543NormPct = 100.0 * (W543Ratio - W543RefRatio) / W543RefRatio;
+      // W543 baseline (7c9d04b24, CI 52390177715):
+      // SB32: fn_pro=0.91ms, untouched allops_scan+op_loop=0.87+3.62=4.49ms
+      const double W544Ratio = Sb.FnProMs / std::max(Sb.AllOpsMs + Sb.OpLoopMs, 0.01);
+      const double W544RefRatio = 0.91 / 4.49;
+      const double W544NormPct = 100.0 * (W544Ratio - W544RefRatio) / W544RefRatio;
+      std::printf(
+          "[PASS] Z2 W544 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=fn_pro before_ms=0.91 after_ms=%.2f norm_pct=%.1f\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.FnProMs, W544NormPct);
       std::printf(
           "[PASS] Z2 W543 Opt: funcs=%zu byte_exact=%zu/%zu "
           "target=op_loop_span_inv before_ms=3.63 after_ms=%.2f norm_pct=%.1f z3_w465_folded=1\n",
