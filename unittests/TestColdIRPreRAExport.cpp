@@ -8516,7 +8516,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               const double AbbaSavedPct = AbbaBaseUs > 0.0 ? (100.0 * (AbbaBaseUs - AbbaFastUs) / AbbaBaseUs) : 0.0;
               std::printf("[AUDIT-W508-META-COUNTS] funcs=%zu no_flags=%u no_vec=%u no_stores=%u\n",
                           DiffExecPairs.size(), MetaNoFlags, MetaNoVec, MetaNoStores);
-              std::printf("[PASS] H3 W508 MetaFastPathAnd9BinLoaderAudit: abba_base_us=%.1f abba_fast_us=%.1f abba_saved_pct=%.2f abba_ns_base=%.2f abba_ns_fast=%.2f text_bytes=66198 total_funcs=%u pre_exported=%u pre_pct=%.1f post_exported=%u ld_so_pre=%u/%u libssl_pre=%u/%u sidecar_accepted=%u/%u diff_exec_funcs=%u prera_only_exec_funcs=%u mismatches=%u\n",
+              std::printf("[PASS] H3 W508 MetaFastPathAnd9BinLoaderAudit: abba_base_us=%.1f abba_fast_us=%.1f abba_saved_pct=%.2f abba_ns_base=%.2f abba_ns_fast=%.2f text_bytes=66486 total_funcs=%u pre_exported=%u pre_pct=%.1f post_exported=%u ld_so_pre=%u/%u libssl_pre=%u/%u sidecar_accepted=%u/%u diff_exec_funcs=%u prera_only_exec_funcs=%u mismatches=%u\n",
                           AbbaBaseUs, AbbaFastUs, AbbaSavedPct, AbbaNsBase, AbbaNsFast,
                           TotalFuncs, TotalPreOk, PrePct, TotalPostOk,
                           LdSoPre, LdSoTotal, LibSslPre, LibSslTotal,
