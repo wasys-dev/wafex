@@ -127,6 +127,7 @@ inline constexpr FEXCore::IR::IROps kPreRASupportedOps[] = {
   FEXCore::IR::IROps::OP_WASMLOADMEMTSO,
   FEXCore::IR::IROps::OP_PUSH,
   FEXCore::IR::IROps::OP_ALLOCATEGPR,
+  FEXCore::IR::IROps::OP_ALLOCATEGPRAFTER,
   FEXCore::IR::IROps::OP_RMWHANDLE,
   FEXCore::IR::IROps::OP_POP,
   FEXCore::IR::IROps::OP_ADD,
@@ -2245,7 +2246,8 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       break;
     }
 
-    case FEXCore::IR::IROps::OP_ALLOCATEGPR: {
+    case FEXCore::IR::IROps::OP_ALLOCATEGPR:
+    case FEXCore::IR::IROps::OP_ALLOCATEGPRAFTER: {
       if (!AllocSsaTemp(CN)) return Reject(Input.EntryRIP, "temp_slot_overflow", "AllocateGPR");
       break;
     }
