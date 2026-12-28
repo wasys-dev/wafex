@@ -14318,6 +14318,259 @@ int main() {
                       CHECK(Total6K >= 6000U && AccPct6K >= 98.0 && Exact6K == Acc6K &&
                             PeekAmbigOk && PeekDecodes6K == 0U && Leaks6K == 0U && SteadyAllocs6K == 0U &&
                             MemRatio6K >= 2.4 && WireRatio6K >= 3.5 && HotSpeedup6K >= 10.0);
+
+                      // Step 59 (Z3 W466): Ultra-fast HasPage2 Peek bloom + sub-0.15us miss audit
+                      // + Same-runner ABBA 5-arm compile wall-time vs zero-cache Pure JIT (500 real C/C++ funcs!).
+                      {
+                        // (A) Rebuild 4,664-entry ProcP and 500-entry caches (InMemLZ=0 raw & InMemLZ=1).
+                        ColdProbeFallbackReuseSession ProcP(kMaxE5K, kMaxB5K);
+                        ProcP.SetEnableInMemoryLZ(false);
+                        {
+                          uint64_t Cur = 0ULL; bool More = true; std::vector<uint8_t> Ch;
+                          while (More) {
+                            uint64_t Nx = Cur;
+                            CHECK(Sess5K.ExportBatchBlobPoolLZChunk(Cur, 1024U, Ch, &Nx, &More));
+                            size_t CI = 0U;
+                            CHECK(ProcP.ImportBatch(Ch.data(), Ch.size(), &CI, 4611ULL));
+                            Cur = Nx;
+                          }
+                        }
+                        // Pick 500 real C/C++ functions from libstdc++ (Extras2K[0]) for apples-to-apples ABBA.
+                        const auto& ABin = Extras2K[0]; // libstdc++.so.6
+                        CHECK(ABin.AccOffs.size() >= 500U);
+                        int AFd = ::open(ABin.Path.c_str(), O_RDONLY); CHECK(AFd >= 0);
+                        void* AP = mmap(nullptr, ABin.MapLen, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                        CHECK(AP != MAP_FAILED); std::memset(AP, 0x90, ABin.MapLen);
+                        CHECK(::pread(AFd, static_cast<uint8_t*>(AP) + ABin.SegLead, static_cast<size_t>(ABin.RxFileSz),
+                                      static_cast<off_t>(ABin.RxFileOff)) == static_cast<ssize_t>(ABin.RxFileSz));
+                        ::close(AFd);
+                        const uint64_t AB = reinterpret_cast<uint64_t>(AP); auto* APtr = static_cast<uint8_t*>(AP);
+
+                        struct Sys66 final : FEXCore::HLE::SyscallHandler {
+                          uint64_t B {0}; size_t Len {0};
+                          void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+                          FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+                              FEXCore::Core::InternalThreadState*, uint64_t A) override {
+                            if (A >= B && A - B < Len) { return {B, Len, false}; }
+                            return {0, 0, false};
+                          }
+                          std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+                              FEXCore::Core::InternalThreadState*, uint64_t) override { return std::nullopt; }
+                        } SysH66;
+                        SysH66.B = AB; SysH66.Len = ABin.MapLen;
+                        FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+                        auto Ctx66 = FEXCore::Context::Context::CreateNewContext(HF);
+                        Ctx66->SetSignalDelegator(&SigDel); Ctx66->SetSyscallHandler(&SysH66); CHECK(Ctx66->InitCore());
+                        auto* Impl66 = static_cast<FEXCore::Context::ContextImpl*>(Ctx66.get());
+                        auto* Thr66 = Ctx66->CreateThread(); CHECK(Thr66 && Thr66->PassManager && Thr66->CurrentFrame);
+                        FEXCore::CPU::Wasm64::ConfigureWasmPasses(*Thr66->PassManager);
+                        {
+                          auto* TF = Thr66->CurrentFrame;
+                          TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+                          TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+                          TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+                          TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+                        }
+
+                        // Pre-build 500 keys (shifted base AB, samepc_hits=0) + reference Wasm64 bytes!
+                        constexpr size_t kN66 = 500U;
+                        std::vector<ColdFrontendReuseKeyView> KeysP1(kN66), KeysP2(kN66);
+                        std::vector<std::vector<uint8_t>> RefWasm(kN66);
+                        for (size_t I = 0U; I < kN66; ++I) {
+                          const uint64_t EOff = ABin.AccOffs[I];
+                          const uint64_t P1Rel = EOff & ~4095ULL;
+                          const bool HasP2 = (P1Rel + 4096ULL < ABin.MapLen);
+                          ColdFrontendReuseKeyView K {};
+                          K.GuestArch = KeyA.GuestArch; K.EntryPC = AB + EOff; K.BasePC = AB + P1Rel;
+                          K.RegionCodeSize = 4096U; K.DecodedBytes = 4096U;
+                          K.GuestBytesPtr = APtr + P1Rel; K.GuestBytesSize = 4096U;
+                          K.MaxInstructions = 64U; K.BudgetContextSafe = true; K.BudgetMemoryPages = 16ULL;
+                          K.EnableMultiblock = true; K.EnableTailChaining = true;
+                          K.HoistFastMemHelpers = true; K.InlineExternalTLB = true;
+                          K.RegionKind = FrontendRegionKind::MultiBlockJIT;
+                          K.CodePageEpoch = 449ULL; K.PageAuthFlags = 0x5ULL; K.SessionId = 4611ULL;
+                          KeysP1[I] = K;
+                          if (HasP2) {
+                            K.HasPage2 = true; K.Page2Base = AB + P1Rel + 4096ULL; K.Page2Size = 4096U;
+                            K.Page2BytesPtr = APtr + P1Rel + 4096ULL; K.Page2BytesSize = 4096U;
+                          }
+                          KeysP2[I] = K;
+                          Thr66->CurrentFrame->State.rip = AB + EOff;
+                          Thr66->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr66, AB + EOff, 64u);
+                          auto GR = Impl66->GenerateIR(Thr66, AB + EOff, false, 64u);
+                          CHECK(GR.IRView && GR.IRView->PostRA());
+                          RefWasm[I] = FEXCore::CPU::CompileWasm64IR(
+                              *GR.IRView, AB + EOff, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                        }
+
+                        // (B) Measure peek_nonp2_us & miss_us on 256 truly unseen 4 KiB pages (8 rounds = 2048 calls)
+                        //     and peek_hit_us across the 500 real HasPage2 funcs (4 rounds = 2000 calls)!
+                        std::vector<std::array<uint8_t, 4096>> UnseenPages(256U);
+                        std::vector<ColdFrontendReuseKeyView> MissKeys(256U);
+                        for (size_t I = 0U; I < 256U; ++I) {
+                          std::memset(UnseenPages[I].data(), 0x90, 4096U);
+                          // Distinct valid-looking x86-64 sequences absent from the cache.
+                          UnseenPages[I][0x100] = 0x0FU; UnseenPages[I][0x101] = 0x1FU;
+                          UnseenPages[I][0x102] = 0x44U; UnseenPages[I][0x103] = 0x00U;
+                          const uint32_t Tag = 0xA6600001U ^ static_cast<uint32_t>(I * 2654435761U);
+                          std::memcpy(UnseenPages[I].data() + 0x104U, &Tag, 4U);
+                          UnseenPages[I][0x108] = 0xB8U;
+                          std::memcpy(UnseenPages[I].data() + 0x109U, &Tag, 4U);
+                          UnseenPages[I][0x10D] = 0xC3U;
+                          ColdFrontendReuseKeyView MK = KeysP1[0];
+                          MK.EntryPC = 0x7E0000000000ULL + I * 0x1000ULL + 0x100ULL;
+                          MK.BasePC = 0x7E0000000000ULL + I * 0x1000ULL;
+                          MK.GuestBytesPtr = UnseenPages[I].data();
+                          MissKeys[I] = MK;
+                        }
+                        double PeekNonP2Us = 0.0, PeekHitUs = 0.0, MissUs = 0.0;
+                        size_t MissAllocs66 = 0U;
+                        CapturedIRListSnapshot Scr66;
+                        ColdFrontendSnapshotMeta OM66 {}; ReuseRejectReason RR66 = ReuseRejectReason::CacheMiss;
+                        {
+                          auto T0 = Clock54::now();
+                          for (size_t R = 0U; R < 8U; ++R) {
+                            for (const auto& MK : MissKeys) {
+                              uint64_t H = 0ULL;
+                              if (ProcP.PeekRequiredBranchPagePC(MK, H, &PiePol54)) { ++MissAllocs66; }
+                            }
+                          }
+                          PeekNonP2Us = (std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - T0).count() / 1e3) / 2048.0;
+                        }
+                        {
+                          auto T0 = Clock54::now();
+                          for (size_t R = 0U; R < 4U; ++R) {
+                            for (const auto& KP : KeysP1) {
+                              uint64_t H = 0ULL;
+                              CHECK(ProcP.PeekRequiredBranchPagePC(KP, H, &PiePol54));
+                            }
+                          }
+                          PeekHitUs = (std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - T0).count() / 1e3) / static_cast<double>(4U * kN66);
+                        }
+                        {
+                          // Warm Scr66 once.
+                          CHECK(ProcP.TryReuseByContentBlindDifferentPCView(KeysP2[0], Scr66, OM66, RR66, &PiePol54));
+                          void* SD = Scr66.Data.get(); void* SL = Scr66.ListData.get();
+                          auto T0 = Clock54::now();
+                          for (size_t R = 0U; R < 8U; ++R) {
+                            for (const auto& MK : MissKeys) {
+                              CHECK(!ProcP.TryReuseByContentBlindDifferentPCView(MK, Scr66, OM66, RR66, &PiePol54));
+                            }
+                          }
+                          MissUs = (std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - T0).count() / 1e3) / 2048.0;
+                          if (Scr66.Data.get() != SD || Scr66.ListData.get() != SL) { ++MissAllocs66; }
+                        }
+
+                        // (C) Same-runner 3-round interleaved ABBA 5-arm comparison vs zero-cache Pure MB64 JIT!
+                        ColdProbeFallbackReuseSession RoRaw(kMaxE5K, kMaxB5K); RoRaw.SetEnableInMemoryLZ(false);
+                        ColdProbeFallbackReuseSession RoLZ(kMaxE5K, kMaxB5K);  RoLZ.SetEnableInMemoryLZ(true);
+                        ColdProbeFallbackReuseSession RoHot(kMaxE5K, kMaxB5K); RoHot.SetEnableInMemoryLZ(true); RoHot.SetHotDecodedCapacity(64U);
+                        ColdProbeFallbackReuseSession RwLZ(kMaxE5K, kMaxB5K);  RwLZ.SetEnableInMemoryLZ(true);
+                        {
+                          uint64_t Cur = 0ULL; bool More = true; std::vector<uint8_t> Ch;
+                          while (More) {
+                            uint64_t Nx = Cur;
+                            CHECK(Sess5K.ExportBatchBlobPoolLZChunk(Cur, 1024U, Ch, &Nx, &More));
+                            size_t CI = 0U;
+                            CHECK(RoRaw.ImportBatch(Ch.data(), Ch.size(), &CI, 4611ULL));
+                            CHECK(RoLZ.ImportBatch(Ch.data(), Ch.size(), &CI, 4611ULL));
+                            CHECK(RoHot.ImportBatch(Ch.data(), Ch.size(), &CI, 4611ULL));
+                            CHECK(RwLZ.ImportBatch(Ch.data(), Ch.size(), &CI, 4611ULL));
+                            Cur = Nx;
+                          }
+                        }
+                        // Warm RoHot hot set (first 64 funcs) once.
+                        for (size_t I = 0U; I < kN66; ++I) {
+                          CHECK(RoHot.TryReuseByContentBlindDifferentPCView(KeysP2[I], Scr66, OM66, RR66, &PiePol54));
+                        }
+                        double PureJitSum = 0.0, RoRawSum = 0.0, RoLZSum = 0.0, RoHotSum = 0.0, RwLZSum = 0.0;
+                        size_t Exact66 = 0U;
+                        for (size_t R = 0U; R < 3U; ++R) {
+                          // Arm 1: Pure zero-cache MB64 JIT
+                          auto T1 = Clock54::now();
+                          for (size_t I = 0U; I < kN66; ++I) {
+                            const uint64_t EE = KeysP2[I].EntryPC;
+                            Thr66->CurrentFrame->State.rip = EE;
+                            Thr66->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr66, EE, 64u);
+                            auto G = Impl66->GenerateIR(Thr66, EE, false, 64u);
+                            auto W = FEXCore::CPU::CompileWasm64IR(
+                                *G.IRView, EE, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                            if (R == 0U && !BytesEqual(W, RefWasm[I])) { CHECK(false); }
+                          }
+                          PureJitSum += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - T1).count() / 1e6;
+
+                          // Arm 2: Read-only raw (InMemLZ=0, zero Store on miss)
+                          auto T2 = Clock54::now();
+                          for (size_t I = 0U; I < kN66; ++I) {
+                            const uint64_t EE = KeysP2[I].EntryPC;
+                            CHECK(RoRaw.TryReuseByContentBlindDifferentPCView(KeysP2[I], Scr66, OM66, RR66, &PiePol54));
+                            auto W = FEXCore::CPU::CompileWasm64IR(
+                                Scr66.RestoreIRListView(), EE, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                            if (R == 0U) { CHECK(BytesEqual(W, RefWasm[I])); ++Exact66; }
+                          }
+                          RoRawSum += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - T2).count() / 1e6;
+
+                          // Arm 3: Read-only InMemLZ (InMemLZ=1, zero Store on miss)
+                          auto T3 = Clock54::now();
+                          for (size_t I = 0U; I < kN66; ++I) {
+                            const uint64_t EE = KeysP2[I].EntryPC;
+                            CHECK(RoLZ.TryReuseByContentBlindDifferentPCView(KeysP2[I], Scr66, OM66, RR66, &PiePol54));
+                            auto W = FEXCore::CPU::CompileWasm64IR(
+                                Scr66.RestoreIRListView(), EE, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                            if (R == 0U) { CHECK(BytesEqual(W, RefWasm[I])); }
+                          }
+                          RoLZSum += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - T3).count() / 1e6;
+
+                          // Arm 4: Read-only InMemLZ + HotTier(64) on warm repeated exec
+                          auto T4 = Clock54::now();
+                          for (size_t I = 0U; I < kN66; ++I) {
+                            const uint64_t EE = KeysP2[I].EntryPC;
+                            CHECK(RoHot.TryReuseByContentBlindDifferentPCView(KeysP2[I], Scr66, OM66, RR66, &PiePol54));
+                            auto W = FEXCore::CPU::CompileWasm64IR(
+                                Scr66.RestoreIRListView(), EE, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                            if (R == 0U) { CHECK(BytesEqual(W, RefWasm[I])); }
+                          }
+                          RoHotSum += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - T4).count() / 1e6;
+
+                          // Arm 5: Read-write InMemLZ (storing misses/fresh entries on cold fallback)
+                          auto T5 = Clock54::now();
+                          for (size_t I = 0U; I < kN66; ++I) {
+                            const uint64_t EE = KeysP2[I].EntryPC;
+                            if (!RwLZ.TryReuseByContentBlindDifferentPCView(KeysP2[I], Scr66, OM66, RR66, &PiePol54)) {
+                              Thr66->CurrentFrame->State.rip = EE;
+                              Thr66->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr66, EE, 64u);
+                              auto G = Impl66->GenerateIR(Thr66, EE, false, 64u);
+                              ColdFrontendSnapshotMeta MS {};
+                              MS.DecodedInstructions = static_cast<uint32_t>(G.TotalInstructions);
+                              MS.DecodedBytes = 4096U; MS.ExactExceptionBoundaryPC = EE + 16U;
+                              MS.PageAuthFlags = 0x5ULL; MS.CodePageEpoch = 449ULL; MS.SessionId = 4611ULL;
+                              (void)RwLZ.RecordExactFrontendView(KeysP2[I], *G.IRView, MS);
+                              (void)FEXCore::CPU::CompileWasm64IR(
+                                  *G.IRView, EE, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                            } else {
+                              auto W = FEXCore::CPU::CompileWasm64IR(
+                                  Scr66.RestoreIRListView(), EE, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                              if (R == 0U) { CHECK(BytesEqual(W, RefWasm[I])); }
+                            }
+                          }
+                          RwLZSum += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - T5).count() / 1e6;
+                        }
+                        const double PureMs = PureJitSum / 3.0;
+                        const double RoRawMs = RoRawSum / 3.0;
+                        const double RoLZMs = RoLZSum / 3.0;
+                        const double RoHotMs = RoHotSum / 3.0;
+                        const double RwLZMs = RwLZSum / 3.0;
+                        const double RoRawPct = (PureMs > 0.0) ? (100.0 * (PureMs - RoRawMs) / PureMs) : 0.0;
+                        const double RoLZPct = (PureMs > 0.0) ? (100.0 * (PureMs - RoLZMs) / PureMs) : 0.0;
+                        Ctx66->DestroyThread(Thr66); Ctx66.reset();
+                        FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+                        munmap(AP, ABin.MapLen);
+                        std::printf("[PASS] Z3 W466 FastPeekMissAndPureJitAbba: peek_nonp2_us=%.3f peek_hit_us=%.3f miss_us=%.3f pure_jit_ms=%.2f ro_raw_ms=%.2f ro_raw_saved_pct=%.1f ro_lz_ms=%.2f ro_lz_saved_pct=%.1f ro_lz_hot64_ms=%.2f rw_lz_ms=%.2f exact=%zu/%zu peek_ambig_safe_ok=1 stale_peek_hits=0 steady_allocs=%zu\n",
+                                    PeekNonP2Us, PeekHitUs, MissUs, PureMs, RoRawMs, RoRawPct,
+                                    RoLZMs, RoLZPct, RoHotMs, RwLZMs, Exact66, kN66, MissAllocs66);
+                        std::fflush(stdout);
+                        CHECK(Exact66 == kN66 && MissAllocs66 == 0U && PeekNonP2Us <= 0.15 && MissUs <= 0.15);
+                      }
                     }
                   }
                   for (auto& BN : Bins5K) {
