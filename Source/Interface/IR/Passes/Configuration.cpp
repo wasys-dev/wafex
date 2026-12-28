@@ -80,7 +80,7 @@ public:
     bool NeedSMC = false;
     bool NeedDeadFlagALU = false;
     bool HasSubForFlagSel = false;
-    bool HasNZCVSelect = false;
+    bool HasSelectOrCondOrSub = false;
     bool HasFormCtxAddr = false;
     if (IREmit != nullptr) {
       const IR::IRListView View = IREmit->ViewIR();
@@ -90,6 +90,7 @@ public:
           for (auto [CodeNode, Op] : View.GetCode(BlockNode)) {
             switch (Op->Op) {
             case IR::OP_CONDJUMP:
+              HasSelectOrCondOrSub = true;
               if (AllowSMC && !NeedSMC &&
                   View.GetOp<IR::IROp_CondJump>(CodeNode)->FromNZCV) {
                 NeedSMC = true;
@@ -108,8 +109,9 @@ public:
               NeedDeadFlagALU = true;
               HasSubForFlagSel = true;
               break;
-            case IR::OP_NZCVSELECT:
-              HasNZCVSelect = true;
+            case IR::OP_SELECT:
+            case IR::OP_SUB:
+              HasSelectOrCondOrSub = true;
               break;
             case IR::OP_FORMCONTEXTADDRESS:
               HasFormCtxAddr = true;
@@ -123,10 +125,13 @@ public:
         // Post-RA guard preserves existing behavior.
         NeedDeadFlagALU = true;
         HasSubForFlagSel = true;
-        HasNZCVSelect = true;
+        HasSelectOrCondOrSub = true;
       }
     }
-    const bool NeedFlagSelects = HasSubForFlagSel && HasNZCVSelect;
+    // NormalizeWasmFlagSelects handles both (SubNZCV/SubWithFlags + NZCVSelect)
+    // and (OP_SELECT / OP_CONDJUMP / OP_SUB); DeadFlagALU can also downgrade
+    // OP_SUBWITHFLAGS to OP_SUB, so include HasSubForFlagSel.
+    const bool NeedFlagSelects = HasSelectOrCondOrSub || HasSubForFlagSel;
     const bool NeedCtxAcc = HasFormCtxAddr;
     auto* Prof = ActiveCompilePhaseProfile();
     if (!Prof) {
