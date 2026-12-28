@@ -6126,7 +6126,7 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
     }
   }
   if (IRMode == 0U && IRRawBytes > 0U) {
-    std::memcpy(OutPtr, IRRawBuf.get(), IRRawBytes);
+    std::memcpy(OutPtr, IRRawPtr, IRRawBytes);
     OutPtr += IRRawBytes;
   }
 
