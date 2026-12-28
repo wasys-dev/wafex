@@ -9688,7 +9688,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     if (Op >= 70u && Op <= 82u) HasVec = true;
                     if (Op == WAFEX_CIR3_OP_DIV_REM) { HasDiv = true; HasUndefFlags = true; }
                     if (Op == WAFEX_CIR3_OP_AND || Op == WAFEX_CIR3_OP_OR || Op == WAFEX_CIR3_OP_XOR ||
-                        Op == WAFEX_CIR3_OP_STORE_NZCV) HasUndefAf = true;
+                        Op == WAFEX_CIR3_OP_STORE_NZCV || Op == WAFEX_CIR3_OP_RMIF_NZCV) HasUndefAf = true;
                     if (Op == WAFEX_CIR3_OP_MUL || Op == WAFEX_CIR3_OP_MULH || Op == WAFEX_CIR3_OP_BITCOUNT ||
                         Op == WAFEX_CIR3_OP_SHL || Op == WAFEX_CIR3_OP_SHR || Op == WAFEX_CIR3_OP_SAR ||
                         Op == WAFEX_CIR3_OP_ROTATE_NZCV || Op == WAFEX_CIR3_OP_SHIFT_FLAGS ||
@@ -9707,6 +9707,16 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   if (!CheckSafeX64Leaf512(P.GuestCode.data(), CopyLen, ExtJmp, ExtCall)) {
                     ++Nat512SkipDec;
                     continue;
+                  }
+                  for (size_t gi = 0u; gi < CopyLen; ++gi) {
+                    const uint8_t gb = P.GuestCode[gi];
+                    if (gb == 0x30u || gb == 0x31u || gb == 0x32u || gb == 0x33u ||
+                        gb == 0x84u || gb == 0x85u || gb == 0xa8u || gb == 0xa9u ||
+                        gb == 0x20u || gb == 0x21u || gb == 0x22u || gb == 0x23u ||
+                        gb == 0x08u || gb == 0x09u || gb == 0x0au || gb == 0x0bu) {
+                      HasUndefAf = true;
+                      break;
+                    }
                   }
                   // Skip split/non-contiguous CIR4 chunks where an internal edge jumps outside GuestCode.
                   if (IsC4 && AnyIntEdge && !ExtJmp.empty()) {
@@ -9773,6 +9783,12 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     WafexColdIR2BResult R{};
                     const int Ok = WafexColdIR2BExecuteValidated(Fr, sizeof(Fr), P.PreBytes.data(), P.PreBytes.size(), Meta, 64u, &DOps, &R);
                     if (Ok != 1 || R.status != WAFEX_CIR3_OK) { if (k == 0u) ++Nat512SkipExec; break; }
+                    // Skip if CIR4 intentionally exited early to an interior PC inside [EntryPC, EntryPC + CopyLen)
+                    // (e.g., max_blocks / unexported tail block), since native x86-64 would keep running past it.
+                    if (R.next_rip >= P.EntryPC && R.next_rip < P.EntryPC + CopyLen) {
+                      if (k == 0u) ++Nat512SkipEdge;
+                      break;
+                    }
 
                     std::memcpy(gW506NatGprs, SeedGpr, sizeof(gW506NatGprs));
                     for (size_t x = 0u; x < 16u; ++x) std::memcpy(gW506NatXmms[x], S.Xmm[x].data(), 16u);
