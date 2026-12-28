@@ -4,6 +4,7 @@
 #include "Interface/Core/Frontend.h"
 #include <FEXCore/IR/IR.h>
 #include <Interface/IR/IntrusiveIRList.h>
+#include <Interface/IR/RegisterAllocationData.h>
 
 #include <algorithm>
 #include <cstring>
