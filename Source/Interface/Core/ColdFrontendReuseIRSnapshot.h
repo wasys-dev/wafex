@@ -678,6 +678,17 @@ private:
                                          size_t PayloadSize,
                                          size_t* OutImportedCount,
                                          uint64_t OverrideSessionId);
+  [[nodiscard]] bool ImportBatchBlobPoolCore(uint32_t EntryCount,
+                                             uint32_t BlobCount,
+                                             const uint8_t* BlobData,
+                                             size_t BlobSize,
+                                             const uint8_t* HdrData,
+                                             size_t HdrSize,
+                                             const uint8_t* IRData,
+                                             size_t IRSize,
+                                             bool InlineIR,
+                                             size_t* OutImportedCount,
+                                             uint64_t OverrideSessionId);
   [[nodiscard]] bool ImportBatchBlobPoolLZ(uint32_t EntryCount,
                                            const uint8_t* PayloadData,
                                            size_t PayloadSize,

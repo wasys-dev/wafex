@@ -9441,6 +9441,10 @@ int main() {
       size_t SpanUnsoundRej {0}, StoreFailRej {0}, RebindMissRej {0};
       size_t RejectCounts[16] {};
       size_t SpanSubCounts[9] {};
+      size_t StraddleCount {0};
+      bool HasStraddleSample {false};
+      uint64_t StraddleOff {0};
+      uint32_t StraddleP2Span {0};
       std::vector<uint64_t> ValidOffs;
       std::vector<uint8_t> CfirBlob;
     };
@@ -9695,6 +9699,10 @@ int main() {
       unsigned long long SteadyAllocs49 = 0ULL;
       size_t RejectCounts[16] {};
       size_t SpanSubCounts[9] {};
+      size_t StraddleCount59 = 0U;
+      bool HasStraddle59 = false;
+      uint64_t StraddleOff59 = 0ULL;
+      uint32_t StraddleP2Span59 = 0U;
       size_t SpanUnsoundRej = 0U, StoreFailRej = 0U, RebindMissRej = 0U;
       size_t FuncsEval = 0U, Accepted = 0U, ExactMatch = 0U, OnDecode = 0U, DiffPCHits = 0U;
       std::vector<uint64_t> AccOffs54;
@@ -9719,6 +9727,7 @@ int main() {
             Thr43->FrontendDecoder.get(), BaseA + P1Rel, 4096U, HasP2A,
             HasP2A ? (BaseA + P1Rel + 4096ULL) : 0ULL, HasP2A ? 4096U : 0U, false);
         bool Stored = false;
+        bool IsCurStrad59 = false;
         if (!Sp.Sound) {
           ++SpanUnsoundRej;
           const uint8_t SR = ClassifySpanReject58(
@@ -9738,6 +9747,19 @@ int main() {
             ++StoreFailRej;
           } else {
             Stored = true;
+            if (HasP2A && Sp.HasPage2 && Sp.Page2Offset == 0U && Sp.Page2SpanBytes > 0U &&
+                Sp.Page1Offset + Sp.Page1SpanBytes == 4096U) {
+              const auto* Info59 = Thr43->FrontendDecoder->GetDecodedBlockInfo();
+              const uint64_t P1E59 = BaseA + P1Rel + 4096ULL;
+              if (Info59) {
+                for (const auto& B59 : Info59->Blocks) {
+                  if (B59.Entry < P1E59 && B59.Entry + B59.Size > P1E59) {
+                    IsCurStrad59 = true;
+                    break;
+                  }
+                }
+              }
+            }
           }
         }
 
@@ -9754,6 +9776,12 @@ int main() {
             ++DiffPCHits;
             ++Accepted;
             AccOffs54.push_back(EntryOff);
+            if (IsCurStrad59) {
+              ++StraddleCount59;
+              if (!HasStraddle59) {
+                HasStraddle59 = true; StraddleOff59 = EntryOff; StraddleP2Span59 = Sp.Page2SpanBytes;
+              }
+            }
             if (Scratch49.DataCapacity > SDC || Scratch49.ListCapacity > SLC) {
               SDC = Scratch49.DataCapacity;
               SLC = Scratch49.ListCapacity;
@@ -9940,6 +9968,10 @@ int main() {
         SB.RebindMissRej = RebindMissRej;
         std::memcpy(SB.RejectCounts, RejectCounts, sizeof(RejectCounts));
         std::memcpy(SB.SpanSubCounts, SpanSubCounts, sizeof(SpanSubCounts));
+        SB.StraddleCount = StraddleCount59;
+        SB.HasStraddleSample = HasStraddle59;
+        SB.StraddleOff = StraddleOff59;
+        SB.StraddleP2Span = StraddleP2Span59;
         SB.ValidOffs = std::move(AccOffs54);
         SB.CfirBlob = CfirBuf;
         Agg50.Bins54.push_back(std::move(SB));
@@ -11167,10 +11199,27 @@ int main() {
           size_t RejSpanAll = 0U, RejStoreAll = 0U, RejMissAll = 0U;
           size_t RejReasonsAll[16] {};
           size_t SpanSubAll[9] {};
+          size_t StraddleUnlocked59 = 0U;
+          bool HasStrad59 = false;
+          std::string StradPath59;
+          uint64_t StradRxOff59 = 0ULL, StradRxSz59 = 0ULL, StradLead59 = 0ULL, StradEOff59 = 0ULL;
+          size_t StradMapLen59 = 0U;
+          uint32_t StradP2Span59 = 0U;
           for (size_t I = 0U; I < 4U; ++I) {
             RejSpanAll += Agg50.Bins54[I].SpanUnsoundRej;
             RejStoreAll += Agg50.Bins54[I].StoreFailRej;
             RejMissAll += Agg50.Bins54[I].RebindMissRej;
+            StraddleUnlocked59 += Agg50.Bins54[I].StraddleCount;
+            if (!HasStrad59 && Agg50.Bins54[I].HasStraddleSample) {
+              HasStrad59 = true;
+              StradPath59 = Agg50.Bins54[I].Path;
+              StradRxOff59 = Agg50.Bins54[I].RxFileOff;
+              StradRxSz59 = Agg50.Bins54[I].RxFileSz;
+              StradLead59 = Agg50.Bins54[I].SegLead;
+              StradMapLen59 = static_cast<size_t>(Agg50.Bins54[I].SegMapLen);
+              StradEOff59 = Agg50.Bins54[I].StraddleOff;
+              StradP2Span59 = Agg50.Bins54[I].StraddleP2Span;
+            }
             for (size_t R = 0U; R < 16U; ++R) { RejReasonsAll[R] += Agg50.Bins54[I].RejectCounts[R]; }
             for (size_t S = 0U; S < 9U; ++S) { SpanSubAll[S] += Agg50.Bins54[I].SpanSubCounts[S]; }
           }
@@ -11346,6 +11395,25 @@ int main() {
                   CHECK(BytesEqual(GotW, RefW));
                   ++BinAcc; ++Exact2K;
                   Rec.AccOffs.push_back(EOff);
+                  if (HasP2 && Sp.HasPage2 && Sp.Page2Offset == 0U && Sp.Page2SpanBytes > 0U &&
+                      Sp.Page1Offset + Sp.Page1SpanBytes == 4096U) {
+                    const auto* Info59 = Thr2K->FrontendDecoder->GetDecodedBlockInfo();
+                    const uint64_t P1E59 = BA + P1Rel + 4096ULL;
+                    if (Info59) {
+                      for (const auto& B59 : Info59->Blocks) {
+                        if (B59.Entry < P1E59 && B59.Entry + B59.Size > P1E59) {
+                          ++StraddleUnlocked59;
+                          if (!HasStrad59) {
+                            HasStrad59 = true; StradPath59 = Path;
+                            StradRxOff59 = RxFileOff; StradRxSz59 = RxFileSz;
+                            StradLead59 = SegLead; StradMapLen59 = MapLen;
+                            StradEOff59 = EOff; StradP2Span59 = Sp.Page2SpanBytes;
+                          }
+                          break;
+                        }
+                      }
+                    }
+                  }
                 } else {
                   const auto Rep = AnalyzeFrontendPCRebindabilityWithPolicy(*GA.IRView, EA, PiePol54);
                   if (!Rep.Rebindable) {
@@ -11925,6 +11993,63 @@ int main() {
               std::fflush(stdout);
               CHECK(LZ2KHits == Accepted2K && LZ2KExact == Accepted2K &&
                     AdvLZOk == kAdvLZTotal && Mixed5Ok);
+
+              // Step 52 (Z3 W459): Adversarial P1 -> P2 straddling negative controls!
+              bool P1P2NegOk = false;
+              if (HasStrad59) {
+                int Fd = ::open(StradPath59.c_str(), O_RDONLY); CHECK(Fd >= 0);
+                void* PS = mmap(nullptr, StradMapLen59, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                CHECK(PS != MAP_FAILED); std::memset(PS, 0x90, StradMapLen59);
+                CHECK(::pread(Fd, static_cast<uint8_t*>(PS) + StradLead59, static_cast<size_t>(StradRxSz59),
+                              static_cast<off_t>(StradRxOff59)) == static_cast<ssize_t>(StradRxSz59));
+                ::close(Fd);
+                const uint64_t BS = reinterpret_cast<uint64_t>(PS); auto* PtrS = static_cast<uint8_t*>(PS);
+                const uint64_t P1Rel = StradEOff59 & ~4095ULL;
+                CHECK(P1Rel + 8192ULL <= StradMapLen59);
+                auto MakeKS = [&]() {
+                  ColdFrontendReuseKeyView KS {};
+                  KS.GuestArch = KeyA.GuestArch; KS.EntryPC = BS + StradEOff59; KS.BasePC = BS + P1Rel;
+                  KS.RegionCodeSize = 4096U; KS.DecodedBytes = 4096U;
+                  KS.GuestBytesPtr = PtrS + P1Rel; KS.GuestBytesSize = 4096U;
+                  KS.HasPage2 = true; KS.Page2Base = BS + P1Rel + 4096ULL; KS.Page2Size = 4096U;
+                  KS.Page2BytesPtr = PtrS + P1Rel + 4096ULL; KS.Page2BytesSize = 4096U;
+                  KS.MaxInstructions = 64U; KS.BudgetContextSafe = true; KS.BudgetMemoryPages = 16ULL;
+                  KS.EnableMultiblock = true; KS.EnableTailChaining = true;
+                  KS.HoistFastMemHelpers = true; KS.InlineExternalTLB = true;
+                  KS.RegionKind = FrontendRegionKind::MultiBlockJIT;
+                  KS.CodePageEpoch = 449ULL; KS.PageAuthFlags = 0x5ULL; KS.SessionId = 4581ULL;
+                  return KS;
+                };
+                ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+                // (a) Valid cross-process shifted-ASLR hit on straddling block!
+                auto KOk = MakeKS();
+                const bool HitOk = ProcB2KLZ.TryReuseByContentBlindDifferentPCView(KOk, Scr58, OM, RR, &PiePol54);
+                // (b) neg_p2_mutated: 1-byte flip in P2 head MUST MISS!
+                PtrS[P1Rel + 4096ULL] ^= 0x01U;
+                auto KMut = MakeKS();
+                const bool MissMut = !ProcB2KLZ.TryReuseByContentBlindDifferentPCView(KMut, Scr58, OM, RR, &PiePol54);
+                PtrS[P1Rel + 4096ULL] ^= 0x01U;
+                // (c) neg_p2_unmapped_or_nx: missing P2 OR stripped exec flag MUST MISS!
+                auto KNoP2 = MakeKS(); KNoP2.HasPage2 = false; KNoP2.Page2BytesPtr = nullptr; KNoP2.Page2BytesSize = 0U; KNoP2.Page2Base = 0ULL; KNoP2.Page2Size = 0U;
+                const bool MissNoP2 = !ProcB2KLZ.TryReuseByContentBlindDifferentPCView(KNoP2, Scr58, OM, RR, &PiePol54);
+                auto KNX = MakeKS(); KNX.PageAuthFlags = 0x1ULL; // R-only, no X bit!
+                const bool MissNX = !ProcB2KLZ.TryReuseByContentBlindDifferentPCView(KNX, Scr58, OM, RR, &PiePol54);
+                // (d) neg_p2_non_contiguous: P2 shifted by +4096 (gap page) MUST MISS!
+                auto KGap = MakeKS(); KGap.Page2Base += 4096ULL;
+                const bool MissGap = !ProcB2KLZ.TryReuseByContentBlindDifferentPCView(KGap, Scr58, OM, RR, &PiePol54);
+                munmap(PS, StradMapLen59);
+                P1P2NegOk = HitOk && MissMut && MissNoP2 && MissNX && MissGap && (SpanSubAll[6] == 5U);
+              }
+              const double AccPct59 = (TotalFuncs2K > 0U)
+                  ? (100.0 * static_cast<double>(Accepted2K) / static_cast<double>(TotalFuncs2K)) : 0.0;
+              const double DeserSavedPct59 = (26.47 > 0.0) ? (100.0 * (26.47 - DeserLZ2KMs) / 26.47) : 0.0;
+              std::printf("[PASS] Z3 W459 StraddleP1P2AndDirectImport: total_funcs=%zu accepted=%zu accepted_pct=%.1f exact=%zu/%zu straddle_unlocked=%zu p3_rejected=%zu p1p2_neg_ok=%d wire_bytes=%zu wire_ratio=%.2fx ser_ms=%.2f deser_ms=%.2f deser_saved_pct=%.1f adv_cases=%zu/%zu mixed_format_ok=%d\n",
+                          TotalFuncs2K, Accepted2K, AccPct59, LZ2KExact, Accepted2K,
+                          StraddleUnlocked59, SpanSubAll[6], P1P2NegOk ? 1 : 0,
+                          BPLZ2K.size(), WireRatio58, SerLZ2KMs, DeserLZ2KMs, DeserSavedPct59,
+                          AdvLZOk, kAdvLZTotal, Mixed5Ok ? 1 : 0);
+              std::fflush(stdout);
+              CHECK(P1P2NegOk && StraddleUnlocked59 >= 40U && SpanSubAll[6] == 5U);
             }
           }
           for (auto& EX : Extras2K) {

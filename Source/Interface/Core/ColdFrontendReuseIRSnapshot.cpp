@@ -143,6 +143,18 @@ ExactDecodedPageSpans ComputeExactDecodedPageSpans(
       P2Min = std::min(P2Min, Block.Entry);
       P2Max = std::max(P2Max, BlockEnd);
       SawP2 = true;
+    } else if (HasPage2 && Page1End == Page2BasePC &&
+               Block.Entry >= Page1BasePC && Block.Entry < Page1End &&
+               BlockEnd > Page1End && BlockEnd <= Page2End) {
+      // Sound contiguous P1 -> P2 straddling block: capture and fingerprint BOTH
+      // exact tail of P1 [Block.Entry, Page1End) AND exact head of P2 [Page2BasePC, BlockEnd).
+      // Zero assumptions about P2 from P1 alone; 3rd-page touches stay strictly rejected (Z3 W459).
+      P1Min = std::min(P1Min, Block.Entry);
+      P1Max = std::max(P1Max, Page1End);
+      SawP1 = true;
+      P2Min = std::min(P2Min, Page2BasePC);
+      P2Max = std::max(P2Max, BlockEnd);
+      SawP2 = true;
     } else {
       return FailClosed();
     }
@@ -5377,38 +5389,13 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolLZ(
     IRPtr = IRDecomp.get();
   }
 
-  // Reassemble canonical BlobPool payload into one flat buffer and reuse the
-  // hardened atomic Pass-1 + Pass-2 ImportBatchBlobPool validator/committer.
-  if (BlobRawBytes > std::numeric_limits<size_t>::max() - 4U ||
-      HdrRawBytes > std::numeric_limits<size_t>::max() - (4U + BlobRawBytes) ||
-      IRRawBytes > std::numeric_limits<size_t>::max() - (4U + BlobRawBytes + HdrRawBytes)) {
-    return false;
-  }
-  const size_t FlatSize = 4U + BlobRawBytes + HdrRawBytes + IRRawBytes;
-  std::unique_ptr<uint8_t[]> Flat(new uint8_t[FlatSize]);
-  uint8_t* W = Flat.get();
-  std::memcpy(W, &BlobCount, 4U); W += 4U;
-  if (BlobRawBytes > 0U) {
-    std::memcpy(W, BlobRaw.get(), BlobRawBytes); W += BlobRawBytes;
-  }
-  size_t IROff = 0U;
-  for (uint32_t I = 0U; I < EntryCount; ++I) {
-    const uint8_t* HP = HdrRaw.get() + static_cast<size_t>(I) * kHdrRecBytes;
-    uint32_t IRWireLen = 0U;
-    std::memcpy(&IRWireLen, HP + sizeof(PortableEntryHeader) + 8U, 4U);
-    if (IRWireLen > IRRawBytes - IROff) {
-      return false;
-    }
-    std::memcpy(W, HP, kHdrRecBytes); W += kHdrRecBytes;
-    if (IRWireLen > 0U) {
-      std::memcpy(W, IRPtr + IROff, IRWireLen); W += IRWireLen;
-      IROff += IRWireLen;
-    }
-  }
-  if (IROff != IRRawBytes) {
-    return false;
-  }
-  return ImportBatchBlobPool(EntryCount, Flat.get(), FlatSize, OutImportedCount, OverrideSessionId);
+  // Zero-Flat-copy direct section import into ImportBatchBlobPoolCore (Z3 W459).
+  return ImportBatchBlobPoolCore(
+      EntryCount, BlobCount,
+      BlobRaw.get(), BlobRawBytes,
+      HdrRaw.get(), HdrRawBytes,
+      IRPtr, IRRawBytes,
+      /*InlineIR=*/false, OutImportedCount, OverrideSessionId);
 }
 
 bool ColdProbeFallbackReuseSession::ImportBatchBlobPool(
@@ -5420,13 +5407,31 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPool(
   if (PayloadSize < sizeof(uint32_t)) {
     return false;
   }
-  size_t Off = 0U;
   uint32_t BlobCount = 0U;
-  std::memcpy(&BlobCount, PayloadData + Off, sizeof(BlobCount));
-  Off += sizeof(BlobCount);
+  std::memcpy(&BlobCount, PayloadData, sizeof(BlobCount));
   if (BlobCount > kMaxPortableBatchEntries * 2U) {
     return false;
   }
+  return ImportBatchBlobPoolCore(
+      EntryCount, BlobCount,
+      PayloadData + sizeof(uint32_t), PayloadSize - sizeof(uint32_t),
+      nullptr, 0U, nullptr, 0U,
+      /*InlineIR=*/true, OutImportedCount, OverrideSessionId);
+}
+
+bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
+    uint32_t EntryCount,
+    uint32_t BlobCount,
+    const uint8_t* BlobData,
+    size_t BlobSize,
+    const uint8_t* HdrData,
+    size_t HdrSize,
+    const uint8_t* IRData,
+    size_t IRSize,
+    bool InlineIR,
+    size_t* OutImportedCount,
+    uint64_t OverrideSessionId) {
+  size_t BOff = 0U;
   struct ParsedBlob {
     const uint8_t* Ptr {nullptr};
     uint32_t Len {0};
@@ -5434,26 +5439,33 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPool(
   };
   std::vector<ParsedBlob> Blobs(BlobCount);
   for (uint32_t B = 0U; B < BlobCount; ++B) {
-    if (PayloadSize - Off < sizeof(uint32_t) + sizeof(uint64_t)) {
+    if (BlobSize - BOff < sizeof(uint32_t) + sizeof(uint64_t)) {
       return false;
     }
     uint32_t Len = 0U;
     uint64_t Hash = 0ULL;
-    std::memcpy(&Len, PayloadData + Off, sizeof(Len));
-    Off += sizeof(Len);
-    std::memcpy(&Hash, PayloadData + Off, sizeof(Hash));
-    Off += sizeof(Hash);
-    if (Len == 0U || Len > CapturedIRListSnapshot::kMaxDataBytes || PayloadSize - Off < Len) {
+    std::memcpy(&Len, BlobData + BOff, sizeof(Len));
+    BOff += sizeof(Len);
+    std::memcpy(&Hash, BlobData + BOff, sizeof(Hash));
+    BOff += sizeof(Hash);
+    if (Len == 0U || Len > CapturedIRListSnapshot::kMaxDataBytes || BlobSize - BOff < Len) {
       return false;
     }
-    const uint8_t* Ptr = PayloadData + Off;
-    Off += Len;
+    const uint8_t* Ptr = BlobData + BOff;
+    BOff += Len;
     if (ColdFrontendReuseCache::HashGuestBytes64(Ptr, Len) != Hash) {
       return false;
     }
     Blobs[B] = {Ptr, Len, Hash};
   }
-  const size_t EntriesStartOff = Off;
+  const uint8_t* EntHdrBase = InlineIR ? (BlobData + BOff) : HdrData;
+  const size_t EntHdrSize = InlineIR ? (BlobSize - BOff) : HdrSize;
+  if (!InlineIR && BOff != BlobSize) {
+    return false;
+  }
+  size_t Off = 0U;
+  size_t IROff = 0U;
+  constexpr size_t kHdrRecBytes = sizeof(PortableEntryHeader) + 16U;
   std::vector<uint8_t> Pass1Masks(EntryCount, CapturedIRListSnapshot::kRebindMaskNone);
   alignas(16) uint8_t StackData[2048];
   alignas(16) uint8_t StackList[2048];
@@ -5464,24 +5476,36 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPool(
 
   // Pass 1: validate ALL entries atomically BEFORE mutating *this.
   for (uint32_t I = 0U; I < EntryCount; ++I) {
-    if (PayloadSize - Off < sizeof(PortableEntryHeader) + 16U) {
+    if (EntHdrSize - Off < kHdrRecBytes) {
       return false;
     }
     PortableEntryHeader EH {};
-    std::memcpy(&EH, PayloadData + Off, sizeof(EH));
+    std::memcpy(&EH, EntHdrBase + Off, sizeof(EH));
     Off += sizeof(EH);
     uint32_t P1Id = kInvalidSlotIdx, P2Id = kInvalidSlotIdx, IRWireLen = 0U;
-    std::memcpy(&P1Id, PayloadData + Off, sizeof(P1Id)); Off += sizeof(P1Id);
-    std::memcpy(&P2Id, PayloadData + Off, sizeof(P2Id)); Off += sizeof(P2Id);
-    std::memcpy(&IRWireLen, PayloadData + Off, sizeof(IRWireLen)); Off += sizeof(IRWireLen);
-    const uint8_t IRIsLZ = PayloadData[Off];
-    if (IRIsLZ > 1U || PayloadData[Off + 1U] != 0U || PayloadData[Off + 2U] != 0U ||
-        PayloadData[Off + 3U] != 0U || PayloadSize - Off - 4U < IRWireLen) {
+    std::memcpy(&P1Id, EntHdrBase + Off, sizeof(P1Id)); Off += sizeof(P1Id);
+    std::memcpy(&P2Id, EntHdrBase + Off, sizeof(P2Id)); Off += sizeof(P2Id);
+    std::memcpy(&IRWireLen, EntHdrBase + Off, sizeof(IRWireLen)); Off += sizeof(IRWireLen);
+    const uint8_t IRIsLZ = EntHdrBase[Off];
+    if (IRIsLZ > 1U || EntHdrBase[Off + 1U] != 0U || EntHdrBase[Off + 2U] != 0U ||
+        EntHdrBase[Off + 3U] != 0U) {
       return false;
     }
     Off += 4U;
-    const uint8_t* IRWirePtr = PayloadData + Off;
-    Off += IRWireLen;
+    const uint8_t* IRWirePtr = nullptr;
+    if (InlineIR) {
+      if (EntHdrSize - Off < IRWireLen) {
+        return false;
+      }
+      IRWirePtr = EntHdrBase + Off;
+      Off += IRWireLen;
+    } else {
+      if (IRSize - IROff < IRWireLen) {
+        return false;
+      }
+      IRWirePtr = IRData + IROff;
+      IROff += IRWireLen;
+    }
 
     const bool HasDowngraded = (EH.Flags & kPEFlagDowngraded) != 0U;
     if (EH.EntryMagic != kPortableEntryMagic || EH.Reserved2 != 0U ||
@@ -5605,26 +5629,77 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPool(
           View, EH.EntryPC, Kind == FrontendRegionKind::MultiBlockJIT, HasPage2);
     }
   }
-  if (Off != PayloadSize) {
+  if (Off != EntHdrSize || (!InlineIR && IROff != IRSize)) {
     return false;
   }
 
-  // Pass 2: intern each unique blob ONCE into GuestBlobPool_ (pinned during commit),
-  // then copy pre-compressed InMemLZ IR straight into slots (zero recompression!).
+  // Pass 2: intern each unique blob ONCE in O(1) via local open-addressed hash table
+  // (replaces O(N^2) linear scan on 2K+ blobs — Z3 W459), pinned during commit.
   std::vector<uint32_t> LocalPool(BlobCount, kInvalidSlotIdx);
-  for (uint32_t B = 0U; B < BlobCount; ++B) {
-    LocalPool[B] = AcquireGuestBlob(Blobs[B].Ptr, Blobs[B].Len, Blobs[B].Hash);
+  {
+    const size_t NeedSlots = (GuestBlobPool_.size() + BlobCount + 16U) * 2U;
+    size_t Cap = 64U;
+    while (Cap < NeedSlots) { Cap <<= 1; }
+    const size_t Mask = Cap - 1U;
+    std::vector<uint32_t> BlobHT(Cap, kInvalidSlotIdx);
+    auto HTInsert = [&](uint32_t PoolIdx, uint64_t H) {
+      size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(H)) & Mask;
+      while (BlobHT[Pos] != kInvalidSlotIdx) { Pos = (Pos + 1U) & Mask; }
+      BlobHT[Pos] = PoolIdx;
+    };
+    for (uint32_t P = 0U; P < static_cast<uint32_t>(GuestBlobPool_.size()); ++P) {
+      if (GuestBlobPool_[P].RefCount > 0U) {
+        HTInsert(P, GuestBlobPool_[P].Hash);
+      }
+    }
+    for (uint32_t B = 0U; B < BlobCount; ++B) {
+      const auto& BL = Blobs[B];
+      uint32_t Found = kInvalidSlotIdx;
+      size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(BL.Hash)) & Mask;
+      while (BlobHT[Pos] != kInvalidSlotIdx) {
+        const uint32_t Cand = BlobHT[Pos];
+        auto& E = GuestBlobPool_[Cand];
+        if (E.RefCount > 0U && E.Hash == BL.Hash && E.Len == BL.Len &&
+            std::memcmp(E.Bytes.get(), BL.Ptr, BL.Len) == 0) {
+          Found = Cand;
+          ++E.RefCount;
+          break;
+        }
+        Pos = (Pos + 1U) & Mask;
+      }
+      if (Found == kInvalidSlotIdx) {
+        if (!GuestBlobFree_.empty()) {
+          Found = GuestBlobFree_.back(); GuestBlobFree_.pop_back();
+        } else {
+          Found = static_cast<uint32_t>(GuestBlobPool_.size()); GuestBlobPool_.emplace_back();
+        }
+        auto& E = GuestBlobPool_[Found];
+        E.Hash = BL.Hash; E.Len = BL.Len; E.RefCount = 1U;
+        E.Bytes.reset(new uint8_t[BL.Len]);
+        std::memcpy(E.Bytes.get(), BL.Ptr, BL.Len);
+        GuestBlobPoolBytes_ += BL.Len;
+        TotalStorageBytes_ += BL.Len;
+        BlobHT[Pos] = Found;
+      }
+      LocalPool[B] = Found;
+    }
   }
-  Off = EntriesStartOff;
+  Off = 0U;
+  IROff = 0U;
   for (uint32_t I = 0U; I < EntryCount; ++I) {
     PortableEntryHeader EH {};
-    std::memcpy(&EH, PayloadData + Off, sizeof(EH)); Off += sizeof(EH);
+    std::memcpy(&EH, EntHdrBase + Off, sizeof(EH)); Off += sizeof(EH);
     uint32_t P1Id = kInvalidSlotIdx, P2Id = kInvalidSlotIdx, IRWireLen = 0U;
-    std::memcpy(&P1Id, PayloadData + Off, sizeof(P1Id)); Off += sizeof(P1Id);
-    std::memcpy(&P2Id, PayloadData + Off, sizeof(P2Id)); Off += sizeof(P2Id);
-    std::memcpy(&IRWireLen, PayloadData + Off, sizeof(IRWireLen)); Off += sizeof(IRWireLen);
-    const uint8_t IRIsLZ = PayloadData[Off]; Off += 4U;
-    const uint8_t* IRWirePtr = PayloadData + Off; Off += IRWireLen;
+    std::memcpy(&P1Id, EntHdrBase + Off, sizeof(P1Id)); Off += sizeof(P1Id);
+    std::memcpy(&P2Id, EntHdrBase + Off, sizeof(P2Id)); Off += sizeof(P2Id);
+    std::memcpy(&IRWireLen, EntHdrBase + Off, sizeof(IRWireLen)); Off += sizeof(IRWireLen);
+    const uint8_t IRIsLZ = EntHdrBase[Off]; Off += 4U;
+    const uint8_t* IRWirePtr = nullptr;
+    if (InlineIR) {
+      IRWirePtr = EntHdrBase + Off; Off += IRWireLen;
+    } else {
+      IRWirePtr = IRData + IROff; IROff += IRWireLen;
+    }
 
     const auto Kind = static_cast<FrontendRegionKind>(EH.RegionKind);
     const bool HasPage2 = (EH.Flags & kPEFlagHasPage2) != 0U;
