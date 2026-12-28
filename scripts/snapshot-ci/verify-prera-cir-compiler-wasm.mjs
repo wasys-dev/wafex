@@ -713,6 +713,36 @@ try {
     `PASS [Z2_W513_COLD_DECLINE_DECODE_CUT] closed_shapes=${posOk}/${POS_SHAPES.length} neg_reject=${negOk}/${NEG_SHAPES.length} wasm_byte_exact=1 immediate_handoff_hits=${w513HandoffHits} mode1_ms=${m1Ms.toFixed(1)} mode3_ms=${m3Ms.toFixed(1)}`
   );
 
+  // 4c-w514. Differential audit for OP_SYSCALL / OP_INLINESYSCALL closed-block BudgetProof (32->64).
+  //   Tests musl-style `mov eax, 39; syscall; ret` to verify whether MultiBlock(64) decodes
+  //   identically and produces 100% byte-exact Wasm64 vs SingleBlock(32) even with `ret` following.
+  const SYSCALL_RET_CODE = Uint8Array.from([
+    0xb8, 0x27, 0x00, 0x00, 0x00, // mov eax, 39 (getpid)
+    0x0f, 0x05,                   // syscall
+    0xc3,                         // ret (live instruction following syscall in memory)
+  ]);
+  compiler.preRAColdControl(CTRL_SET_FLAGS, 0n);
+  compiler.preRAColdControl(CTRL_RESET, 0n);
+  const sysPc = 0x630300n;
+  const sysDec0 = stat(STAT_TOTAL_DECODES);
+  const sysSb = compiler.compile(sysPc, SYSCALL_RET_CODE, 32, 8192, { multiblock: false, tailChaining: true, branchPage: true });
+  const sysSbDecoded = stat(STAT_TOTAL_DECODES) - sysDec0;
+  const sysDec1 = stat(STAT_TOTAL_DECODES);
+  const sysMb = compiler.compile(sysPc, SYSCALL_RET_CODE, 64, 8192, { multiblock: true, tailChaining: true, branchPage: true });
+  const sysMbDecoded = stat(STAT_TOTAL_DECODES) - sysDec1;
+  assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, 3n), 3n);
+  compiler.preRAColdControl(CTRL_RESET, 0n);
+  const sysProbe = compiler.compile(sysPc, SYSCALL_RET_CODE, 32, 8192, { coldTrial: true, coldProbe: true, coldReadOnly: true });
+  const sysBothWasm = Boolean(sysSb.block && sysMb.block && WebAssembly.validate(sysSb.block) && WebAssembly.validate(sysMb.block));
+  const sysExact = sysBothWasm && Buffer.compare(Buffer.from(sysSb.block), Buffer.from(sysMb.block)) === 0 ? 1 : 0;
+  const sysSbBytes = sysSb.block ? sysSb.block.byteLength : 0;
+  const sysMbBytes = sysMb.block ? sysMb.block.byteLength : 0;
+  console.log(
+    `AUDIT [W514_SYSCALL_BUDGET_PROOF] cold_declined=${sysProbe.coldDeclined ? 1 : 0} sb_decoded=${sysSbDecoded} mb_decoded=${sysMbDecoded} sb_bytes=${sysSbBytes} mb_bytes=${sysMbBytes} sb_status=${sysSb.status ?? "ok"} mb_status=${sysMb.status ?? "ok"} wasm_byte_exact=${sysExact}`
+  );
+  // Reset counters after probe.
+  compiler.preRAColdControl(CTRL_RESET, 0n);
+
   // Re-run mode=15 workload right before export so instA holds the exact 5 CFIR entries.
   runSameCode4x(compiler, 15n, instAWasm);
 

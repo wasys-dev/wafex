@@ -1035,9 +1035,27 @@ static inline int wafex_cir_validate_cir4_header(
     return 1;
 }
 
+/* Computes validated guest instruction count for a CIR4 header already checked by
+ * wafex_cir_validate_cir4_header(). Rejects any block with guest_insns > 32 or sum == 0. */
+static inline uint32_t wafex_cir4_guest_insns_from_header(
+    const uint8_t *b,
+    uint8_t nb) {
+    uint32_t sum = 0u;
+    for (uint8_t i = 0u; i < nb; ++i) {
+        const uint32_t bi = (uint32_t)b[(size_t)WAFEX_CIR4_HDR_BYTES + (size_t)i * (size_t)WAFEX_CIR4_BLK_BYTES + 7u];
+        if (bi > 32u) return 0u;
+        sum += bi;
+    }
+    if (sum == 0u) return 0u;
+    if (sum <= 64u) return sum;
+    const uint32_t entry = (uint32_t)b[(size_t)WAFEX_CIR4_HDR_BYTES + 7u];
+    return (entry > 0u && entry <= 64u) ? entry : 64u;
+}
+
 /* Registers a strictly validated CIR4 multi-block record (separate from CIR3;
- * NEVER aliases CIR4 as CIR3). Requires SAFE_PRED (0x01) + live kwfex RX !W auth. */
-static inline int WafexCirSidecarRegisterCir4Ex(
+ * NEVER aliases CIR4 as CIR3). Requires SAFE_PRED (0x01) + live kwfex RX !W auth.
+ * Supports single-copy deferred publish when preferred_slot holds the staged blob. */
+static inline int wafex_cir_register_cir4_internal(
     struct WafexCirSidecar *sc,
     uint64_t pc,
     const uint8_t *guest_bytes,
@@ -1045,7 +1063,8 @@ static inline int WafexCirSidecarRegisterCir4Ex(
     const uint8_t *cir4_bytes,
     uint32_t cir4_len,
     uint32_t guest_insns,
-    uint8_t source_kind) {
+    uint8_t source_kind,
+    uint32_t preferred_slot) {
     if (!sc || !sc->enabled || !sc->auth.sync_and_get_epoch ||
         !sc->auth.authorize_exec_block) {
         return 0;
@@ -1087,6 +1106,11 @@ static inline int WafexCirSidecarRegisterCir4Ex(
     uint32_t slot = wafex_cir_pc_hash_find(sc, asid, pc);
     if (slot != WAFEX_CIR_SIDECAR_SLOT_NONE) {
         wafex_cir_detach_slot(sc, slot, 0);
+    } else if (preferred_slot != WAFEX_CIR_SIDECAR_SLOT_NONE &&
+               sc->free_top > 0u &&
+               sc->free_slots[sc->free_top - 1u] == preferred_slot &&
+               !sc->records[preferred_slot].valid) {
+        slot = sc->free_slots[--sc->free_top];
     } else if (sc->free_top > 0u) {
         slot = sc->free_slots[--sc->free_top];
     } else {
@@ -1099,6 +1123,8 @@ static inline int WafexCirSidecarRegisterCir4Ex(
         WafexCirSidecarDiscardDraft(sc);
     }
     wafex_cir_clear_transient_flags(sc, asid, pc);
+    const uint32_t inherited_hits = source_kind == WAFEX_CIR_SRC_REAL_FEX_IR
+        ? wafex_cir_ghost_take(sc, asid, pc, guest_bytes, guest_len) : 0u;
     struct WafexCirSidecarRecord *r = &sc->records[slot];
     r->valid = 1u;
     r->promoted = 0u;
@@ -1109,7 +1135,7 @@ static inline int WafexCirSidecarRegisterCir4Ex(
                          : WAFEX_CIR_SRC_FIXTURE;
     r->has_pfn1 = cross ? 1u : 0u;
     r->clock_ref = 0u;
-    r->hits = 0u;
+    r->hits = inherited_hits;
     r->guest_len = guest_len;
     r->blob_len = cir4_len;
     r->guest_insns = guest_insns;
@@ -1117,10 +1143,13 @@ static inline int WafexCirSidecarRegisterCir4Ex(
     r->asid = asid;
     r->code_gen = code_gen;
     r->link_epoch = link_epoch;
+    r->coarse_code_gen = 0ULL;
     r->pfn0 = pfn0;
     r->pfn1 = cross ? pfn1 : 0xffffffffffffffffULL;
     __builtin_memcpy(r->guest_bytes, guest_bytes, guest_len);
-    __builtin_memcpy(r->blob, cir4_bytes, cir4_len);
+    if ((const uint8_t *)r->blob != cir4_bytes) {
+        __builtin_memcpy(r->blob, cir4_bytes, cir4_len);
+    }
     wafex_cir_pc_hash_insert(sc, slot);
     wafex_cir_pfn_link(sc, slot);
     ++sc->stats.records_registered;
@@ -1130,6 +1159,20 @@ static inline int WafexCirSidecarRegisterCir4Ex(
         ++sc->stats.fixture_cir_exports;
     }
     return 1;
+}
+
+static inline int WafexCirSidecarRegisterCir4Ex(
+    struct WafexCirSidecar *sc,
+    uint64_t pc,
+    const uint8_t *guest_bytes,
+    uint32_t guest_len,
+    const uint8_t *cir4_bytes,
+    uint32_t cir4_len,
+    uint32_t guest_insns,
+    uint8_t source_kind) {
+    return wafex_cir_register_cir4_internal(
+        sc, pc, guest_bytes, guest_len, cir4_bytes, cir4_len,
+        guest_insns, source_kind, WAFEX_CIR_SIDECAR_SLOT_NONE);
 }
 
 static inline void WafexCirSidecarNotePostRaReplayHit(struct WafexCirSidecar *sc) {
@@ -1184,18 +1227,29 @@ static inline int WafexCirSidecarStageDraft(struct WafexCirSidecar *sc,
         ++sc->stats.draft_rejected_auth;
         return 0;
     }
-    if (cir3_bytes[0] != 'C' || cir3_bytes[1] != 'I' ||
-        cir3_bytes[2] != 'R' || cir3_bytes[3] != '3') {
-        ++sc->stats.draft_rejected_auth;
-        return 0;
-    }
-    if (wafex_cir_rd32(cir3_bytes + 4u) != cir3_len ||
-        wafex_cir_rd64(cir3_bytes + 8u) != pc) {
-        ++sc->stats.draft_rejected_auth;
-        return 0;
-    }
-    const uint32_t guest_insns = (uint32_t)wafex_cir_rd16(cir3_bytes + 34u);
-    if (guest_insns == 0u || guest_insns > 64u) {
+    const int is_cir3 = (cir3_bytes[0] == 'C' && cir3_bytes[1] == 'I' &&
+                         cir3_bytes[2] == 'R' && cir3_bytes[3] == '3');
+    const int is_cir4 = (cir3_bytes[0] == 'C' && cir3_bytes[1] == 'I' &&
+                         cir3_bytes[2] == 'R' && cir3_bytes[3] == '4');
+    if (is_cir3) {
+        if (wafex_cir_rd32(cir3_bytes + 4u) != cir3_len ||
+            wafex_cir_rd64(cir3_bytes + 8u) != pc) {
+            ++sc->stats.draft_rejected_auth;
+            return 0;
+        }
+        const uint32_t guest_insns = (uint32_t)wafex_cir_rd16(cir3_bytes + 34u);
+        if (guest_insns == 0u || guest_insns > 64u) {
+            ++sc->stats.draft_rejected_auth;
+            return 0;
+        }
+    } else if (is_cir4) {
+        uint8_t nb = 0u, max_steps = 0u;
+        if (!wafex_cir_validate_cir4_header(cir3_bytes, cir3_len, pc, &nb, &max_steps) ||
+            wafex_cir4_guest_insns_from_header(cir3_bytes, nb) == 0u) {
+            ++sc->stats.draft_rejected_auth;
+            return 0;
+        }
+    } else {
         ++sc->stats.draft_rejected_auth;
         return 0;
     }
@@ -1273,9 +1327,25 @@ static inline int WafexCirSidecarConsumeDeferredDraft(
             return 0;
         }
     }
-    if (wafex_cir_register_cir3_internal(
+    int published = 0;
+    if (d_len >= WAFEX_CIR_SIDECAR_MIN_BLOB && d_len <= WAFEX_CIR_SIDECAR_BLOB_MAX &&
+        d_blob[0] == 'C' && d_blob[1] == 'I' && d_blob[2] == 'R' && d_blob[3] == '4') {
+        uint8_t nb = 0u, max_steps = 0u;
+        const uint32_t gi = wafex_cir_validate_cir4_header(d_blob, d_len, pc, &nb, &max_steps)
+            ? wafex_cir4_guest_insns_from_header(d_blob, nb)
+            : 0u;
+        if (gi > 0u) {
+            published = wafex_cir_register_cir4_internal(
+                sc, pc, fetched_bytes, d_glen, d_blob, d_len,
+                gi, WAFEX_CIR_SRC_REAL_FEX_IR, preferred_slot);
+        }
+    } else if (d_len >= WAFEX_CIR_SIDECAR_MIN_BLOB && d_len <= WAFEX_CIR_SIDECAR_BLOB_MAX &&
+               d_blob[0] == 'C' && d_blob[1] == 'I' && d_blob[2] == 'R' && d_blob[3] == '3') {
+        published = wafex_cir_register_cir3_internal(
             sc, pc, fetched_bytes, d_glen, d_blob, d_len,
-            WAFEX_CIR_SRC_REAL_FEX_IR, preferred_slot)) {
+            WAFEX_CIR_SRC_REAL_FEX_IR, preferred_slot);
+    }
+    if (published) {
         ++sc->stats.draft_published;
         return 1;
     }
