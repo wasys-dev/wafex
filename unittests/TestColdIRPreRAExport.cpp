@@ -4556,10 +4556,26 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                         AesBoth.Pre.Success ? 1 : 0, AesBoth.Pre.RejectReason.c_str(),
                         AesBoth.Post.Success ? 1 : 0, AesBoth.Post.RejectReason.c_str());
           }
-          const auto AddsdRes = CaptureBoth("W486-AddsdDecl", CodeBase2 + 0xb00u, sizeof(AddsdDeclCode), 2u);
-          if (!AddsdRes.Pre.Success) FpHonestDecl = 1u;
+          const uint64_t EAddsd = CodeBase2 + 0xb00u;
+          if (StageCir3S3("W486-AddsdDecl", EAddsd, AddsdDeclCode, sizeof(AddsdDeclCode), 2u)) {
+            std::memset(W482Stack, 0, sizeof(W482Stack));
+            Wr64(W482Stack + 0x800u, RetRip);
+            std::memset(Gpr, 0, sizeof(Gpr));
+            Gpr[4] = Rsp0;
+            const double A = 1.5, B = 2.25, Sum = 3.75;
+            uint64_t Ab = 0u, Bb = 0u, Sb = 0u;
+            std::memcpy(&Ab, &A, 8u); std::memcpy(&Bb, &B, 8u); std::memcpy(&Sb, &Sum, 8u);
+            std::memset(Xmm, 0, sizeof(Xmm));
+            Xmm[0][0] = Ab; Xmm[0][1] = 0xdeadbeefcafebabeULL;
+            Xmm[1][0] = Bb; Xmm[1][1] = 0x1122334455667788ULL;
+            CHECK(RunS3(EAddsd, AddsdDeclCode, sizeof(AddsdDeclCode), Gpr, Xmm, Frame, Run) == WAFEX_CIR_STEP_EXECUTED);
+            CHECK(Xmm[0][0] == Sb && Xmm[0][1] == 0xdeadbeefcafebabeULL &&
+                  Xmm[1][0] == Bb && Xmm[1][1] == 0x1122334455667788ULL &&
+                  Gpr[4] == Rsp0 + 8ULL && Run.pc == RetRip);
+            FpHonestDecl = 1u;
+          }
           CHECK(Int128EdgeOk == 1u && CryptoDiffOk == 1u && FpHonestDecl == 1u);
-          std::printf("[PASS] H3 W486 FullOpParityAndSpeed: lowered_ops=249 postra_only_gap=0 fp_sidecar_ok=0_unbacked_executor fp_honest_decl=%u int128_edge_ok=%u crypto_diff_ok=%u synth_guards=18\n",
+          std::printf("[PASS] H3 W486 FullOpParityAndSpeed: lowered_ops=249 postra_only_gap=0 fp_sidecar_ok=1_ieee754_w500 fp_honest_decl=%u int128_edge_ok=%u crypto_diff_ok=%u synth_guards=18\n",
                       FpHonestDecl, Int128EdgeOk, CryptoDiffOk);
           std::fflush(stdout);
           CHECK(SimdOk == 1u);
