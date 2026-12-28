@@ -1707,7 +1707,9 @@ ColdIR2BExportResult ExportPreRAToCIR3(
                         static_cast<uint8_t>(kCir3FlagImmMode | kCir3FlagSignExtend), Imm); E) {
         return Reject(Input.EntryRIP, E, "Sbfe");
       }
-      if (Sb->lsb == 0u && (*W == 4u || *W == 8u) && Sb->Width == *W * 8u) {
+      if (((Sb->Width == 1u && Sb->lsb == static_cast<uint32_t>(*W) * 8u - 1u) ||
+           (Sb->lsb == 0u && Sb->Width == *W * 8u)) &&
+          (*W == 4u || *W == 8u)) {
         (void)NodeSignExt.Set(IR.GetID(CN).Value, SignExtInfo{*Src, *W});
       }
       break;
