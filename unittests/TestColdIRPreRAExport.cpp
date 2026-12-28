@@ -5228,6 +5228,22 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                                       PreOut.Nzcv, PreOut.PfRaw, PreOut.AfRaw, PreOut.DfRaw,
                                       PostEr.completed_insns, (unsigned long long)PostEr.next_rip,
                                       PostOut.Nzcv, PostOut.PfRaw, PostOut.AfRaw, PostOut.DfRaw);
+                          auto DumpCir = [](const char* Tag, const std::vector<uint8_t>& B) {
+                            const bool IsC4 = B.size() >= 24u && std::memcmp(B.data(), "CIR4", 4u) == 0;
+                            const size_t Hdr = IsC4 ? (24u + static_cast<size_t>(B[16]) * 24u) : 40u;
+                            const size_t Recs = IsC4 ? (static_cast<size_t>(B[20]) | (static_cast<size_t>(B[21]) << 8))
+                                                     : (static_cast<size_t>(B[36]) | (static_cast<size_t>(B[37]) << 8));
+                            for (size_t ri = 0u; ri < Recs && ri < 20u && Hdr + (ri + 1u) * 16u <= B.size(); ++ri) {
+                              const uint8_t* P = B.data() + Hdr + ri * 16u;
+                              uint64_t Im = 0ULL; std::memcpy(&Im, P + 8u, 8u);
+                              std::printf("  [DUMP-%s] r%zu op=%u w=%u d=%u s1=%u s2=%u fm=0x%x rsv=0x%x imm=0x%llx\n",
+                                          Tag, ri, P[0], P[1], P[2], P[3], P[4], P[5],
+                                          static_cast<unsigned>(P[6]) | (static_cast<unsigned>(P[7]) << 8),
+                                          (unsigned long long)Im);
+                            }
+                          };
+                          DumpCir("PRE", PreR.Cir3Bytes);
+                          DumpCir("POST", PostR.Cir3Bytes);
                         }
                         ++DiffMismatches;
                         FuncCleanOk = false;
