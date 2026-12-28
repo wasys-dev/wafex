@@ -39,8 +39,15 @@ static uint64_t pre_ra_code_page_epoch = 1u;
 static uint64_t observed_entry;
 static unsigned observed_regions;
 static uint32_t observed_status;
-void snapshot_observe_linked_pc(uint64_t entry, uint32_t status) {
+static constexpr uint32_t kRelocatableLinkedPC = 0x02000000u;
+static bool linked_pc_request;
+static int64_t linked_pc_offset;
+bool snapshot_linked_pc_requested() { return linked_pc_request; }
+extern "C" __attribute__((export_name("WafexGetLinkedPCOffsetV1")))
+int64_t linked_offset() { return linked_pc_offset; }
+void snapshot_observe_linked_pc(uint64_t entry, uint32_t status, int64_t offset) {
   observed_status = (++observed_regions == 1 && entry == observed_entry) ? status : 0u;
+  linked_pc_offset = observed_status == 1 ? offset : 0;
 }
 extern "C" __attribute__((export_name("WafexGetLinkedPCObservationV1")))
 uint32_t linked_pc_observation() {
@@ -390,6 +397,10 @@ void snapshot_mark_cold_declined(const char* RejectReason, const char* RejectOpN
 #endif
 
 extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_request(uint32_t marker_mode) {
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  linked_pc_request = false;
+  linked_pc_offset = 0;
+#endif
   using Frame = FEXCore::Core::CpuStateFrame;
   static_assert(sizeof(Frame) == SnapshotFrameSize && offsetof(Frame, State.rip) == SnapshotRip &&
                 offsetof(Frame, State.gregs) == SnapshotGpr && offsetof(Frame, State.xmm) == SnapshotXmm &&
@@ -431,6 +442,9 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
       WAFEX_SNAPSHOT_FLAG_INLINE_TLB |
       WAFEX_SNAPSHOT_FLAG_COMPAT32 |
       WAFEX_SNAPSHOT_FLAG_SKIP_OPERATIONS |
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+      kRelocatableLinkedPC |
+#endif
       WAFEX_SNAPSHOT_FLAG_BRANCH_PAGE |
       (WAFEX_SNAPSHOT_ISA_MASK << WAFEX_SNAPSHOT_ISA_SHIFT);
   if ((r.dispatch & ~allowed_mask) != 0) return 2;
@@ -447,6 +461,9 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   report_operations = (r.dispatch & WAFEX_SNAPSHOT_FLAG_SKIP_OPERATIONS) == 0;
   const unsigned mode = WafexSnapshotUnpackDispatchMode(r.dispatch);
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  const bool want_linked_pc = (r.dispatch & kRelocatableLinkedPC) != 0;
+  if (want_linked_pc && (mode != 2 || isa != WafexGuestIsaX86_64 || compat32 ||
+                         cold_destination || page2_staged || inline_tlb || elide_straightline_budget)) return 2;
   if (cold_destination && (mode != 2 || isa != WafexGuestIsaX86_64 || compat32 ||
       multiblock || tail_chaining || want_branch_page || page2_staged)) return 2;
 #endif
@@ -524,12 +541,14 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
       pre_ra_session_id, pre_ra_code_page_epoch, page_auth_flags);
 #endif
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  linked_pc_request = want_linked_pc;
   observed_entry = r.pc;
   observed_regions = observed_status = 0;
 #endif
   const auto out = compiler->CompileRegion(guest_arch, r.bytes, r.length, r.pc,
                                           r.pc, r.count, false, r.pages, tail_chaining, {}, addr_mode, hoist_fastmem, elide_straightline_budget, multiblock, inline_tlb, compat32);
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  linked_pc_request = false;
   pre_ra_total_ra_runs += out.Telemetry.RARunCount;
   pre_ra_total_frontend_decodes += out.Telemetry.FrontendDecodeCount;
   if (out.Telemetry.ShortCircuitedBeforeRA) {

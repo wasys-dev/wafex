@@ -286,6 +286,7 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
             "WafexPreRAColdControl",
             "WafexPreRAColdStats",
             "WafexGetLinkedPCObservationV1",
+            "WafexGetLinkedPCOffsetV1",
         ]
         trial_export_flags = [f"-Wl,--export-if-defined={sym}" for sym in trial_explicit_exports]
         trial_link = [

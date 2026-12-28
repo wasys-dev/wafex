@@ -540,6 +540,7 @@ jobs:
             "$RUNNER_TEMP/cir-execute.wasm" \
             | tee "$RUNNER_TEMP/checks/prera-cir-wasm-e2e.log"
           grep -Eq '^PASS \[Z2_W488_PRERA_CIR_WASM_E2E\]' "$RUNNER_TEMP/checks/prera-cir-wasm-e2e.log"
+          node test/snapshot-linked-pc.mjs "$RUNNER_TEMP/cir-compiler.wasm" "$RUNNER_TEMP/snapshot/compiler.wasm"
           node test/cir-wasm/run-flags.mjs "$RUNNER_TEMP/cir-compiler.wasm" \
             "$RUNNER_TEMP/cir-execute.wasm" | tee "$RUNNER_TEMP/checks/cold-flags.log"
           node test/cir-wasm/bench.mjs "$RUNNER_TEMP/cir-compiler.wasm" \
