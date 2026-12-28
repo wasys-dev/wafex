@@ -5919,6 +5919,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 ScAuth.exec_fn = nullptr;
                 static WafexCirSidecar ScW495{};
                 WafexCirSidecarInit(&ScW495, &ScAuth, 1u, 16u);
+                uint64_t RGpr[16]{};
+                uint64_t RXmm[16][2]{};
                 std::vector<uint8_t> GoodSc = StubBlob;
                 Wr64(GoodSc.data() + 8u, ScPc);
                 const int RegGood = WafexCirSidecarRegisterRecordEx(
@@ -5930,6 +5932,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   AdvOk &= (Slot != WAFEX_CIR_SIDECAR_SLOT_NONE && ScW495.records[Slot].validated_meta == 0u);
                   struct WafexRun Run{};
                   enum WafexStop Stop = WafexSlice;
+                  Run.gpr = RGpr; Run.xmm = RXmm;
                   Run.pc = ScPc; Run.budget = 16u;
                   Wr64(TF + SnapshotRip, ScPc);
                   const int Step1 = WafexCirSidecarTryExec(&ScW495, TF, sizeof(TF), &Run, DummyCode, 4u, &Stop);
@@ -5950,6 +5953,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   const uint32_t Slot = wafex_cir_pc_hash_find(&ScW495, 1u, ScPc);
                   struct WafexRun Run{};
                   enum WafexStop Stop = WafexSlice;
+                  Run.gpr = RGpr; Run.xmm = RXmm;
                   Run.pc = ScPc; Run.budget = 16u;
                   Wr64(TF + SnapshotRip, ScPc);
                   const int StepBad = WafexCirSidecarTryExec(&ScW495, TF, sizeof(TF), &Run, DummyCode, 4u, &Stop);
