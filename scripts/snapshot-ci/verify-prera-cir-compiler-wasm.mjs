@@ -258,14 +258,16 @@ try {
   assert.equal(stat(STAT_REUSE_HITS), 0, "open single-block probe must not hit multiblock request");
   assert(stat(STAT_REUSE_REJECTS) > rejBeforeMb, "expected ReuseConsumerRejects increment on open-block multiblock mismatch");
 
-  // 4a-budget-pos. Narrow production cold 32 -> linked 64 budget equivalence proof:
-  //                closed DECLINE_CODE (4 insns < 32 < 64) cold probe (count=32, mb=false, tc=false)
-  //                -> JIT fallback (count=64, mb=true, tc=true) reuses frontend IR with
-  //                ZERO second decode and bit-for-bit identical Wasm vs fresh (64, mb, tc)!
+  // 4a-budget-pos. Narrow production cold 32 -> linked 64 (+ branchPage:true with no
+  //                staged page2) budget equivalence proof: closed DECLINE_CODE (4 insns
+  //                < 32 < 64) cold probe (count=32, mb=false, tc=false) -> JIT fallback
+  //                (count=64, mb=true, tc=true, branchPage=true) reuses frontend IR with
+  //                ZERO second decode and bit-for-bit identical Wasm vs fresh baseline!
   compiler.preRAColdControl(CTRL_SET_FLAGS, 0n);
   const baseBudget64 = compiler.compile(0x404c00n, DECLINE_CODE, 64, 8192, {
     multiblock: true,
     tailChaining: true,
+    branchPage: true,
   });
   assert(baseBudget64.block && WebAssembly.validate(baseBudget64.block));
   assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, 3n), 3n);
@@ -280,19 +282,21 @@ try {
   const reusedBudget64 = compiler.compile(0x404c00n, DECLINE_CODE, 64, 8192, {
     multiblock: true,
     tailChaining: true,
+    branchPage: true,
   });
   assert(reusedBudget64.block && WebAssembly.validate(reusedBudget64.block));
-  assert.equal(Buffer.compare(reusedBudget64.block, baseBudget64.block), 0, "32->64 reused Wasm must match fresh (64, mb, tc) baseline");
-  assert.equal(stat(STAT_REUSE_HITS), 1, "closed 32-insn probe must satisfy 64-insn mb+tc fallback");
+  assert.equal(Buffer.compare(reusedBudget64.block, baseBudget64.block), 0, "32->64 (+branchPage) reused Wasm must match fresh baseline");
+  assert.equal(stat(STAT_REUSE_HITS), 1, "closed 32-insn probe must satisfy 64-insn mb+tc+branchPage fallback");
   assert.equal(stat(STAT_TOTAL_DECODES), 1, "32->64 reuse must perform ZERO second decode");
   assert.equal(stat(STAT_TOTAL_RA_RUNS), 1, "32->64 reuse must perform ZERO second RA");
 
-  // 4a-budget-neg. Negative 32-instruction cutoff: 34x NOP + RET decoded with count=32
-  //                (DecodedInstructions == 32, truncated by budget!) -> count=64 mb+tc
-  //                MUST REJECT (OptionsMismatch) and decode fresh all 35 instructions!
-  const CUTOFF_CODE = new Uint8Array(35);
-  CUTOFF_CODE.fill(0x90, 0, 34);
-  CUTOFF_CODE[34] = 0xc3;
+  // 4a-budget-neg. Negative 32-instruction cutoff: mfence + 33x NOP + RET decoded with
+  //                count=32 (declines Pre-RA, DecodedInstructions == 32, truncated by budget!)
+  //                -> count=64 mb+tc+branchPage MUST REJECT and decode fresh all 35 insns!
+  const CUTOFF_CODE = new Uint8Array(37);
+  CUTOFF_CODE[0] = 0x0f; CUTOFF_CODE[1] = 0xae; CUTOFF_CODE[2] = 0xf0; // mfence
+  CUTOFF_CODE.fill(0x90, 3, 36);
+  CUTOFF_CODE[36] = 0xc3;
   compiler.preRAColdControl(CTRL_RESET, 0n);
   const cutoffProbe = compiler.compile(0x404e00n, CUTOFF_CODE, 32, 8192, {
     coldTrial: true,
@@ -303,6 +307,7 @@ try {
   const afterCutoff = compiler.compile(0x404e00n, CUTOFF_CODE, 64, 8192, {
     multiblock: true,
     tailChaining: true,
+    branchPage: true,
   });
   assert(afterCutoff.block && WebAssembly.validate(afterCutoff.block));
   assert.equal(afterCutoff.telemetry.decoded, 35, "cutoff fallback must decode all 35 instructions");
@@ -333,7 +338,7 @@ try {
   assert.equal(stat(STAT_REUSE_HITS), 0, "invalidated entry must not hit reuse");
 
   console.log(
-    `PASS [Z2_W488_PRERA_CIR_WASM_E2E] default_off=1 prera_hit_ra0=1 fallback_zero_redecode=1 bit_exact_wasm=1 needpage_guard=1 common_frontend_mb_tc=1 open_block_reject=1 budget_32_to_64=1 cutoff_32_reject=1 tamper_reject=1 invalidate=1 prera_cir_exec=${preraCirExec}`
+    `PASS [Z2_W488_PRERA_CIR_WASM_E2E] default_off=1 prera_hit_ra0=1 rmw_retry=1 fallback_zero_redecode=1 bit_exact_wasm=1 needpage_guard=1 common_frontend_mb_tc=1 open_block_reject=1 budget_32_to_64_bp=1 cutoff_32_reject=1 tamper_reject=1 invalidate=1 prera_cir_exec=${preraCirExec}`
   );
 } finally {
   compiler.close();

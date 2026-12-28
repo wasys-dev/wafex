@@ -467,9 +467,13 @@ int main() {
     std::fprintf(stderr, "[STEP] part5 budget-32-to-64\n"); std::fflush(stderr);
     constexpr uint64_t kBudgetPC = 0x5100d000ULL;
     constexpr uint64_t kCutoffPC = 0x5100e000ULL;
-    uint8_t kCutoff[35];
-    std::memset(kCutoff, 0x90, 34);
-    kCutoff[34] = 0xc3;
+    // Negative 32-insn cutoff: mfence + 33x NOP + RET at count=32 -> count=64 MUST reject.
+    // Starting with mfence guarantees Pre-RA declines so the block enters the reuse cache
+    // with DecodedInstructions == 32 (cutoff), not short-circuited before RA.
+    uint8_t kCutoff[37];
+    kCutoff[0] = 0x0fu; kCutoff[1] = 0xaeu; kCutoff[2] = 0xf0u; // mfence
+    std::memset(kCutoff + 3, 0x90, 33);
+    kCutoff[36] = 0xc3;
 
     Compiler.SetColdFrontendReuseSession(nullptr);
     Compiler.SetPreRACir3Mode({false, false, false, false});
