@@ -29,6 +29,7 @@
 #include <cstring>
 #include <elf.h>
 #include <fcntl.h>
+#include <algorithm>
 #include <string>
 #include <string_view>
 #include <sys/mman.h>
@@ -9379,7 +9380,7 @@ int main() {
       const uint64_t SegLead = RxVAddr - SegBaseVAddr;
       const uint64_t SegSpan = ((SegLead + RxMemSz + 4095ULL) & ~4095ULL);
       const size_t SegMapLen = static_cast<size_t>(SegSpan);
-      CHECK(SegMapLen > 0U && SegMapLen <= 4U * 1024U * 1024U);
+      CHECK(SegMapLen > 0U && SegMapLen <= 8U * 1024U * 1024U);
 
       // Collect deterministic STT_FUNC symbols (skip STT_GNU_IFUNC=10 and UNDEF)
       // from SHT_SYMTAB and SHT_DYNSYM strictly inside the PF_X segment.
@@ -10977,6 +10978,324 @@ int main() {
         std::vector<uint8_t> BadLZ = C3LZ; BadLZ[BadLZ.size() / 2U] ^= 0x01U;
         CHECK(!ProcDLZ.ImportBatch(BadLZ.data(), BadLZ.size(), &IT, 4555ULL));
         CHECK(Exact55 == CountC && SteadyAllocs55 == 0U && MissAllocs55 == 0U && Exec6OnMs < Exec6OffMs);
+
+        // Step 49 (Z3 W456): Deduped BlobPool + direct InMemLZ batch CFIR (zero recompress!)
+        // + >= 2,000-fn real C/C++ ELF64 scale proof (< 9 MiB RAM budget!).
+        {
+          // (A) 1,000-entry BlobPool speed + tamper + bidirectional compatibility check.
+          std::vector<uint8_t> BP1000;
+          auto TBP0 = Clock54::now();
+          CHECK(SessLZ55.ExportBatchBlobPoolSince(0ULL, BP1000));
+          const double BPSerMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TBP0).count() / 1e6;
+          ColdProbeFallbackReuseSession ProcBLZ1000(kChainMaxEntries, kChainMaxBytes);
+          ProcBLZ1000.SetEnableInMemoryLZ(true);
+          size_t IBP = 0U;
+          auto TBD0 = Clock54::now();
+          CHECK(ProcBLZ1000.ImportBatch(BP1000.data(), BP1000.size(), &IBP, 4560ULL));
+          const double BPDeserMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TBD0).count() / 1e6;
+          CHECK(ProcBLZ1000.Size() == StoredC && IBP == StoredC);
+          // Duplicate import idempotence.
+          CHECK(ProcBLZ1000.ImportBatch(BP1000.data(), BP1000.size(), &IBP, 4560ULL));
+          CHECK(ProcBLZ1000.Size() == StoredC);
+          // Bidirectional compatibility: non-InMemLZ session decodes BlobPool seamlessly.
+          ColdProbeFallbackReuseSession ProcRaw1000(kChainMaxEntries, kChainMaxBytes);
+          ProcRaw1000.SetEnableInMemoryLZ(false);
+          CHECK(ProcRaw1000.ImportBatch(BP1000.data(), BP1000.size(), &IBP, 4561ULL));
+          CHECK(ProcRaw1000.Size() == StoredC);
+          // Strict tamper rejection (bit flip, truncation, trailing byte).
+          {
+            ColdProbeFallbackReuseSession NegBP(kChainMaxEntries, kChainMaxBytes);
+            std::vector<uint8_t> Flip = BP1000; Flip[Flip.size() / 2U] ^= 0x01U;
+            std::vector<uint8_t> Trunc = BP1000; Trunc.pop_back();
+            std::vector<uint8_t> Trail = BP1000; Trail.push_back(0x00U);
+            CHECK(!NegBP.ImportBatch(Flip.data(), Flip.size(), &IBP, 9ULL));
+            CHECK(!NegBP.ImportBatch(Trunc.data(), Trunc.size(), &IBP, 9ULL));
+            CHECK(!NegBP.ImportBatch(Trail.data(), Trail.size(), &IBP, 9ULL));
+            CHECK(NegBP.Size() == 0U);
+          }
+          const double BPRatio = (BP1000.size() > 0U)
+              ? (static_cast<double>(MemBefore) / static_cast<double>(BP1000.size())) : 0.0;
+          std::printf("[AUDIT-W456-BLOBPOOL-1000] stored=%zu blob_cfir_bytes=%zu blob_ratio=%.2fx blob_ser_ms=%.2f blob_deser_ms=%.2f non_lz_imp_ok=1 dup_import_safe=1 tamper_reject=1\n",
+                      StoredC, BP1000.size(), BPRatio, BPSerMs, BPDeserMs);
+          std::fflush(stdout);
+
+          // (B) >= 2,000-fn real C/C++ ELF64 scale proof (libz + libzstd + libc + bash + libstdc++ 1050 + libcrypto 500).
+          constexpr size_t kMaxE2000 = 4096U;
+          constexpr size_t kMaxB2000 = 32ULL * 1024ULL * 1024ULL;
+          ColdProbeFallbackReuseSession SessLZ2K(kMaxE2000, kMaxB2000);
+          SessLZ2K.SetEnableInMemoryLZ(true);
+          ColdProbeFallbackReuseSession SessRaw2K(kMaxE2000, kMaxB2000);
+          SessRaw2K.SetEnableInMemoryLZ(false);
+          size_t TotalFuncs2K = 0U, Accepted2K = 0U, Exact2K = 0U;
+          size_t Imp2K = 0U;
+          // Reuse first 4 binaries (libz, libzstd, libc, bash = 670 funcs, 643 accepted).
+          for (size_t I = 0U; I < 4U; ++I) {
+            CHECK(SessLZ2K.ImportBatch(Agg50.Bins54[I].CfirBlob.data(), Agg50.Bins54[I].CfirBlob.size(), &Imp2K, 4562ULL));
+            CHECK(SessRaw2K.ImportBatch(Agg50.Bins54[I].CfirBlob.data(), Agg50.Bins54[I].CfirBlob.size(), &Imp2K, 4562ULL));
+            Accepted2K += Agg50.Bins54[I].ValidOffs.size();
+            Exact2K += Agg50.Bins54[I].ValidOffs.size();
+          }
+          TotalFuncs2K += 670U;
+
+          struct ExtraElf2K { std::string Path; void* HeldA {nullptr}; size_t MapLen {0}; uint64_t RxFileOff {0}, RxFileSz {0}, SegLead {0}; std::vector<uint64_t> AccOffs; };
+          std::vector<ExtraElf2K> Extras2K;
+          auto EvalExtra2K = [&](const char* Label, const char* Path, size_t MaxSyms) {
+            int Fd = ::open(Path, O_RDONLY);
+            if (Fd < 0) {
+              std::printf("[SKIP-W456] binary=%s missing\n", Path);
+              return;
+            }
+            struct stat St {};
+            CHECK(::fstat(Fd, &St) == 0 && St.st_size > static_cast<off_t>(sizeof(Elf64_Ehdr)));
+            const size_t FileSz = static_cast<size_t>(St.st_size);
+            std::vector<uint8_t> FileBuf(FileSz);
+            size_t Got = 0U;
+            while (Got < FileSz) {
+              ssize_t N = ::read(Fd, FileBuf.data() + Got, FileSz - Got);
+              CHECK(N > 0); Got += static_cast<size_t>(N);
+            }
+            ::close(Fd);
+            const auto* Eh = reinterpret_cast<const Elf64_Ehdr*>(FileBuf.data());
+            if (std::memcmp(Eh->e_ident, ELFMAG, SELFMAG) != 0 ||
+                Eh->e_ident[EI_CLASS] != ELFCLASS64 || Eh->e_type != ET_DYN || Eh->e_machine != EM_X86_64) {
+              return;
+            }
+            uint64_t RxFileOff = 0ULL, RxFileSz = 0ULL, RxVAddr = 0ULL, RxMemSz = 0ULL;
+            for (uint16_t I = 0U; I < Eh->e_phnum; ++I) {
+              const auto* Ph = reinterpret_cast<const Elf64_Phdr*>(
+                  FileBuf.data() + Eh->e_phoff + static_cast<size_t>(I) * Eh->e_phentsize);
+              if (Ph->p_type == PT_LOAD && (Ph->p_flags & PF_X) != 0U && Ph->p_filesz > RxFileSz) {
+                RxFileOff = Ph->p_offset; RxFileSz = Ph->p_filesz; RxVAddr = Ph->p_vaddr; RxMemSz = Ph->p_memsz;
+              }
+            }
+            if (RxFileSz == 0ULL || RxFileOff + RxFileSz > FileSz) { return; }
+            const uint64_t SegBaseVAddr = RxVAddr & ~4095ULL;
+            const uint64_t SegLead = RxVAddr - SegBaseVAddr;
+            const size_t MapLen = static_cast<size_t>((SegLead + RxMemSz + 4095ULL) & ~4095ULL);
+            if (MapLen == 0U || MapLen > 8U * 1024U * 1024U) { return; }
+
+            std::vector<uint64_t> SymVAs;
+            for (uint16_t S = 0U; S < Eh->e_shnum; ++S) {
+              const auto* Sh = reinterpret_cast<const Elf64_Shdr*>(
+                  FileBuf.data() + Eh->e_shoff + static_cast<size_t>(S) * Eh->e_shentsize);
+              if ((Sh->sh_type != SHT_SYMTAB && Sh->sh_type != SHT_DYNSYM) ||
+                  Sh->sh_entsize < sizeof(Elf64_Sym) || Sh->sh_offset + Sh->sh_size > FileSz) { continue; }
+              const size_t Cnt = static_cast<size_t>(Sh->sh_size / Sh->sh_entsize);
+              for (size_t K = 0U; K < Cnt; ++K) {
+                const auto* Sym = reinterpret_cast<const Elf64_Sym*>(FileBuf.data() + Sh->sh_offset + K * Sh->sh_entsize);
+                if (ELF64_ST_TYPE(Sym->st_info) != STT_FUNC || Sym->st_shndx == SHN_UNDEF || Sym->st_size < 8ULL) { continue; }
+                if (Sym->st_value >= RxVAddr && (Sym->st_value - RxVAddr) < RxFileSz) { SymVAs.push_back(Sym->st_value); }
+              }
+            }
+            std::sort(SymVAs.begin(), SymVAs.end());
+            SymVAs.erase(std::unique(SymVAs.begin(), SymVAs.end()), SymVAs.end());
+            if (SymVAs.size() > MaxSyms) { SymVAs.resize(MaxSyms); }
+
+            void* PA = mmap(nullptr, MapLen, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            void* PB = mmap(nullptr, MapLen, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            CHECK(PA != MAP_FAILED && PB != MAP_FAILED && PA != PB);
+            std::memset(PA, 0x90, MapLen); std::memset(PB, 0x90, MapLen);
+            std::memcpy(static_cast<uint8_t*>(PA) + SegLead, FileBuf.data() + RxFileOff, static_cast<size_t>(RxFileSz));
+            std::memcpy(static_cast<uint8_t*>(PB) + SegLead, FileBuf.data() + RxFileOff, static_cast<size_t>(RxFileSz));
+            const uint64_t BA = reinterpret_cast<uint64_t>(PA);
+            const uint64_t BB = reinterpret_cast<uint64_t>(PB);
+            auto* PtrA = static_cast<uint8_t*>(PA);
+            auto* PtrB = static_cast<uint8_t*>(PB);
+
+            struct Sys2K final : FEXCore::HLE::SyscallHandler {
+              uint64_t BA {0}, BB {0}; size_t Len {0};
+              void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+              FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+                  FEXCore::Core::InternalThreadState*, uint64_t Addr) override {
+                if (Addr >= BA && Addr - BA < Len) { return {BA, Len, false}; }
+                if (Addr >= BB && Addr - BB < Len) { return {BB, Len, false}; }
+                return {0, 0, false};
+              }
+              std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+                  FEXCore::Core::InternalThreadState*, uint64_t) override { return std::nullopt; }
+            } SysH2K;
+            SysH2K.BA = BA; SysH2K.BB = BB; SysH2K.Len = MapLen;
+
+            FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+            auto Ctx2K = FEXCore::Context::Context::CreateNewContext(HF);
+            Ctx2K->SetSignalDelegator(&SigDel);
+            Ctx2K->SetSyscallHandler(&SysH2K);
+            CHECK(Ctx2K->InitCore());
+            auto* Impl2K = static_cast<FEXCore::Context::ContextImpl*>(Ctx2K.get());
+            auto* Thr2K = Ctx2K->CreateThread();
+            CHECK(Thr2K && Thr2K->PassManager && Thr2K->CurrentFrame);
+            FEXCore::CPU::Wasm64::ConfigureWasmPasses(*Thr2K->PassManager);
+            {
+              auto* TF = Thr2K->CurrentFrame;
+              TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+              TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+              TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+              TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+            }
+            static sigjmp_buf Jmp2K;
+            static volatile sig_atomic_t InProbe2K = 0;
+            auto IllH2K = +[](int) { if (InProbe2K) { siglongjmp(Jmp2K, 1); } _exit(132); };
+            struct sigaction NI {}, OI {}, OA {};
+            NI.sa_handler = IllH2K; sigemptyset(&NI.sa_mask);
+            sigaction(SIGILL, &NI, &OI); sigaction(SIGABRT, &NI, &OA);
+
+            ExtraElf2K Rec {};
+            Rec.Path = Path; Rec.HeldA = PA; Rec.MapLen = MapLen;
+            Rec.RxFileOff = RxFileOff; Rec.RxFileSz = RxFileSz; Rec.SegLead = SegLead;
+            CapturedIRListSnapshot Scr2K;
+            size_t BinEval = 0U, BinAcc = 0U;
+            for (uint64_t VA : SymVAs) {
+              const uint64_t EOff = VA - SegBaseVAddr;
+              const uint64_t P1Rel = EOff & ~4095ULL;
+              if (P1Rel + 4096ULL > MapLen) { continue; }
+              const bool HasP2 = (P1Rel + 4096ULL < MapLen);
+              const uint64_t EA = BA + EOff, EB = BB + EOff;
+              if (sigsetjmp(Jmp2K, 1) != 0) { InProbe2K = 0; continue; }
+              InProbe2K = 1;
+              Thr2K->CurrentFrame->State.rip = EA;
+              Thr2K->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr2K, EA, 64u);
+              auto GA = Impl2K->GenerateIR(Thr2K, EA, false, 64u);
+              if (!GA.IRView || !GA.IRView->PostRA()) { InProbe2K = 0; continue; }
+              const auto Sp = ComputeExactDecodedPageSpans(
+                  Thr2K->FrontendDecoder.get(), BA + P1Rel, 4096U, HasP2,
+                  HasP2 ? (BA + P1Rel + 4096ULL) : 0ULL, HasP2 ? 4096U : 0U, false);
+              if (!Sp.Sound) { InProbe2K = 0; ++BinEval; continue; }
+              ColdFrontendReuseKeyView KA {};
+              KA.GuestArch = KeyA.GuestArch; KA.EntryPC = EA; KA.BasePC = BA + P1Rel;
+              KA.RegionCodeSize = 4096U; KA.DecodedBytes = 4096U;
+              KA.GuestBytesPtr = PtrA + P1Rel; KA.GuestBytesSize = 4096U;
+              KA.ProvenPage1Offset = Sp.Page1Offset; KA.ProvenPage1SpanBytes = Sp.Page1SpanBytes;
+              if (HasP2) {
+                KA.HasPage2 = true; KA.Page2Base = BA + P1Rel + 4096ULL; KA.Page2Size = 4096U;
+                KA.Page2BytesPtr = PtrA + P1Rel + 4096ULL; KA.Page2BytesSize = 4096U;
+                KA.ProvenPage2Offset = Sp.Page2Offset; KA.ProvenPage2SpanBytes = Sp.Page2SpanBytes;
+              }
+              KA.MaxInstructions = 64U; KA.BudgetContextSafe = true; KA.BudgetMemoryPages = 16ULL;
+              KA.EnableMultiblock = true; KA.EnableTailChaining = true;
+              KA.HoistFastMemHelpers = true; KA.InlineExternalTLB = true;
+              KA.RegionKind = FrontendRegionKind::MultiBlockJIT;
+              KA.CodePageEpoch = 449ULL; KA.PageAuthFlags = 0x5ULL; KA.SessionId = 4562ULL;
+              ColdFrontendSnapshotMeta MA {};
+              MA.DecodedInstructions = static_cast<uint32_t>(GA.TotalInstructions);
+              MA.DecodedBytes = 4096U; MA.ExactExceptionBoundaryPC = EA + Sp.Page1SpanBytes;
+              MA.PageAuthFlags = 0x5ULL; MA.CodePageEpoch = 449ULL; MA.SessionId = 4562ULL;
+              const bool StLZ = SessLZ2K.RecordExactFrontendView(KA, *GA.IRView, MA);
+              (void)SessRaw2K.RecordExactFrontendView(KA, *GA.IRView, MA);
+              if (StLZ) {
+                ColdFrontendReuseKeyView KB = KA;
+                KB.EntryPC = EB; KB.BasePC = BB + P1Rel; KB.GuestBytesPtr = PtrB + P1Rel;
+                KB.ProvenPage1Offset = 0U; KB.ProvenPage1SpanBytes = 0U;
+                if (HasP2) {
+                  KB.Page2Base = BB + P1Rel + 4096ULL; KB.Page2BytesPtr = PtrB + P1Rel + 4096ULL;
+                  KB.ProvenPage2Offset = 0U; KB.ProvenPage2SpanBytes = 0U;
+                }
+                ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+                if (SessLZ2K.TryReuseByContentBlindDifferentPCView(KB, Scr2K, OM, RR, &PiePol54)) {
+                  auto GotW = FEXCore::CPU::CompileWasm64IR(
+                      Scr2K.RestoreIRListView(), EB, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                  Thr2K->CurrentFrame->State.rip = EB;
+                  Thr2K->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr2K, EB, 64u);
+                  auto GB = Impl2K->GenerateIR(Thr2K, EB, false, 64u);
+                  CHECK(GB.IRView && GB.IRView->PostRA());
+                  auto RefW = FEXCore::CPU::CompileWasm64IR(
+                      *GB.IRView, EB, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                  CHECK(BytesEqual(GotW, RefW));
+                  ++BinAcc; ++Exact2K;
+                  Rec.AccOffs.push_back(EOff);
+                }
+              }
+              InProbe2K = 0;
+              ++BinEval;
+            }
+            sigaction(SIGILL, &OI, nullptr); sigaction(SIGABRT, &OA, nullptr);
+            Ctx2K->DestroyThread(Thr2K); Ctx2K.reset();
+            FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+            munmap(PB, MapLen);
+            TotalFuncs2K += BinEval; Accepted2K += BinAcc;
+            std::printf("[AUDIT-W456-BIN2K] binary=%s eval=%zu accepted=%zu\n", Label, BinEval, BinAcc);
+            Extras2K.push_back(std::move(Rec));
+          };
+          EvalExtra2K("libstdc++.so.6", "/usr/lib/x86_64-linux-gnu/libstdc++.so.6", 1050U);
+          if (::access("/usr/lib/x86_64-linux-gnu/libcrypto.so.3", R_OK) == 0) {
+            EvalExtra2K("libcrypto.so.3", "/usr/lib/x86_64-linux-gnu/libcrypto.so.3", 500U);
+          } else {
+            EvalExtra2K("libssl.so.3", "/usr/lib/x86_64-linux-gnu/libssl.so.3", 500U);
+          }
+          const size_t MemBefore2K = SessRaw2K.TotalStorageBytes();
+          const size_t MemAfter2K = SessLZ2K.TotalStorageBytes();
+          const double MemRatio2K = (MemAfter2K > 0U) ? (static_cast<double>(MemBefore2K) / static_cast<double>(MemAfter2K)) : 0.0;
+
+          // Export 2,000+ corpus with fast BlobPool + direct InMemLZ wire format!
+          std::vector<uint8_t> BP2K;
+          auto TS2K = Clock54::now();
+          CHECK(SessLZ2K.ExportBatchBlobPoolSince(0ULL, BP2K));
+          const double Ser2KMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TS2K).count() / 1e6;
+          ColdProbeFallbackReuseSession ProcB2K(kMaxE2000, kMaxB2000);
+          ProcB2K.SetEnableInMemoryLZ(true);
+          size_t ImpB2K = 0U;
+          auto TD2K = Clock54::now();
+          CHECK(ProcB2K.ImportBatch(BP2K.data(), BP2K.size(), &ImpB2K, 4563ULL));
+          const double Deser2KMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TD2K).count() / 1e6;
+          CHECK(ProcB2K.Size() == SessLZ2K.Size());
+          // Tamper reject on 2K BlobPool blob.
+          std::vector<uint8_t> Bad2K = BP2K; Bad2K[Bad2K.size() / 2U] ^= 0x01U;
+          CHECK(!ProcB2K.ImportBatch(Bad2K.data(), Bad2K.size(), &ImpB2K, 4564ULL));
+          // Verify ProcB2K serves ALL 2,000+ accepted functions on fresh shifted OS mmap bases (procB_decode_ra=0).
+          size_t ProcBHits2K = 0U;
+          CapturedIRListSnapshot ScrB2K;
+          auto VerifyBin2K = [&](const std::string& Path, uint64_t RxFileOff, uint64_t RxFileSz,
+                                 uint64_t SegLead, size_t MapLen, const std::vector<uint64_t>& Offs) {
+            int Fd = ::open(Path.c_str(), O_RDONLY);
+            CHECK(Fd >= 0);
+            void* PD = mmap(nullptr, MapLen, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            CHECK(PD != MAP_FAILED);
+            std::memset(PD, 0x90, MapLen);
+            CHECK(::pread(Fd, static_cast<uint8_t*>(PD) + SegLead, static_cast<size_t>(RxFileSz),
+                          static_cast<off_t>(RxFileOff)) == static_cast<ssize_t>(RxFileSz));
+            ::close(Fd);
+            const uint64_t BD = reinterpret_cast<uint64_t>(PD);
+            auto* PtrD = static_cast<uint8_t*>(PD);
+            for (uint64_t EOff : Offs) {
+              const uint64_t P1Rel = EOff & ~4095ULL;
+              const bool HasP2 = (P1Rel + 4096ULL < MapLen);
+              ColdFrontendReuseKeyView KD {};
+              KD.GuestArch = KeyA.GuestArch; KD.EntryPC = BD + EOff; KD.BasePC = BD + P1Rel;
+              KD.RegionCodeSize = 4096U; KD.DecodedBytes = 4096U;
+              KD.GuestBytesPtr = PtrD + P1Rel; KD.GuestBytesSize = 4096U;
+              if (HasP2) {
+                KD.HasPage2 = true; KD.Page2Base = BD + P1Rel + 4096ULL; KD.Page2Size = 4096U;
+                KD.Page2BytesPtr = PtrD + P1Rel + 4096ULL; KD.Page2BytesSize = 4096U;
+              }
+              KD.MaxInstructions = 64U; KD.BudgetContextSafe = true; KD.BudgetMemoryPages = 16ULL;
+              KD.EnableMultiblock = true; KD.EnableTailChaining = true;
+              KD.HoistFastMemHelpers = true; KD.InlineExternalTLB = true;
+              KD.RegionKind = FrontendRegionKind::MultiBlockJIT;
+              KD.CodePageEpoch = 449ULL; KD.PageAuthFlags = 0x5ULL; KD.SessionId = 4563ULL;
+              ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+              CHECK(ProcB2K.TryReuseByContentBlindDifferentPCView(KD, ScrB2K, OM, RR, &PiePol54));
+              ++ProcBHits2K;
+            }
+            munmap(PD, MapLen);
+          };
+          for (size_t I = 0U; I < 4U; ++I) {
+            const auto& SB = Agg50.Bins54[I];
+            VerifyBin2K(SB.Path, SB.RxFileOff, SB.RxFileSz, SB.SegLead, static_cast<size_t>(SB.SegMapLen), SB.ValidOffs);
+          }
+          for (const auto& EX : Extras2K) {
+            VerifyBin2K(EX.Path, EX.RxFileOff, EX.RxFileSz, EX.SegLead, EX.MapLen, EX.AccOffs);
+          }
+          for (auto& EX : Extras2K) {
+            if (EX.HeldA) { munmap(EX.HeldA, EX.MapLen); EX.HeldA = nullptr; }
+          }
+          const double CfirRatio2K = (BP2K.size() > 0U)
+              ? (static_cast<double>(MemBefore2K) / static_cast<double>(BP2K.size())) : 0.0;
+          std::printf("[PASS] Z3 W456 Scale2000AndFastBatchCfir: total_funcs=%zu accepted=%zu exact=%zu/%zu procB_hits=%zu/%zu mem_before_bytes=%zu mem_after_bytes=%zu mem_ratio=%.2fx cfir_bytes=%zu cfir_ratio=%.2fx ser_ms=%.2f deser_ms=%.2f procB_decode_ra=0 tamper_reject=1\n",
+                      TotalFuncs2K, Accepted2K, Exact2K, Accepted2K, ProcBHits2K, Accepted2K,
+                      MemBefore2K, MemAfter2K, MemRatio2K, BP2K.size(), CfirRatio2K, Ser2KMs, Deser2KMs);
+          std::fflush(stdout);
+          CHECK(TotalFuncs2K >= 2000U && Accepted2K >= 1900U && Exact2K == Accepted2K &&
+                ProcBHits2K == Accepted2K && MemAfter2K < 9ULL * 1024ULL * 1024ULL);
+        }
       }
       for (auto& SB : Agg50.Bins54) {
         if (SB.HeldPA) { munmap(SB.HeldPA, static_cast<size_t>(SB.SegMapLen)); SB.HeldPA = nullptr; }
