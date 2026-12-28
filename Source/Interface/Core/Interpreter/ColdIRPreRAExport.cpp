@@ -554,8 +554,6 @@ struct Cir4SharedState {
     RspDerivedSlotMask = 0ULL;
     FreeGprTempMask = ~0x0000'0000'0000'ffffULL;
     FreeVecTempMask = 0xffu;
-    std::memset(GprSlotRefCount + kCir3TempSlotBase, 0, 64u - kCir3TempSlotBase);
-    std::memset(GprSlotPinned + kCir3TempSlotBase, 0, 64u - kCir3TempSlotBase);
     NodeTlsInfo.Count = 0u;
     SsaEpOffset.Count = 0u;
     NodeSignExt.Count = 0u;
@@ -1047,6 +1045,7 @@ template<bool AllowMultiBlock>
     if (!Slot) return std::nullopt;
     SetSlot(Id, *Slot);
     GprSlotRefCount[*Slot] = 1u;
+    GprSlotPinned[*Slot] = 0u;
     return Slot;
   };
   auto NodeIdOf = [&](FEXCore::IR::OrderedNodeWrapper Value) noexcept -> std::optional<uint32_t> {
@@ -6714,19 +6713,21 @@ template<bool AllowMultiBlock>
       }
     };
     if constexpr (!AllowMultiBlock) {
-      const uint8_t RecNumArgs = FEXCore::IR::GetArgs(IROp->Op);
-      for (uint8_t A = 0u; A < RecNumArgs; ++A) {
-        const auto& Arg = IROp->Args[A];
-        if (!Arg.IsInvalid() && !Arg.IsImmediate()) {
-          const uint32_t ArgId = Arg.ID().Value;
-          if (ArgId < kMaxFastSSA && GetLastUse(ArgId) == CurOpIdx) {
-            TryRecycleId(ArgId);
+      if (FreeGprTempMask != ~0x0000'0000'0000'ffffULL || FreeVecTempMask != 0xffu) {
+        const uint8_t RecNumArgs = FEXCore::IR::GetArgs(IROp->Op);
+        for (uint8_t A = 0u; A < RecNumArgs; ++A) {
+          const auto& Arg = IROp->Args[A];
+          if (!Arg.IsInvalid() && !Arg.IsImmediate()) {
+            const uint32_t ArgId = Arg.ID().Value;
+            if (ArgId < kMaxFastSSA && GetLastUse(ArgId) == CurOpIdx) {
+              TryRecycleId(ArgId);
+            }
           }
         }
-      }
-      const uint32_t DefId = IR.GetID(CN).Value;
-      if (DefId < kMaxFastSSA && GetLastUse(DefId) == 0u) {
-        TryRecycleId(DefId);
+        const uint32_t DefId = IR.GetID(CN).Value;
+        if (DefId < kMaxFastSSA && GetLastUse(DefId) == 0u) {
+          TryRecycleId(DefId);
+        }
       }
     }
   }
@@ -7617,8 +7618,10 @@ template<bool AllowMultiBlock>
     return N;
   };
 
-  uint64_t InDef[kCir4MaxBlocks]{};
-  uint8_t Reach[kCir4MaxBlocks]{};
+  uint64_t InDef[kCir4MaxBlocks];
+  uint8_t Reach[kCir4MaxBlocks];
+  std::memset(InDef, 0, BlockCount * sizeof(uint64_t));
+  std::memset(Reach, 0, BlockCount);
   Reach[0] = 1u;
   bool Changed = true;
   while (Changed) {
@@ -7809,7 +7812,8 @@ template<bool AllowMultiBlock>
     }
   }
 
-  uint8_t Color[kCir4MaxBlocks]{};
+  uint8_t Color[kCir4MaxBlocks];
+  std::memset(Color, 0, BlockCount);
   bool HasCycle = false;
   auto Dfs = [&](auto& Self, size_t u) noexcept -> void {
     Color[u] = 1u;
@@ -7830,7 +7834,8 @@ template<bool AllowMultiBlock>
     return Out;
   }
   if (!HasCycle) {
-    uint32_t MaxSt[kCir4MaxBlocks]{};
+    uint32_t MaxSt[kCir4MaxBlocks];
+    std::memset(MaxSt, 0, BlockCount * sizeof(uint32_t));
     auto CheckSt = [&](auto& Self, size_t u, uint32_t Cur) noexcept -> bool {
       const uint32_t Next = Cur + LB[u].StoreCount;
       if (Next > kCir3MaxStores) return false;

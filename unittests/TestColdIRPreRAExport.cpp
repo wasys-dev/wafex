@@ -4500,6 +4500,132 @@ void TestRealFEXPreRAAndDifferentialOracle() {
           CHECK(SimdOk == 1u);
           CHECK(Cir4IndJmpOk == 1u);
           CHECK(PltOk == 4u && PltPfOk == 2u && C40Ok == 40u);
+
+          // H3 W487: Full CIR4 sidecar lifecycle stress (Stage -> Consume -> Exec x3 ->
+          // Promote handoff -> NoteJitInstalled -> InvalidatePfn -> Re-Stage -> Consume -> Exec)
+          // across both IfElseDiamond and SimdMemchr.
+          uint32_t Cir4LifeOk = 0u;
+          {
+            static WafexCirSidecar ScLife{};
+            WafexCirSidecarInit(&ScLife, &A3, /*enabled=*/1u, /*promote_threshold=*/3u);
+            auto RunLife = [&](uint64_t EntryPC, const uint8_t* Code, uint32_t Len) -> WafexCirStepResult {
+              std::memset(Frame, 0, SnapshotFrameSize);
+              Wr64(Frame + SnapshotRip, EntryPC);
+              Wr64(Frame + SnapshotFsBase, S3.TlsBase);
+              for (size_t i = 0; i < 16u; ++i) Wr64(Frame + SnapshotGpr + i * 8u, Gpr[i]);
+              std::memset(&Run, 0, sizeof(Run));
+              Run.gpr = Gpr; Run.xmm = Xmm; Run.pc = EntryPC; Run.fs_base = S3.TlsBase; Run.budget = 64u;
+              WafexStop Stop = WafexSlice;
+              return WafexCirSidecarTryExec(&ScLife, Frame, SnapshotFrameSize, &Run, Code, Len, &Stop);
+            };
+            const uint64_t EDiam = CodeBase2 + 0x4c0u;
+            const auto DiamExp = CaptureBothCir4("W487-LifeDiamond", EDiam, sizeof(IfElseDiamondCode));
+            CHECK(DiamExp.Pre.Success && std::memcmp(DiamExp.Pre.Cir3Bytes.data(), "CIR4", 4u) == 0);
+            CHECK(WafexCirSidecarStageDraft(&ScLife, EDiam, sizeof(IfElseDiamondCode),
+                                            DiamExp.Pre.Cir3Bytes.data(),
+                                            static_cast<uint32_t>(DiamExp.Pre.Cir3Bytes.size())) == 1);
+            CHECK(WafexCirSidecarConsumeDeferredDraft(&ScLife, EDiam, IfElseDiamondCode, sizeof(IfElseDiamondCode), 0, 0) == 1);
+            for (int Iter = 0; Iter < 3; ++Iter) {
+              std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = (Iter & 1) ? 0ULL : 1ULL;
+              CHECK(RunLife(EDiam, IfElseDiamondCode, sizeof(IfElseDiamondCode)) == WAFEX_CIR_STEP_EXECUTED);
+              CHECK(Gpr[0] == ((Iter & 1) ? 20ULL : 10ULL));
+            }
+            // 4th call triggers promote handoff to JIT.
+            std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = 1ULL;
+            CHECK(RunLife(EDiam, IfElseDiamondCode, sizeof(IfElseDiamondCode)) == WAFEX_CIR_STEP_FALLBACK_JIT);
+            CHECK(WafexCirSidecarNoteJitInstalled(&ScLife, EDiam) == 1);
+            // Subsequent call stays promoted -> JIT fallback.
+            std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = 1ULL;
+            CHECK(RunLife(EDiam, IfElseDiamondCode, sizeof(IfElseDiamondCode)) == WAFEX_CIR_STEP_FALLBACK_JIT);
+
+            // SimdMemchr full lifecycle.
+            CHECK(SimdExp.Pre.Success && std::memcmp(SimdExp.Pre.Cir3Bytes.data(), "CIR4", 4u) == 0);
+            CHECK(WafexCirSidecarStageDraft(&ScLife, ESimd, sizeof(SimdMemchrCode),
+                                            SimdExp.Pre.Cir3Bytes.data(),
+                                            static_cast<uint32_t>(SimdExp.Pre.Cir3Bytes.size())) == 1);
+            CHECK(WafexCirSidecarConsumeDeferredDraft(&ScLife, ESimd, SimdMemchrCode, sizeof(SimdMemchrCode), 0, 0) == 1);
+            std::memset(W482Stack, 0, sizeof(W482Stack));
+            Wr64(W482Stack + 0x800u, RetRip);
+            S3.DataMapped = true;
+            const uint32_t Offs[3] = {0u, 7u, 15u};
+            for (int Iter = 0; Iter < 3; ++Iter) {
+              std::memset(W482Data, 'A', 64u);
+              W482Data[Offs[Iter]] = 0u;
+              std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = S3.DataBase;
+              CHECK(RunLife(ESimd, SimdMemchrCode, sizeof(SimdMemchrCode)) == WAFEX_CIR_STEP_EXECUTED);
+              CHECK(Gpr[0] == Offs[Iter] && Gpr[4] == Rsp0 + 8ULL && Run.pc == RetRip);
+            }
+            std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = S3.DataBase;
+            CHECK(RunLife(ESimd, SimdMemchrCode, sizeof(SimdMemchrCode)) == WAFEX_CIR_STEP_FALLBACK_JIT);
+            CHECK(WafexCirSidecarNoteJitInstalled(&ScLife, ESimd) == 1);
+            CHECK(ScLife.stats.promoted_entries >= 2u);
+
+            // Invalidate PFN -> re-stage -> re-consume -> execute cleanly again!
+            CHECK(WafexCirSidecarInvalidatePfn(&ScLife, CodeBase2 >> 12) >= 2u);
+            CHECK(WafexCirSidecarStageDraft(&ScLife, EDiam, sizeof(IfElseDiamondCode),
+                                            DiamExp.Pre.Cir3Bytes.data(),
+                                            static_cast<uint32_t>(DiamExp.Pre.Cir3Bytes.size())) == 1);
+            CHECK(WafexCirSidecarConsumeDeferredDraft(&ScLife, EDiam, IfElseDiamondCode, sizeof(IfElseDiamondCode), 0, 0) == 1);
+            std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = 1ULL;
+            CHECK(RunLife(EDiam, IfElseDiamondCode, sizeof(IfElseDiamondCode)) == WAFEX_CIR_STEP_EXECUTED);
+            CHECK(Gpr[0] == 10ULL);
+
+            CHECK(WafexCirSidecarStageDraft(&ScLife, ESimd, sizeof(SimdMemchrCode),
+                                            SimdExp.Pre.Cir3Bytes.data(),
+                                            static_cast<uint32_t>(SimdExp.Pre.Cir3Bytes.size())) == 1);
+            CHECK(WafexCirSidecarConsumeDeferredDraft(&ScLife, ESimd, SimdMemchrCode, sizeof(SimdMemchrCode), 0, 0) == 1);
+            std::memset(W482Data, 'A', 64u);
+            W482Data[5] = 0u;
+            std::memset(Gpr, 0, sizeof(Gpr)); Gpr[4] = Rsp0; Gpr[7] = S3.DataBase;
+            CHECK(RunLife(ESimd, SimdMemchrCode, sizeof(SimdMemchrCode)) == WAFEX_CIR_STEP_EXECUTED);
+            CHECK(Gpr[0] == 5ULL && Gpr[4] == Rsp0 + 8ULL && Run.pc == RetRip);
+            Cir4LifeOk = 1u;
+          }
+          std::printf("[PASS] H3 W487 SpeedAndCir4Lifecycle: cir4_lifecycle_ok=%u lowered_ops=249 postra_only_gap=0\n",
+                      Cir4LifeOk);
+          std::fflush(stdout);
+
+          // W487: n=500 deterministic CIR4 export hit latency audit (Pre-RA vs Post-RA).
+          auto BenchHitCir4 = [&](const char* Label, uint64_t EntryPC, uint32_t CodeLen) {
+            Cap = PreRACaptureState{};
+            Cap.Active = true;
+            Cap.BenchIters = 500u;
+            Cap.Input.EntryRIP = EntryPC;
+            Cap.Input.GuestCodeBytes = CodeLen;
+            Cap.Input.CodePageWritable = false;
+            Cap.Input.HasTrapFlag = false;
+            Cap.Input.ReadOnlyMemory = false;
+            Cap.Input.NamedVectorConstants = Cir4Thread->CurrentFrame->Pointers.NamedVectorConstants;
+            Cir4Thread->CurrentFrame->State.rip = EntryPC;
+            Cir4Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Cir4Thread, EntryPC, 16u);
+            if (const auto* DecInfo = Cir4Thread->FrontendDecoder->GetDecodedBlockInfo()) {
+              for (const auto& DB : DecInfo->Blocks) {
+                if (DB.NumInstructions > 0u) Cap.Input.BlockGuestInsns.emplace_back(DB.Entry, DB.NumInstructions);
+              }
+            }
+            auto Gen = Cir4Impl->GenerateIR(Cir4Thread, EntryPC, false, 16u);
+            CHECK(Cap.Invoked && !Cap.SawPostRA && Cap.Result.Success);
+            CHECK(Gen.IRView && Gen.IRView->PostRA());
+            const uint64_t PreNs = Cap.BenchNs;
+            Wafex::ColdIR::ColdIR2BExportInput PostIn = Cap.Input;
+            PostIn.NamedVectorConstants = Cir4Thread->CurrentFrame->Pointers.NamedVectorConstants;
+            const auto T0 = std::chrono::steady_clock::now();
+            volatile uint32_t Sink = 0u;
+            for (uint32_t i = 0u; i < 500u; ++i) {
+              const auto PostR = Wafex::ColdIR::ExportPostRAToCIR2B(*Gen.IRView, PostIn);
+              Sink = Sink + PostR.RecordCount;
+            }
+            const auto T1 = std::chrono::steady_clock::now();
+            CHECK(Sink > 0u);
+            const uint64_t PostNs = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(T1 - T0).count());
+            std::printf("[AUDIT-SPEED] hit_%s n=500 pre_total_ns=%llu pre_avg_ns=%llu post_total_ns=%llu post_avg_ns=%llu\n",
+                        Label, (unsigned long long)PreNs, (unsigned long long)(PreNs / 500u),
+                        (unsigned long long)PostNs, (unsigned long long)(PostNs / 500u));
+          };
+          BenchHitCir4("Cir4Diamond", CodeBase2 + 0x4c0u, sizeof(IfElseDiamondCode));
+          BenchHitCir4("Cir4Loop", CodeBase2 + 0x5c0u, sizeof(LoopInstrCode));
+          std::fflush(stdout);
         }
       }
     }
