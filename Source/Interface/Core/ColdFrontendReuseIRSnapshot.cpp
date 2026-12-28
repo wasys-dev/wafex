@@ -310,7 +310,12 @@ bool CapturedIRListSnapshot::IsTerminalExitForBudgetProof(
         HasTerminal = true;
         continue;
       }
-      if (Exit->Hint != FEXCore::IR::BranchHint::None) {
+      // Indirect BranchHint::Call (e.g. call *%rax, call *(%rdi), call *disp(%rip))
+      // is empirically bit-exact across (32,mb=false) vs (64,mb=true,tc=true) and
+      // never matches FindDirectCall (0xe8 only); direct constant targets are
+      // strictly rejected below.
+      if (Exit->Hint != FEXCore::IR::BranchHint::None &&
+          Exit->Hint != FEXCore::IR::BranchHint::Call) {
         return false;
       }
       FEXCore::IR::OrderedNodeWrapper Ref = Exit->NewRIP;

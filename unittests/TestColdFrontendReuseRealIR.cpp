@@ -1040,7 +1040,7 @@ int main() {
         }
       }
       const bool TermOk = CapturedIRListSnapshot::IsTerminalExitForBudgetProof(*GenS.IRView);
-      CHECK(!TermOk);
+      CHECK(TermOk);
 
       IThr->CurrentFrame->State.rip = PC;
       IThr->FrontendDecoder->SetupDecodeInstructionsAtEntry(IThr, PC, 64u);
@@ -1053,11 +1053,45 @@ int main() {
       const auto MW = FEXCore::CPU::CompileWasm64IR(
           *GenM.IRView, PC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
       const bool WasmEq = BytesEqual(SW.FunctionBody, MW.FunctionBody);
-      std::printf("[AUDIT] Z3 W416 %s: ir_data_eq=%d ir_list_eq=%d wasm_eq=%d s_data=%zu m_data=%zu s_wasm=%zu m_wasm=%zu hint=%u ret_blk_inv=%d newrip_imm=%d newrip_op=%.*s\n",
-                  CC.Name, DataEq ? 1 : 0, ListEq ? 1 : 0, WasmEq ? 1 : 0,
-                  SD, MD, SW.FunctionBody.size(), MW.FunctionBody.size(),
+      CHECK(DataEq && ListEq && WasmEq);
+      std::printf("[PASS] Z3 W416 %s: ir_data_eq=1 ir_list_eq=1 wasm_eq=1 s_data=%zu s_wasm=%zu hint=%u ret_blk_inv=%d newrip_imm=%d newrip_op=%.*s\n",
+                  CC.Name, SD, SW.FunctionBody.size(),
                   Hint, RetBlkInv, NewRipImm, static_cast<int>(NewRipOp.size()), NewRipOp.data());
       std::fflush(stdout);
+    }
+    // Negative controls: direct call rel32 (out-of-page) & 32-insn cutoff call *%rax.
+    {
+      static constexpr uint8_t DC_Out[] = {0xE8, 0xFB, 0x1F, 0x00, 0x00};
+      const uint64_t PCD = CodeBase + 0x9C0u;
+      std::memcpy(CodePage + 0x9C0u, DC_Out, sizeof(DC_Out));
+      Thread->CurrentFrame->State.rip = PCD;
+      Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, PCD, 32u);
+      auto GenD = CtxImpl->GenerateIR(Thread, PCD, false, 32u);
+      CHECK(GenD.IRView && GenD.IRView->PostRA());
+      CHECK(!CapturedIRListSnapshot::IsTerminalExitForBudgetProof(*GenD.IRView));
+      CHECK(!CapturedIRListSnapshot::IsIRViewMultiblockClosed(*GenD.IRView, PCD, sizeof(DC_Out), false));
+
+      uint8_t CutICall[33];
+      std::memset(CutICall, 0x90, 31);
+      CutICall[31] = 0xFF; CutICall[32] = 0xD0;
+      const uint64_t PCC = CodeBase + 0xA00u;
+      std::memcpy(CodePage + 0xA00u, CutICall, sizeof(CutICall));
+      Thread->CurrentFrame->State.rip = PCC;
+      Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, PCC, 32u);
+      auto GenC = CtxImpl->GenerateIR(Thread, PCC, false, 32u);
+      CHECK(GenC.IRView && GenC.IRView->PostRA());
+      CHECK(GenC.TotalInstructions == 32u);
+      ColdProbeFallbackReuseSession S;
+      S.SetStoreOnlyBudgetProofEligible(true);
+      auto KC = KeyA; KC.EntryPC = PCC; KC.BasePC = PCC;
+      KC.RegionCodeSize = sizeof(CutICall); KC.DecodedBytes = sizeof(CutICall);
+      KC.GuestBytes.assign(CutICall, CutICall + sizeof(CutICall));
+      KC.MaxInstructions = 32U; KC.BudgetContextSafe = true; KC.MultiblockClosed = true;
+      auto MC = MetaA; MC.DecodedInstructions = 32U; MC.DecodedBytes = sizeof(CutICall);
+      MC.MultiblockClosed = true; MC.ProducerMaxInstructions = 0U;
+      CHECK(!S.RecordDeclinedColdProbe(KC, *GenC.IRView, MC));
+      CHECK(S.SessionStats().ProducerSkippedIneligible == 1U);
+      std::printf("[PASS] Z3 W416 indirect_call_negatives: direct_call_out_reject=1 icall_cutoff_32_skip=1\n");
     }
     ICtx->DestroyThread(IThr);
     ICtx.reset();

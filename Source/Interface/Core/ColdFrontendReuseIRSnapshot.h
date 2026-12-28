@@ -107,9 +107,9 @@ struct CapturedIRListSnapshot {
   // from a single-block cold probe into MultiBlockJIT. Returns true ONLY
   // when !HasPage2, CodeSize > 0, BlockCount == 1, no OP_CONDJUMP/OP_JUMP,
   // no out-of-range/OP_DUMMY opcode, no OP_SYSCALL/OP_WASMSYSCALL, non-empty
-  // block, and the single exit is Return or a truly indirect dynamic jump
+  // block, and the single exit is Return or a truly indirect dynamic jump/call
   // (rejects all numeric direct jumps/calls because FEX multiblock lowers
-  // direct branches differently).
+  // direct branches differently and FindDirectCall only matches 0xe8).
   [[nodiscard]] static bool IsIRViewMultiblockClosed(const FEXCore::IR::IRListView& IRView,
                                                      uint64_t BasePC,
                                                      size_t CodeSize,
@@ -118,7 +118,8 @@ struct CapturedIRListSnapshot {
   // Stronger check required to stamp ProducerMaxInstructions=32 for the
   // narrow 32 -> 64 budget equivalence proof: single block, no CONDJUMP/JUMP,
   // no OP_DUMMY, and single OP_EXITFUNCTION that is Return or truly indirect
-  // dynamic jump (rejects numeric out-of-region jumps, calls, fallthrough).
+  // dynamic jump/call (CallReturnBlock invalid; rejects direct 0xe8 calls,
+  // numeric jumps, syscalls, and fallthrough).
   [[nodiscard]] static bool IsTerminalExitForBudgetProof(
       const FEXCore::IR::IRListView& IRView) noexcept;
 };
