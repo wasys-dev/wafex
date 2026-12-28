@@ -3083,8 +3083,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       uint8_t PreStk[4096]{}, PostStk[4096]{};
       Wr64(PreStk + 0x800u, RetRip);
       Wr64(PostStk + 0x800u, RetRip);
-      TestMem PreM{StackBase, PreStk, 4096u, false, false};
-      TestMem PostM{StackBase, PostStk, 4096u, false, false};
+      TestMem PreM{PreStk, StackBase, 4096u, false, 0u};
+      TestMem PostM{PostStk, StackBase, 4096u, false, 0u};
       ExecState InS{}, OutS{};
       InS.Gpr[0] = 0ULL; InS.Gpr[1] = 4ULL; InS.Gpr[4] = Rsp0;
       AssertPreRAPostRADiffMatch("LoopCountdown-4", Both.Pre, Both.Post, Entry, InS, &PreM, &PostM, true,
@@ -3165,8 +3165,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       Wr64(PostStk + 0x800u, RetRip);
       Wr32(PreStk + 0x100u, 0xdeadbeefu);
       Wr32(PostStk + 0x100u, 0xdeadbeefu);
-      TestMem PreM{StackBase, PreStk, 4096u, false, false};
-      TestMem PostM{StackBase, PostStk, 4096u, false, false};
+      TestMem PreM{PreStk, StackBase, 4096u, false, 0u};
+      TestMem PostM{PostStk, StackBase, 4096u, false, 0u};
       ExecState InS{}, OutS{};
       InS.Gpr[4] = Rsp0; InS.Gpr[7] = 0ULL;
       AssertPreRAPostRADiffMatch("NullCheckLoadRet-Null", Both.Pre, Both.Post, Entry, InS, &PreM, &PostM, true,
@@ -3210,8 +3210,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       CHECK(Both.Pre.Success && Both.Post.Success);
       CHECK(std::memcmp(Both.Pre.Cir3Bytes.data(), "CIR4", 4u) == 0);
       uint8_t PreD[4096]{}, PostD[4096]{};
-      TestMem PreM{DataBase, PreD, 4096u, false, false};
-      TestMem PostM{DataBase, PostD, 4096u, false, false};
+      TestMem PreM{PreD, DataBase, 4096u, false, 0u};
+      TestMem PostM{PostD, DataBase, 4096u, false, 0u};
       ExecState InS{}, OutS{};
       InS.Gpr[6] = DataBase + 0x40u; InS.Gpr[0] = 0x1111'2222'3333'4444ULL; InS.Gpr[2] = 0x5555'6666'7777'8888ULL;
       InS.Gpr[7] = 1ULL;
@@ -3223,8 +3223,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                                  1, Entry + sizeof(StoreDiamondCode) + 0x20ULL, 4u, OutS);
       CHECK(Rd64(PreD + 0x40u) == InS.Gpr[2] && Rd64(PostD + 0x40u) == InS.Gpr[2]);
       // Unmapped fault leaves zero partial writes and matches Post-RA status.
-      TestMem PreRo{DataBase, PreD, 4096u, true, false};
-      TestMem PostRo{DataBase, PostD, 4096u, true, false};
+      TestMem PreRo{PreD, DataBase, 4096u, true, 0u};
+      TestMem PostRo{PostD, DataBase, 4096u, true, 0u};
       const uint64_t PrevVal = Rd64(PreD + 0x40u);
       InS.Gpr[7] = 1ULL;
       WafexColdIRMemOps PreRoOps{&PreRo, TestMemRead, TestMemProbeWrite, TestMemWrite};
