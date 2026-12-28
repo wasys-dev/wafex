@@ -1104,8 +1104,10 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
           }
           // Exact 64->64 MultiBlockJIT CALL allowed ONLY when:
           //  - target is structurally Entry-relative (direct call rel32), OR
-          //  - target is dynamically loaded / non-constant with no fallthrough
-          //    CallReturnBlock (-fno-plt / vtable indirect call),
+          //  - target is dynamically loaded / non-constant (-fno-plt / vtable
+          //    indirect call),
+          //  AND any CallReturnBlock carries a CallReturnAddress (mirrors Wasm64
+          //    BranchOps invariant; CallReturnBlock is an internal IR node ID),
           //  AND optional CallReturnAddress is structurally Entry-relative.
           // Constant-proven targets (e.g. movabs rax, imm; call rax) are
           // ALWAYS rejected!
@@ -1113,11 +1115,12 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
           const auto RetR = ChaseCopies(IRView, Exit->CallReturnAddress);
           const bool TgtEntryRel = WrapperIsEntryRel(Exit->NewRIP);
           const bool TgtConst = WrapperIsKnownConst(Exit->NewRIP);
-          const bool TgtOk =
-              TgtEntryRel || (!TgtConst && Exit->CallReturnBlock.IsInvalid());
+          const bool TgtOk = TgtEntryRel || !TgtConst;
+          const bool RetBlockOk =
+              Exit->CallReturnBlock.IsInvalid() || !RetR.IsInvalid();
           const bool RetOk =
               RetR.IsInvalid() || WrapperIsEntryRel(Exit->CallReturnAddress);
-          if (!TgtOk || !RetOk) {
+          if (!TgtOk || !RetBlockOk || !RetOk) {
             return Reject(FrontendPCRebindRejectReason::CallExitDisallowed);
           }
           if (!TgtR.IsInvalid() && !TgtR.IsImmediate()) {
