@@ -2905,7 +2905,6 @@ int main() {
     size_t DecodeRaCalls = 0;
     size_t ProducedModules = 0;
     std::vector<std::vector<uint8_t>> RefData(8), RefList(8);
-    std::vector<const CapturedIRListSnapshot*> SnapPtrs(8, nullptr);
 
     for (int Exec = 0; Exec < 4; ++Exec) {
       for (size_t I = 0; I < 8U; ++I) {
@@ -2920,8 +2919,10 @@ int main() {
           const auto W = FEXCore::CPU::CompileWasm64IR(
               *View, Fns[I].EntryPC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
           CHECK(BytesEqual(W.FunctionBody, Baselines[I]));
-          CHECK(std::memcmp(SnapPtrs[I]->DataPtr(), RefData[I].data(), RefData[I].size()) == 0);
-          CHECK(std::memcmp(SnapPtrs[I]->ListPtr(), RefList[I].data(), RefList[I].size()) == 0);
+          CHECK(View->GetDataSize() == RefData[I].size() &&
+                std::memcmp(reinterpret_cast<const void*>(View->GetData()), RefData[I].data(), RefData[I].size()) == 0);
+          CHECK(View->GetListSize() == RefList[I].size() &&
+                std::memcmp(reinterpret_cast<const void*>(View->GetListData()), RefList[I].data(), RefList[I].size()) == 0);
           ++ProducedModules;
         } else {
           CHECK(Exec == 0 && RR == ReuseRejectReason::CacheMiss);
@@ -2944,7 +2945,6 @@ int main() {
           if (Fns[I].HasPage2) {
             CHECK(SP->Page2BytesSize == Fns[I].ProvenP2Span);
           }
-          SnapPtrs[I] = SP;
           RefData[I].assign(SP->DataPtr(), SP->DataPtr() + SP->DataSize);
           RefList[I].assign(SP->ListPtr(), SP->ListPtr() + SP->ListSize);
           const auto W = FEXCore::CPU::CompileWasm64IR(
