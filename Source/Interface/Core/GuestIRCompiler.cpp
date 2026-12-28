@@ -1259,7 +1259,7 @@ struct GuestIRCompiler::Impl {
 #if defined(WAFEX_SNAPSHOT_COMPILER)
           snapshot_cold_destination() == nullptr && !snapshot_has_branch_page_request() &&
           snapshot_get_markers() == OutDecodedInsns &&
-          (CallSite == nullptr || CallSite->Instructions == 0u || ReuseInSpanInlinedCall) &&
+          (CallSite == nullptr || CallSite->Instructions == 0u || (!memory_snapshot() && ReuseInSpanInlinedCall)) &&
 #endif
           ProvenSpan > 0u && ProvenSpan <= Region.CodeSize) {
         ColdFrontendReuseKeyView ExactView = *ReuseStoreKeyTemplate;
@@ -2131,6 +2131,14 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
         set_snapshot_decoded_end(ExactDecodedBytes);
         set_isolated_rmw((OutMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedRmw) != 0u);
         set_isolated_split_store((OutMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedSplitStore) != 0u);
+      }
+      if (BoundSnapshot && OutMeta.CallSiteInsns != 0u && EnableMultiblock &&
+          EnableTailChaining && memory_snapshot()) {
+        // Z2 W547 fail-closed guard: Wasm64 memory_snapshot() leaf-inlining
+        // (CompileBatchRegionsExternalMM) re-decodes the callee and changes
+        // DecodedInstructions/markers (caught live as 45 insns, m=27/33).
+        // Fall through to full compilation rather than tripping reuse_check_failed.
+        BoundSnapshot = false;
       }
       if (BoundSnapshot && OutMeta.CallSiteInsns != 0u && EnableMultiblock &&
           EnableTailChaining && memory_snapshot() && snapshot_branch_page_allowed()) {
