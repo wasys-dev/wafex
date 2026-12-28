@@ -5592,7 +5592,8 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolSince(
     uint64_t Hash {0};
   };
   std::vector<WireBlobRef> WireBlobs;
-  std::vector<uint32_t> PoolToWire(GuestBlobPool_.size(), kInvalidSlotIdx);
+  ExportPoolToWireScratch_.assign(GuestBlobPool_.size(), kInvalidSlotIdx);
+  auto& PoolToWire = ExportPoolToWireScratch_;
   auto InternBlob = [&](uint32_t PoolIdx, const uint8_t* Ptr, size_t Len, uint64_t Hash) -> uint32_t {
     if (!Ptr || Len == 0U) {
       return kInvalidSlotIdx;
@@ -5800,7 +5801,8 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
     uint64_t Hash {0};
   };
   std::vector<WireBlobRef> WireBlobs;
-  std::vector<uint32_t> PoolToWire(GuestBlobPool_.size(), kInvalidSlotIdx);
+  ExportPoolToWireScratch_.assign(GuestBlobPool_.size(), kInvalidSlotIdx);
+  auto& PoolToWire = ExportPoolToWireScratch_;
   auto InternBlob = [&](uint32_t PoolIdx, const uint8_t* Ptr, size_t Len, uint64_t Hash) -> uint32_t {
     if (!Ptr || Len == 0U) {
       return kInvalidSlotIdx;
@@ -5887,9 +5889,17 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
     }
     BlobRawBytes += 12U + WB.Len;
   }
-  std::unique_ptr<uint8_t[]> BlobRaw(BlobRawBytes > 0U ? new uint8_t[BlobRawBytes] : nullptr);
+  auto EnsureExpBuf = [](std::unique_ptr<uint8_t[]>& Buf, size_t& Cap, size_t Need) -> uint8_t* {
+    if (Need == 0U) { return nullptr; }
+    if (Need > Cap) {
+      Buf.reset(new uint8_t[Need]);
+      Cap = Need;
+    }
+    return Buf.get();
+  };
+  uint8_t* BlobRawPtr = EnsureExpBuf(ExportBlobRawScratch_, ExportBlobRawCap_, BlobRawBytes);
   {
-    uint8_t* P = BlobRaw.get();
+    uint8_t* P = BlobRawPtr;
     for (const auto& WB : WireBlobs) {
       std::memcpy(P, &WB.Len, 4U); P += 4U;
       std::memcpy(P, &WB.Hash, 8U); P += 8U;
@@ -5897,15 +5907,15 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
     }
   }
   const size_t BlobCompCap = sizeof(uint64_t) + BlobRawBytes + (BlobRawBytes / 128U) + 16U;
-  std::unique_ptr<uint8_t[]> BlobComp(new uint8_t[BlobCompCap]);
-  const size_t BlobCompBytes = CompressLZ77Raw(BlobRaw.get(), BlobRawBytes, BlobComp.get());
+  uint8_t* BlobCompPtr = EnsureExpBuf(ExportBlobCompScratch_, ExportBlobCompCap_, BlobCompCap);
+  const size_t BlobCompBytes = CompressLZ77Raw(BlobRawPtr, BlobRawBytes, BlobCompPtr);
 
   // Section 2: raw EntryHeaders (192B/entry) -> LZ77.
   constexpr size_t kHdrRecBytes = sizeof(PortableEntryHeader) + 16U;
   const size_t HdrRawBytes = Entries.size() * kHdrRecBytes;
-  std::unique_ptr<uint8_t[]> HdrRaw(HdrRawBytes > 0U ? new uint8_t[HdrRawBytes] : nullptr);
+  uint8_t* HdrRawPtr = EnsureExpBuf(ExportHdrRawScratch_, ExportHdrRawCap_, HdrRawBytes);
   {
-    uint8_t* OutPtr = HdrRaw.get();
+    uint8_t* OutPtr = HdrRawPtr;
     for (const auto& ER : Entries) {
       const auto& N = Slots_[ER.SlotIdx];
       const auto& K = N.Data.Key;
@@ -5974,15 +5984,19 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
     }
   }
   const size_t HdrCompCap = sizeof(uint64_t) + HdrRawBytes + (HdrRawBytes / 128U) + 16U;
-  std::unique_ptr<uint8_t[]> HdrComp(new uint8_t[HdrCompCap]);
-  const size_t HdrCompBytes = CompressLZ77Raw(HdrRaw.get(), HdrRawBytes, HdrComp.get());
+  uint8_t* HdrCompPtr = EnsureExpBuf(ExportHdrCompScratch_, ExportHdrCompCap_, HdrCompCap);
+  const size_t HdrCompBytes = CompressLZ77Raw(HdrRawPtr, HdrRawBytes, HdrCompPtr);
 
-  // Section 3: 4-way parallel canonical Huffman (<=12-bit, contiguous quarters).
-  std::unique_ptr<uint8_t[]> IRRawBuf(IRRawBytes > 0U ? new uint8_t[IRRawBytes] : nullptr);
+  // Section 3: fused copy + L1-hot 4-way byte histogram + branchless 4-way
+  // MSB-aligned canonical Huffman (<=12-bit, contiguous quarters — Z3 W471).
+  uint8_t* IRRawPtr = EnsureExpBuf(ExportIRRawScratch_, ExportIRRawCap_, IRRawBytes);
+  uint32_t Freq[256] {};
   {
-    uint8_t* W = IRRawBuf.get();
+    uint32_t F0[256] {}, F1[256] {}, F2[256] {}, F3[256] {};
+    uint8_t* W = IRRawPtr;
     for (const auto& ER : Entries) {
       const auto& S = Slots_[ER.SlotIdx].Data.Snapshot;
+      const uint8_t* SrcStart = W;
       if (ER.IRIsLZ) {
         std::memcpy(W, S.CompactStorage.get() + S.DataOffset, ER.IRWireLen);
         W += ER.IRWireLen;
@@ -5990,17 +6004,14 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
         std::memcpy(W, S.DataPtr(), S.DataSize); W += S.DataSize;
         std::memcpy(W, S.ListPtr(), S.ListSize); W += S.ListSize;
       }
+      const size_t Len = static_cast<size_t>(W - SrcStart);
+      size_t I = 0U;
+      for (; I + 4U <= Len; I += 4U) {
+        ++F0[SrcStart[I]]; ++F1[SrcStart[I + 1U]];
+        ++F2[SrcStart[I + 2U]]; ++F3[SrcStart[I + 3U]];
+      }
+      for (; I < Len; ++I) { ++F0[SrcStart[I]]; }
     }
-  }
-  uint32_t Freq[256] {};
-  {
-    uint32_t F0[256] {}, F1[256] {}, F2[256] {}, F3[256] {};
-    const uint8_t* P = IRRawBuf.get();
-    size_t I = 0U;
-    for (; I + 4U <= IRRawBytes; I += 4U) {
-      ++F0[P[I]]; ++F1[P[I + 1U]]; ++F2[P[I + 2U]]; ++F3[P[I + 3U]];
-    }
-    for (; I < IRRawBytes; ++I) { ++F0[P[I]]; }
     for (uint32_t S = 0U; S < 256U; ++S) { Freq[S] = F0[S] + F1[S] + F2[S] + F3[S]; }
   }
   uint8_t Lens[256] {};
@@ -6025,8 +6036,8 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
   OutBlob.resize(sizeof(PortableBatchHeader) + kSecHdrBytes + BlobCompBytes + HdrCompBytes + ReserveIR);
   uint8_t* BasePtr = OutBlob.data() + sizeof(PortableBatchHeader);
   uint8_t* OutPtr = BasePtr + kSecHdrBytes;
-  std::memcpy(OutPtr, BlobComp.get(), BlobCompBytes); OutPtr += BlobCompBytes;
-  std::memcpy(OutPtr, HdrComp.get(), HdrCompBytes); OutPtr += HdrCompBytes;
+  std::memcpy(OutPtr, BlobCompPtr, BlobCompBytes); OutPtr += BlobCompBytes;
+  std::memcpy(OutPtr, HdrCompPtr, HdrCompBytes); OutPtr += HdrCompBytes;
 
   uint8_t IRMode = 0U;
   size_t IRCompBytes = IRRawBytes;
@@ -6045,11 +6056,12 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
     OutPtr += 16U;
     const size_t Q = IRRawBytes / 4U;
     const uint8_t* InLane[4] = {
-      IRRawBuf.get(), IRRawBuf.get() + Q, IRRawBuf.get() + 2U * Q, IRRawBuf.get() + 3U * Q
+      IRRawPtr, IRRawPtr + Q, IRRawPtr + 2U * Q, IRRawPtr + 3U * Q
     };
     const size_t LaneRaw[4] = {Q, Q, Q, IRRawBytes - 3U * Q};
     uint32_t LaneCompLen[4] {};
-    // Encode each quarter using 4-symbol packed WriteBE64 bitbuf flushing (Z3 W461).
+    // Encode each quarter using branchless MSB-aligned 4-symbol WriteBE64 flush
+    // (eliminates 50/50 branch mispredictions on 3.5M+ 4-byte groups — Z3 W471).
     for (int L = 0; L < 4; ++L) {
       uint8_t* LStart = OutPtr;
       const uint8_t* P = InLane[L];
@@ -6069,18 +6081,16 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
                                (static_cast<uint64_t>(C1.Code) << L23) |
                                (static_cast<uint64_t>(C2.Code) << C3.Len) |
                                static_cast<uint64_t>(C3.Code);
-        if (BitCnt + Len4 >= 64U) {
-          const uint32_t Room = 64U - BitCnt;
-          const uint32_t Rem = Len4 - Room;
-          WriteBE64(OutPtr, (BitBuf << Room) | (Word4 >> Rem));
-          OutPtr += 8U;
-          BitCnt = Rem;
-          BitBuf = (Rem > 0U) ? (Word4 & ((1ULL << Rem) - 1ULL)) : 0ULL;
-        } else {
-          BitBuf = (BitBuf << Len4) | Word4;
-          BitCnt += Len4;
-        }
+        WriteBE64(OutPtr, BitBuf);
+        const uint32_t BytesOut = BitCnt >> 3;
+        OutPtr += BytesOut;
+        BitCnt &= 7U;
+        BitBuf <<= (BytesOut << 3);
+        BitCnt += Len4;
+        BitBuf |= Word4 << (64U - BitCnt);
       }
+      // Convert MSB-aligned remaining bits back to LSB-aligned for tail loop.
+      BitBuf = (BitCnt > 0U) ? (BitBuf >> (64U - BitCnt)) : 0ULL;
       for (; K < N; ++K) {
         const HuffCode C0 = Codes[P[K]];
         if (BitCnt + C0.Len >= 64U) {

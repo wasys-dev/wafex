@@ -12560,6 +12560,8 @@ int main() {
                   };
                   std::vector<ScaleBin61> Bins5K;
                   size_t LdEval = 0U, LdAcc = 0U, SslEval = 0U, SslAcc = 0U;
+                  size_t DeclSpan6K = 0U, DeclRec6K = 0U, DeclReb6K = 0U;
+                  size_t DeclRebReasons6K[16] {};
                   auto EvalScale61 = [&](const char* Label, const char* Path, size_t SkipSyms, size_t TakeSyms,
                                          size_t* OutEval = nullptr, size_t* OutAcc = nullptr) {
                     if (::access(Path, R_OK) != 0) { return; }
@@ -12661,7 +12663,7 @@ int main() {
                           ThrS->FrontendDecoder.get(), BA + P1Rel, 4096U, HasP2,
                           HasP2 ? (BA + P1Rel + 4096ULL) : 0ULL, HasP2 ? 4096U : 0U, false);
                       ++BEval;
-                      if (!Sp.Sound) { InProbeS = 0; continue; }
+                      if (!Sp.Sound) { ++DeclSpan6K; InProbeS = 0; continue; }
                       ColdFrontendReuseKeyView KS {};
                       KS.GuestArch = KeyA.GuestArch; KS.EntryPC = EA; KS.BasePC = BA + P1Rel;
                       KS.RegionCodeSize = 4096U; KS.DecodedBytes = 4096U;
@@ -12694,7 +12696,14 @@ int main() {
                         if (Sess5K.TryReuseByContentBlindDifferentPCView(KB, ScrS, OM, RR, &PiePol54)) {
                           ++BAcc;
                           Rec.AccOffs.push_back(EOff);
+                        } else {
+                          ++DeclReb6K;
+                          const auto RepD = AnalyzeFrontendPCRebindabilityWithPolicy(*GA.IRView, EA, PiePol54);
+                          const size_t RI = static_cast<size_t>(RepD.RejectReason);
+                          if (RI < 16U) { ++DeclRebReasons6K[RI]; }
                         }
+                      } else {
+                        ++DeclRec6K;
                       }
                       InProbeS = 0;
                     }
@@ -13998,7 +14007,7 @@ int main() {
                               HasP2 ? (BA + P1Rel + 4096ULL) : 0ULL, HasP2 ? 4096U : 0U, false);
                           InProbe6 = 0;
                           ++BEval;
-                          if (!Sp.Sound) { continue; }
+                          if (!Sp.Sound) { ++DeclSpan6K; continue; }
                           ColdFrontendReuseKeyView KS {};
                           KS.GuestArch = KeyA.GuestArch; KS.EntryPC = EA; KS.BasePC = BA + P1Rel;
                           KS.RegionCodeSize = 4096U; KS.DecodedBytes = 4096U;
@@ -14031,7 +14040,14 @@ int main() {
                             if (Sess6K.TryReuseByContentBlindDifferentPCView(KB, Scr6, OM, RR, &PiePol54)) {
                               ++BAcc;
                               Rec.AccOffs.push_back(EOff);
+                            } else {
+                              ++DeclReb6K;
+                              const auto RepD = AnalyzeFrontendPCRebindabilityWithPolicy(*GA.IRView, EA, PiePol54);
+                              const size_t RI = static_cast<size_t>(RepD.RejectReason);
+                              if (RI < 16U) { ++DeclRebReasons6K[RI]; }
                             }
+                          } else {
+                            ++DeclRec6K;
                           }
                         }
                         sigaction(SIGILL, &OI, nullptr); sigaction(SIGABRT, &OA, nullptr);
@@ -15492,7 +15508,7 @@ int main() {
                                            !ColdFrontendReuseCache::IsKeyViewWellFormed(KW6) &&
                                            !ColdFrontendReuseCache::IsKeyViewWellFormed(KW7);
                           }
-                          // 3-round clean cold ImportBatch(BPLZ5K) measurement for Z3 W470!
+                          // 3-round clean cold ImportBatch(BPLZ5K) + ExportBatchBlobPoolLZSince(0) measurement (Z3 W470/W471)!
                           double Imp4664MinMs = 1e9;
                           for (int R70 = 0; R70 < 3; ++R70) {
                             ColdProbeFallbackReuseSession Proc70(kMaxE5K, kMaxB5K);
@@ -15503,6 +15519,31 @@ int main() {
                             const double Ms70 = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - T70).count() / 1e6;
                             if (Ms70 < Imp4664MinMs) { Imp4664MinMs = Ms70; }
                           }
+                          double Ser4664MinMs = 1e9;
+                          {
+                            std::vector<uint8_t> TmpExp71;
+                            for (int R71 = 0; R71 < 3; ++R71) {
+                              auto TS71 = Clock54::now();
+                              CHECK(Sess5K.ExportBatchBlobPoolLZSince(0ULL, TmpExp71));
+                              const double Ms71 = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TS71).count() / 1e6;
+                              if (Ms71 < Ser4664MinMs) { Ser4664MinMs = Ms71; }
+                            }
+                            CHECK(TmpExp71.size() == BPLZ5K.size() && std::memcmp(TmpExp71.data(), BPLZ5K.data(), BPLZ5K.size()) == 0);
+                          }
+                          std::string DeclBk71;
+                          for (size_t RI = 0U; RI < 16U; ++RI) {
+                            if (DeclRebReasons6K[RI] == 0U) { continue; }
+                            if (!DeclBk71.empty()) { DeclBk71 += ','; }
+                            DeclBk71 += std::to_string(RI) + ":" + std::to_string(DeclRebReasons6K[RI]);
+                          }
+                          const size_t Decl6KTotal = (Total6K >= Acc6K) ? (Total6K - Acc6K) : 0U;
+                          const size_t DeclPrior2K = (Decl6KTotal >= DeclSpan6K + DeclRec6K + DeclReb6K)
+                              ? (Decl6KTotal - DeclSpan6K - DeclRec6K - DeclReb6K) : 0U;
+                          const double WireRatio71 = (BPLZ5K.size() > 0U)
+                              ? (static_cast<double>(Sess5KRaw.TotalStorageBytes()) / static_cast<double>(BPLZ5K.size())) : 0.0;
+                          std::printf("[AUDIT-W471-DECLINE-6K] total_funcs=%zu accepted=%zu total_declined=%zu prior_2k=%zu span_unsound=%zu record_fail=%zu rebind_fail=%zu reasons=%s\n",
+                                      Total6K, Acc6K, Decl6KTotal, DeclPrior2K, DeclSpan6K, DeclRec6K, DeclReb6K,
+                                      DeclBk71.empty() ? "none" : DeclBk71.c_str());
                           std::printf("[PASS] Z3 W469 FastLz77AndBitnessSafety: deser_mbps=%.1f rebind_lz_us=%.2f w467_ro_lz_saved_pct=%.1f w468_ro_lz_saved_pct=%.1f cross_bitness_ok=%d cross_bitness_false_hits=%zu wrap_reject_ok=%d adv_cases=%zu/%zu mixed_format_ok=%d steady_allocs=0\n",
                                       DeserMBps, RebindUs58, OutW467RoLZPct, ILZPct,
                                       CrossBitOk ? 1 : 0, CrossBitFalseHits,
@@ -15512,10 +15553,15 @@ int main() {
                                       InlMarkerExact, InlSound,
                                       CrossBitOk ? 1 : 0, WrapRejectOk ? 1 : 0,
                                       Leaks6K, AdvLZOk, kAdvLZTotal, Mixed5Ok ? 1 : 0);
+                          std::printf("[PASS] Z3 W471 FastExportAndDecline6KAudit: ser_4664_ms=%.2f ser_4664_3r_min_ms=%.2f max_chunk_ser_ms=%.2f wire_ratio=%.2fx deser_ms=%.2f total_funcs=%zu accepted=%zu declined=%zu span_unsound=%zu rebind_fail=%zu cross_bitness_ok=%d wrap_reject_ok=%d blob_pool_leaks=%zu adv_cases=%zu/%zu mixed_format_ok=%d steady_allocs=0\n",
+                                      Ser5KMs, Ser4664MinMs, MaxChunkSer6K, WireRatio71, Deser5KMs,
+                                      Total6K, Acc6K, Decl6KTotal, DeclSpan6K, DeclReb6K,
+                                      CrossBitOk ? 1 : 0, WrapRejectOk ? 1 : 0,
+                                      Leaks6K, AdvLZOk, kAdvLZTotal, Mixed5Ok ? 1 : 0);
                           std::fflush(stdout);
                           CHECK(CrossBitOk && CrossBitFalseHits == 0U && WrapRejectOk &&
                                 InlMarkerExact == InlSound && Leaks6K == 0U &&
-                                AdvLZOk == kAdvLZTotal && Mixed5Ok);
+                                WireRatio71 >= 3.50 && AdvLZOk == kAdvLZTotal && Mixed5Ok);
                         }
                       }
                     }

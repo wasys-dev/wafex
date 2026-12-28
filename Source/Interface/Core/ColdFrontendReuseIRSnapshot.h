@@ -852,6 +852,19 @@ private:
   mutable std::vector<uint32_t> BlobHTScratch_ {};
   mutable std::vector<uint32_t> LocalPoolScratch_ {};
   mutable std::vector<uint8_t> Pass1MasksScratch_ {};
+  // Reusable uninitialized scratch buffers for ExportBatchBlobPoolLZChunk
+  // (avoids glibc mmap/munmap churn on 14MB exports — Z3 W471).
+  mutable std::unique_ptr<uint8_t[]> ExportBlobRawScratch_ {};
+  mutable size_t ExportBlobRawCap_ {0};
+  mutable std::unique_ptr<uint8_t[]> ExportBlobCompScratch_ {};
+  mutable size_t ExportBlobCompCap_ {0};
+  mutable std::unique_ptr<uint8_t[]> ExportHdrRawScratch_ {};
+  mutable size_t ExportHdrRawCap_ {0};
+  mutable std::unique_ptr<uint8_t[]> ExportHdrCompScratch_ {};
+  mutable size_t ExportHdrCompCap_ {0};
+  mutable std::unique_ptr<uint8_t[]> ExportIRRawScratch_ {};
+  mutable size_t ExportIRRawCap_ {0};
+  mutable std::vector<uint32_t> ExportPoolToWireScratch_ {};
   ColdProbeFallbackStats SessionStats_ {};
 };
 
