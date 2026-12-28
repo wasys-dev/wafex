@@ -180,7 +180,8 @@ int RunCir3Raw(const Wafex::ColdIR::ColdIR2BExportResult& Exp,
                const ExecState& InState,
                const WafexColdIRMemOps* MemOps,
                ExecState& OutState,
-               WafexColdIR2BResult& ExecRes) {
+               WafexColdIR2BResult& ExecRes,
+               uint32_t Budget = 16u) {
   CHECK(Exp.Success);
   const bool IsCir3 = (Exp.Cir3Bytes.size() >= WAFEX_CIR3_HEADER_BYTES &&
                        std::memcmp(Exp.Cir3Bytes.data(), "CIR3", 4u) == 0);
@@ -205,7 +206,7 @@ int RunCir3Raw(const Wafex::ColdIR::ColdIR2BExportResult& Exp,
   Frame[SnapshotFlags + 10] = InState.DfRaw;
   std::memset(&ExecRes, 0, sizeof(ExecRes));
   const int Rc = WafexColdIR2BExecute(Frame, sizeof(Frame), Exp.Cir3Bytes.data(),
-                                      Exp.Cir3Bytes.size(), 16u, MemOps, &ExecRes);
+                                      Exp.Cir3Bytes.size(), Budget, MemOps, &ExecRes);
   for (size_t i = 0; i < 16u; ++i) OutState.Gpr[i] = Rd64(Frame + SnapshotGpr + i * 8u);
   for (size_t i = 0; i < 16u; ++i) std::memcpy(OutState.Xmm[i].data(), Frame + SnapshotXmm + i * 16u, 16u);
   OutState.FsBase = Rd64(Frame + SnapshotFsBase);
@@ -3096,8 +3097,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       ExecState PreOut{}, PostOut{};
       WafexColdIRMemOps PreOps{&PreM, TestMemRead, TestMemProbeWrite, TestMemWrite};
       WafexColdIRMemOps PostOps{&PostM, TestMemRead, TestMemProbeWrite, TestMemWrite};
-      CHECK(RunCir3Raw(Both.Pre, Entry, InS, &PreOps, PreOut, PreEr) == 0);
-      CHECK(RunCir3Raw(Both.Post, Entry, InS, &PostOps, PostOut, PostEr) == 0);
+      CHECK(RunCir3Raw(Both.Pre, Entry, InS, &PreOps, PreOut, PreEr, 256u) == 0);
+      CHECK(RunCir3Raw(Both.Post, Entry, InS, &PostOps, PostOut, PostEr, 256u) == 0);
       CHECK(PreEr.status == WAFEX_CIR3_ERR_STEP_LIMIT && PostEr.status == WAFEX_CIR3_ERR_STEP_LIMIT);
       CHECK(PreOut.Gpr[0] == InS.Gpr[0] && PreOut.Gpr[1] == InS.Gpr[1]);
     }
