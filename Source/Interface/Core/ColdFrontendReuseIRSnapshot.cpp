@@ -506,10 +506,30 @@ bool IsValidTerminalExitNode(const FEXCore::IR::IRListView& IRView,
     case FEXCore::IR::IROps::OP_POP:
       return true;
     case FEXCore::IR::IROps::OP_CONSTANT:
-      if (AllowBackwardDirectJmp && !HasPage2 && BasePC > 0ULL && CodeSize > 0U) {
-        const auto* ConstOp = IRView.GetOp<FEXCore::IR::IROp_Constant>(Ref);
+    case FEXCore::IR::IROps::OP_INLINECONSTANT:
+    case FEXCore::IR::IROps::OP_ENTRYPOINTOFFSET:
+    case FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET:
+      if (AllowBackwardDirectJmp && !HasPage2 && BasePC > 0ULL && CodeSize > 0U &&
+          Target->Size == FEXCore::IR::OpSize::i64Bit) {
         const uint64_t PageBase = BasePC & ~4095ULL;
-        const uint64_t TargetRIP = ConstOp ? ConstOp->Constant : 0ULL;
+        uint64_t TargetRIP = 0ULL;
+        if (Target->Op == FEXCore::IR::IROps::OP_CONSTANT) {
+          const auto* C = IRView.GetOp<FEXCore::IR::IROp_Constant>(Ref);
+          if (!C) return false;
+          TargetRIP = C->Constant;
+        } else if (Target->Op == FEXCore::IR::IROps::OP_INLINECONSTANT) {
+          const auto* C = IRView.GetOp<FEXCore::IR::IROp_InlineConstant>(Ref);
+          if (!C) return false;
+          TargetRIP = C->Constant;
+        } else if (Target->Op == FEXCore::IR::IROps::OP_ENTRYPOINTOFFSET) {
+          const auto* EO = IRView.GetOp<FEXCore::IR::IROp_EntrypointOffset>(Ref);
+          if (!EO) return false;
+          TargetRIP = BasePC + static_cast<uint64_t>(EO->Offset);
+        } else {
+          const auto* EO = IRView.GetOp<FEXCore::IR::IROp_InlineEntrypointOffset>(Ref);
+          if (!EO) return false;
+          TargetRIP = BasePC + static_cast<uint64_t>(EO->Offset);
+        }
         // Per FEX Frontend.cpp ValidMultiblockMember (TargetRIP >= EntryPoint):
         // backward same-page direct jumps are never followed into multiblock
         // and never trigger cross-page NeedBranchPage requests.
