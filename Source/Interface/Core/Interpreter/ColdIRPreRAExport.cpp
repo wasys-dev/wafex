@@ -2020,10 +2020,13 @@ ColdIR2BExportResult ExportPreRAToCIR3(
 
     case FEXCore::IR::IROps::OP_RMWHANDLE: {
       const auto* H = IR.GetOp<FEXCore::IR::IROp_RMWHandle>(CN);
-      const auto Dst = AllocSsaTemp(CN);
-      if (!Dst) return Reject(Input.EntryRIP, "temp_slot_overflow", "RMWHandle");
-      if (H->Value.IsInvalid()) break;
+      if (H->Value.IsInvalid()) {
+        if (!AllocSsaTemp(CN)) return Reject(Input.EntryRIP, "temp_slot_overflow", "RMWHandle");
+        break;
+      }
       if (const auto C = TryResolveConst(IR, H->Value, Input.EntryRIP)) {
+        const auto Dst = AllocSsaTemp(CN);
+        if (!Dst) return Reject(Input.EntryRIP, "temp_slot_overflow", "RMWHandle");
         if (const char* E = Emit(Cir3Op::Const, 8u, *Dst, 0u, 0u, kCir3FlagImmMode, C->Value); E) {
           return Reject(Input.EntryRIP, E, "RMWHandle");
         }
@@ -2031,10 +2034,24 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       } else {
         const auto Src = ResolveSsaSlot(H->Value);
         if (!Src) return Reject(Input.EntryRIP, "undef_ssa_operand", "RMWHandle");
+        const auto SrcId = NodeIdOf(H->Value);
+        if (IsTempSlot(*Src) && SrcId && *SrcId < kMaxFastSSA &&
+            LastUseOpIdx[*SrcId] == CurOpIdx && GprSlotRefCount[*Src] == 1u &&
+            GprSlotPinned[*Src] == 0u) {
+          SetSlot(IR.GetID(CN).Value, *Src);
+          GprSlotPinned[*Src] = 1u;
+          if (const uint64_t* It = SsaEpOffset.Find(*SrcId)) {
+            (void)SsaEpOffset.Set(IR.GetID(CN).Value, *It);
+          }
+          if (IsRspNodeId(*SrcId)) MarkRspDerived(CN, *Src);
+          break;
+        }
+        const auto Dst = AllocSsaTemp(CN);
+        if (!Dst) return Reject(Input.EntryRIP, "temp_slot_overflow", "RMWHandle");
         if (const char* E = Emit(Cir3Op::Copy, 8u, *Dst, *Src, 0u, 0u, 0u); E) {
           return Reject(Input.EntryRIP, E, "RMWHandle");
         }
-        if (const auto SrcId = NodeIdOf(H->Value)) {
+        if (SrcId) {
           if (const uint64_t* It = SsaEpOffset.Find(*SrcId)) {
             (void)SsaEpOffset.Set(IR.GetID(CN).Value, *It);
           }
@@ -4995,9 +5012,10 @@ ColdIR2BExportResult ExportPreRAToCIR3(
           }
         }
         const size_t TailStart = std::max(LastPush->StoreRecIdx, LastPush->SubRecIdx) + 1u;
-        size_t DropIdxs[4]{};
+        size_t DropIdxs[5]{};
         size_t DropCount = 0u;
         DropIdxs[DropCount++] = LastPush->StoreRecIdx;
+        DropIdxs[DropCount++] = LastPush->SubRecIdx;
         if (LastPush->PreStoreConstRecIdx && *LastPush->PreStoreConstRecIdx < Records.size()) {
           DropIdxs[DropCount++] = *LastPush->PreStoreConstRecIdx;
         }
@@ -5054,9 +5072,10 @@ ColdIR2BExportResult ExportPreRAToCIR3(
           return Reject(Input.EntryRIP, "unsupported_ret_exit", "ExitFunction");
         }
         const size_t TailStart = std::max(LastPop->LoadRecIdx, LastPop->AddRecIdx) + 1u;
-        size_t DropIdxs[2]{};
+        size_t DropIdxs[3]{};
         size_t DropCount = 0u;
         DropIdxs[DropCount++] = LastPop->LoadRecIdx;
+        DropIdxs[DropCount++] = LastPop->AddRecIdx;
         bool TailOk = true;
         bool SawRspCopy = false;
         for (size_t k = TailStart; k < Records.size(); ++k) {
@@ -5176,6 +5195,99 @@ ColdIR2BExportResult ExportPreRAToCIR3(
     bool LiveNzcv = true;
     bool LivePf = true;
     bool LiveAf = true;
+    uint64_t LiveGprTemp = 0ULL; // bits 0..47 -> slots 16..63
+    uint8_t LiveVecTemp = 0u;    // bits 0..7  -> slots 16..23
+    const bool PruneDeadTemps = (BlockCount == 1u);
+    auto MarkGprRead = [&](uint8_t Slot) noexcept {
+      if (IsTempSlot(Slot)) LiveGprTemp |= (1ULL << (Slot - kCir3TempSlotBase));
+    };
+    auto MarkVecRead = [&](uint8_t Slot) noexcept {
+      if (Slot >= kCir3VecTempBase && Slot < kCir3VecSlots) {
+        LiveVecTemp |= static_cast<uint8_t>(1u << (Slot - kCir3VecTempBase));
+      }
+    };
+    auto IsPureDeadGprTempDef = [&](const Cir3Record& R) noexcept -> bool {
+      if (!PruneDeadTemps || !IsTempSlot(R.Dst)) return false;
+      if ((LiveGprTemp & (1ULL << (R.Dst - kCir3TempSlotBase))) != 0ULL) return false;
+      const Cir3Op Op = static_cast<Cir3Op>(R.Op);
+      if (Op == Cir3Op::Add || Op == Cir3Op::Sub || Op == Cir3Op::And ||
+          Op == Cir3Op::Or || Op == Cir3Op::Xor) {
+        return (R.FlagsMode & (kCir3FlagWriteNZCV | kCir3FlagWritePF | kCir3FlagWriteAF)) == 0u;
+      }
+      switch (Op) {
+      case Cir3Op::Const: case Cir3Op::Copy: case Cir3Op::Shl: case Cir3Op::Shr:
+      case Cir3Op::Sar: case Cir3Op::Not: case Cir3Op::Mul: case Cir3Op::Ror:
+      case Cir3Op::Rev: case Cir3Op::Bfe: case Cir3Op::Bfi: case Cir3Op::Ctz:
+      case Cir3Op::Clz: case Cir3Op::BitCount: case Cir3Op::Extr: case Cir3Op::Bswap:
+      case Cir3Op::Mulh: case Cir3Op::Select: case Cir3Op::SelectCc:
+      case Cir3Op::LoadCtxField: case Cir3Op::Crc32:
+        return true;
+      default:
+        return false;
+      }
+    };
+    auto IsPureDeadVecTempDef = [&](const Cir3Record& R) noexcept -> bool {
+      if (!PruneDeadTemps || R.Dst < kCir3VecTempBase || R.Dst >= kCir3VecSlots) return false;
+      if ((LiveVecTemp & static_cast<uint8_t>(1u << (R.Dst - kCir3VecTempBase))) != 0u) return false;
+      const Cir3Op Op = static_cast<Cir3Op>(R.Op);
+      if (Op == Cir3Op::VecAluExt && (R.FlagsMode == 90u || R.FlagsMode == 91u)) return false;
+      switch (Op) {
+      case Cir3Op::VecMov: case Cir3Op::VecXor: case Cir3Op::VecAnd: case Cir3Op::VecOr:
+      case Cir3Op::VecCmpEqB: case Cir3Op::VecFromGpr: case Cir3Op::VecZipLo:
+      case Cir3Op::VecZipHi: case Cir3Op::VecInsertElem: case Cir3Op::VecAddI:
+      case Cir3Op::VecSubI: case Cir3Op::VecAluExt: case Cir3Op::VecShiftI:
+      case Cir3Op::VecExtr: case Cir3Op::VecBsl: case Cir3Op::VecElem:
+        return true;
+      default:
+        return false;
+      }
+    };
+    auto UpdateLiveTempsForKept = [&](const Cir3Record& R) noexcept {
+      if (!PruneDeadTemps) return;
+      const Cir3Op Op = static_cast<Cir3Op>(R.Op);
+      // First clear Dst if this op unconditionally overwrites a temp slot (except fm=91 which merges hi64).
+      if (RecWritesGprSlot(R, R.Dst) && IsTempSlot(R.Dst)) {
+        LiveGprTemp &= ~(1ULL << (R.Dst - kCir3TempSlotBase));
+      } else if (RecWritesVecSlot(R, R.Dst) && R.Dst >= kCir3VecTempBase && R.Dst < kCir3VecSlots) {
+        if (!(Op == Cir3Op::VecAluExt && R.FlagsMode == 91u)) {
+          LiveVecTemp &= static_cast<uint8_t>(~(1u << (R.Dst - kCir3VecTempBase)));
+        }
+      }
+      // Then mark all temp slots read by R as live (conservative over exact helpers).
+      if (Op == Cir3Op::VecAluExt && R.FlagsMode == 91u) { MarkVecRead(R.Dst); return; }
+      if (Op == Cir3Op::VecAluExt && R.FlagsMode == 90u) { return; }
+      if (Op == Cir3Op::VecAluExt && R.FlagsMode == 6u)  { MarkGprRead(R.Src); return; }
+      if (Op == Cir3Op::VecFromGpr) { MarkGprRead(R.Src); return; }
+      if (Op == Cir3Op::VecInsertElem) { MarkVecRead(R.Src); MarkGprRead(R.Src2); return; }
+      if (Op == Cir3Op::VecToGpr || Op == Cir3Op::VecExtractElem || Op == Cir3Op::VecPmovmskb) {
+        MarkVecRead(R.Src); return;
+      }
+      if (Op == Cir3Op::VecStore) { MarkGprRead(R.Src); MarkVecRead(R.Src2); return; }
+      if (Op == Cir3Op::VecLoad)  { MarkGprRead(R.Src); return; }
+      if (Op == Cir3Op::VecBsl)   { MarkVecRead(R.Src); MarkVecRead(R.Src2); MarkVecRead(static_cast<uint8_t>(R.Reserved)); return; }
+      if (Op == Cir3Op::VecMov || Op == Cir3Op::VecXor || Op == Cir3Op::VecAnd ||
+          Op == Cir3Op::VecOr || Op == Cir3Op::VecCmpEqB || Op == Cir3Op::VecZipLo ||
+          Op == Cir3Op::VecZipHi || Op == Cir3Op::VecAddI || Op == Cir3Op::VecSubI ||
+          Op == Cir3Op::VecAluExt || Op == Cir3Op::VecShiftI || Op == Cir3Op::VecExtr ||
+          Op == Cir3Op::VecElem) {
+        MarkVecRead(R.Src);
+        if (Op != Cir3Op::VecMov) MarkVecRead(R.Src2);
+        return;
+      }
+      if (Op == Cir3Op::Const || Op == Cir3Op::LoadNzcv || Op == Cir3Op::LoadPf ||
+          Op == Cir3Op::LoadAf || Op == Cir3Op::LoadCtxField || Op == Cir3Op::CarryInvert ||
+          Op == Cir3Op::StoreDf || Op == Cir3Op::LoadTls) {
+        return;
+      }
+      MarkGprRead(R.Src);
+      if ((R.FlagsMode & kCir3FlagImmMode) == 0u || Op == Cir3Op::Store ||
+          Op == Cir3Op::StoreScaled || Op == Cir3Op::LoadScaled ||
+          Op == Cir3Op::Bfi || Op == Cir3Op::Extr) {
+        MarkGprRead(R.Src2);
+      }
+      if (Op == Cir3Op::StoreScaled) MarkGprRead(R.Dst);
+      if (Op == Cir3Op::DivRem && (R.FlagsMode & 0x80u) != 0u) MarkGprRead(static_cast<uint8_t>(R.Reserved));
+    };
     uint8_t Keep[kCir3MaxRecords];
     for (size_t i = 0u; i < Records.Count; ++i) Keep[i] = 1u;
     size_t KeptCount = Records.Count;
@@ -5197,27 +5309,28 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         continue;
       }
       if (Op == Cir3Op::StoreNzcv) {
-        if (!LiveNzcv) DropAt(i - 1u); else LiveNzcv = false;
+        if (!LiveNzcv) DropAt(i - 1u); else { LiveNzcv = false; UpdateLiveTempsForKept(R); }
         continue;
       }
       if (Op == Cir3Op::StorePf) {
-        if (!LivePf) DropAt(i - 1u); else LivePf = false;
+        if (!LivePf) DropAt(i - 1u); else { LivePf = false; UpdateLiveTempsForKept(R); }
         continue;
       }
       if (Op == Cir3Op::StoreAf) {
-        if (!LiveAf) DropAt(i - 1u); else LiveAf = false;
+        if (!LiveAf) DropAt(i - 1u); else { LiveAf = false; UpdateLiveTempsForKept(R); }
         continue;
       }
-      if (Op == Cir3Op::LoadNzcv) { LiveNzcv = true; continue; }
-      if (Op == Cir3Op::LoadPf) { LivePf = true; continue; }
-      if (Op == Cir3Op::LoadAf) { LiveAf = true; continue; }
-      if (Op == Cir3Op::ShiftFlags) { LiveNzcv = true; LivePf = true; continue; }
+      if (Op == Cir3Op::LoadNzcv) { LiveNzcv = true; UpdateLiveTempsForKept(R); continue; }
+      if (Op == Cir3Op::LoadPf) { LivePf = true; UpdateLiveTempsForKept(R); continue; }
+      if (Op == Cir3Op::LoadAf) { LiveAf = true; UpdateLiveTempsForKept(R); continue; }
+      if (Op == Cir3Op::ShiftFlags) { LiveNzcv = true; LivePf = true; UpdateLiveTempsForKept(R); continue; }
       if (Op == Cir3Op::CondSubNZCV || Op == Cir3Op::CondAddNZCV || Op == Cir3Op::RmifNzcv) {
-        LiveNzcv = true; continue;
+        LiveNzcv = true; UpdateLiveTempsForKept(R); continue;
       }
-      if (Op == Cir3Op::Select || Op == Cir3Op::SelectCc) { LiveNzcv = true; LivePf = true; continue; }
+      if (Op == Cir3Op::Select || Op == Cir3Op::SelectCc) { LiveNzcv = true; LivePf = true; }
       if (Op == Cir3Op::AdcSbb) { LiveNzcv = true; }
       if (Op == Cir3Op::ShiftNzcv || Op == Cir3Op::BitTest || Op == Cir3Op::RotateFlags) {
+        UpdateLiveTempsForKept(R);
         continue;
       }
       if (Op == Cir3Op::Add || Op == Cir3Op::Sub || Op == Cir3Op::And ||
@@ -5237,8 +5350,14 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         if ((R.FlagsMode & kCir3FlagDiscardDst) != 0u &&
             (R.FlagsMode & (kCir3FlagWriteNZCV | kCir3FlagWritePF | kCir3FlagWriteAF)) == 0u) {
           DropAt(i - 1u);
+          continue;
         }
       }
+      if (IsPureDeadGprTempDef(R) || IsPureDeadVecTempDef(R)) {
+        DropAt(i - 1u);
+        continue;
+      }
+      UpdateLiveTempsForKept(R);
     }
     if (KeptCount < Records.Count) {
       size_t W = 0u;
