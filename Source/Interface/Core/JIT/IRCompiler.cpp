@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
+#include "CompilePhaseProfile.h"
 #if defined(WAFEX_SNAPSHOT_COMPILER)
 #include "Snapshot.h"
 #include "Runtime/SnapshotFrame.h"
@@ -8414,10 +8415,30 @@ void SetActiveRepEntryFlagsBase(uint32_t LocalBase) noexcept;
 }
 #endif
 
+namespace FEXCore::CPU {
+namespace {
+thread_local CompilePhaseProfile* g_compile_phase_profile = nullptr;
+} // namespace
+
+CompilePhaseProfile* ActiveCompilePhaseProfile() noexcept {
+  return g_compile_phase_profile;
+}
+
+void SetCompilePhaseProfile(CompilePhaseProfile* Profile) noexcept {
+  g_compile_phase_profile = Profile;
+}
+} // namespace FEXCore::CPU
+
 Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, bool CheckTF, std::optional<uint32_t> ThunkImport,
                                       const WasmSystemImports& SystemImports, IR::OpSize GuestAddressSize,
                                       WasmReadOnlyMemoryReader ReadOnlyMemory) {
   using namespace Wasm64;
+  auto* PhaseProf = ActiveCompilePhaseProfile();
+  const uint64_t ProfT0 = PhaseProf ? PhaseProfileNowNs() : 0;
+  uint64_t ProfT1 = ProfT0;
+  uint64_t ProfT2 = ProfT0;
+  uint64_t ProfT3 = ProfT0;
+  uint64_t ProfT4 = ProfT0;
   Require(IR.PostRA(), "Wasm64 JIT requires register-allocated IR");
   Require(GuestAddressSize == IR::OpSize::i32Bit || GuestAddressSize == IR::OpSize::i64Bit,
           "Wasm64 JIT requires a 32-bit or 64-bit guest address size");
@@ -9384,6 +9405,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   bool HasSSEFloatFastPathOp = false;
   bool WritesMXCSR = false;
   bool HasUnexpectedMaterializeOp = false;
+  if (PhaseProf) {
+    ProfT1 = PhaseProfileNowNs();
+    PhaseProf->IrBlocksReorderNs += ProfT1 - ProfT0;
+  }
   auto& BlockReadsIncomingR11 = Scratch.BlockReadsIncomingR11;
   BlockReadsIncomingR11.assign(Blocks.size(), 0);
   uint32_t StackPageOpCount = 0;
@@ -10290,6 +10315,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
     }
   }
+  if (PhaseProf) {
+    ProfT2 = PhaseProfileNowNs();
+    PhaseProf->IrAllOpsScanNs += ProfT2 - ProfT1;
+  }
   auto& BlockReturnTargets = Scratch.BlockReturnTargets;
   BlockReturnTargets.resize(Blocks.size());
   for (auto& V : BlockReturnTargets) {
@@ -10735,6 +10764,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   constexpr uint32_t MaxHelpers = static_cast<uint32_t>(WasmFastMemKind::Count) + 4u;
   const uint32_t DirectBase = SystemImports.DirectFunctionBaseIndex.value_or(0);
   Require(DirectBase <= UINT32_MAX - MaxHelpers, "Wasm function index overflow");
+  if (PhaseProf) {
+    ProfT3 = PhaseProfileNowNs();
+    PhaseProf->IrCfgSccLocalsNs += ProfT3 - ProfT2;
+  }
   const size_t EstimatedBodyReserve =
     std::min<size_t>(std::max<size_t>(Locals.size() * 2 + 2048, Blocks.size() * 768 + 2048), 131072);
   CodeEmitter::FunctionEmitter Function {{CodeEmitter::ValType::I64}, std::move(Locals),
@@ -14096,7 +14129,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       SharedSubAssignReplay.Width = SingleSubAssign->SubAssignWidth;
     }
   }
+  if (PhaseProf) {
+    ProfT4 = PhaseProfileNowNs();
+    PhaseProf->IrMruPlansNs += ProfT4 - ProfT3;
+    PhaseProf->IrSetupAndScanNs += ProfT4 - ProfT0;
+  }
   for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
+    const uint64_t ProfBlkT0 = PhaseProf ? PhaseProfileNowNs() : 0;
     const auto& Block = Blocks[BlockIndex];
     const bool IsMruHeaderStart = !MruPlans.empty() && MruPlans[BlockIndex].has_value();
     const bool IsMruSecondBlock =
@@ -16054,6 +16093,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     auto BlockOps = BlockFullOps(BlockIndex);
     auto& LiveAfterGpr = Scratch.LiveAfterGpr;
     LiveAfterGpr.clear();
+    const uint64_t ProfBlkT1 = PhaseProf ? PhaseProfileNowNs() : 0;
+    if (PhaseProf) {
+      PhaseProf->IrDeadFlagRmwNs += ProfBlkT1 - ProfBlkT0;
+    }
     auto& ElideExtLoad = Scratch.ElideExtLoad;
     ElideExtLoad.clear();
     // Z3-w279: Exact upward-exposed temp GPR live-in mask for ActiveMruPlan cold tail
@@ -19838,6 +19881,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
       }
     };
+    const uint64_t ProfBlkT2 = PhaseProf ? PhaseProfileNowNs() : 0;
+    if (PhaseProf) {
+      PhaseProf->IrLiveAfterExtNs += ProfBlkT2 - ProfBlkT1;
+      PhaseProf->IrBlockPrePassNs += ProfBlkT2 - ProfBlkT0;
+    }
     for (size_t Idx = 0; Idx < BlockOps.size(); ++Idx) {
       Context.EntryColdReloadGPRMask = PendingEntryColdReloadGPRMask;
       const auto [CodeNode, IROp] = BlockOps[Idx];
@@ -21260,6 +21308,16 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       SystemImports.UseMem32Table32));
   }
   auto Body = Function.FinishAndTake();
+  if (PhaseProf) {
+    // IrEmitLoopNs = total CompileWasm64IR minus IrSetupAndScanNs minus IrBlockPrePassNs
+    // (handled cleanly by subtracting from total elapsed here via a per-call snapshot?
+    // Even simpler: compute total CompileWasm64IR elapsed in GuestIRCompiler!).
+    const uint64_t ProfEnd = PhaseProfileNowNs();
+    const uint64_t TotalIr = ProfEnd - ProfT0;
+    const uint64_t PreSum = (ProfT4 - ProfT0) + 0;
+    (void)PreSum;
+    PhaseProf->IrEmitLoopNs += TotalIr;
+  }
   auto BranchHints = Function.TakeBranchHints();
   Require(!Body.empty(), "Wasm64 IR compilation produced an empty function body");
   return Wasm64IRCompileResult {

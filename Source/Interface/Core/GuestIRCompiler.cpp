@@ -31,6 +31,7 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 #include "Interface/Core/CodeManager.h"
 #include "Interface/Core/Runtime/PersistentBlockCache.h"
 #include "Interface/Core/Frontends/GuestFrontend.h"
+#include "Interface/Core/JIT/CompilePhaseProfile.h"
 #include "Interface/Core/JIT/IRCompiler.h"
 #include "Interface/Core/OpcodeDispatcher.h"
 #include "Interface/IR/IREmitter.h"
@@ -664,6 +665,8 @@ struct GuestIRCompiler::Impl {
     }
 
     if (Arch == FEXCore::GuestArch::X86_64) {
+      auto* Prof = FEXCore::CPU::ActiveCompilePhaseProfile();
+      const uint64_t ProfStart = Prof ? FEXCore::CPU::PhaseProfileNowNs() : 0;
       if (!EnsureMappedX86Region(Region.BasePC, Region.Code, Region.CodeSize, OutError)) {
         return false;
       }
@@ -720,6 +723,9 @@ struct GuestIRCompiler::Impl {
       } ModeGuard(CtxImpl, GDT[FEXCore::Core::CPUState::DEFAULT_USER_CS], Compat32);
       Thread->CurrentFrame->State.rip = Region.EntryPC;
       Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, Region.EntryPC, Region.MaxInstructions);
+      if (Prof) {
+        Prof->SetupNs += FEXCore::CPU::PhaseProfileNowNs() - ProfStart;
+      }
 
       auto ComputeDecodedSpanBytes = [&](bool RecordPage2) -> uint32_t {
         uint32_t ProvenSpan = 0u;
@@ -891,8 +897,27 @@ struct GuestIRCompiler::Impl {
         HookGuard.PM = Thread->PassManager.get();
       }
 
+      uint64_t ProfPreRAStamp = 0;
+      if (Prof && PreRAProbe == nullptr && Thread->PassManager) {
+        auto StampAdapter = +[](FEXCore::IR::IREmitter*, void* UD) -> bool {
+          *static_cast<uint64_t*>(UD) = FEXCore::CPU::PhaseProfileNowNs();
+          return false;
+        };
+        Thread->PassManager->SetPreRAHook(StampAdapter, &ProfPreRAStamp);
+        HookGuard.PM = Thread->PassManager.get();
+      }
       const uint64_t BeforeRARuns = Thread->PassManager ? Thread->PassManager->GetRARunCount() : 0u;
+      const uint64_t ProfGenStart = Prof ? FEXCore::CPU::PhaseProfileNowNs() : 0;
       auto Generated = CtxImpl->GenerateIR(Thread, Region.EntryPC, false, Region.MaxInstructions);
+      const uint64_t ProfGenEnd = Prof ? FEXCore::CPU::PhaseProfileNowNs() : 0;
+      if (Prof) {
+        if (ProfPreRAStamp >= ProfGenStart && ProfPreRAStamp <= ProfGenEnd) {
+          Prof->BeforePreRAHookNs += ProfPreRAStamp - ProfGenStart;
+          Prof->AfterPreRAHookNs += ProfGenEnd - ProfPreRAStamp;
+        } else {
+          Prof->BeforePreRAHookNs += ProfGenEnd - ProfGenStart;
+        }
+      }
       // The callback writes into this invocation's ProbeCtx. SnapshotLimit
       // can retry a shorter prefix without a Pre-RA destination on the same
       // pass manager. Do not let that retry short-circuit into the outer
@@ -978,6 +1003,7 @@ struct GuestIRCompiler::Impl {
         return false;
       }
       OutDecodedInsns = static_cast<uint32_t>(Generated.TotalInstructions);
+      const uint64_t ProfPostStart = Prof ? FEXCore::CPU::PhaseProfileNowNs() : 0;
       const uint32_t ProvenSpan = ComputeDecodedSpanBytes(true);
       if (OutDecodedBytes) {
         *OutDecodedBytes = ProvenSpan;
@@ -1135,6 +1161,9 @@ struct GuestIRCompiler::Impl {
         }
       }
 #endif
+      if (Prof) {
+        Prof->PostIRChecksNs += FEXCore::CPU::PhaseProfileNowNs() - ProfPostStart;
+      }
       OutCompilation = FEXCore::CPU::CompileWasm64IR(
           *Generated.IRView, Region.EntryPC, false, std::nullopt, BlockImports, FEXCore::IR::OpSize::i64Bit);
       return true;
@@ -2124,6 +2153,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     }
   }
 #endif
+  const uint64_t ProfFinStart = FEXCore::CPU::ActiveCompilePhaseProfile() ? FEXCore::CPU::PhaseProfileNowNs() : 0;
   const uint32_t FuncIdx = Builder.AddFunction(BlockTypeIdx);
   if (!Builder.ExportFunction(FuncIdx, CodeEmitter::WasmName {"run"})) {
     Result.Error = "Failed to export run function";
@@ -2160,6 +2190,10 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   }
   if (CacheActive) {
     (void)BlockCache.Store(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(Arch), Result.WasmModuleBytes);
+  }
+  if (auto* FinProf = FEXCore::CPU::ActiveCompilePhaseProfile()) {
+    FinProf->FinalizeNs += FEXCore::CPU::PhaseProfileNowNs() - ProfFinStart;
+    ++FinProf->Calls;
   }
   Result.Success = true;
   return Result;

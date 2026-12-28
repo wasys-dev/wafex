@@ -2,6 +2,7 @@
 #include "Interface/Core/ColdFrontendReuseCache.h"
 #include "Interface/Core/ColdFrontendReuseIRSnapshot.h"
 #include "Interface/Core/GuestIRCompiler.h"
+#include "Interface/Core/JIT/CompilePhaseProfile.h"
 #include "Interface/Core/Interpreter/ColdIR2BExecute.h"
 #include "Interface/Core/Interpreter/ColdIR2BExport.h"
 #include "Interface/IR/IntrusiveIRList.h"
@@ -520,6 +521,160 @@ int main() {
     CHECK(Session.SessionStats().ConsumerRejects > RejBeforeCut);
 
     Compiler.SetColdFrontendReuseSession(nullptr);
+  }
+
+  // Z2 W507: 8-phase ordinary linked-JIT first-compile wall-clock profile
+  // across 6 realistic multi-block x86-64 functions (count=64, multiblock=true,
+  // tailChaining=true, 200 warm iterations each, no reuse cache).
+  {
+    static const uint8_t kLoopMemSum[] = {
+      0x48, 0x31, 0xc0, 0x48, 0x85, 0xc9, 0x74, 0x0c, 0x48, 0x03, 0x06,
+      0x48, 0x83, 0xc6, 0x08, 0x48, 0xff, 0xc9, 0x75, 0xf4, 0xc3};
+    static const uint8_t kDiamondAluFlags[] = {
+      0x48, 0x8b, 0x07, 0x48, 0x8b, 0x57, 0x08, 0x48, 0x39, 0xd0, 0x76, 0x0e,
+      0x48, 0x29, 0xd0, 0x48, 0x35, 0x55, 0xaa, 0x00, 0x00, 0x48, 0x89, 0x06,
+      0xeb, 0x0b, 0x48, 0x01, 0xd0, 0x48, 0xc1, 0xe0, 0x03, 0x48, 0x89, 0x46,
+      0x08, 0x48, 0x0f, 0x44, 0xc2, 0xc3};
+    static const uint8_t kNested2Stream[] = {
+      0x48, 0x31, 0xc0, 0x48, 0x89, 0xd1, 0x48, 0x85, 0xc9, 0x74, 0x16, 0x8b,
+      0x1e, 0x44, 0x8b, 0x07, 0x44, 0x39, 0xc3, 0x7e, 0x03, 0x48, 0x01, 0xd8,
+      0x48, 0x83, 0xc6, 0x04, 0x48, 0xff, 0xc9, 0x75, 0xea, 0x48, 0x83, 0xc7,
+      0x04, 0x49, 0xff, 0xc9, 0x75, 0xd9, 0x48, 0x89, 0x07, 0xc3};
+    static const uint8_t kSse2Accum[] = {
+      0x66, 0x0f, 0xef, 0xc0, 0x48, 0x85, 0xc9, 0x74, 0x26, 0xf3, 0x0f, 0x6f,
+      0x0e, 0x66, 0x0f, 0xfe, 0xc1, 0xf3, 0x0f, 0x6f, 0x16, 0x66, 0x0f, 0x73,
+      0xf2, 0x03, 0x66, 0x0f, 0xef, 0xc2, 0xf3, 0x0f, 0x7f, 0x07, 0x48, 0x83,
+      0xc6, 0x10, 0x48, 0x83, 0xc7, 0x10, 0x48, 0xff, 0xc9, 0x75, 0xda, 0xc3};
+    static const uint8_t kCallFrame[] = {
+      0x55, 0x48, 0x89, 0xe5, 0x48, 0x83, 0xec, 0x20, 0x48, 0x89, 0x7d, 0xf8,
+      0x48, 0x89, 0x75, 0xf0, 0x48, 0x8b, 0x07, 0x48, 0x8b, 0x0e, 0x48, 0x01,
+      0xc8, 0x48, 0x85, 0xc0, 0x74, 0x0d, 0x48, 0x89, 0x45, 0xe8, 0x48, 0x8b,
+      0x4d, 0xf8, 0x48, 0x89, 0x01, 0xeb, 0x0c, 0x48, 0xc7, 0x45, 0xe8, 0x01,
+      0x00, 0x00, 0x00, 0x48, 0x8b, 0x45, 0xe8, 0xc9, 0xc3};
+    static const uint8_t kMultiBranchSwitch[] = {
+      0x8b, 0x07, 0x83, 0xf8, 0x00, 0x74, 0x0f, 0x83, 0xf8, 0x01, 0x74, 0x13,
+      0x83, 0xf8, 0x02, 0x74, 0x1a, 0x83, 0xc8, 0xff, 0xeb, 0x1f, 0x8b, 0x47,
+      0x04, 0x01, 0xc0, 0x89, 0x06, 0xeb, 0x16, 0x8b, 0x47, 0x08, 0xc1, 0xe0,
+      0x02, 0x29, 0xd0, 0x89, 0x06, 0xeb, 0x0a, 0x8b, 0x47, 0x0c, 0x33, 0x47,
+      0x10, 0xd1, 0xe8, 0x89, 0x06, 0x48, 0x98, 0xc3};
+    struct ProfCase { const char* Name; const uint8_t* Code; size_t Size; uint64_t BasePC; };
+    const ProfCase kCases[] = {
+      {"loop_mem_sum", kLoopMemSum, sizeof(kLoopMemSum), 0x6200000ULL},
+      {"diamond_alu_flags", kDiamondAluFlags, sizeof(kDiamondAluFlags), 0x6210000ULL},
+      {"nested_2stream", kNested2Stream, sizeof(kNested2Stream), 0x6220000ULL},
+      {"sse2_accum", kSse2Accum, sizeof(kSse2Accum), 0x6230000ULL},
+      {"call_frame", kCallFrame, sizeof(kCallFrame), 0x6240000ULL},
+      {"multi_branch_switch", kMultiBranchSwitch, sizeof(kMultiBranchSwitch), 0x6250000ULL},
+    };
+    Compiler.SetColdFrontendReuseSession(nullptr);
+    Compiler.SetColdFrontendReuseCache(nullptr);
+    Compiler.SetPreRACir3Mode({false, false, false, false});
+    constexpr int kIters = 100;
+    FEXCore::CPU::CompilePhaseProfile Total {};
+    for (const auto& C : kCases) {
+      FEXCore::CPU::CompilePhaseProfile CaseP {};
+      // 1 warmup compile
+      {
+        const auto W = Compiler.CompileRegion(
+            FEXCore::GuestArch::X86_64, C.Code, C.Size, C.BasePC, C.BasePC, 64u,
+            false, 4, /*EnableTailChaining=*/true, {},
+            Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false,
+            /*EnableMultiblock=*/true);
+        CHECK(W.Success && W.DecodedInstructions > 0u);
+      }
+      FEXCore::CPU::SetCompilePhaseProfile(&CaseP);
+      const uint64_t W0 = FEXCore::CPU::PhaseProfileNowNs();
+      uint32_t LastInsns = 0;
+      size_t LastBytes = 0;
+      for (int I = 0; I < kIters; ++I) {
+        const auto R = Compiler.CompileRegion(
+            FEXCore::GuestArch::X86_64, C.Code, C.Size, C.BasePC, C.BasePC, 64u,
+            false, 4, /*EnableTailChaining=*/true, {},
+            Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false,
+            /*EnableMultiblock=*/true);
+        CHECK(R.Success);
+        LastInsns = R.DecodedInstructions;
+        LastBytes = R.WasmModuleBytes.size();
+      }
+      CaseP.TotalNs = FEXCore::CPU::PhaseProfileNowNs() - W0;
+      FEXCore::CPU::SetCompilePhaseProfile(nullptr);
+      const uint64_t IrTotal = CaseP.IrEmitLoopNs;
+      const uint64_t IrPre = CaseP.IrSetupAndScanNs + CaseP.IrBlockPrePassNs;
+      const uint64_t IrEmitOnly = IrTotal > IrPre ? (IrTotal - IrPre) : 0;
+      const uint64_t WasmPasses = CaseP.PassX87Ns + CaseP.PassVecNs + CaseP.PassMemEffNs +
+                                  CaseP.PassSMCNs + CaseP.PassLocalCtxNs + CaseP.PassDeadFlagALUNs +
+                                  CaseP.PassAlgNs + CaseP.PassFlagSelNs + CaseP.PassCtxAccNs;
+      const double TotMs = double(CaseP.TotalNs) / 1e6;
+      std::printf(
+          "PHASE_PROFILE case=%s insns=%u wasm_b=%zu calls=%llu total_ms=%.2f "
+          "setup=%.2f(%.1f%%) pre_ra=%.2f(%.1f%%) wasm_passes=%.2f(%.1f%%) ra_post=%.2f(%.1f%%) "
+          "post_chk=%.2f(%.1f%%) ir_setup=%.2f(%.1f%%) ir_blkpre=%.2f(%.1f%%) ir_emit=%.2f(%.1f%%) "
+          "finalize=%.2f(%.1f%%)\n",
+          C.Name, LastInsns, LastBytes, (unsigned long long)CaseP.Calls, TotMs,
+          CaseP.SetupNs / 1e6, 100.0 * CaseP.SetupNs / CaseP.TotalNs,
+          CaseP.BeforePreRAHookNs / 1e6, 100.0 * CaseP.BeforePreRAHookNs / CaseP.TotalNs,
+          WasmPasses / 1e6, 100.0 * WasmPasses / CaseP.TotalNs,
+          CaseP.AfterPreRAHookNs / 1e6, 100.0 * CaseP.AfterPreRAHookNs / CaseP.TotalNs,
+          CaseP.PostIRChecksNs / 1e6, 100.0 * CaseP.PostIRChecksNs / CaseP.TotalNs,
+          CaseP.IrSetupAndScanNs / 1e6, 100.0 * CaseP.IrSetupAndScanNs / CaseP.TotalNs,
+          CaseP.IrBlockPrePassNs / 1e6, 100.0 * CaseP.IrBlockPrePassNs / CaseP.TotalNs,
+          IrEmitOnly / 1e6, 100.0 * IrEmitOnly / CaseP.TotalNs,
+          CaseP.FinalizeNs / 1e6, 100.0 * CaseP.FinalizeNs / CaseP.TotalNs);
+      Total.Calls += CaseP.Calls;
+      Total.TotalNs += CaseP.TotalNs;
+      Total.SetupNs += CaseP.SetupNs;
+      Total.BeforePreRAHookNs += CaseP.BeforePreRAHookNs;
+      Total.AfterPreRAHookNs += CaseP.AfterPreRAHookNs;
+      Total.PostIRChecksNs += CaseP.PostIRChecksNs;
+      Total.IrSetupAndScanNs += CaseP.IrSetupAndScanNs;
+      Total.IrBlockPrePassNs += CaseP.IrBlockPrePassNs;
+      Total.IrEmitLoopNs += IrEmitOnly;
+      Total.FinalizeNs += CaseP.FinalizeNs;
+      Total.PassX87Ns += CaseP.PassX87Ns;
+      Total.PassVecNs += CaseP.PassVecNs;
+      Total.PassMemEffNs += CaseP.PassMemEffNs;
+      Total.PassSMCNs += CaseP.PassSMCNs;
+      Total.PassLocalCtxNs += CaseP.PassLocalCtxNs;
+      Total.PassDeadFlagALUNs += CaseP.PassDeadFlagALUNs;
+      Total.PassAlgNs += CaseP.PassAlgNs;
+      Total.PassFlagSelNs += CaseP.PassFlagSelNs;
+      Total.PassCtxAccNs += CaseP.PassCtxAccNs;
+      Total.IrBlocksReorderNs += CaseP.IrBlocksReorderNs;
+      Total.IrAllOpsScanNs += CaseP.IrAllOpsScanNs;
+      Total.IrCfgSccLocalsNs += CaseP.IrCfgSccLocalsNs;
+      Total.IrMruPlansNs += CaseP.IrMruPlansNs;
+      Total.IrDeadFlagRmwNs += CaseP.IrDeadFlagRmwNs;
+      Total.IrLiveAfterExtNs += CaseP.IrLiveAfterExtNs;
+    }
+    const double T = double(Total.TotalNs);
+    const uint64_t TWp = Total.PassX87Ns + Total.PassVecNs + Total.PassMemEffNs +
+                         Total.PassSMCNs + Total.PassLocalCtxNs + Total.PassDeadFlagALUNs +
+                         Total.PassAlgNs + Total.PassFlagSelNs + Total.PassCtxAccNs;
+    std::printf(
+        "PHASE_PROFILE_TOTAL calls=%llu total_ms=%.2f avg_ms=%.3f "
+        "setup=%.2f(%.1f%%) pre_ra=%.2f(%.1f%%) ra_post=%.2f(%.1f%%) post_chk=%.2f(%.1f%%) "
+        "ir_setup=%.2f(%.1f%%) ir_blkpre=%.2f(%.1f%%) ir_emit=%.2f(%.1f%%) finalize=%.2f(%.1f%%)\n",
+        (unsigned long long)Total.Calls, T / 1e6, (T / 1e6) / Total.Calls,
+        Total.SetupNs / 1e6, 100.0 * Total.SetupNs / T,
+        Total.BeforePreRAHookNs / 1e6, 100.0 * Total.BeforePreRAHookNs / T,
+        Total.AfterPreRAHookNs / 1e6, 100.0 * Total.AfterPreRAHookNs / T,
+        Total.PostIRChecksNs / 1e6, 100.0 * Total.PostIRChecksNs / T,
+        Total.IrSetupAndScanNs / 1e6, 100.0 * Total.IrSetupAndScanNs / T,
+        Total.IrBlockPrePassNs / 1e6, 100.0 * Total.IrBlockPrePassNs / T,
+        Total.IrEmitLoopNs / 1e6, 100.0 * Total.IrEmitLoopNs / T,
+        Total.FinalizeNs / 1e6, 100.0 * Total.FinalizeNs / T);
+    std::printf(
+        "PHASE_PROFILE_WASM_PASSES total=%.2f(%.1f%%) x87=%.2f vec=%.2f memeff=%.2f smc=%.2f "
+        "localctx=%.2f deadflagalu=%.2f alg=%.2f flagsel=%.2f ctxacc=%.2f\n",
+        TWp / 1e6, 100.0 * TWp / T,
+        Total.PassX87Ns / 1e6, Total.PassVecNs / 1e6, Total.PassMemEffNs / 1e6,
+        Total.PassSMCNs / 1e6, Total.PassLocalCtxNs / 1e6, Total.PassDeadFlagALUNs / 1e6,
+        Total.PassAlgNs / 1e6, Total.PassFlagSelNs / 1e6, Total.PassCtxAccNs / 1e6);
+    std::printf(
+        "PHASE_PROFILE_IR_PRE blocks_reorder=%.2f allops_scan=%.2f cfg_scc_locals=%.2f "
+        "mru_plans=%.2f deadflag_rmw=%.2f liveafter_ext=%.2f\n",
+        Total.IrBlocksReorderNs / 1e6, Total.IrAllOpsScanNs / 1e6, Total.IrCfgSccLocalsNs / 1e6,
+        Total.IrMruPlansNs / 1e6, Total.IrDeadFlagRmwNs / 1e6, Total.IrLiveAfterExtNs / 1e6);
   }
 
   std::puts("PASS [Z2_W487_PRERA_CIR3_E2E] hits=6 declines=4 reuse=1 common_frontend=1 budget_32_to_64=1");
