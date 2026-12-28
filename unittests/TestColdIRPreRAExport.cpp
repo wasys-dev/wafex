@@ -2072,7 +2072,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
     CHECK(Rd32(OutS.Xmm[0].data() + 0) == 0x1002u && Rd32(OutS.Xmm[0].data() + 12) == 0x1002u);
   }
 
-  // Case 57: pslld xmm0, xmm1; jmp +0x20 (OP_VUSHL)
+  // Case 57: pslld xmm0, xmm1; jmp +0x20 (OP_VUSHLSWIDE)
   {
     const uint64_t Entry = CodeBase + 0xf40u;
     const auto Both = CaptureBoth("PslldVar", Entry, sizeof(PslldVarCode), 2u);
@@ -2083,7 +2083,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                                1, Entry + sizeof(PslldVarCode) + 0x20ULL, 2u, OutS);
   }
 
-  // Case 58: psrld xmm0, xmm1; psrad xmm2, xmm1; jmp +0x20 (OP_VUSHR / OP_VSSHR)
+  // Case 58: psrld xmm0, xmm1; psrad xmm2, xmm1; jmp +0x20 (OP_VUSHRSWIDE / OP_VSSHRSWIDE)
   {
     const uint64_t Entry = CodeBase + 0xf60u;
     const auto Both = CaptureBoth("PsrldPsradVar", Entry, sizeof(PsrldPsradVarCode), 3u);

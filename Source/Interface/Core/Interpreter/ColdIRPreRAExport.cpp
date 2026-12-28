@@ -232,6 +232,9 @@ struct SmallNodeMap {
   case FEXCore::IR::IROps::OP_VUSHL:
   case FEXCore::IR::IROps::OP_VUSHR:
   case FEXCore::IR::IROps::OP_VSSHR:
+  case FEXCore::IR::IROps::OP_VUSHLSWIDE:
+  case FEXCore::IR::IROps::OP_VUSHRSWIDE:
+  case FEXCore::IR::IROps::OP_VSSHRSWIDE:
   case FEXCore::IR::IROps::OP_VDUPELEMENT:
   case FEXCore::IR::IROps::OP_VINSELEMENT:
   case FEXCore::IR::IROps::OP_VSIGNBITMASK:
@@ -3654,6 +3657,8 @@ ColdIR2BExportResult ExportPreRAToCIR3(
           return Reject(Input.EntryRIP, E, "NZCVSelectIncrement");
         }
       }
+      LastFlagRecIdx.reset();
+      LastFlagDstSlot.reset();
       break;
     }
 
@@ -3751,6 +3756,34 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (!RangeCheck) return Reject(Input.EntryRIP, "unchecked_vec_var_shift", OpName);
       const auto Src1 = ResolveVecSlot(Vec);
       const auto Src2 = ResolveVecSlot(ShVec);
+      if (!Src1 || !Src2) return Reject(Input.EntryRIP, "undef_vec_operand", OpName);
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", OpName);
+      if (const char* E = Emit(Cir3Op::VecAluExt, *EW, *Dst, *Src1, *Src2, Fm, 0u); E) {
+        return Reject(Input.EntryRIP, E, OpName);
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_VUSHLSWIDE:
+    case FEXCore::IR::IROps::OP_VUSHRSWIDE:
+    case FEXCore::IR::IROps::OP_VSSHRSWIDE: {
+      const auto EW = VecMemSizeToWidth(IROp->ElementSize);
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit || !EW || *EW == 16u) {
+        return Reject(Input.EntryRIP, "unsupported_vec_scalar_shift", "VScalarShift");
+      }
+      uint8_t Fm = 29u;
+      FEXCore::IR::OrderedNodeWrapper Vec {}, ShSc {};
+      const char* OpName = "VUShlSWide";
+      if (IROp->Op == FEXCore::IR::IROps::OP_VUSHLSWIDE) {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VUShlSWide>(CN); Vec = V->Vector; ShSc = V->ShiftScalar; Fm = 29u; OpName = "VUShlSWide";
+      } else if (IROp->Op == FEXCore::IR::IROps::OP_VUSHRSWIDE) {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VUShrSWide>(CN); Vec = V->Vector; ShSc = V->ShiftScalar; Fm = 30u; OpName = "VUShrSWide";
+      } else {
+        const auto* V = IR.GetOp<FEXCore::IR::IROp_VSShrSWide>(CN); Vec = V->Vector; ShSc = V->ShiftScalar; Fm = 31u; OpName = "VSShrSWide";
+      }
+      const auto Src1 = ResolveVecSlot(Vec);
+      const auto Src2 = ResolveVecSlot(ShSc);
       if (!Src1 || !Src2) return Reject(Input.EntryRIP, "undef_vec_operand", OpName);
       const auto Dst = AllocVecTemp(CN);
       if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", OpName);
