@@ -9323,6 +9323,7 @@ int main() {
       std::string Label;
       std::string Path;
       uint64_t RxFileOff {0}, RxFileSz {0}, SegLead {0}, SegMapLen {0}, OrigBaseA {0};
+      void* HeldPA {nullptr};
       std::vector<uint64_t> ValidOffs;
       std::vector<uint8_t> CfirBlob;
     };
@@ -9808,6 +9809,7 @@ int main() {
         SB.SegLead = SegLead;
         SB.SegMapLen = SegMapLen;
         SB.OrigBaseA = BaseA;
+        SB.HeldPA = PA;
         for (size_t I = 0U; I < Uniq.size(); ++I) {
           if (Valid[I]) {
             SB.ValidOffs.push_back(Uniq[I].VAddr - SegBaseVAddr);
@@ -9870,7 +9872,7 @@ int main() {
       Ctx43->DestroyThread(Thr43);
       Ctx43.reset();
       FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
-      munmap(PA, SegMapLen);
+      // Keep PA live until Step 47 completes so all 5 DSOs have disjoint BaseA ranges.
       munmap(PB, SegMapLen);
       return true;
     };
@@ -10758,6 +10760,9 @@ int main() {
                   ProcDHits, CountC, ProcDExact, CountC, DupSafe ? 1 : 0, SamePCHits54);
       std::fflush(stdout);
       CHECK(ProcDHits == CountC && ProcDExact == CountC && SamePCHits54 == 0U && DupSafe);
+      for (auto& SB : Agg50.Bins54) {
+        if (SB.HeldPA) { munmap(SB.HeldPA, static_cast<size_t>(SB.SegMapLen)); SB.HeldPA = nullptr; }
+      }
     }
   }
 
