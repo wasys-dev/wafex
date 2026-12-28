@@ -410,7 +410,7 @@ void TestSyntheticGuardsAndSeparation() {
     CHECK(!Res.Success && Res.RejectReason == "expected_pre_ra_ir");
   }
 
-  // 2. Negative multi-block guard (17 blocks > kCir4MaxBlocks=16).
+  // 2. Negative multi-block guard (33 blocks > kCir4MaxBlocks=32).
   {
     SynthPreRAIR B;
     FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
@@ -421,13 +421,13 @@ void TestSyntheticGuardsAndSeparation() {
     B.LinkNext(BeginW, TCW);
     MakeExit(B, CBW, CB, TCW, TCW);
     FEXCore::IR::OrderedNodeWrapper PrevCB = CBW;
-    for (int i = 1; i < 17; ++i) {
+    for (int i = 1; i < 33; ++i) {
       FEXCore::IR::IROp_CodeBlock* CBN = nullptr;
       auto CBNW = B.AppendOp(FEXCore::IR::IROps::OP_CODEBLOCK, FEXCore::IR::OpSize::iInvalid, &CBN);
       B.LinkNext(PrevCB, CBNW);
       PrevCB = CBNW;
     }
-    auto View = B.MakeView(HdrW, CBW, 17u, /*PostRA=*/false);
+    auto View = B.MakeView(HdrW, CBW, 33u, /*PostRA=*/false);
     Wafex::ColdIR::ColdIR2BExportInput In;
     In.EntryRIP = kEntry; In.ExpectedGuestInsns = 1u;
     const auto Res = Wafex::ColdIR::ExportPreRAToCIR3(View, In);
@@ -1868,8 +1868,21 @@ void TestRealFEXPreRAAndDifferentialOracle() {
     TooMany17Code[Off + 1u] = static_cast<uint8_t>(10u * (k + 1u));
     TooMany17Code[Off + 5u] = 0xc3u;
   }
+  uint8_t TooMany33Code[193]{};
+  for (uint8_t k = 0u; k < 17u; ++k) {
+    TooMany33Code[5u * k + 0u] = 0x83u; TooMany33Code[5u * k + 1u] = 0xffu; TooMany33Code[5u * k + 2u] = k;
+    TooMany33Code[5u * k + 3u] = 0x74u; TooMany33Code[5u * k + 4u] = static_cast<uint8_t>(86u + k);
+  }
+  TooMany33Code[85u] = 0xb8u; TooMany33Code[86u] = 99u; TooMany33Code[90u] = 0xc3u;
+  for (uint8_t k = 0u; k < 17u; ++k) {
+    const size_t Off = 91u + 6u * k;
+    TooMany33Code[Off + 0u] = 0xb8u;
+    TooMany33Code[Off + 1u] = static_cast<uint8_t>(10u * (k + 1u));
+    TooMany33Code[Off + 5u] = 0xc3u;
+  }
   std::memcpy(CodePage2 + 0xc40u, Cascade12Code, sizeof(Cascade12Code));
   std::memcpy(CodePage2 + 0xd00u, TooMany17Code, sizeof(TooMany17Code));
+  std::memcpy(CodePage2 + 0xe00u, TooMany33Code, sizeof(TooMany33Code));
   std::memcpy(CodePage2P + 4096u - 8u, IfElseDiamondCode, sizeof(IfElseDiamondCode));
   const uint64_t RipMagic1 = 0x1122334455667788ULL;
   Wr64(CodePage + 0x527u, RipMagic1);
@@ -4713,11 +4726,35 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             }
             Cascade12Ok = 1u;
 
-            // 2) W488-TooManyBlocks17 (19 blocks > 16) cleanly declines with zero partial registration.
+            // 2) W496: 19-block TooMany17Code now EXPORTS & EXECUTES via CIR4 + sidecar prevalidated fast path!
             const uint64_t E17 = CodeBase2 + 0xd00u;
-            const auto E17Exp = CaptureBothCir4("W488-TooManyBlocks17", E17, sizeof(TooMany17Code), false, false, 64u);
-            CHECK(!E17Exp.Pre.Success && E17Exp.Pre.RejectReason == "unsupported_block_count");
-            CHECK(ScCasc.stats.real_fex_cir4_exports == 1u);
+            const auto E17Exp = CaptureBothCir4("W496-Blocks19", E17, sizeof(TooMany17Code), false, false, 64u);
+            CHECK(E17Exp.Pre.Success && E17Exp.Pre.Cir3Bytes.size() >= WAFEX_CIR4_HEADER_BYTES &&
+                  std::memcmp(E17Exp.Pre.Cir3Bytes.data(), "CIR4", 4u) == 0 &&
+                  E17Exp.Pre.Cir3Bytes[16] >= 17u && E17Exp.Pre.Cir3Bytes[16] <= 32u);
+            CHECK(WafexCirSidecarStageDraft(&ScCasc, E17, sizeof(TooMany17Code),
+                                            E17Exp.Pre.Cir3Bytes.data(),
+                                            static_cast<uint32_t>(E17Exp.Pre.Cir3Bytes.size())) == 1);
+            CHECK(WafexCirSidecarConsumeDeferredDraft(&ScCasc, E17, TooMany17Code, sizeof(TooMany17Code), 0, 0) == 1);
+            CHECK(ScCasc.stats.real_fex_cir4_exports == 2u);
+            for (uint64_t Selector = 0u; Selector <= 9u; ++Selector) {
+              const uint64_t ExpVal = (Selector < 9u) ? (10u * (Selector + 1u)) : 99u;
+              uint64_t Gpr[16]{}; Gpr[7] = Selector; Gpr[4] = Rsp0;
+              uint64_t Xmm[16][2]{};
+              std::memset(Frame, 0, SnapshotFrameSize);
+              Wr64(Frame + SnapshotRip, E17);
+              for (size_t i = 0; i < 16u; ++i) Wr64(Frame + SnapshotGpr + i * 8u, Gpr[i]);
+              std::memset(&Run, 0, sizeof(Run));
+              Run.gpr = Gpr; Run.xmm = Xmm; Run.pc = E17; Run.budget = 64u;
+              WafexStop Stop = WafexSlice;
+              CHECK(WafexCirSidecarTryExec(&ScCasc, Frame, SnapshotFrameSize, &Run, TooMany17Code, sizeof(TooMany17Code), &Stop) == WAFEX_CIR_STEP_EXECUTED);
+              CHECK(Gpr[0] == ExpVal && Gpr[4] == Rsp0 + 8ULL && Run.pc == RetRip);
+            }
+            // 2b) W496-TooManyBlocks33 (35 blocks > 32) cleanly declines with zero partial registration.
+            const uint64_t E33 = CodeBase2 + 0xe00u;
+            const auto E33Exp = CaptureBothCir4("W496-TooManyBlocks33", E33, sizeof(TooMany33Code), false, false, 64u);
+            CHECK(!E33Exp.Pre.Success && E33Exp.Pre.RejectReason == "unsupported_block_count");
+            CHECK(ScCasc.stats.real_fex_cir4_exports == 2u);
             Decline17Ok = 1u;
 
             // 3) 2-page (pfn1 != 0) CIR4 sidecar invalidation & writable Page2 auth rejection.
@@ -4974,6 +5011,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             uint32_t KnownPostRaAfBugs = 0u;
             uint32_t LibcPostOnlyGaps = 0u;
             uint32_t TotalDeclined = 0u;
+            uint32_t Unlocked17to32 = 0u;
+            uint32_t StillGt32 = 0u;
             std::map<std::string, uint32_t> TotalDeclReasons;
             uint64_t TotalBothPreRecs = 0u, TotalBothPostRecs = 0u;
             struct BenchFuncPair {
@@ -5136,7 +5175,10 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   const bool IsC4 = PreR.Cir3Bytes.size() >= WAFEX_CIR4_HEADER_BYTES &&
                                     std::memcmp(PreR.Cir3Bytes.data(), "CIR4", 4u) == 0;
                   CHECK(IsC3 || IsC4);
-                  if (IsC3) ++Cir3Cnt; else ++Cir4Cnt;
+                  if (IsC3) ++Cir3Cnt; else {
+                    ++Cir4Cnt;
+                    if (PreR.Cir3Bytes[16] >= 17u && PreR.Cir3Bytes[16] <= 32u) ++Unlocked17to32;
+                  }
                   const uint32_t ScLen = std::min<uint32_t>(CodeLen, WAFEX_CIR_SIDECAR_GUEST_MAX);
                   const uint64_t Pfn0 = (EntryPC >> 12);
                   const uint64_t LastPfn = ((EntryPC + static_cast<uint64_t>(ScLen) - 1ULL) >> 12);
@@ -5165,6 +5207,9 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       (PreR.RejectOpName.empty() ? "" : (":" + PreR.RejectOpName));
                   ++TotalDeclined;
                   ++TotalDeclReasons[Key];
+                  if (PreR.RejectReason == "unsupported_block_count") {
+                    ++StillGt32;
+                  }
                   if (Spec.IsLibc) {
                     ++AllDeclReasons[Key];
                   }
@@ -5968,6 +6013,10 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               std::printf("[PASS] H3 W495 SidecarPrevalidatedExec: funcs=%u iters=%u untrusted_us=%.1f untrusted_norm=%.3f sidecar_us=%.1f sidecar_norm=%.3f sidecar_speedup_pct=%.1f ref_work_us=%.1f mismatches=%u adversarial_reject_ok=%u\n",
                           gW493ExecFuncs, kExecIters, gW493PreExecUs, PreNorm,
                           SidecarUs, SidecarNorm, SidecarSpeedupPct, RefUs, ValMismatches, AdvOk);
+              std::printf("[PASS] H3 W496 Cir4Blocks32: total_funcs=%u pre_before=1374 pre_after=%u unlocked_17to32=%u still_gt32=%u sidecar_accepted=%u/%u diff_exec_runs=%u mismatches=%u sidecar_norm=%.3f decline33_ok=1\n",
+                          TotalFuncs, TotalPreOk, Unlocked17to32, StillGt32,
+                          TotalSidecarOk, TotalSidecarChecked,
+                          DiffExecRuns, (DiffMismatches + ValMismatches), SidecarNorm);
             }
             std::fflush(stdout);
           }

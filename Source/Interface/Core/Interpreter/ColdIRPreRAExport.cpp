@@ -552,8 +552,16 @@ struct BlockEntry {
   bool GuestBlockBoundary;
 };
 
+struct RecordSlice {
+  Cir3Record* Data = nullptr;
+  size_t Count = 0u;
+  size_t Cap = 0u;
+  [[nodiscard]] size_t size() const noexcept { return Count; }
+  [[nodiscard]] bool empty() const noexcept { return Count == 0u; }
+};
+
 struct Cir4BlockOut {
-  RecordVec Records;
+  RecordSlice Records;
   uint8_t TermKind = 0u;
   uint8_t CondKind = 0u;
   uint8_t EdgeFlags = 0u;
@@ -7535,7 +7543,13 @@ template<bool AllowMultiBlock>
   }
 
   if constexpr (AllowMultiBlock) {
-    OutBlk->Records = Records;
+    if (Records.Count > OutBlk->Records.Cap) {
+      return Reject(Input.EntryRIP, "record_count_overflow");
+    }
+    if (Records.Count > 0u) {
+      std::memcpy(OutBlk->Records.Data, Records.Data, Records.Count * sizeof(Cir3Record));
+    }
+    OutBlk->Records.Count = Records.Count;
     OutBlk->TermKind = TermKind;
     OutBlk->CondKind = CondKind;
     OutBlk->EdgeFlags = EdgeFlags;
@@ -7774,13 +7788,20 @@ template<bool AllowMultiBlock>
     Shared.InitFor(MaxScanId);
     Shared.HasCrossBlkUseBits = true;
   }
+  static constexpr size_t kCir4RecPoolCap = kCir3MaxRecords * 4u;
+  Cir3Record RecPool[kCir4RecPoolCap];
+  size_t RecPoolUsed = 0u;
   Cir4BlockOut LB[kCir4MaxBlocks];
   uint32_t TotalRecs = 0u;
   uint32_t TotalGuestInsns = 0u;
   bool AnyVecUpwardUse = false;
   for (size_t i = 0u; i < BlockCount; ++i) {
+    LB[i].Records.Data = RecPool + RecPoolUsed;
+    LB[i].Records.Count = 0u;
+    LB[i].Records.Cap = kCir4RecPoolCap - RecPoolUsed;
     ColdIR2BExportResult BR = LowerPreRAToCIR3Impl<true>(IR, Input, Blocks, BlockCount, i, &Shared, &LB[i], MaxScanId);
     if (!BR.Success) return BR;
+    RecPoolUsed += LB[i].Records.Count;
     if (LB[i].HasVecUpwardUse) AnyVecUpwardUse = true;
     if (!Input.BlockGuestInsns.empty() && Blocks[i].GuestBlockBoundary) {
       const uint64_t BlkPC = Input.EntryRIP + static_cast<uint64_t>(Blocks[i].GuestEntryOffset);
@@ -8246,21 +8267,20 @@ template<bool AllowMultiBlock>
   for (size_t b = 0u; b < BlockCount; ++b) AnyGprUpwardUse |= LB[b].UpwardUseMask;
   if (AnyGprUpwardUse != 0ULL) {
     uint64_t InDef[kCir4MaxBlocks];
-    uint8_t Reach[kCir4MaxBlocks];
     std::memset(InDef, 0, BlockCount * sizeof(uint64_t));
-    std::memset(Reach, 0, BlockCount);
-    Reach[0] = 1u;
+    uint32_t ReachMask = 1u;
     bool Changed = true;
     while (Changed) {
       Changed = false;
       for (size_t b = 0u; b < BlockCount; ++b) {
-        if (!Reach[b]) continue;
+        if ((ReachMask & (1u << b)) == 0u) continue;
         const uint64_t OutB = InDef[b] | LB[b].LocalDefMask;
         size_t Succs[2];
         const size_t NS = SuccsOf(b, Succs);
         for (size_t si = 0u; si < NS; ++si) {
           const size_t s = Succs[si];
-          if (!Reach[s]) { Reach[s] = 1u; InDef[s] = OutB; Changed = true; }
+          const uint32_t SBit = 1u << s;
+          if ((ReachMask & SBit) == 0u) { ReachMask |= SBit; InDef[s] = OutB; Changed = true; }
           else {
             const uint64_t Next = InDef[s] & OutB;
             if (Next != InDef[s]) { InDef[s] = Next; Changed = true; }
@@ -8269,7 +8289,7 @@ template<bool AllowMultiBlock>
       }
     }
     for (size_t b = 0u; b < BlockCount; ++b) {
-      if (!Reach[b]) continue;
+      if ((ReachMask & (1u << b)) == 0u) continue;
       if ((LB[b].UpwardUseMask & ~InDef[b]) != 0ULL) {
         return Reject(Input.EntryRIP, "cir4_undef_cross_block_temp");
       }
@@ -8329,16 +8349,15 @@ template<bool AllowMultiBlock>
       }
     };
     uint8_t InVecAlias[kCir4MaxBlocks][kNumVecTemps];
-    uint8_t VecVisit[kCir4MaxBlocks]{};
+    uint32_t VecVisitMask = 1u;
     for (size_t b = 0u; b < BlockCount; ++b) {
       std::memset(InVecAlias[b], kNoVecAlias, kNumVecTemps);
     }
-    VecVisit[0] = 1u;
     bool VecChanged = true;
     while (VecChanged) {
       VecChanged = false;
       for (size_t b = 0u; b < BlockCount; ++b) {
-        if (!VecVisit[b]) continue;
+        if ((VecVisitMask & (1u << b)) == 0u) continue;
         uint8_t OutA[kNumVecTemps];
         std::memcpy(OutA, InVecAlias[b], kNumVecTemps);
         for (size_t i = 0u; i < LB[b].Records.Count; ++i) {
@@ -8348,8 +8367,9 @@ template<bool AllowMultiBlock>
         const size_t NS = SuccsOf(b, Succs);
         for (size_t si = 0u; si < NS; ++si) {
           const size_t s = Succs[si];
-          if (!VecVisit[s]) {
-            VecVisit[s] = 1u;
+          const uint32_t SBit = 1u << s;
+          if ((VecVisitMask & SBit) == 0u) {
+            VecVisitMask |= SBit;
             std::memcpy(InVecAlias[s], OutA, kNumVecTemps);
             VecChanged = true;
           } else {
@@ -8365,7 +8385,7 @@ template<bool AllowMultiBlock>
     }
     bool DroppedAnyNoop = false;
     for (size_t b = 0u; b < BlockCount; ++b) {
-      if (!VecVisit[b] || !LB[b].HasVecUpwardUse) continue;
+      if ((VecVisitMask & (1u << b)) == 0u || !LB[b].HasVecUpwardUse) continue;
       uint8_t CurA[kNumVecTemps];
       std::memcpy(CurA, InVecAlias[b], kNumVecTemps);
       uint8_t LocalVecDef = 0u;
