@@ -633,6 +633,64 @@ uint64_t ComputeContentKeyHashView(const ColdFrontendReuseKeyView& K,
   return H;
 }
 
+uint32_t PackPrefix4(const uint8_t* Ptr, size_t Avail) noexcept {
+  uint32_t P = 0U;
+  if (Avail >= 4U) {
+    std::memcpy(&P, Ptr, 4U);
+  } else {
+    for (size_t I = 0U; I < Avail; ++I) {
+      P |= static_cast<uint32_t>(Ptr[I]) << (I * 8U);
+    }
+  }
+  return P;
+}
+
+uint64_t ComputePrefix4ModeHash(uint32_t Prefix4, const ColdFrontendReuseKey& K) noexcept {
+  uint64_t H = 0xcbf29ce484222325ULL;
+  H = MixContentU64(H, Prefix4);
+  H = MixContentU64(H, static_cast<uint64_t>(K.GuestArch));
+  H = MixContentU64(H, static_cast<uint64_t>(K.AddressMode));
+  H = MixContentU64(H, static_cast<uint64_t>(K.DispatchMode));
+  H = MixContentU64(H, static_cast<uint64_t>(K.RegionKind));
+  H = MixContentU64(H, static_cast<uint64_t>(K.MaxInstructions));
+  const uint64_t Flags =
+      (K.Compat32 ? (1ULL << 0) : 0ULL) |
+      (K.EnableMultiblock ? (1ULL << 1) : 0ULL) |
+      (K.EnableTailChaining ? (1ULL << 2) : 0ULL) |
+      (K.HoistFastMemHelpers ? (1ULL << 3) : 0ULL) |
+      (K.ElideStraightlineBudgetCheck ? (1ULL << 4) : 0ULL) |
+      (K.InlineExternalTLB ? (1ULL << 5) : 0ULL) |
+      (K.ReadOnlyMemory ? (1ULL << 6) : 0ULL) |
+      (K.TrapFlagOrSingleStep ? (1ULL << 7) : 0ULL) |
+      (K.HasPage2 ? (1ULL << 8) : 0ULL);
+  return MixContentU64(H, Flags);
+}
+
+uint64_t ComputePrefix4ModeHashView(uint32_t Prefix4, const ColdFrontendReuseKeyView& K) noexcept {
+  uint64_t H = 0xcbf29ce484222325ULL;
+  H = MixContentU64(H, Prefix4);
+  H = MixContentU64(H, static_cast<uint64_t>(K.GuestArch));
+  H = MixContentU64(H, static_cast<uint64_t>(K.AddressMode));
+  H = MixContentU64(H, static_cast<uint64_t>(K.DispatchMode));
+  H = MixContentU64(H, static_cast<uint64_t>(K.RegionKind));
+  H = MixContentU64(H, static_cast<uint64_t>(K.MaxInstructions));
+  const uint64_t Flags =
+      (K.Compat32 ? (1ULL << 0) : 0ULL) |
+      (K.EnableMultiblock ? (1ULL << 1) : 0ULL) |
+      (K.EnableTailChaining ? (1ULL << 2) : 0ULL) |
+      (K.HoistFastMemHelpers ? (1ULL << 3) : 0ULL) |
+      (K.ElideStraightlineBudgetCheck ? (1ULL << 4) : 0ULL) |
+      (K.InlineExternalTLB ? (1ULL << 5) : 0ULL) |
+      (K.ReadOnlyMemory ? (1ULL << 6) : 0ULL) |
+      (K.TrapFlagOrSingleStep ? (1ULL << 7) : 0ULL) |
+      (K.HasPage2 ? (1ULL << 8) : 0ULL);
+  return MixContentU64(H, Flags);
+}
+
+inline uint32_t Prefix4BloomBit(uint64_t Prefix4Hash) noexcept {
+  return static_cast<uint32_t>((Prefix4Hash >> 20) & 4095U);
+}
+
 bool SameRebindModeAndBudget(const ColdFrontendReuseKey& Stored,
                              const ColdFrontendReuseKeyView& Query) noexcept {
   return Stored.GuestArch == Query.GuestArch &&
@@ -686,6 +744,15 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindability(
     const FEXCore::IR::IRListView& IRView,
     uint64_t ExpectedEntryPC,
     bool AllowRipRelativeData) noexcept {
+  FrontendPCRebindPolicy Policy {};
+  Policy.AllowRipRelativeData = AllowRipRelativeData;
+  return AnalyzeFrontendPCRebindabilityWithPolicy(IRView, ExpectedEntryPC, Policy);
+}
+
+FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
+    const FEXCore::IR::IRListView& IRView,
+    uint64_t ExpectedEntryPC,
+    const FrontendPCRebindPolicy& Policy) noexcept {
   FrontendPCRebindReport Rep {};
   const auto* Hdr = IRView.GetHeader();
   if (Hdr == nullptr || Hdr->BlockCount == 0U) {
@@ -821,8 +888,13 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindability(
       if (O == FEXCore::IR::IROps::OP_BREAK) {
         return Reject(FrontendPCRebindRejectReason::BreakOrFaultPC);
       }
+      if (O == FEXCore::IR::IROps::OP_WASMSYSCALL) {
+        if (!Policy.AllowSyscall) {
+          return Reject(FrontendPCRebindRejectReason::SyscallOrThunk);
+        }
+        continue;
+      }
       if (O == FEXCore::IR::IROps::OP_SYSCALL ||
-          O == FEXCore::IR::IROps::OP_WASMSYSCALL ||
           O == FEXCore::IR::IROps::OP_THUNK ||
           O == FEXCore::IR::IROps::OP_CALLBACKRETURN ||
           O == FEXCore::IR::IROps::OP_THREADREMOVECODEENTRY) {
@@ -835,9 +907,8 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindability(
       if (O == FEXCore::IR::IROps::OP_ENTRYPOINTOFFSET) {
         ++Rep.NumEntrypointOffsets;
         // FEX GetRelocatedPC emits OP_ENTRYPOINTOFFSET for RIP-relative
-        // memory/data/LEA operands (never for direct jmp exits, which use
-        // OP_INLINEENTRYPOINTOFFSET).
-        if (!AllowRipRelativeData) {
+        // memory/data/LEA operands (and CallReturnAddress on call rel32).
+        if (!Policy.AllowRipRelativeData && !Policy.AllowExact64Call) {
           ++Rep.NumRipRelDataRefs;
         }
         if (IRView.PostRA()) {
@@ -915,7 +986,29 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindability(
             !Exit->CallReturnAddress.IsInvalid() ||
             !Exit->CallReturnBlock.IsInvalid()) {
           ++Rep.NumCallExits;
-          return Reject(FrontendPCRebindRejectReason::CallExitDisallowed);
+          if (!Policy.AllowExact64Call ||
+              Exit->Hint != FEXCore::IR::BranchHint::Call) {
+            return Reject(FrontendPCRebindRejectReason::CallExitDisallowed);
+          }
+          // Exact 64->64 MultiBlockJIT CALL allowed ONLY when target AND
+          // return address are structurally Entry-relative (never constants!).
+          const auto TgtR = ChaseCopies(IRView, Exit->NewRIP);
+          const auto RetR = ChaseCopies(IRView, Exit->CallReturnAddress);
+          const auto* TgtH = (!TgtR.IsInvalid() && !TgtR.IsImmediate())
+                                 ? IRView.GetOp<FEXCore::IR::IROp_Header>(TgtR)
+                                 : nullptr;
+          const auto* RetH = (!RetR.IsInvalid() && !RetR.IsImmediate())
+                                 ? IRView.GetOp<FEXCore::IR::IROp_Header>(RetR)
+                                 : nullptr;
+          if (!TgtH || !IsEntrypointOffsetOp(TgtH->Op) ||
+              !RetH || !IsEntrypointOffsetOp(RetH->Op)) {
+            return Reject(FrontendPCRebindRejectReason::CallExitDisallowed);
+          }
+          if (TgtH->Op == FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+            ++InlineEOExitUses;
+          }
+          ++Rep.NumDirectExitTargets;
+          continue;
         }
         const auto TargetRef = ChaseCopies(IRView, Exit->NewRIP);
         if (TargetRef.IsInvalid()) {
@@ -973,7 +1066,11 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindability(
     }
   }
 
-  if (!AllowRipRelativeData && Rep.NumRipRelDataRefs > 0U) {
+  if (!Policy.AllowRipRelativeData && Rep.NumRipRelDataRefs > 0U) {
+    return Reject(FrontendPCRebindRejectReason::RipRelativeDataRef);
+  }
+  if (!Policy.AllowRipRelativeData && Policy.AllowExact64Call &&
+      Rep.NumCallExits == 0U && Rep.NumEntrypointOffsets > 0U) {
     return Reject(FrontendPCRebindRejectReason::RipRelativeDataRef);
   }
   Rep.Rebindable = true;
@@ -987,6 +1084,18 @@ bool TryRebindFrontendIRToPC(const CapturedIRListSnapshot& Source,
                              CapturedIRListSnapshot& OutRebound,
                              FrontendPCRebindReport* OutReport,
                              bool AllowRipRelativeData) {
+  FrontendPCRebindPolicy Policy {};
+  Policy.AllowRipRelativeData = AllowRipRelativeData;
+  return TryRebindFrontendIRToPCWithPolicy(
+      Source, SourceEntryPC, TargetEntryPC, Policy, OutRebound, OutReport);
+}
+
+bool TryRebindFrontendIRToPCWithPolicy(const CapturedIRListSnapshot& Source,
+                                       uint64_t SourceEntryPC,
+                                       uint64_t TargetEntryPC,
+                                       const FrontendPCRebindPolicy& Policy,
+                                       CapturedIRListSnapshot& OutRebound,
+                                       FrontendPCRebindReport* OutReport) {
   if (OutReport) {
     *OutReport = {};
   }
@@ -1004,7 +1113,7 @@ bool TryRebindFrontendIRToPC(const CapturedIRListSnapshot& Source,
   }
   const auto SrcView = Source.RestoreIRListView();
   FrontendPCRebindReport Rep =
-      AnalyzeFrontendPCRebindability(SrcView, SourceEntryPC, AllowRipRelativeData);
+      AnalyzeFrontendPCRebindabilityWithPolicy(SrcView, SourceEntryPC, Policy);
   if (OutReport) {
     *OutReport = Rep;
   }
@@ -1029,6 +1138,30 @@ bool TryRebindFrontendIRToPC(const CapturedIRListSnapshot& Source,
       return false;
     }
     NewBoundaryPC = TargetEntryPC + RelBoundary;
+  }
+  uint64_t NewCallTarget = 0ULL;
+  if (Policy.AllowExact64Call && Source.CallSiteTarget != 0ULL) {
+    if (Source.CallSiteTarget >= SourceEntryPC) {
+      const uint64_t Rel = Source.CallSiteTarget - SourceEntryPC;
+      if (Rel > std::numeric_limits<uint64_t>::max() - TargetEntryPC) {
+        if (OutReport) {
+          OutReport->Rebindable = false;
+          OutReport->RejectReason = FrontendPCRebindRejectReason::OffsetOverflow;
+        }
+        return false;
+      }
+      NewCallTarget = TargetEntryPC + Rel;
+    } else {
+      const uint64_t Rel = SourceEntryPC - Source.CallSiteTarget;
+      if (Rel > TargetEntryPC) {
+        if (OutReport) {
+          OutReport->Rebindable = false;
+          OutReport->RejectReason = FrontendPCRebindRejectReason::OffsetOverflow;
+        }
+        return false;
+      }
+      NewCallTarget = TargetEntryPC - Rel;
+    }
   }
 
   // Clone into fresh owned aligned buffers (NEVER mutates Source!).
@@ -1059,9 +1192,9 @@ bool TryRebindFrontendIRToPC(const CapturedIRListSnapshot& Source,
   Tmp.VerifiedMarkerCount = Source.VerifiedMarkerCount;
   Tmp.MultiblockClosed = Source.MultiblockClosed;
   Tmp.ProducerMaxInstructions = Source.ProducerMaxInstructions;
-  Tmp.CallSiteInsns = 0U;
-  Tmp.CallSiteBytes = 0U;
-  Tmp.CallSiteTarget = 0ULL;
+  Tmp.CallSiteInsns = Policy.AllowExact64Call ? Source.CallSiteInsns : 0U;
+  Tmp.CallSiteBytes = Policy.AllowExact64Call ? Source.CallSiteBytes : 0U;
+  Tmp.CallSiteTarget = NewCallTarget;
   Tmp.SnapshotMarkerFlags = Source.SnapshotMarkerFlags;
 
   // Update ONLY IRHeader::OriginalRIP — ZERO modifications to any OP_CONSTANT
@@ -1228,6 +1361,88 @@ void ColdProbeFallbackReuseSession::IndexInsert(uint32_t SlotIdx) noexcept {
   if (Slots_[SlotIdx].PCRebindable && !ContentIndex_.empty()) {
     ContentIndexInsert(SlotIdx);
   }
+  if ((Slots_[SlotIdx].PCRebindable || Slots_[SlotIdx].PCRebindablePIE) &&
+      !Prefix4Index_.empty()) {
+    if (Slots_[SlotIdx].EntryByteLen >= 4U) {
+      Prefix4IndexInsert(SlotIdx);
+      const uint32_t Bit = Prefix4BloomBit(Slots_[SlotIdx].Prefix4Hash);
+      Prefix4Bloom_[Bit >> 6] |= (1ULL << (Bit & 63U));
+    } else if (Slots_[SlotIdx].EntryByteLen > 0U) {
+      const uint8_t B = Slots_[SlotIdx].FirstByte;
+      ShortFirstByteMask_[B >> 6] |= (1ULL << (B & 63U));
+      ++ShortRebindableCount_;
+    }
+  }
+}
+
+void ColdProbeFallbackReuseSession::Prefix4IndexInsert(uint32_t SlotIdx) noexcept {
+  if (Prefix4Index_.empty() || Slots_[SlotIdx].EntryByteLen < 4U) {
+    return;
+  }
+  const size_t Mask = Prefix4Index_.size() - 1U;
+  size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(Slots_[SlotIdx].Prefix4Hash)) & Mask;
+  while (Prefix4Index_[Pos] != kInvalidSlotIdx) {
+    Pos = (Pos + 1U) & Mask;
+  }
+  Prefix4Index_[Pos] = SlotIdx;
+}
+
+void ColdProbeFallbackReuseSession::Prefix4IndexErase(uint32_t SlotIdx,
+                                                      uint64_t OldPrefix4Hash) noexcept {
+  if (Prefix4Index_.empty()) {
+    return;
+  }
+  const size_t Mask = Prefix4Index_.size() - 1U;
+  size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(OldPrefix4Hash)) & Mask;
+  bool Found = false;
+  for (size_t Step = 0; Step < Prefix4Index_.size(); ++Step) {
+    const uint32_t CurVal = Prefix4Index_[Pos];
+    if (CurVal == SlotIdx) {
+      Found = true;
+      break;
+    }
+    if (CurVal == kInvalidSlotIdx) {
+      return;
+    }
+    Pos = (Pos + 1U) & Mask;
+  }
+  if (!Found) {
+    return;
+  }
+  size_t Empty = Pos;
+  size_t Cur = (Empty + 1U) & Mask;
+  while (Prefix4Index_[Cur] != kInvalidSlotIdx) {
+    const uint32_t Cand = Prefix4Index_[Cur];
+    const size_t Home = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(Slots_[Cand].Prefix4Hash)) & Mask;
+    const size_t DistCur = (Cur - Home) & Mask;
+    const size_t DistEmpty = (Cur - Empty) & Mask;
+    if (DistCur >= DistEmpty) {
+      Prefix4Index_[Empty] = Cand;
+      Empty = Cur;
+    }
+    Cur = (Cur + 1U) & Mask;
+  }
+  Prefix4Index_[Empty] = kInvalidSlotIdx;
+}
+
+void ColdProbeFallbackReuseSession::RebuildPrefixFilters() noexcept {
+  std::memset(Prefix4Bloom_, 0, sizeof(Prefix4Bloom_));
+  std::memset(ShortFirstByteMask_, 0, sizeof(ShortFirstByteMask_));
+  ShortRebindableCount_ = 0U;
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
+    const auto& N = Slots_[Idx];
+    if (!(N.PCRebindable || N.PCRebindablePIE)) {
+      continue;
+    }
+    if (N.EntryByteLen >= 4U) {
+      const uint32_t Bit = Prefix4BloomBit(N.Prefix4Hash);
+      Prefix4Bloom_[Bit >> 6] |= (1ULL << (Bit & 63U));
+    } else if (N.EntryByteLen > 0U) {
+      const uint8_t B = N.FirstByte;
+      ShortFirstByteMask_[B >> 6] |= (1ULL << (B & 63U));
+      ++ShortRebindableCount_;
+    }
+  }
 }
 
 void ColdProbeFallbackReuseSession::ContentIndexInsert(uint32_t SlotIdx) noexcept {
@@ -1284,6 +1499,13 @@ void ColdProbeFallbackReuseSession::IndexErase(uint32_t SlotIdx, uint64_t OldEnt
   if (Slots_[SlotIdx].PCRebindable) {
     ContentIndexErase(SlotIdx, Slots_[SlotIdx].ContentHash);
   }
+  if ((Slots_[SlotIdx].PCRebindable || Slots_[SlotIdx].PCRebindablePIE)) {
+    if (Slots_[SlotIdx].EntryByteLen >= 4U) {
+      Prefix4IndexErase(SlotIdx, Slots_[SlotIdx].Prefix4Hash);
+    } else if (Slots_[SlotIdx].EntryByteLen > 0U && ShortRebindableCount_ > 0U) {
+      --ShortRebindableCount_;
+    }
+  }
   if (PcIndex_.empty()) {
     return;
   }
@@ -1331,6 +1553,14 @@ void ColdProbeFallbackReuseSession::RebuildIndex() noexcept {
       V = kInvalidSlotIdx;
     }
   }
+  if (!Prefix4Index_.empty()) {
+    for (auto& V : Prefix4Index_) {
+      V = kInvalidSlotIdx;
+    }
+  }
+  std::memset(Prefix4Bloom_, 0, sizeof(Prefix4Bloom_));
+  std::memset(ShortFirstByteMask_, 0, sizeof(ShortFirstByteMask_));
+  ShortRebindableCount_ = 0U;
   if (PcIndex_.empty()) {
     return;
   }
@@ -1343,6 +1573,7 @@ void ColdProbeFallbackReuseSession::EnsureIndexCapacity() {
   if (PcIndex_.empty()) {
     PcIndex_.assign(16U, kInvalidSlotIdx);
     ContentIndex_.assign(16U, kInvalidSlotIdx);
+    Prefix4Index_.assign(16U, kInvalidSlotIdx);
     return;
   }
   if ((ActiveCount_ + 1U) * 2U <= PcIndex_.size()) {
@@ -1351,6 +1582,10 @@ void ColdProbeFallbackReuseSession::EnsureIndexCapacity() {
   const size_t NewSize = PcIndex_.size() * 2U;
   PcIndex_.assign(NewSize, kInvalidSlotIdx);
   ContentIndex_.assign(NewSize, kInvalidSlotIdx);
+  Prefix4Index_.assign(NewSize, kInvalidSlotIdx);
+  std::memset(Prefix4Bloom_, 0, sizeof(Prefix4Bloom_));
+  std::memset(ShortFirstByteMask_, 0, sizeof(ShortFirstByteMask_));
+  ShortRebindableCount_ = 0U;
   for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
     IndexInsert(Idx);
   }
@@ -1436,12 +1671,17 @@ void ColdProbeFallbackReuseSession::ClearAndRecycleNoRebuild(uint32_t Idx) noexc
   N.Page1SpanSliced = false;
   N.Page2SpanSliced = false;
   N.PCRebindable = false;
+  N.PCRebindablePIE = false;
   N.Page1SpanOffset = 0U;
   N.Page2SpanOffset = 0U;
   N.InsertSeq = 0ULL;
   N.BytesHash = 0ULL;
   N.Page2BytesHash = 0ULL;
   N.ContentHash = 0ULL;
+  N.Prefix4Hash = 0ULL;
+  N.Prefix4Bytes = 0U;
+  N.EntryByteLen = 0U;
+  N.FirstByte = 0U;
   auto& D = N.Data;
   D.Key.GuestBytes.clear();
   D.MetaView = {};
@@ -1844,10 +2084,22 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
   Dst.Key.CodePageEpoch = Key.CodePageEpoch;
   Dst.Key.PageAuthFlags = Key.PageAuthFlags;
   Dst.Key.SessionId = Key.SessionId;
-  if (ReplacingExisting && Slots_[Target].PCRebindable) {
-    ContentIndexErase(Target, Slots_[Target].ContentHash);
+  if (ReplacingExisting && (Slots_[Target].PCRebindable || Slots_[Target].PCRebindablePIE)) {
+    if (Slots_[Target].PCRebindable) {
+      ContentIndexErase(Target, Slots_[Target].ContentHash);
+    }
+    if (Slots_[Target].EntryByteLen >= 4U) {
+      Prefix4IndexErase(Target, Slots_[Target].Prefix4Hash);
+    } else if (Slots_[Target].EntryByteLen > 0U && ShortRebindableCount_ > 0U) {
+      --ShortRebindableCount_;
+    }
     Slots_[Target].PCRebindable = false;
+    Slots_[Target].PCRebindablePIE = false;
     Slots_[Target].ContentHash = 0ULL;
+    Slots_[Target].Prefix4Hash = 0ULL;
+    Slots_[Target].Prefix4Bytes = 0U;
+    Slots_[Target].EntryByteLen = 0U;
+    Slots_[Target].FirstByte = 0U;
   }
   Slots_[Target].BytesHash = ColdFrontendReuseCache::HashGuestBytes64(StorePage1Ptr, StorePage1Len);
   Slots_[Target].Page2BytesHash = (StorePage2Len > 0U)
@@ -1855,12 +2107,32 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
       : 0ULL;
   Slots_[Target].InsertSeq = NextInsertSeq_++;
   if (!Key.Compat32 && !Key.HasPage2 && !Dst.Snapshot.HasTrailingPartialInsn) {
-    const auto RebindRep = AnalyzeFrontendPCRebindability(
-        Dst.Snapshot.RestoreIRListView(), Key.EntryPC, false);
-    if (RebindRep.Rebindable) {
+    const auto IRV = Dst.Snapshot.RestoreIRListView();
+    const auto StrictRep = AnalyzeFrontendPCRebindabilityWithPolicy(
+        IRV, Key.EntryPC, FrontendPCRebindPolicy{false, false, false});
+    const FrontendPCRebindPolicy PiePol{
+        true, Key.RegionKind == FrontendRegionKind::MultiBlockJIT, false};
+    const bool PieOk = StrictRep.Rebindable ||
+        AnalyzeFrontendPCRebindabilityWithPolicy(IRV, Key.EntryPC, PiePol).Rebindable;
+    if (StrictRep.Rebindable) {
       Slots_[Target].PCRebindable = true;
       Slots_[Target].ContentHash = ComputeContentKeyHash(
           Dst.Key, Slots_[Target].BytesHash, static_cast<uint32_t>(StorePage1Len));
+    }
+    if (PieOk) {
+      Slots_[Target].PCRebindablePIE = true;
+      const uint64_t StoredStart = Key.BasePC + StorePage1Off;
+      if (Key.EntryPC >= StoredStart && (Key.EntryPC - StoredStart) < StorePage1Len) {
+        const size_t EntryRel = static_cast<size_t>(Key.EntryPC - StoredStart);
+        const size_t Avail = StorePage1Len - EntryRel;
+        const uint8_t* EPtr = StorePage1Ptr + EntryRel;
+        Slots_[Target].FirstByte = EPtr[0];
+        Slots_[Target].EntryByteLen = static_cast<uint8_t>((Avail >= 4U) ? 4U : Avail);
+        if (Avail >= 4U) {
+          Slots_[Target].Prefix4Bytes = PackPrefix4(EPtr, 4U);
+          Slots_[Target].Prefix4Hash = ComputePrefix4ModeHash(Slots_[Target].Prefix4Bytes, Dst.Key);
+        }
+      }
     }
   }
 
@@ -1876,8 +2148,21 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
 
   if (!ReplacingExisting) {
     IndexInsert(Target);
-  } else if (Slots_[Target].PCRebindable) {
-    ContentIndexInsert(Target);
+  } else {
+    if (Slots_[Target].PCRebindable) {
+      ContentIndexInsert(Target);
+    }
+    if (Slots_[Target].PCRebindable || Slots_[Target].PCRebindablePIE) {
+      if (Slots_[Target].EntryByteLen >= 4U) {
+        Prefix4IndexInsert(Target);
+        const uint32_t Bit = Prefix4BloomBit(Slots_[Target].Prefix4Hash);
+        Prefix4Bloom_[Bit >> 6] |= (1ULL << (Bit & 63U));
+      } else if (Slots_[Target].EntryByteLen > 0U) {
+        const uint8_t B = Slots_[Target].FirstByte;
+        ShortFirstByteMask_[B >> 6] |= (1ULL << (B & 63U));
+        ++ShortRebindableCount_;
+      }
+    }
   }
   if (Evicted || PageShapeChanged) {
     RebuildFilters();
@@ -2125,7 +2410,10 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentDifferentPCView(
     const ColdFrontendReuseKeyView& QueryKey,
     CapturedIRListSnapshot& OutRebound,
     ColdFrontendSnapshotMeta& OutMeta,
-    ReuseRejectReason& OutReason) {
+    ReuseRejectReason& OutReason,
+    const FrontendPCRebindPolicy* PolicyPtr) {
+  const FrontendPCRebindPolicy EffPolicy =
+      PolicyPtr ? *PolicyPtr : FrontendPCRebindPolicy{false, false, false};
   OutReason = ReuseRejectReason::CacheMiss;
   if (ActiveCount_ == 0U || QueryKey.Compat32 || QueryKey.HasPage2 ||
       QueryKey.GuestBytesPtr == nullptr || QueryKey.GuestBytesSize == 0U ||
@@ -2137,9 +2425,17 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentDifferentPCView(
   }
 
   const uint64_t QEntryOff = QueryKey.EntryPC - QueryKey.BasePC;
+  const uint64_t BytesToPageEnd = 4096ULL - (QueryKey.EntryPC & 4095ULL);
+  const bool NeedStrict = !EffPolicy.AllowRipRelativeData &&
+                          !EffPolicy.AllowExact64Call &&
+                          !EffPolicy.AllowSyscall;
+
   auto TryMatchSlot = [&](uint32_t Idx, bool KnownSpan) -> bool {
     const auto& N = Slots_[Idx];
-    if (!N.Active || !N.PCRebindable || N.Data.Key.Compat32 || N.Data.Key.HasPage2) {
+    if (!N.Active || N.Data.Key.Compat32 || N.Data.Key.HasPage2) {
+      return false;
+    }
+    if (NeedStrict ? !N.PCRebindable : !(N.PCRebindable || N.PCRebindablePIE)) {
       return false;
     }
     if (!SameRebindModeAndBudget(N.Data.Key, QueryKey)) {
@@ -2159,6 +2455,15 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentDifferentPCView(
       return false;
     }
     const size_t StoredPost = StoredP1Len - static_cast<size_t>(StoredPre);
+    // Strict 4 KiB page-boundary crossing guard: a single-page (!HasPage2)
+    // snapshot MUST NEVER be rebound onto an entry PC where its decoded bytes
+    // would cross a 4 KiB page boundary (could alter NeedBranchPage,
+    // PARTIAL_DECODE_INST, or Page2 permissions).
+    if (StoredPost > BytesToPageEnd) {
+      ++SessionStats_.DiffPCPageCrossRejects;
+      ++SessionStats_.DiffPCRejects;
+      return false;
+    }
     if (QEntryOff < StoredPre ||
         (QueryKey.GuestBytesSize - static_cast<size_t>(QEntryOff)) < StoredPost) {
       return false;
@@ -2176,8 +2481,8 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentDifferentPCView(
     }
     FrontendPCRebindReport Rep {};
     CapturedIRListSnapshot Rebound;
-    if (!TryRebindFrontendIRToPC(N.Data.Snapshot, N.Data.Key.EntryPC,
-                                 QueryKey.EntryPC, Rebound, &Rep, false)) {
+    if (!TryRebindFrontendIRToPCWithPolicy(N.Data.Snapshot, N.Data.Key.EntryPC,
+                                           QueryKey.EntryPC, EffPolicy, Rebound, &Rep)) {
       ++SessionStats_.DiffPCRejects;
       return false;
     }
@@ -2192,9 +2497,9 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentDifferentPCView(
     OutMeta.VerifiedMarkerCount = Rebound.VerifiedMarkerCount;
     OutMeta.MultiblockClosed = Rebound.MultiblockClosed;
     OutMeta.ProducerMaxInstructions = Rebound.ProducerMaxInstructions;
-    OutMeta.CallSiteInsns = 0U;
-    OutMeta.CallSiteBytes = 0U;
-    OutMeta.CallSiteTarget = 0ULL;
+    OutMeta.CallSiteInsns = Rebound.CallSiteInsns;
+    OutMeta.CallSiteBytes = Rebound.CallSiteBytes;
+    OutMeta.CallSiteTarget = Rebound.CallSiteTarget;
     OutMeta.SnapshotMarkerFlags = Rebound.SnapshotMarkerFlags;
     OutRebound = std::move(Rebound);
     if (Slots_[Idx].ReuseToken < kMaxReuseToken) {
@@ -2206,7 +2511,7 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentDifferentPCView(
     return true;
   };
 
-  if (QueryKey.ProvenPage1SpanBytes > 0U && !ContentIndex_.empty()) {
+  if (NeedStrict && QueryKey.ProvenPage1SpanBytes > 0U && !ContentIndex_.empty()) {
     const size_t QOff = static_cast<size_t>(QueryKey.ProvenPage1Offset);
     const size_t QLen = static_cast<size_t>(QueryKey.ProvenPage1SpanBytes);
     if (QOff > QueryKey.GuestBytesSize || QLen > QueryKey.GuestBytesSize - QOff) {
@@ -2230,12 +2535,150 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentDifferentPCView(
     return false;
   }
 
-  // Blind lookup (caller does not yet know decoded span prior to decoding).
+  // Blind or PIE-policy lookup delegates to the O(1) prefix-indexed path.
+  if (QueryKey.ProvenPage1SpanBytes == 0U) {
+    return TryReuseByContentBlindDifferentPCView(
+        QueryKey, OutRebound, OutMeta, OutReason, PolicyPtr);
+  }
   for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
-    if (TryMatchSlot(Idx, false)) {
+    if (TryMatchSlot(Idx, true)) {
       return true;
     }
   }
+  ++SessionStats_.DiffPCMisses;
+  return false;
+}
+
+bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
+    const ColdFrontendReuseKeyView& QueryKey,
+    CapturedIRListSnapshot& OutRebound,
+    ColdFrontendSnapshotMeta& OutMeta,
+    ReuseRejectReason& OutReason,
+    const FrontendPCRebindPolicy* PolicyPtr) {
+  const FrontendPCRebindPolicy EffPolicy =
+      PolicyPtr ? *PolicyPtr : FrontendPCRebindPolicy{false, false, false};
+  OutReason = ReuseRejectReason::CacheMiss;
+  if (ActiveCount_ == 0U || QueryKey.Compat32 || QueryKey.HasPage2 ||
+      QueryKey.GuestBytesPtr == nullptr || QueryKey.GuestBytesSize == 0U ||
+      QueryKey.GuestBytesSize != static_cast<size_t>(QueryKey.RegionCodeSize) ||
+      QueryKey.EntryPC < QueryKey.BasePC ||
+      QueryKey.EntryPC - QueryKey.BasePC >= QueryKey.GuestBytesSize) {
+    ++SessionStats_.DiffPCBlindPrefixMisses;
+    ++SessionStats_.DiffPCMisses;
+    return false;
+  }
+  const uint64_t QEntryOff = QueryKey.EntryPC - QueryKey.BasePC;
+  const uint64_t BytesToPageEnd = 4096ULL - (QueryKey.EntryPC & 4095ULL);
+  const size_t Avail = QueryKey.GuestBytesSize - static_cast<size_t>(QEntryOff);
+  const uint8_t* EPtr = QueryKey.GuestBytesPtr + QEntryOff;
+  const bool NeedStrict = !EffPolicy.AllowRipRelativeData &&
+                          !EffPolicy.AllowExact64Call &&
+                          !EffPolicy.AllowSyscall;
+
+  auto TryCandidate = [&](uint32_t Idx) -> bool {
+    const auto& N = Slots_[Idx];
+    if (!N.Active || N.Data.Key.Compat32 || N.Data.Key.HasPage2) {
+      return false;
+    }
+    if (NeedStrict ? !N.PCRebindable : !(N.PCRebindable || N.PCRebindablePIE)) {
+      return false;
+    }
+    if (!SameRebindModeAndBudget(N.Data.Key, QueryKey)) {
+      return false;
+    }
+    const size_t StoredP1Len = N.Data.Snapshot.GuestBytesSize;
+    const uint8_t* StoredP1Ptr = N.Data.Snapshot.GuestBytesPtr();
+    if (!StoredP1Ptr || StoredP1Len == 0U) {
+      return false;
+    }
+    const uint64_t StoredStart = N.Data.Key.BasePC + N.Page1SpanOffset;
+    if (N.Data.Key.EntryPC < StoredStart) {
+      return false;
+    }
+    const uint64_t StoredPre = N.Data.Key.EntryPC - StoredStart;
+    if (StoredPre > StoredP1Len) {
+      return false;
+    }
+    const size_t StoredPost = StoredP1Len - static_cast<size_t>(StoredPre);
+    // Strict 4 KiB page-boundary crossing guard!
+    if (StoredPost > BytesToPageEnd) {
+      ++SessionStats_.DiffPCPageCrossRejects;
+      ++SessionStats_.DiffPCRejects;
+      return false;
+    }
+    if (QEntryOff < StoredPre || Avail < StoredPost) {
+      return false;
+    }
+    const size_t QStart = static_cast<size_t>(QEntryOff - StoredPre);
+    if (std::memcmp(QueryKey.GuestBytesPtr + QStart, StoredP1Ptr, StoredP1Len) != 0) {
+      return false;
+    }
+    FrontendPCRebindReport Rep {};
+    CapturedIRListSnapshot Rebound;
+    if (!TryRebindFrontendIRToPCWithPolicy(N.Data.Snapshot, N.Data.Key.EntryPC,
+                                           QueryKey.EntryPC, EffPolicy, Rebound, &Rep)) {
+      ++SessionStats_.DiffPCRejects;
+      return false;
+    }
+    OutMeta.DecodedInstructions = Rebound.DecodedInstructions;
+    OutMeta.DecodedBytes = Rebound.DecodedBytes;
+    OutMeta.ExactExceptionBoundaryPC = Rebound.ExactExceptionBoundaryPC;
+    OutMeta.PageAuthFlags = Rebound.PageAuthFlags;
+    OutMeta.HasTrailingPartialInsn = Rebound.HasTrailingPartialInsn;
+    OutMeta.CodePageEpoch = Rebound.CodePageEpoch;
+    OutMeta.SessionId = Rebound.SessionId;
+    OutMeta.VerifiedSnapshotReads = Rebound.VerifiedSnapshotReads;
+    OutMeta.VerifiedMarkerCount = Rebound.VerifiedMarkerCount;
+    OutMeta.MultiblockClosed = Rebound.MultiblockClosed;
+    OutMeta.ProducerMaxInstructions = Rebound.ProducerMaxInstructions;
+    OutMeta.CallSiteInsns = Rebound.CallSiteInsns;
+    OutMeta.CallSiteBytes = Rebound.CallSiteBytes;
+    OutMeta.CallSiteTarget = Rebound.CallSiteTarget;
+    OutMeta.SnapshotMarkerFlags = Rebound.SnapshotMarkerFlags;
+    OutRebound = std::move(Rebound);
+    if (Slots_[Idx].ReuseToken < kMaxReuseToken) {
+      ++Slots_[Idx].ReuseToken;
+    }
+    MoveToFront(Idx);
+    ++SessionStats_.DiffPCHits;
+    OutReason = ReuseRejectReason::None;
+    return true;
+  };
+
+  // Tier 1: O(1) 4-byte prefix bloom + hash bucket (zero-alloc fast miss).
+  if (Avail >= 4U && !Prefix4Index_.empty()) {
+    const uint32_t P4 = PackPrefix4(EPtr, 4U);
+    const uint64_t P4Hash = ComputePrefix4ModeHashView(P4, QueryKey);
+    const uint32_t Bit = Prefix4BloomBit(P4Hash);
+    if (((Prefix4Bloom_[Bit >> 6] >> (Bit & 63U)) & 1ULL) != 0ULL) {
+      const size_t Mask = Prefix4Index_.size() - 1U;
+      for (size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(P4Hash)) & Mask;
+           Prefix4Index_[Pos] != kInvalidSlotIdx;
+           Pos = (Pos + 1U) & Mask) {
+        const uint32_t Idx = Prefix4Index_[Pos];
+        if (Slots_[Idx].Prefix4Hash == P4Hash &&
+            Slots_[Idx].Prefix4Bytes == P4 &&
+            TryCandidate(Idx)) {
+          return true;
+        }
+      }
+    }
+  }
+
+  // Tier 2: 256-bit first-byte filter for rare <4-byte entries (e.g. `ret`, `leave; ret`).
+  if (ShortRebindableCount_ > 0U && Avail > 0U) {
+    const uint8_t B0 = EPtr[0];
+    if (((ShortFirstByteMask_[B0 >> 6] >> (B0 & 63U)) & 1ULL) != 0ULL) {
+      for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
+        if (Slots_[Idx].EntryByteLen > 0U && Slots_[Idx].EntryByteLen < 4U &&
+            Slots_[Idx].FirstByte == B0 && TryCandidate(Idx)) {
+          return true;
+        }
+      }
+    }
+  }
+
+  ++SessionStats_.DiffPCBlindPrefixMisses;
   ++SessionStats_.DiffPCMisses;
   return false;
 }
@@ -3053,10 +3496,22 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
     Dst.Key.PageAuthFlags = EH.PageAuthFlags;
     Dst.Key.SessionId = EffSession;
 
-    if (ReplacingExisting && Slots_[Target].PCRebindable) {
-      ContentIndexErase(Target, Slots_[Target].ContentHash);
+    if (ReplacingExisting && (Slots_[Target].PCRebindable || Slots_[Target].PCRebindablePIE)) {
+      if (Slots_[Target].PCRebindable) {
+        ContentIndexErase(Target, Slots_[Target].ContentHash);
+      }
+      if (Slots_[Target].EntryByteLen >= 4U) {
+        Prefix4IndexErase(Target, Slots_[Target].Prefix4Hash);
+      } else if (Slots_[Target].EntryByteLen > 0U && ShortRebindableCount_ > 0U) {
+        --ShortRebindableCount_;
+      }
       Slots_[Target].PCRebindable = false;
+      Slots_[Target].PCRebindablePIE = false;
       Slots_[Target].ContentHash = 0ULL;
+      Slots_[Target].Prefix4Hash = 0ULL;
+      Slots_[Target].Prefix4Bytes = 0U;
+      Slots_[Target].EntryByteLen = 0U;
+      Slots_[Target].FirstByte = 0U;
     }
     Slots_[Target].Page1SpanSliced = P1Sliced;
     Slots_[Target].Page2SpanSliced = P2Sliced;
@@ -3066,12 +3521,32 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
     Slots_[Target].Page2BytesHash = EH.Page2BytesHash;
     Slots_[Target].InsertSeq = NextInsertSeq_++;
     if (!Dst.Key.Compat32 && !HasPage2 && !S.HasTrailingPartialInsn) {
-      const auto RebindRep = AnalyzeFrontendPCRebindability(
-          S.RestoreIRListView(), EH.EntryPC, false);
-      if (RebindRep.Rebindable) {
+      const auto IRV = S.RestoreIRListView();
+      const auto StrictRep = AnalyzeFrontendPCRebindabilityWithPolicy(
+          IRV, EH.EntryPC, FrontendPCRebindPolicy{false, false, false});
+      const FrontendPCRebindPolicy PiePol{
+          true, Kind == FrontendRegionKind::MultiBlockJIT, false};
+      const bool PieOk = StrictRep.Rebindable ||
+          AnalyzeFrontendPCRebindabilityWithPolicy(IRV, EH.EntryPC, PiePol).Rebindable;
+      if (StrictRep.Rebindable) {
         Slots_[Target].PCRebindable = true;
         Slots_[Target].ContentHash = ComputeContentKeyHash(
             Dst.Key, EH.BytesHash, EH.Page1SpanBytes);
+      }
+      if (PieOk) {
+        Slots_[Target].PCRebindablePIE = true;
+        const uint64_t StoredStart = EH.BasePC + EH.Page1SpanOffset;
+        if (EH.EntryPC >= StoredStart && (EH.EntryPC - StoredStart) < EH.Page1SpanBytes) {
+          const size_t EntryRel = static_cast<size_t>(EH.EntryPC - StoredStart);
+          const size_t Avail = EH.Page1SpanBytes - EntryRel;
+          const uint8_t* EPtr = P1Ptr + EntryRel;
+          Slots_[Target].FirstByte = EPtr[0];
+          Slots_[Target].EntryByteLen = static_cast<uint8_t>((Avail >= 4U) ? 4U : Avail);
+          if (Avail >= 4U) {
+            Slots_[Target].Prefix4Bytes = PackPrefix4(EPtr, 4U);
+            Slots_[Target].Prefix4Hash = ComputePrefix4ModeHash(Slots_[Target].Prefix4Bytes, Dst.Key);
+          }
+        }
       }
     }
 
@@ -3087,8 +3562,21 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
 
     if (!ReplacingExisting) {
       IndexInsert(Target);
-    } else if (Slots_[Target].PCRebindable) {
-      ContentIndexInsert(Target);
+    } else {
+      if (Slots_[Target].PCRebindable) {
+        ContentIndexInsert(Target);
+      }
+      if (Slots_[Target].PCRebindable || Slots_[Target].PCRebindablePIE) {
+        if (Slots_[Target].EntryByteLen >= 4U) {
+          Prefix4IndexInsert(Target);
+          const uint32_t Bit = Prefix4BloomBit(Slots_[Target].Prefix4Hash);
+          Prefix4Bloom_[Bit >> 6] |= (1ULL << (Bit & 63U));
+        } else if (Slots_[Target].EntryByteLen > 0U) {
+          const uint8_t B = Slots_[Target].FirstByte;
+          ShortFirstByteMask_[B >> 6] |= (1ULL << (B & 63U));
+          ++ShortRebindableCount_;
+        }
+      }
     }
     if (Evicted || PageShapeChanged) {
       RebuildFilters();

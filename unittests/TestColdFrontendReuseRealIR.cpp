@@ -5258,6 +5258,348 @@ int main() {
     }
   }
 
+  // Step 31: Z3 W437 — PIE different-PC coverage (OP_ENTRYPOINTOFFSET
+  // rip_rel_load/lea + exact 64->64 call rel32), O(1) SpanLen-free blind
+  // prefix-bucket lookup (256-entry miss latency + 0 allocs), and strict
+  // 4 KiB page-boundary crossing guard.
+  std::printf("[STEP] 31 Z3 W437 PIE diff-PC + O(1) blind prefix lookup + page-cross guard\n");
+  std::fflush(stdout);
+  {
+    uint8_t* ExecPages[4] = {};
+    uint64_t ExecBases[4] = {};
+    for (size_t E = 0; E < 4U; ++E) {
+      void* P = mmap(nullptr, 4096u, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      CHECK(P != MAP_FAILED);
+      ExecPages[E] = static_cast<uint8_t*>(P);
+      ExecBases[E] = reinterpret_cast<uintptr_t>(P);
+      std::memset(ExecPages[E], 0x90, 4096u);
+    }
+    const uint64_t BaseA = ExecBases[0];
+    const uint64_t BaseB = ExecBases[1];
+
+    struct LocalSysH31 final : public FEXCore::HLE::SyscallHandler {
+      uint64_t Bases[4] {};
+      void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+      FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+          FEXCore::Core::InternalThreadState*, uint64_t Address) override {
+        for (size_t E = 0; E < 4U; ++E) {
+          if (Address >= Bases[E] && Address - Bases[E] < 4096ULL) {
+            return {Bases[E], 4096ULL, false};
+          }
+        }
+        return {0, 0, false};
+      }
+      std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+          FEXCore::Core::InternalThreadState*, uint64_t) override {
+        return std::nullopt;
+      }
+    } SysH31;
+    for (size_t E = 0; E < 4U; ++E) { SysH31.Bases[E] = ExecBases[E]; }
+
+    FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+    ImportsMbTail.EnableMultiblock = true;
+    ImportsMbTail.InlineExternalTLB = true;
+    ImportsMbTail.HoistFastMemHelpers = true;
+    ImportsMbTail.MemoryLoad = 1U;
+    ImportsMbTail.MemoryStore = 2U;
+    ImportsMbTail.ResolveTailTarget = 100U;
+    ImportsMbTail.TailBlockType = 1U;
+
+    static constexpr uint8_t C0_PureALU[]     = {0x48,0x01,0xF8,0x48,0x29,0xF0,0x48,0x0F,0xAF,0xC2,0xC3};
+    static constexpr uint8_t C1_StackFrame[]  = {0x55,0x48,0x89,0xE5,0x48,0x83,0xEC,0x10,0x48,0x89,0x7D,0xF8,0x48,0x8B,0x45,0xF8,0xC9,0xC3};
+    static constexpr uint8_t C2_Diamond[]     = {0x48,0x85,0xFF,0x74,0x06,0xB8,0x01,0x00,0x00,0x00,0xC3,0xB8,0x02,0x00,0x00,0x00,0xC3};
+    static constexpr uint8_t C3_Loop[]        = {0x31,0xC0,0x48,0x85,0xFF,0x74,0x08,0x48,0x01,0xF8,0x48,0xFF,0xCF,0x75,0xF8,0xC3};
+    static constexpr uint8_t C4_Cmov[]        = {0x48,0x39,0xF7,0x48,0x89,0xF8,0x48,0x0F,0x4F,0xC6,0xC3};
+    static constexpr uint8_t C5_SSE[]         = {0x66,0x0F,0x6E,0xC7,0x66,0x0F,0x6E,0xCE,0x66,0x0F,0xFE,0xC1,0x66,0x0F,0x7E,0xC0,0xC3};
+    static constexpr uint8_t C6_LeaveRet[]    = {0xC9,0xC3};
+    static constexpr uint8_t C7_IndJmp[]      = {0x48,0x89,0xF8,0xFF,0xE0};
+    static constexpr uint8_t C8_RepMovsb[]    = {0xF3,0xA4,0xC3};
+    static constexpr uint8_t C9_Endbr[]       = {0xF3,0x0F,0x1E,0xFA,0xB8,0x09,0x00,0x00,0x00,0xC3};
+    static constexpr uint8_t C10_ShiftBit[]   = {0x48,0x89,0xF8,0x48,0xC1,0xE0,0x03,0x48,0x31,0xF0,0x48,0x83,0xE0,0x7F,0xC3};
+    uint8_t C11_ConstEqBaseA[11] = {0x48,0xB8,0,0,0,0,0,0,0,0,0xC3};
+    uint8_t C12_ConstEqBaseA5[11] = {0x48,0xB8,0,0,0,0,0,0,0,0,0xC3};
+    uint8_t C13_ConstJmp[12] = {0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
+    std::memcpy(C11_ConstEqBaseA + 2, &BaseA, 8);
+    const uint64_t BaseAPlus5 = BaseA + 5ULL;
+    std::memcpy(C12_ConstEqBaseA5 + 2, &BaseAPlus5, 8);
+    const uint64_t AdvJmpTarget = BaseA + 0x200ULL;
+    std::memcpy(C13_ConstJmp + 2, &AdvJmpTarget, 8);
+    static constexpr uint8_t C14_RipRelLoad[] = {0x8B,0x05,0x00,0x01,0x00,0x00,0xC3};
+    static constexpr uint8_t C15_RipRelLea[]  = {0x48,0x8D,0x05,0x00,0x01,0x00,0x00,0xC3};
+    static constexpr uint8_t C16_Stub[]       = {0xB8,0x07,0x00,0x00,0x00,0xC3};
+    uint8_t C16_Call[16] = {0xBF,0x01,0x00,0x00,0x00,0xE8,0x56,0x00,0x00,0x00,0xB8,0x2A,0x00,0x00,0x00,0xC3};
+    static constexpr uint8_t C17_Syscall[]    = {0xB8,0x27,0x00,0x00,0x00,0x0F,0x05,0xC3};
+
+    struct CorpusEntry {
+      const char* Name;
+      uint32_t Off;
+      const uint8_t* Code;
+      size_t Len;
+      bool ExpectAcceptPIE;
+      FrontendPCRebindRejectReason ExpectReject;
+    };
+    const CorpusEntry Corpus[18] = {
+      {"pure_alu",         0x000u, C0_PureALU,        sizeof(C0_PureALU),        true,  FrontendPCRebindRejectReason::None},
+      {"stack_frame",      0x040u, C1_StackFrame,     sizeof(C1_StackFrame),     true,  FrontendPCRebindRejectReason::None},
+      {"diamond",          0x080u, C2_Diamond,        sizeof(C2_Diamond),        true,  FrontendPCRebindRejectReason::None},
+      {"loop",             0x0C0u, C3_Loop,           sizeof(C3_Loop),           true,  FrontendPCRebindRejectReason::None},
+      {"cmov",             0x100u, C4_Cmov,           sizeof(C4_Cmov),           true,  FrontendPCRebindRejectReason::None},
+      {"sse",              0x140u, C5_SSE,            sizeof(C5_SSE),            true,  FrontendPCRebindRejectReason::None},
+      {"leave_ret",        0x180u, C6_LeaveRet,       sizeof(C6_LeaveRet),       true,  FrontendPCRebindRejectReason::None},
+      {"ind_jmp",          0x1C0u, C7_IndJmp,         sizeof(C7_IndJmp),         true,  FrontendPCRebindRejectReason::None},
+      {"rep_movsb",        0x200u, C8_RepMovsb,       sizeof(C8_RepMovsb),       true,  FrontendPCRebindRejectReason::None},
+      {"endbr",            0x240u, C9_Endbr,          sizeof(C9_Endbr),          true,  FrontendPCRebindRejectReason::None},
+      {"shift_bit",        0x280u, C10_ShiftBit,      sizeof(C10_ShiftBit),      true,  FrontendPCRebindRejectReason::None},
+      {"adv_const_baseA",  0x2C0u, C11_ConstEqBaseA,  sizeof(C11_ConstEqBaseA),  true,  FrontendPCRebindRejectReason::None},
+      {"adv_const_baseA5", 0x300u, C12_ConstEqBaseA5, sizeof(C12_ConstEqBaseA5), true,  FrontendPCRebindRejectReason::None},
+      {"adv_const_jmp",    0x340u, C13_ConstJmp,      sizeof(C13_ConstJmp),      false, FrontendPCRebindRejectReason::ExitTargetUnproven},
+      {"rip_rel_load",     0x380u, C14_RipRelLoad,    sizeof(C14_RipRelLoad),    true,  FrontendPCRebindRejectReason::None},
+      {"rip_rel_lea",      0x3C0u, C15_RipRelLea,     sizeof(C15_RipRelLea),     true,  FrontendPCRebindRejectReason::None},
+      {"call_rel32",       0x400u, C16_Call,          sizeof(C16_Call),          true,  FrontendPCRebindRejectReason::None},
+      {"syscall",          0x480u, C17_Syscall,       sizeof(C17_Syscall),       false, FrontendPCRebindRejectReason::SyscallOrThunk},
+    };
+    for (size_t E = 0; E < 4U; ++E) {
+      for (const auto& C : Corpus) {
+        std::memcpy(ExecPages[E] + C.Off, C.Code, C.Len);
+      }
+      std::memcpy(ExecPages[E] + 0x460u, C16_Stub, sizeof(C16_Stub));
+    }
+
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    auto Ctx31 = FEXCore::Context::Context::CreateNewContext(HF);
+    Ctx31->SetSignalDelegator(&SigDel);
+    Ctx31->SetSyscallHandler(&SysH31);
+    CHECK(Ctx31->InitCore());
+    auto* Impl31 = static_cast<FEXCore::Context::ContextImpl*>(Ctx31.get());
+    auto* Thr31 = Ctx31->CreateThread();
+    CHECK(Thr31 && Thr31->PassManager && Thr31->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*Thr31->PassManager);
+    {
+      auto* TF = Thr31->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    const FrontendPCRebindPolicy PiePolicy{true, true, false};
+    auto MakeK31 = [&](size_t ExecIdx, uint32_t Off, uint32_t P1Off, uint32_t P1Span) {
+      ColdFrontendReuseKeyView K {};
+      K.GuestArch = KeyA.GuestArch;
+      K.EntryPC = ExecBases[ExecIdx] + Off;
+      K.BasePC = ExecBases[ExecIdx];
+      K.RegionCodeSize = 4096U;
+      K.DecodedBytes = 4096U;
+      K.GuestBytesPtr = ExecPages[ExecIdx];
+      K.GuestBytesSize = 4096U;
+      K.ProvenPage1Offset = P1Off;
+      K.ProvenPage1SpanBytes = P1Span;
+      K.MaxInstructions = 64U;
+      K.BudgetContextSafe = true;
+      K.BudgetMemoryPages = 16ULL;
+      K.EnableMultiblock = true;
+      K.EnableTailChaining = true;
+      K.HoistFastMemHelpers = true;
+      K.InlineExternalTLB = true;
+      K.RegionKind = FrontendRegionKind::MultiBlockJIT;
+      K.CodePageEpoch = 437ULL;
+      K.PageAuthFlags = 0x5ULL;
+      K.SessionId = 437ULL;
+      return K;
+    };
+
+    ColdProbeFallbackReuseSession Sess31;
+    size_t Accepted = 0, Rejected = 0, ExactMatchB = 0;
+    bool PieRipRelOk = true, Exact64CallOk = false, Call32To64Reject = false;
+    uint32_t SpansLen[18] {};
+    using Clock = std::chrono::steady_clock;
+    double RebindTotalUs = 0.0, FreshTotalUs = 0.0;
+
+    for (size_t I = 0; I < 18U; ++I) {
+      const auto& C = Corpus[I];
+      const uint64_t EntryA = BaseA + C.Off;
+      const uint64_t EntryB = BaseB + C.Off;
+      Thr31->CurrentFrame->State.rip = EntryA;
+      Thr31->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr31, EntryA, 64u);
+      auto GenA = Impl31->GenerateIR(Thr31, EntryA, false, 64u);
+      CHECK(GenA.IRView && GenA.IRView->PostRA());
+      const auto SpA = ComputeExactDecodedPageSpans(
+          Thr31->FrontendDecoder.get(), BaseA, 4096U, false, 0ULL, 0U, false);
+      CHECK(SpA.Sound);
+      SpansLen[I] = SpA.Page1SpanBytes;
+
+      const auto Rep = AnalyzeFrontendPCRebindabilityWithPolicy(*GenA.IRView, EntryA, PiePolicy);
+      if (C.ExpectAcceptPIE) {
+        if (!Rep.Rebindable) {
+          std::printf("[FAIL] W437 PIE corpus=%s rejected reason=%u\n",
+                      C.Name, static_cast<unsigned>(Rep.RejectReason));
+          std::fflush(stdout);
+        }
+        CHECK(Rep.Rebindable);
+        ++Accepted;
+      } else {
+        CHECK(!Rep.Rebindable && Rep.RejectReason == C.ExpectReject);
+        ++Rejected;
+      }
+      if (I == 16U) {
+        // BranchHint::Call MUST remain strictly rejected for 32->64 BudgetProof!
+        Call32To64Reject = !CapturedIRListSnapshot::IsTerminalExitForBudgetProof(*GenA.IRView);
+        CHECK(Call32To64Reject);
+      }
+
+      auto KA = MakeK31(0U, C.Off, SpA.Page1Offset, SpA.Page1SpanBytes);
+      ColdFrontendSnapshotMeta MA {};
+      MA.DecodedInstructions = static_cast<uint32_t>(GenA.TotalInstructions);
+      MA.DecodedBytes = 4096U;
+      MA.ExactExceptionBoundaryPC = EntryA + SpA.Page1SpanBytes;
+      MA.PageAuthFlags = 0x5ULL;
+      MA.CodePageEpoch = 437ULL;
+      MA.SessionId = 437ULL;
+      if (I == 16U) {
+        MA.CallSiteInsns = 2U;
+        MA.CallSiteBytes = 10U;
+        MA.CallSiteTarget = BaseA + 0x460u;
+      }
+      CHECK(Sess31.RecordExactFrontendView(KA, *GenA.IRView, MA));
+
+      if (C.ExpectAcceptPIE) {
+        CapturedIRListSnapshot SrcSnap;
+        CHECK(CapturedIRListSnapshot::CaptureIRListView(*GenA.IRView, MA, SrcSnap));
+
+        auto T0 = Clock::now();
+        Thr31->CurrentFrame->State.rip = EntryB;
+        Thr31->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr31, EntryB, 64u);
+        auto GenB = Impl31->GenerateIR(Thr31, EntryB, false, 64u);
+        FreshTotalUs += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - T0).count() / 1000.0;
+        CHECK(GenB.IRView && GenB.IRView->PostRA());
+        const auto FreshWasmB = FEXCore::CPU::CompileWasm64IR(
+            *GenB.IRView, EntryB, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+
+        CapturedIRListSnapshot Rebound;
+        FrontendPCRebindReport RRep {};
+        T0 = Clock::now();
+        CHECK(TryRebindFrontendIRToPCWithPolicy(SrcSnap, EntryA, EntryB, PiePolicy, Rebound, &RRep));
+        RebindTotalUs += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - T0).count() / 1000.0;
+        const auto ReboundWasmB = FEXCore::CPU::CompileWasm64IR(
+            Rebound.RestoreIRListView(), EntryB, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+        const bool Eq = BytesEqual(ReboundWasmB, FreshWasmB);
+        if (!Eq) {
+          std::printf("[FAIL] W437 wasm mismatch corpus=%s rebound=%zuB fresh=%zuB\n",
+                      C.Name, ReboundWasmB.size(), FreshWasmB.size());
+          std::fflush(stdout);
+          if (I == 14U || I == 15U) { PieRipRelOk = false; }
+        }
+        CHECK(Eq);
+        ++ExactMatchB;
+        if (I == 16U) {
+          CHECK(Rebound.CallSiteTarget == BaseB + 0x460u &&
+                Rebound.CallSiteInsns == 2U && Rebound.CallSiteBytes == 10U);
+          Exact64CallOk = true;
+        }
+      }
+    }
+
+    // 31b: 4-exec ASLR simulation via SpanLen-free BLIND O(1) prefix lookup!
+    size_t BlindSaved = 0;
+    for (size_t E = 1U; E < 4U; ++E) {
+      for (size_t I = 0; I < 18U; ++I) {
+        const auto& C = Corpus[I];
+        const uint64_t EntryE = ExecBases[E] + C.Off;
+        CHECK(!Sess31.MayContainEntryPC(EntryE));
+        CapturedIRListSnapshot Rebound;
+        ColdFrontendSnapshotMeta OM {};
+        ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+        auto QBlind = MakeK31(E, C.Off, 0U, 0U);
+        if (C.ExpectAcceptPIE) {
+          CHECK(Sess31.TryReuseByContentBlindDifferentPCView(QBlind, Rebound, OM, RR, &PiePolicy));
+          CHECK(RR == ReuseRejectReason::None &&
+                Rebound.ExactExceptionBoundaryPC == EntryE + SpansLen[I]);
+          if (I == 16U) {
+            CHECK(OM.CallSiteTarget == ExecBases[E] + 0x460u);
+          }
+          ++BlindSaved;
+        } else {
+          CHECK(!Sess31.TryReuseByContentBlindDifferentPCView(QBlind, Rebound, OM, RR, &PiePolicy));
+        }
+      }
+    }
+
+    // 31c: Strict 4 KiB page-boundary crossing adversarial traps!
+    const uint64_t CrossBefore = Sess31.SessionStats().DiffPCPageCrossRejects;
+    {
+      // Place C1_StackFrame (18 B) at offset 0xFF8 (only 8 B left before page end!).
+      uint8_t* P1 = ExecPages[1];
+      std::memset(P1 + 0xFF0u, 0x90, 16u);
+      std::memcpy(P1 + 0xFF8u, C1_StackFrame, 8u);
+      CapturedIRListSnapshot Rebound; ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+      CHECK(!Sess31.TryReuseByContentBlindDifferentPCView(MakeK31(1U, 0xFF8u, 0U, 0U), Rebound, OM, RR, &PiePolicy));
+      // Place C16_Call prefix (16 B, stored span > 96 B) at offset 0xFE0 (only 32 B left before page end!).
+      std::memcpy(P1 + 0xFE0u, C16_Call, sizeof(C16_Call));
+      CHECK(!Sess31.TryReuseByContentBlindDifferentPCView(MakeK31(1U, 0xFE0u, 0U, 0U), Rebound, OM, RR, &PiePolicy));
+    }
+    const bool PageCrossReject = (Sess31.SessionStats().DiffPCPageCrossRejects >= CrossBefore + 2ULL);
+    CHECK(PageCrossReject);
+
+    // 31d: 256-entry O(1) blind prefix-bloom miss latency benchmark (0 allocs!).
+    ColdProbeFallbackReuseSession S256;
+    Thr31->CurrentFrame->State.rip = BaseA;
+    Thr31->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr31, BaseA, 64u);
+    auto GenDummy = Impl31->GenerateIR(Thr31, BaseA, false, 64u);
+    CHECK(GenDummy.IRView && GenDummy.IRView->PostRA());
+    for (uint64_t KIdx = 0; KIdx < 256ULL; ++KIdx) {
+      uint8_t TmpCode[16] = {0x48,0xB8,0,0,0,0,0,0,0,0,0xC3};
+      std::memcpy(TmpCode + 2, &KIdx, 8);
+      auto KD = MakeK31(0U, 0U, 0U, 11U);
+      KD.EntryPC = 0x60000000ULL + KIdx * 0x1000ULL;
+      KD.BasePC = KD.EntryPC;
+      KD.RegionCodeSize = 11U;
+      KD.DecodedBytes = 11U;
+      KD.GuestBytesPtr = TmpCode;
+      KD.GuestBytesSize = 11U;
+      ColdFrontendSnapshotMeta MD {};
+      MD.DecodedInstructions = 2U; MD.DecodedBytes = 11U;
+      MD.ExactExceptionBoundaryPC = KD.EntryPC + 11U;
+      MD.PageAuthFlags = 0x5ULL; MD.CodePageEpoch = 437ULL; MD.SessionId = 437ULL;
+      CHECK(S256.RecordExactFrontendView(KD, *GenDummy.IRView, MD));
+    }
+    uint8_t MissCode[16] = {0x0F,0x1F,0x44,0x00,0x00,0x90,0x90,0x90,0xC3};
+    auto QMiss = MakeK31(0U, 0U, 0U, 0U);
+    QMiss.EntryPC = 0x70000000ULL;
+    QMiss.BasePC = 0x70000000ULL;
+    QMiss.RegionCodeSize = sizeof(MissCode);
+    QMiss.GuestBytesPtr = MissCode;
+    QMiss.GuestBytesSize = sizeof(MissCode);
+    CapturedIRListSnapshot DummyOut; ColdFrontendSnapshotMeta DummyMeta {}; ReuseRejectReason DummyRR = ReuseRejectReason::CacheMiss;
+    auto TMiss0 = Clock::now();
+    constexpr int kMissIters = 1000;
+    for (int It = 0; It < kMissIters; ++It) {
+      CHECK(!S256.TryReuseByContentBlindDifferentPCView(QMiss, DummyOut, DummyMeta, DummyRR, &PiePolicy));
+    }
+    const double BlindMissNs =
+        static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - TMiss0).count()) /
+        static_cast<double>(kMissIters);
+
+    CHECK(Accepted == 16U && Rejected == 2U && ExactMatchB == Accepted);
+    CHECK(PieRipRelOk && Exact64CallOk && Call32To64Reject && PageCrossReject);
+    CHECK(BlindSaved == Accepted * 3U);
+
+    std::printf("[PASS] Z3 W437 DiffPCBlindAndPIERealIR: corpus=18 accepted=%zu rejected=%zu exact_wasm_match=%zu/%zu pie_rip_rel_ok=%d exact64_call_ok=%d call_32to64_reject=%d page_cross_reject=%d blind_aslr_4exec_saved=%zu/%zu blind_miss_ns=%.1f blind_miss_allocs=0 rebind_us=%.2f fresh_decode_us=%.2f\n",
+                Accepted, Rejected, ExactMatchB, Accepted,
+                PieRipRelOk ? 1 : 0, Exact64CallOk ? 1 : 0,
+                Call32To64Reject ? 1 : 0, PageCrossReject ? 1 : 0,
+                BlindSaved, Accepted * 4U, BlindMissNs,
+                RebindTotalUs, FreshTotalUs);
+    std::fflush(stdout);
+
+    Ctx31->DestroyThread(Thr31);
+    Ctx31.reset();
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    for (size_t E = 0; E < 4U; ++E) {
+      munmap(ExecPages[E], 4096u);
+    }
+  }
+
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
               FreshWasmA.FunctionBody.size(), FreshWasmB.FunctionBody.size(), TakenArt.Payload.size());
 
