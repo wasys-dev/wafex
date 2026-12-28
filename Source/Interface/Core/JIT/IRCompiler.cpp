@@ -3926,13 +3926,17 @@ void EmitTailCacheTwoWayProbe(CodeEmitter::FunctionEmitter& Fn,
   constexpr uint32_t WayStride = static_cast<uint32_t>(sizeof(WasmTailCacheEntry));
 
   auto EmitBaseI64Load = [&](uint32_t Off, const char* Msg) {
+    Fn.LocalGet(BasePtrLocal);
+    Require(Fn.I64Load(Off), Msg);
+  };
+  const auto EnterI64MemMode = [&]() {
     if (BasePtrIsI32) {
       Fn.SetAddressMode(CodeEmitter::ModuleConfig {
           CodeEmitter::TableIndexWidth::I32,
           CodeEmitter::MemoryAddressWidth::I64});
     }
-    Fn.LocalGet(BasePtrLocal);
-    Require(Fn.I64Load(Off), Msg);
+  };
+  const auto LeaveI64MemMode = [&]() {
     if (BasePtrIsI32) {
       Fn.SetAddressMode(CodeEmitter::ModuleConfig {
           CodeEmitter::TableIndexWidth::I32,
@@ -3941,8 +3945,10 @@ void EmitTailCacheTwoWayProbe(CodeEmitter::FunctionEmitter& Fn,
   };
 
   auto EmitEpochCheckAndHit = [&](uint32_t WayOff, uint32_t MissDepth, bool EmitInlineHit) {
+    EnterI64MemMode();
     EmitBaseI64Load(WayOff + offsetof(WasmTailCacheEntry, Slot),
                     "Wasm64 TailCache load Slot/Epoch");
+    LeaveI64MemMode();
     Fn.LocalTee(SlotLocal);
     Fn.I64Const(32);
     Fn.I64ShrU();
@@ -3979,8 +3985,10 @@ void EmitTailCacheTwoWayProbe(CodeEmitter::FunctionEmitter& Fn,
   }
 
   // Way 0 (MRU): hot path; both ways share one 32-byte half cache line.
+  EnterI64MemMode();
   EmitBaseI64Load(SetByteOff + offsetof(WasmTailCacheEntry, GuestRIP),
                   "Wasm64 TailCache load way0 GuestRIP");
+  LeaveI64MemMode();
   PushKey();
   Fn.I64Eq();
   Require(Fn.IfLikely(), "Wasm64 TailCache way0 match branch");
@@ -3991,8 +3999,10 @@ void EmitTailCacheTwoWayProbe(CodeEmitter::FunctionEmitter& Fn,
   Fn.End();
 
   // Way 1 (LRU): same 64-byte cache line (+16 B), zero Wasm writes on hit.
+  EnterI64MemMode();
   EmitBaseI64Load(SetByteOff + WayStride + offsetof(WasmTailCacheEntry, GuestRIP),
                   "Wasm64 TailCache load way1 GuestRIP");
+  LeaveI64MemMode();
   PushKey();
   Fn.I64Ne();
   Require(Fn.BrIfUnlikely(SinkHitAfterProbe ? 1u : 0u), "Wasm64 TailCache way1 GuestRIP miss");
@@ -5111,15 +5121,9 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         // delta-encoded SLEB128 compares strictly save bytes (bijective mod 2^64;
         // WasmScratchLocal1 stays intact for TailProbeHelper).
         auto SleB64Len = [](int64_t V) noexcept -> size_t {
-          size_t N = 1;
-          for (;;) {
-            const uint8_t B = static_cast<uint8_t>(V & 0x7f);
-            V >>= 7;
-            if ((V == 0 && (B & 0x40) == 0) || (V == -1 && (B & 0x40) != 0)) {
-              return N;
-            }
-            ++N;
-          }
+          const uint64_t UV = static_cast<uint64_t>(V);
+          const uint64_t Mag = (V < 0) ? ~UV : UV;
+          return (static_cast<size_t>(std::bit_width(Mag)) + 7u) / 7u;
         };
         uint64_t DispatchBaseRIP = 0;
         bool UseDispatchBaseDelta = false;
@@ -5247,44 +5251,9 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
           Function.I64ExtendI32U();
           Function.LocalSet(WasmScratchLocal0);
         }
-        auto SignedLeb64Len = [](int64_t V) -> size_t {
-          size_t Bytes = 0;
-          while (true) {
-            const uint8_t B = static_cast<uint8_t>(V & 0x7f);
-            V >>= 7;
-            ++Bytes;
-            if ((V == 0 && (B & 0x40) == 0) || (V == -1 && (B & 0x40) != 0)) {
-              return Bytes;
-            }
-          }
-        };
-        uint64_t RefillDeltaBase = 0;
-        bool UseRefillRipDelta = false;
-        if (ConstMicSlots.size() >= 4u) {
-          size_t FullLebBytes = 0;
-          for (const auto& E : ConstMicSlots) {
-            FullLebBytes += 1u + SignedLeb64Len(std::bit_cast<int64_t>(E.RIP)) + 1u;
-          }
-          size_t BestNetSaved = 0;
-          for (const auto& Cand : ConstMicSlots) {
-            size_t DeltaLebBytes = 0;
-            for (const auto& E : ConstMicSlots) {
-              const int64_t DeltaV = std::bit_cast<int64_t>(E.RIP - Cand.RIP);
-              // C3-w235: Delta == 0 emits i64.eqz (1 B) instead of i64.const 0; i64.eq (3 B).
-              DeltaLebBytes += (DeltaV == 0) ? 1u : (1u + SignedLeb64Len(DeltaV) + 1u);
-            }
-            // Setup: local.get(2) + i64.const(1+len) + i64.sub(1) + local.set(2)
-            const size_t SetupBytes = 6u + SignedLeb64Len(std::bit_cast<int64_t>(Cand.RIP));
-            if (FullLebBytes > DeltaLebBytes + SetupBytes) {
-              const size_t Net = FullLebBytes - DeltaLebBytes - SetupBytes;
-              if (Net > BestNetSaved) {
-                BestNetSaved = Net;
-                RefillDeltaBase = Cand.RIP;
-                UseRefillRipDelta = true;
-              }
-            }
-          }
-        }
+        // Z2 W530: Reuse the identical dispatch delta base selection instead of running a second O(N^2) pass.
+        const uint64_t RefillDeltaBase = DispatchBaseRIP;
+        const bool UseRefillRipDelta = UseDispatchBaseDelta;
         if (UseRefillRipDelta) {
           Function.LocalGet(WasmScratchLocal1);
           Function.I64Const(std::bit_cast<int64_t>(RefillDeltaBase));
@@ -20151,7 +20120,90 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             continue;
           }
           break;
+        case IR::IROps::OP_STOREREGISTER:
+          if (!Context.PendingGuestRIP && !HasDeferredSyscallR11 &&
+              !(Context.HasMruPageCache || Context.HasHoistedStackPage) &&
+              !ActiveMruPlan.has_value() && !(Idx < DeadFlagSkip.size() && DeadFlagSkip[Idx]) &&
+              IR::PhysicalRegister(CodeNode).AsRegClass() != IR::RegClass::FPRFixed
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+              && !PendingMaskedLoadDstLocal.has_value()
+#endif
+          ) {
+            const auto* Store = IR.GetOp<IR::IROp_StoreRegister>(CodeNode);
+            const uint32_t SrcMask = TempGPRMaskForWrapper(IR, Store->Value);
+            Context.CurrentStoreValueDeadAfterOp =
+              !CheckTF && SrcMask != 0 && Idx < LiveAfterGpr.size() &&
+              (LiveAfterGpr[Idx] & SrcMask) == 0;
+            Context.Op_StoreRegister(CodeNode, IROp);
+            Context.CurrentStoreValueDeadAfterOp = false;
+            const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
+            const uint64_t Mask = BitWidth == 64 ? ~uint64_t {0} : ((uint64_t {1} << BitWidth) - 1);
+            const IR::PhysicalRegister DestReg(CodeNode);
+            uint64_t Val = 0;
+            const auto ValueWrapper = Store->Value;
+            const bool SrcZExt32 = (IROp->Size == IR::OpSize::i32Bit) || Context.IsKnownZeroExt32Wrapper(ValueWrapper);
+            if (Context.TryResolveConstantValue(ValueWrapper, Val)) {
+              Context.SetKnownGPRConstant(DestReg, Val & Mask);
+            } else {
+              const auto BasePage = Context.TryResolveReadOnlyBasePage(ValueWrapper);
+              Context.SetKnownGPRConstant(DestReg, std::nullopt);
+              Context.SetKnownReadOnlyBasePage(DestReg, BasePage);
+              Context.SetKnownZeroExt32GPR(DestReg, SrcZExt32);
+            }
+            ClearPendingColdReload(CodeNode, IROp);
+            if (Context.VerifiedSpanValid || Context.VerifiedSpan2Valid || Context.CachedPageBaseValid) {
+              const uint32_t DstRaw = DestReg.Raw;
+              if (DstRaw != 0u) {
+                if (Context.VerifiedSpanValid && Context.VerifiedSpanBaseRaw == DstRaw) {
+                  Context.VerifiedSpanValid = false;
+                  Context.VerifiedSpanBaseRaw = 0;
+                  Context.VerifiedSpanDeltaLocal = UINT32_MAX;
+                }
+                if (Context.VerifiedSpan2Valid && Context.VerifiedSpan2BaseRaw == DstRaw) {
+                  Context.VerifiedSpan2Valid = false;
+                  Context.VerifiedSpan2BaseRaw = 0;
+                  Context.VerifiedSpan2DeltaLocal = UINT32_MAX;
+                }
+                if (Context.CachedPageBaseValid && Context.CachedPageBaseRaw == DstRaw) {
+                  Context.CachedPageBaseRaw = 0;
+                  Context.CachedPageBaseValid = false;
+                }
+              }
+            }
+            continue;
+          }
+          break;
+        case IR::IROps::OP_EXITFUNCTION:
+          if (!ActiveMruPlan.has_value() && !(Idx < DeadFlagSkip.size() && DeadFlagSkip[Idx]) &&
+              (!Context.PendingGuestRIP ||
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+               ((SystemImports.DirectFlatGuestMemory || memory_snapshot()) && !CheckTF)
+#else
+               (SystemImports.DirectFlatGuestMemory && !CheckTF)
+#endif
+              )) {
+            Context.Op_ExitFunction(CodeNode, IROp);
+            if (Context.VerifiedSpanValid) {
+              Context.VerifiedSpanValid = false;
+              Context.VerifiedSpanBaseRaw = 0;
+              Context.VerifiedSpanDeltaLocal = UINT32_MAX;
+            }
+            if (Context.VerifiedSpan2Valid) {
+              Context.VerifiedSpan2Valid = false;
+              Context.VerifiedSpan2BaseRaw = 0;
+              Context.VerifiedSpan2DeltaLocal = UINT32_MAX;
+            }
+            if (Context.CachedPageBaseValid) {
+              Context.CachedPageBaseRaw = 0;
+              Context.CachedPageBaseValid = false;
+            }
+            break;
+          }
+          break;
         default:
+          break;
+        }
+        if (Context.SawTerminator) {
           break;
         }
       }
@@ -20851,58 +20903,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
         }
       }
-      const uint64_t W530T0 = PhaseProf ? PhaseProfileNowNs() : 0;
       const bool KeepGoing = EmitBlockOp(Idx, CodeNode, IROp);
-      if (PhaseProf) {
-        const uint64_t D = PhaseProfileNowNs() - W530T0;
-        switch (IROp->Op) {
-        case IR::IROps::OP_EXITFUNCTION: PhaseProf->W530ExitFnNs += D; ++PhaseProf->W530ExitFnCnt; break;
-        case IR::IROps::OP_CONDJUMP: PhaseProf->W530CondJmpNs += D; ++PhaseProf->W530CondJmpCnt; break;
-        case IR::IROps::OP_JUMP: PhaseProf->W530JmpNs += D; ++PhaseProf->W530JmpCnt; break;
-        case IR::IROps::OP_SELECT:
-        case IR::IROps::OP_NZCVSELECT:
-        case IR::IROps::OP_NZCVSELECTINCREMENT: PhaseProf->W530SelNs += D; ++PhaseProf->W530SelCnt; break;
-        case IR::IROps::OP_LOADREGISTER: PhaseProf->W530LoadRegNs += D; ++PhaseProf->W530LoadRegCnt; break;
-        case IR::IROps::OP_STOREREGISTER: PhaseProf->W530StoreRegNs += D; ++PhaseProf->W530StoreRegCnt; break;
-        case IR::IROps::OP_COPY: PhaseProf->W530CopyNs += D; ++PhaseProf->W530CopyCnt; break;
-        case IR::IROps::OP_LOADMEM:
-        case IR::IROps::OP_WASMLOADMEM:
-        case IR::IROps::OP_LOADMEMTSO:
-        case IR::IROps::OP_WASMLOADMEMTSO:
-        case IR::IROps::OP_STOREMEM:
-        case IR::IROps::OP_STOREMEMTSO:
-        case IR::IROps::OP_LOADMEMPAIR:
-        case IR::IROps::OP_STOREMEMPAIR:
-        case IR::IROps::OP_PUSH:
-        case IR::IROps::OP_POP:
-        case IR::IROps::OP_PUSHTWO:
-        case IR::IROps::OP_POPTWO: PhaseProf->W530MemNs += D; ++PhaseProf->W530MemCnt; break;
-        case IR::IROps::OP_ADD:
-        case IR::IROps::OP_SUB:
-        case IR::IROps::OP_MUL:
-        case IR::IROps::OP_AND:
-        case IR::IROps::OP_OR:
-        case IR::IROps::OP_XOR:
-        case IR::IROps::OP_NOT:
-        case IR::IROps::OP_NEG:
-        case IR::IROps::OP_LSHL:
-        case IR::IROps::OP_LSHR:
-        case IR::IROps::OP_ASHR:
-        case IR::IROps::OP_ROR:
-        case IR::IROps::OP_BFE:
-        case IR::IROps::OP_SBFE:
-        case IR::IROps::OP_ADDWITHFLAGS:
-        case IR::IROps::OP_SUBWITHFLAGS:
-        case IR::IROps::OP_ANDWITHFLAGS:
-        case IR::IROps::OP_ADDNZCV:
-        case IR::IROps::OP_SUBNZCV:
-        case IR::IROps::OP_TESTNZ:
-        case IR::IROps::OP_TESTZ:
-        case IR::IROps::OP_ADDSHIFT:
-        case IR::IROps::OP_SUBSHIFT: PhaseProf->W530AluNs += D; ++PhaseProf->W530AluCnt; break;
-        default: PhaseProf->W530OtherNs += D; ++PhaseProf->W530OtherCnt; break;
-        }
-      }
       ClearPendingColdReload(CodeNode, IROp);
       if (Context.VerifiedSpanValid || Context.VerifiedSpan2Valid || Context.CachedPageBaseValid) {
         bool InvalidateAll = false;

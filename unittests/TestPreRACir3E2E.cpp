@@ -1140,21 +1140,6 @@ int main() {
             Tag, BlkHdr / 1e6, P.IrEmitOpLoopNs / 1e6, P.IrEmitEpilogueNs / 1e6,
             P.IrEmitHelpersNs / 1e6, P.IrEmitFinishNs / 1e6);
         std::printf(
-            "REAL_ELF_W530_SUB tag=%s exitfn=%.2f(%llu) tailseq=%.2f(%llu) condj=%.2f(%llu) jmp=%.2f(%llu) "
-            "sel=%.2f(%llu) ldreg=%.2f(%llu) streg=%.2f(%llu) copy=%.2f(%llu) mem=%.2f(%llu) alu=%.2f(%llu) oth=%.2f(%llu)\n",
-            Tag,
-            P.W530ExitFnNs / 1e6, (unsigned long long)P.W530ExitFnCnt,
-            P.W530TailSeqNs / 1e6, (unsigned long long)P.W530TailSeqCnt,
-            P.W530CondJmpNs / 1e6, (unsigned long long)P.W530CondJmpCnt,
-            P.W530JmpNs / 1e6, (unsigned long long)P.W530JmpCnt,
-            P.W530SelNs / 1e6, (unsigned long long)P.W530SelCnt,
-            P.W530LoadRegNs / 1e6, (unsigned long long)P.W530LoadRegCnt,
-            P.W530StoreRegNs / 1e6, (unsigned long long)P.W530StoreRegCnt,
-            P.W530CopyNs / 1e6, (unsigned long long)P.W530CopyCnt,
-            P.W530MemNs / 1e6, (unsigned long long)P.W530MemCnt,
-            P.W530AluNs / 1e6, (unsigned long long)P.W530AluCnt,
-            P.W530OtherNs / 1e6, (unsigned long long)P.W530OtherCnt);
-        std::printf(
             "REAL_ELF_PASSES tag=%s x87=%.2f vec=%.2f memeff=%.2f smc=%.2f localctx=%.2f "
             "deadflagalu=%.2f alg=%.2f flagsel=%.2f ctxacc=%.2f\n",
             Tag,
@@ -1233,6 +1218,24 @@ int main() {
       const double MbOpRatio = Mb.OpLoopMs / std::max(Mb.RefUntouchedMs, 0.01);
       const double MbRefOpRatio = 6.33 / 2.83;
       const double MbOpNormPct = 100.0 * (MbOpRatio - MbRefOpRatio) / MbRefOpRatio;
+      // W529 baseline (fb21425a1, CI 52351031215):
+      // SB32: op_loop=5.04ms, total=29.76ms, deadflagalu+ra_post=0.64+1.92=2.56ms
+      // MB64: op_loop=4.91ms, total=28.09ms, deadflagalu+ra_post=0.66+1.85=2.51ms
+      const double W530OpRatio = Sb.OpLoopMs / std::max(Sb.RefUntouchedMs, 0.01);
+      const double W530RefOpRatio = 5.04 / 2.56;
+      const double W530OpNormPct = 100.0 * (W530OpRatio - W530RefOpRatio) / W530RefOpRatio;
+      const double W530TotRatio = Sb.TotalMs / std::max(Sb.RefUntouchedMs, 0.01);
+      const double W530RefTotRatio = 29.76 / 2.56;
+      const double W530TotNormPct = 100.0 * (W530TotRatio - W530RefTotRatio) / W530RefTotRatio;
+      const double W530MbOpRatio = Mb.OpLoopMs / std::max(Mb.RefUntouchedMs, 0.01);
+      const double W530MbRefOpRatio = 4.91 / 2.51;
+      const double W530MbOpNormPct = 100.0 * (W530MbOpRatio - W530MbRefOpRatio) / W530MbRefOpRatio;
+      std::printf(
+          "[PASS] Z2 W530 ExitAndRegOpOpt: funcs=%zu byte_exact=%zu/%zu "
+          "op_loop_before_ms=5.04 op_loop_after_ms=%.2f op_loop_norm_pct=%.1f "
+          "mb_op_loop_norm_pct=%.1f total_norm_pct=%.1f h3_w495_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.OpLoopMs, W530OpNormPct, W530MbOpNormPct, W530TotNormPct);
       std::printf(
           "[PASS] Z2 W529 OpLoopOpt: funcs=%zu byte_exact=%zu/%zu "
           "op_loop_before_ms=6.38 op_loop_after_ms=%.2f op_loop_norm_pct=%.1f "
