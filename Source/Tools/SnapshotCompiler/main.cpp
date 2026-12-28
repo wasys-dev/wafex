@@ -5,8 +5,10 @@
 #include "GuestIRCompiler.h"
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/X86Enums.h>
+#include <array>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 static uint64_t base;
 static const uint8_t* code;
@@ -26,6 +28,8 @@ static constexpr uint32_t kRelocatableLinkedPC = 0x02000000u;
 static constexpr uint32_t kObserveLinkedPC = 0x04000000u;
 static int64_t last_linked_pc_offset;
 static uint32_t last_linked_pc_observation;
+static std::array<uint32_t, 6> last_linked_pc_shape {};
+static std::string last_linked_pc_rejected_op;
 static bool branch_page_allowed;
 static bool need_branch_page;
 static uint64_t requested_branch_page;
@@ -307,13 +311,25 @@ extern "C" __attribute__((export_name("WafexGetLinkedPCOffsetV1"))) int64_t get_
   return last_linked_pc_offset;
 }
 
-extern "C" __attribute__((export_name("WafexGetLinkedPCObservationV1"))) uint32_t get_linked_pc_observation() {
-  return last_linked_pc_observation;
+extern "C" __attribute__((export_name("WafexGetLinkedPCObservationV1"))) uint32_t get_linked_pc_observation(uint32_t selector) {
+  if (selector == 0) return last_linked_pc_observation;
+  if (selector <= last_linked_pc_shape.size()) return last_linked_pc_shape[selector - 1];
+  if (selector == 7) return static_cast<uint32_t>(last_linked_pc_rejected_op.size());
+  // Pack the opcode name into words; no pointer into compiler memory escapes.
+  if (selector - 8 >= (last_linked_pc_rejected_op.size() + 3) / 4) return 0;
+  const size_t offset = size_t(selector - 8) * 4;
+  uint32_t word = 0;
+  for (size_t i = 0; i < 4 && offset + i < last_linked_pc_rejected_op.size(); ++i) {
+    word |= uint32_t(static_cast<uint8_t>(last_linked_pc_rejected_op[offset + i])) << (8 * i);
+  }
+  return word;
 }
 
 extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_request(uint32_t marker_mode) {
   last_linked_pc_offset = 0;
   last_linked_pc_observation = 0;
+  last_linked_pc_shape = {};
+  last_linked_pc_rejected_op.clear();
   using Frame = FEXCore::Core::CpuStateFrame;
   static_assert(sizeof(Frame) == SnapshotFrameSize && offsetof(Frame, State.rip) == SnapshotRip &&
                 offsetof(Frame, State.gregs) == SnapshotGpr && offsetof(Frame, State.xmm) == SnapshotXmm &&
@@ -478,7 +494,11 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   if (want_relocatable_pc && out.RelocatableGuestPCOffset) {
     last_linked_pc_offset = *out.RelocatableGuestPCOffset;
   }
-  if (observe_linked_pc) last_linked_pc_observation = out.LinkedPCObservation;
+  if (observe_linked_pc) {
+    last_linked_pc_observation = out.LinkedPCObservation;
+    last_linked_pc_shape = out.LinkedPCShape;
+    last_linked_pc_rejected_op = out.LinkedPCRejectedOp;
+  }
   send_result(out.WasmModuleBytes.data(), out.WasmModuleBytes.size(), out.DecodedInstructions,
               t.PostBlockCount, t.PostTotalOps, reads);
   return 0;

@@ -21,6 +21,7 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <string>
 #include <utility>
 
 namespace FEXCore::CPU {
@@ -111,6 +112,8 @@ struct Wasm64IRCompileResult {
   uint32_t PrivateGlobalCount = 0;
   std::optional<int64_t> RelocatableGuestPCOffset {};
   uint32_t LinkedPCObservation = 0;
+  std::array<uint32_t, 6> LinkedPCShape {};
+  std::string LinkedPCRejectedOp {};
 };
 
 struct WasmImportTracker {

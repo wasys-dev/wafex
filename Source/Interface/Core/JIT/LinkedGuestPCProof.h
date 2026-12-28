@@ -22,15 +22,61 @@ enum class LinkedPCProofStatus : uint32_t {
   UnsafeExit = 5,
 };
 
+// Observation only. These counts do not participate in the proof or codegen.
+// [blocks, jumps, conditional jumps, exits, call exits, return exits].
+inline std::array<uint32_t, 6> ObserveLinkedPCShape(const IR::IRListView& List,
+                                                    uint32_t& FirstUnsupported) noexcept {
+  using namespace IR;
+  std::array<uint32_t, 6> Shape {};
+  FirstUnsupported = 0;
+  for (auto [Block, Header] : List.GetBlocks()) {
+    if (!Header) continue;
+    ++Shape[0];
+    for (auto [Node, Op] : List.GetCode(Block)) {
+      if (!Op) continue;
+      switch (Op->Op) {
+      case IROps::OP_JUMP: ++Shape[1]; continue;
+      case IROps::OP_CONDJUMP: ++Shape[2]; continue;
+      case IROps::OP_EXITFUNCTION: {
+        ++Shape[3];
+        const auto Hint = List.GetOp<IROp_ExitFunction>(Node)->Hint;
+        if (Hint == BranchHint::Call) ++Shape[4];
+        if (Hint == BranchHint::Return) ++Shape[5];
+        continue;
+      }
+      // The opcode-level whitelist in ProveLinkedGuestPC. Operand failures
+      // are reported by the proof itself for a single-block candidate.
+      case IROps::OP_DUMMY: case IROps::OP_BEGINBLOCK: case IROps::OP_ENDBLOCK:
+      case IROps::OP_CODEBLOCK: case IROps::OP_INVALIDATEFLAGS:
+      case IROps::OP_GUESTOPCODE: case IROps::OP_LOADREGISTER: case IROps::OP_LOADCONTEXT:
+      case IROps::OP_STOREREGISTER: case IROps::OP_STORECONTEXT: case IROps::OP_COPY:
+      case IROps::OP_ADD: case IROps::OP_SUB: case IROps::OP_AND: case IROps::OP_OR:
+      case IROps::OP_XOR: case IROps::OP_INLINEENTRYPOINTOFFSET:
+        continue;
+      default:
+        if (!FirstUnsupported) FirstUnsupported = static_cast<uint32_t>(Op->Op) + 1;
+        break;
+      }
+    }
+  }
+  return Shape;
+}
+
 // Proof for a single post-RA x86-64 block. An offset may only feed the
 // terminal exit; all other values must originate in guest GPRs. This deliberately
 // rejects constants, flags, memory, PC-as-data, spills and unknown operations.
 // The caller must recheck the exact code bytes and page at the new entry.
 [[nodiscard]] inline std::optional<int64_t> ProveLinkedGuestPC(
     const IR::IRListView& List, uint64_t Entry, uint32_t DecodedBytes,
-    uint32_t DecodedInstructions, LinkedPCProofStatus* Status = nullptr) noexcept {
+    uint32_t DecodedInstructions, LinkedPCProofStatus* Status = nullptr,
+    uint32_t* RejectedOp = nullptr) noexcept {
+  uint32_t CurrentOp = 0;
+  if (RejectedOp) *RejectedOp = 0;
   auto Reject = [&](LinkedPCProofStatus Reason) noexcept -> std::optional<int64_t> {
     if (Status) *Status = Reason;
+    if (RejectedOp && (Reason == LinkedPCProofStatus::UnsupportedIR || Reason == LinkedPCProofStatus::UnsafeExit)) {
+      *RejectedOp = CurrentOp;
+    }
     return std::nullopt;
   };
   using namespace IR;
@@ -88,6 +134,7 @@ enum class LinkedPCProofStatus : uint32_t {
   int64_t ExitOffset = 0;
   bool SawExit = false;
   for (auto [N, H] : List.GetCode(Block)) {
+    CurrentOp = H ? static_cast<uint32_t>(H->Op) + 1 : 0;
     if (!H || ++Nodes > MaxNodes || List.GetID(N).Value >= MaxNodes ||
         (SawExit && H->Op != IROps::OP_ENDBLOCK && H->Op != IROps::OP_DUMMY)) return Reject(LinkedPCProofStatus::UnsupportedIR);
     switch (H->Op) {

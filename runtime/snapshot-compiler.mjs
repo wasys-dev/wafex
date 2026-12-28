@@ -354,6 +354,18 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
           assert(Number.isInteger(status) && status >= 0 && status < names.length);
           // Structural proof only: this does not enable code generation or authorize reuse.
           output.linkedPCObservation = names[status];
+          const get = e.WafexGetLinkedPCObservationV1;
+          if (get.length === 1) {
+            const length = get(7);
+            assert(Number.isInteger(length) && length >= 0 && length <= 128, 'invalid linked PC op name');
+            let firstUnsupportedOp = '';
+            for (let i = 0; i < length; i += 4) {
+              const word = get(8 + i / 4) >>> 0;
+              for (let j = 0; j < 4 && i + j < length; ++j) firstUnsupportedOp += String.fromCharCode((word >>> (8*j)) & 255);
+            }
+            output.linkedPCShape = Object.freeze({blocks:get(1), jumps:get(2), conditionalJumps:get(3),
+              exits:get(4), callExits:get(5), returnExits:get(6), firstUnsupportedOp:firstUnsupportedOp || null});
+          }
         }
         return output;
       } catch (err) {

@@ -786,13 +786,24 @@ struct GuestIRCompiler::Impl {
 #endif
       std::optional<int64_t> RelocOffset;
       FEXCore::CPU::LinkedPCProofStatus ProofStatus = FEXCore::CPU::LinkedPCProofStatus::NotChecked;
+      std::array<uint32_t, 6> Shape {};
+      uint32_t RejectedOp = 0;
       const bool CanEmitRelocatable = Imports.RequestRelocatableGuestPC && !Compat32 &&
           !Imports.DirectFunctionBaseIndex &&
           Imports.DirectModuleTargets.empty() && Imports.DirectModuleReturnTargets.empty() &&
           Imports.DirectModuleIndirectTargets.empty();
       if ((CanEmitRelocatable || Imports.ObserveLinkedGuestPC) && OutDecodedBytes) {
         const auto Proof = FEXCore::CPU::ProveLinkedGuestPC(*Generated.IRView, Region.EntryPC,
-            *OutDecodedBytes, OutDecodedInsns, &ProofStatus);
+            *OutDecodedBytes, OutDecodedInsns, &ProofStatus, Imports.ObserveLinkedGuestPC ? &RejectedOp : nullptr);
+        if (Imports.ObserveLinkedGuestPC) {
+          uint32_t FirstUnsupported = 0;
+          Shape = FEXCore::CPU::ObserveLinkedPCShape(*Generated.IRView, FirstUnsupported);
+          // For a multi-block graph the proof stops before inspecting nodes.
+          // Report the first unsupported data op; jumps are counted in Shape.
+          if (!RejectedOp && ProofStatus == FEXCore::CPU::LinkedPCProofStatus::NotSingleBlock) {
+            RejectedOp = FirstUnsupported;
+          }
+        }
         if (CanEmitRelocatable) {
           RelocOffset = Proof;
           BlockImports.RelocatableGuestPC = RelocOffset.has_value();
@@ -802,6 +813,11 @@ struct GuestIRCompiler::Impl {
           *Generated.IRView, Region.EntryPC, false, std::nullopt, BlockImports, FEXCore::IR::OpSize::i64Bit);
       OutCompilation.RelocatableGuestPCOffset = RelocOffset;
       OutCompilation.LinkedPCObservation = static_cast<uint32_t>(ProofStatus);
+      OutCompilation.LinkedPCShape = Shape;
+      if (RejectedOp) {
+        const auto Name = FEXCore::IR::GetName(static_cast<FEXCore::IR::IROps>(RejectedOp - 1));
+        OutCompilation.LinkedPCRejectedOp.assign(Name.data(), Name.size());
+      }
       return true;
     }
 
@@ -1579,6 +1595,8 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       : Builder.FinalizeWithGlobals(PrivateGlobals);
   Result.RelocatableGuestPCOffset = Compilation.RelocatableGuestPCOffset;
   Result.LinkedPCObservation = Compilation.LinkedPCObservation;
+  Result.LinkedPCShape = Compilation.LinkedPCShape;
+  Result.LinkedPCRejectedOp = Compilation.LinkedPCRejectedOp;
   Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
   if (CacheActive) {
     (void)BlockCache.Store(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(Arch), Result.WasmModuleBytes);

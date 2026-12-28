@@ -95,7 +95,22 @@ try {
     assert(['proven','invalidExtent','notSingleBlock','unsupportedIR','unsafeExit']
       .includes(observed.linkedPCObservation));
     if (!flags.multiblock) assert.equal(observed.linkedPCObservation, 'proven');
+    if (!flags.multiblock) assert.deepEqual(observed.linkedPCShape, {
+      blocks:1, jumps:0, conditionalJumps:0, exits:1, callExits:0, returnExits:0, firstUnsupportedOp:null,
+    });
     assert.equal(observed.relocatablePC, undefined);
+  }
+  // Observe a branch graph without relaxing the single-block proof or changing
+  // its emitted module. Jump topology is reported separately from data ops.
+  {
+    const bytes = Buffer.from('74034889d84889d1', 'hex'); // jz +3; mov rax,rbx; mov rcx,rdx
+    const flags = {multiblock:true, hoistFastMem:true, tailChaining:true};
+    const ordinary = reference.compile(a, bytes, 3, 1, flags);
+    const observed = compiler.compile(a, bytes, 3, 1, {...flags, observeLinkedPC:true});
+    assert.deepEqual(observed.block, ordinary.block);
+    assert(observed.linkedPCShape.blocks >= 1);
+    assert(observed.linkedPCShape.conditionalJumps + observed.linkedPCShape.exits >= 1);
+    if (observed.linkedPCShape.blocks > 1) assert.equal(observed.linkedPCObservation, 'notSingleBlock');
   }
   // RIP as data, a memory load, an immediate, indirect exit and a call must
   // retain the ordinary module, without a relocation proof.
@@ -110,6 +125,10 @@ try {
     assert.deepEqual(requested.block, ordinary.block, 'fallback changed: '+hex);
     const observed = compiler.compile(a, bytes, count, 1, {observeLinkedPC:true});
     assert.notEqual(observed.linkedPCObservation, 'proven', hex);
+    assert(observed.linkedPCShape.blocks >= 1, hex);
+    if (hex === '48b80100000000000000') {
+      assert.match(observed.linkedPCShape.firstUnsupportedOp, /^(Inline)?Constant$/, hex);
+    }
     assert.deepEqual(observed.block, ordinary.block, 'observation changed: '+hex);
   }
   console.log('SNAPSHOT_LINKED_PC_OK');
