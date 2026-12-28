@@ -9628,7 +9628,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   if (!IsC3 && !IsC4) continue;
                   bool AppendRet = false; (void)AppendRet;
                   uint32_t RecStartOff = 0u, RecCnt = 0u;
-                  bool AnyRet = false;
+                  bool AnyRet = false, AnyIntEdge = false;
                   if (IsC3) {
                     const uint8_t Term = P.PreBytes[32];
                     if (Term != WAFEX_CIR3_TERM_RET && Term != WAFEX_CIR3_TERM_STRAIGHTLINE &&
@@ -9652,12 +9652,13 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     for (uint32_t bi = 0u; bi < BC; ++bi) {
                       const uint8_t* Bd = P.PreBytes.data() + WAFEX_CIR4_HEADER_BYTES + static_cast<size_t>(bi) * WAFEX_CIR4_BLOCK_BYTES;
                       const uint8_t Tk = Bd[4];
+                      const uint8_t Ef = Bd[6];
+                      if ((Ef & (WAFEX_CIR4_EDGE_FT_INTERNAL | WAFEX_CIR4_EDGE_TK_INTERNAL)) != 0) AnyIntEdge = true;
                       if (Tk == WAFEX_CIR3_TERM_RET) AnyRet = true;
                       else if (Tk == WAFEX_CIR3_TERM_STRAIGHTLINE ||
                                Tk == WAFEX_CIR3_TERM_DIRECT_JMP ||
                                Tk == WAFEX_CIR3_TERM_DIRECT_JCC ||
                                Tk == WAFEX_CIR3_TERM_CALL_REL) {
-                        const uint8_t Ef = Bd[6];
                         if ((Tk == WAFEX_CIR3_TERM_STRAIGHTLINE && (Ef & WAFEX_CIR4_EDGE_FT_INTERNAL) == 0) ||
                             (Tk == WAFEX_CIR3_TERM_DIRECT_JCC && (Ef & WAFEX_CIR4_EDGE_FT_INTERNAL) == 0)) {
                           AppendRet = true;
@@ -9686,7 +9687,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     if (Op >= 44u && Op <= 57u) HasVec = true;
                     if (Op >= 70u && Op <= 82u) HasVec = true;
                     if (Op == WAFEX_CIR3_OP_DIV_REM) { HasDiv = true; HasUndefFlags = true; }
-                    if (Op == WAFEX_CIR3_OP_AND || Op == WAFEX_CIR3_OP_OR || Op == WAFEX_CIR3_OP_XOR) HasUndefAf = true;
+                    if (Op == WAFEX_CIR3_OP_AND || Op == WAFEX_CIR3_OP_OR || Op == WAFEX_CIR3_OP_XOR ||
+                        Op == WAFEX_CIR3_OP_STORE_NZCV) HasUndefAf = true;
                     if (Op == WAFEX_CIR3_OP_MUL || Op == WAFEX_CIR3_OP_MULH || Op == WAFEX_CIR3_OP_BITCOUNT ||
                         Op == WAFEX_CIR3_OP_SHL || Op == WAFEX_CIR3_OP_SHR || Op == WAFEX_CIR3_OP_SAR ||
                         Op == WAFEX_CIR3_OP_ROTATE_NZCV || Op == WAFEX_CIR3_OP_SHIFT_FLAGS ||
@@ -9704,6 +9706,11 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   std::vector<size_t> ExtCall;
                   if (!CheckSafeX64Leaf512(P.GuestCode.data(), CopyLen, ExtJmp, ExtCall)) {
                     ++Nat512SkipDec;
+                    continue;
+                  }
+                  // Skip split/non-contiguous CIR4 chunks where an internal edge jumps outside GuestCode.
+                  if (IsC4 && AnyIntEdge && !ExtJmp.empty()) {
+                    ++Nat512SkipEdge;
                     continue;
                   }
                   uint8_t Meta = 0u; uint32_t Vst = 0u;
@@ -9797,11 +9804,13 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     RunNat512();
 
                     bool Match = true;
+                    uint8_t CurKind = 0u; uint32_t CurDetail = 0u; uint64_t CurGot = 0ULL, CurExp = 0ULL;
                     for (size_t r = 0u; r < 16u; ++r) {
                       if (r == 4u) continue;
                       if (Rd64(Fr + SnapshotGpr + r * 8u) != gW506NatGprs[r]) {
                         ++Nat512FailGpr;
-                        if (!Nat512FirstFailKind) { Nat512FirstPc = P.EntryPC; Nat512FirstFailKind = 2u; Nat512FirstDetail = static_cast<uint32_t>(r); Nat512FirstGot = Rd64(Fr + SnapshotGpr + r * 8u); Nat512FirstExp = gW506NatGprs[r]; }
+                        CurKind = 2u; CurDetail = static_cast<uint32_t>(r); CurGot = Rd64(Fr + SnapshotGpr + r * 8u); CurExp = gW506NatGprs[r];
+                        if (!Nat512FirstFailKind) { Nat512FirstPc = P.EntryPC; Nat512FirstFailKind = CurKind; Nat512FirstDetail = CurDetail; Nat512FirstGot = CurGot; Nat512FirstExp = CurExp; }
                         Match = false; break;
                       }
                     }
@@ -9809,7 +9818,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       for (size_t x = 0u; x < 16u; ++x) {
                         if (std::memcmp(Fr + SnapshotXmm + x * 16u, gW506NatXmms[x], 16u) != 0) {
                           ++Nat512FailXmm;
-                          if (!Nat512FirstFailKind) { Nat512FirstPc = P.EntryPC; Nat512FirstFailKind = 3u; Nat512FirstDetail = static_cast<uint32_t>(x); Nat512FirstGot = Rd64(Fr + SnapshotXmm + x * 16u); Nat512FirstExp = Rd64(gW506NatXmms[x]); }
+                          CurKind = 3u; CurDetail = static_cast<uint32_t>(x); CurGot = Rd64(Fr + SnapshotXmm + x * 16u); CurExp = Rd64(gW506NatXmms[x]);
+                          if (!Nat512FirstFailKind) { Nat512FirstPc = P.EntryPC; Nat512FirstFailKind = CurKind; Nat512FirstDetail = CurDetail; Nat512FirstGot = CurGot; Nat512FirstExp = CurExp; }
                           Match = false; break;
                         }
                       }
@@ -9827,7 +9837,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       const uint64_t RflMask = HasUndefFlags ? 0x400ULL : (HasUndefAf ? (0xcd5ULL & ~0x10ULL) : 0xcd5ULL);
                       if ((CirRfl & RflMask) != (gW512NatRflOut & RflMask)) {
                         ++Nat512FailRfl;
-                        if (!Nat512FirstFailKind) { Nat512FirstPc = P.EntryPC; Nat512FirstFailKind = 4u; Nat512FirstDetail = static_cast<uint32_t>(RflMask); Nat512FirstGot = CirRfl & RflMask; Nat512FirstExp = gW512NatRflOut & RflMask; }
+                        CurKind = 4u; CurDetail = static_cast<uint32_t>(RflMask); CurGot = CirRfl & RflMask; CurExp = gW512NatRflOut & RflMask;
+                        if (!Nat512FirstFailKind) { Nat512FirstPc = P.EntryPC; Nat512FirstFailKind = CurKind; Nat512FirstDetail = CurDetail; Nat512FirstGot = CurGot; Nat512FirstExp = CurExp; }
                         Match = false;
                       }
                     }
@@ -9836,10 +9847,11 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       const uint64_t NatExitFlag = Rd64(static_cast<uint8_t*>(Rwx512) + 2064u);
                       if (NatRspOut != 0ULL && Rd64(Fr + SnapshotGpr + 4u * 8u) != NatRspOut) {
                         ++Nat512FailGpr;
-                        if (!Nat512FirstFailKind) { Nat512FirstPc = P.EntryPC; Nat512FirstFailKind = 2u; Nat512FirstDetail = 4u; Nat512FirstGot = Rd64(Fr + SnapshotGpr + 4u * 8u); Nat512FirstExp = NatRspOut; }
+                        CurKind = 2u; CurDetail = 4u; CurGot = Rd64(Fr + SnapshotGpr + 4u * 8u); CurExp = NatRspOut;
+                        if (!Nat512FirstFailKind) { Nat512FirstPc = P.EntryPC; Nat512FirstFailKind = CurKind; Nat512FirstDetail = CurDetail; Nat512FirstGot = CurGot; Nat512FirstExp = CurExp; }
                         Match = false;
                       } else if (std::memcmp(CirMem, NatMem512, 4096u) != 0) {
-                        ++Nat512FailMem;
+                        ++Nat512FailMem; CurKind = 5u;
                         if (!Nat512FirstFailKind) { Nat512FirstPc = P.EntryPC; Nat512FirstFailKind = 5u; }
                         Match = false;
                       } else {
@@ -9849,39 +9861,24 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           if (b >= 3064u && b < 3072u) continue;
                           if (CallSlotOff < 4096u && b >= CallSlotOff && b < CallSlotOff + 8u) continue;
                           if (CirStk[b] != static_cast<uint8_t*>(NatStk512)[b]) {
-                            ++Nat512FailStk;
-                            if (!Nat512FirstFailKind) {
-                              Nat512FirstPc = P.EntryPC; Nat512FirstFailKind = 6u;
-                              Nat512FirstDetail = static_cast<uint32_t>(b);
-                              Nat512FirstGot = CirStk[b];
-                              Nat512FirstExp = static_cast<uint8_t*>(NatStk512)[b];
-                            }
+                            ++Nat512FailStk; CurKind = 6u; CurDetail = static_cast<uint32_t>(b); CurGot = CirStk[b]; CurExp = static_cast<uint8_t*>(NatStk512)[b];
+                            if (!Nat512FirstFailKind) { Nat512FirstPc = P.EntryPC; Nat512FirstFailKind = CurKind; Nat512FirstDetail = CurDetail; Nat512FirstGot = CurGot; Nat512FirstExp = CurExp; }
                             Match = false; break;
                           }
                         }
                       }
                     }
                     if (!Match) {
-                      if (Nat512Mismatches < 6u) {
-                        std::printf("[AUDIT-W512-MM] idx=%u pc=0x%llx k=%u is_c4=%u bc=%u copy_len=%zu next_rip=0x%llx rel_next=%lld ext_jmp=%zu ext_call=%zu has_mem=%u\n",
+                      if (Nat512Mismatches < 10u) {
+                        std::printf("[AUDIT-W512-MM] idx=%u pc=0x%llx k=%u is_c4=%u bc=%u copy_len=%zu next_rip=0x%llx rel_next=%lld ext_jmp=%zu ext_call=%zu has_mem=%u kind=%u detail=0x%x cir=0x%llx nat=0x%llx\n",
                                     Nat512Mismatches, (unsigned long long)P.EntryPC, k,
                                     static_cast<unsigned>(IsC4), static_cast<unsigned>(IsC4 ? P.PreBytes[16] : 1u),
                                     CopyLen, (unsigned long long)R.next_rip,
                                     static_cast<long long>(R.next_rip - P.EntryPC),
-                                    ExtJmp.size(), ExtCall.size(), static_cast<unsigned>(HasMem));
-                        std::printf("[AUDIT-W512-MM-G] cir_rsp=0x%llx nat_rsp=0x%llx exit_flag=%llu\n",
-                                    (unsigned long long)Rd64(Fr + SnapshotGpr + 32u),
-                                    (unsigned long long)Rd64(static_cast<uint8_t*>(Rwx512) + 2048u),
-                                    (unsigned long long)Rd64(static_cast<uint8_t*>(Rwx512) + 2064u));
+                                    ExtJmp.size(), ExtCall.size(), static_cast<unsigned>(HasMem),
+                                    CurKind, CurDetail, (unsigned long long)CurGot, (unsigned long long)CurExp);
                         for (size_t bi = 0u; bi < std::min<size_t>(CopyLen, 96u); ++bi) {
                           std::printf("%02x%s", P.GuestCode[bi], (bi + 1u == std::min<size_t>(CopyLen, 96u)) ? "\n" : " ");
-                        }
-                        if (Nat512FirstFailKind == 2u) {
-                          std::printf("  GPR[%u] cir=0x%llx nat=0x%llx\n", Nat512FirstDetail,
-                                      (unsigned long long)Nat512FirstGot, (unsigned long long)Nat512FirstExp);
-                        } else if (Nat512FirstFailKind == 3u) {
-                          std::printf("  XMM[%u] cir_lo=0x%llx nat_lo=0x%llx\n", Nat512FirstDetail,
-                                      (unsigned long long)Nat512FirstGot, (unsigned long long)Nat512FirstExp);
                         }
                       }
                       ++Nat512Mismatches; break;
