@@ -20072,39 +20072,37 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       // `other` markers/inline constants. Fast-path pure no-op markers and
       // guest-opcode RIP updates directly without entering EmitBlockOp or
       // running span/MXCSR/alias/invalidation checks (100% byte-exact).
-      switch (IROp->Op) {
-      case IR::IROps::OP_BEGINBLOCK:
-      case IR::IROps::OP_ENDBLOCK:
-      case IR::IROps::OP_INVALIDATEFLAGS:
-      case IR::IROps::OP_INLINECONSTANT:
-      case IR::IROps::OP_INLINEENTRYPOINTOFFSET:
-        if (Context.SawTerminator) {
-          Idx = BlockOps.size();
-        }
-        continue;
-      case IR::IROps::OP_GUESTOPCODE:
-        if (Context.SawTerminator) {
-          Idx = BlockOps.size();
+      if (!Context.SawTerminator && Context.SkipStackPushUntil == nullptr &&
+          Context.SkipStackPopOps == 0 && !DeferredTail && !DeferredCondTail &&
+          !DirectJumpTable && CoalescedNTCount <= 1 &&
+          Context.VerifiedAlign16BaseKey == 0 && Context.FlushedF32XmmMask == 0) {
+        switch (IROp->Op) {
+        case IR::IROps::OP_BEGINBLOCK:
+        case IR::IROps::OP_ENDBLOCK:
+        case IR::IROps::OP_INVALIDATEFLAGS:
+        case IR::IROps::OP_INLINECONSTANT:
+        case IR::IROps::OP_INLINEENTRYPOINTOFFSET:
           continue;
-        }
+        case IR::IROps::OP_GUESTOPCODE:
 #if defined(WAFEX_SNAPSHOT_COMPILER)
-        if (RepEntryFlagsBase == 0u && !PendingMaskedLoadDstLocal.has_value())
+          if (RepEntryFlagsBase == 0u && !PendingMaskedLoadDstLocal.has_value())
 #endif
-        {
-          const auto* Marker = IR.GetOp<IR::IROp_GuestOpcode>(CodeNode);
-          Require(Marker != nullptr, "Wasm64 GuestOpcode marker missing payload");
-          Context.CurrentGuestRIP =
-            ResolveSignedGuestOffset(GuestEntry, static_cast<uint32_t>(Marker->GuestEntryOffset));
-          Context.PendingGuestRIP = true;
-          if (Context.CurrentBlockSeenMarker) {
-            ++Context.CurrentBlockCompletedInsns;
+          {
+            const auto* Marker = IR.GetOp<IR::IROp_GuestOpcode>(CodeNode);
+            Require(Marker != nullptr, "Wasm64 GuestOpcode marker missing payload");
+            Context.CurrentGuestRIP =
+              ResolveSignedGuestOffset(GuestEntry, static_cast<uint32_t>(Marker->GuestEntryOffset));
+            Context.PendingGuestRIP = true;
+            if (Context.CurrentBlockSeenMarker) {
+              ++Context.CurrentBlockCompletedInsns;
+            }
+            Context.CurrentBlockSeenMarker = true;
+            continue;
           }
-          Context.CurrentBlockSeenMarker = true;
-          continue;
+          break;
+        default:
+          break;
         }
-        break;
-      default:
-        break;
       }
       Context.EntryColdReloadGPRMask = PendingEntryColdReloadGPRMask;
       // H2-w341 P0: Never run 64-bit WholeSpan planning/emission inside an active ZeroCallMru
