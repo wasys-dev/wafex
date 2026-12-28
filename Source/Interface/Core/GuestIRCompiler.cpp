@@ -44,6 +44,7 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/HostFeatures.h>
 #include <FEXCore/Core/SignalDelegator.h>
+#include <FEXCore/Core/X86Enums.h>
 #include <FEXCore/Debug/InternalThreadState.h>
 #include <FEXCore/HLE/SyscallHandler.h>
 #include <FEXCore/IR/IR.h>
@@ -991,6 +992,30 @@ struct GuestIRCompiler::Impl {
         const bool IsClosed = CapturedIRListSnapshot::IsIRViewMultiblockClosed(
             *Generated.IRView, Region.BasePC, Region.CodeSize, false);
         Meta.MultiblockClosed = IsClosed;
+        // Record ProducerMaxInstructions=32 only when the decoder proved a
+        // complete, closed, non-truncated single block strictly below 32 insns
+        // with a terminal exit (Return or indirect dynamic jump).
+        const auto* BlockInfo = Thread->FrontendDecoder
+            ? Thread->FrontendDecoder->GetDecodedBlockInfo() : nullptr;
+        if (Arch == FEXCore::GuestArch::X86_64 && !Compat32 && IsClosed &&
+            ReuseStoreKeyTemplate->BudgetContextSafe &&
+            Region.MaxInstructions == 32u &&
+            ReuseStoreKeyTemplate->MaxInstructions == Region.MaxInstructions &&
+            OutDecodedInsns > 0u && OutDecodedInsns < Region.MaxInstructions &&
+            Region.EntryPC == Region.BasePC && Region.CodeSize > 0u &&
+            Region.CodeSize <= 4096ULL - (Region.EntryPC & 4095ULL) &&
+            Region.CodeSize <= UINT64_MAX - Region.EntryPC &&
+            BlockInfo && BlockInfo->Is64BitMode &&
+            BlockInfo->Blocks.size() == 1u && BlockInfo->CodePages.size() == 1u &&
+            *BlockInfo->CodePages.begin() == (Region.EntryPC & ~4095ULL)) {
+          const auto& Block = BlockInfo->Blocks[0];
+          using Status = FEXCore::Frontend::Decoder::DecodedBlockStatus;
+          if (Block.BlockStatus == Status::SUCCESS && Block.Entry == Region.EntryPC &&
+              Block.Size == ProvenSpan && Block.NumInstructions == OutDecodedInsns &&
+              CapturedIRListSnapshot::IsTerminalExitForBudgetProof(*Generated.IRView)) {
+            Meta.ProducerMaxInstructions = Region.MaxInstructions;
+          }
+        }
         ColdFrontendReuseKey StoreKey = *ReuseStoreKeyTemplate;
         StoreKey.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
         StoreKey.EnableMultiblock = false;
@@ -1690,6 +1715,17 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     ReuseKey.Page2Size = 0u;
     ReuseKey.GuestBytes.assign(Code, Code + CodeSize);
     ReuseKey.MaxInstructions = MaxInstructions;
+    // Independent producer & consumer safety gate for the narrow 32 -> 64
+    // budget exception (no speculative GPRs, alternate ISA, TF, or debugger).
+    ReuseKey.BudgetContextSafe =
+        !IsThumb && LiveSpecGPRs.empty() && !Compat32 &&
+        !Impl_->PreRACir3Mode.HasTrapFlag &&
+        !FEXCore::Context::BLOCK_DEBUGGING &&
+        !Impl_->CtxImpl->Config.SingleStepConfig() &&
+        !Impl_->CtxImpl->Config.GdbServer() &&
+        Impl_->Thread && Impl_->Thread->CurrentFrame &&
+        !Impl_->Thread->CurrentFrame->State.flags[FEXCore::X86State::RFLAG_TF_RAW_LOC];
+    ReuseKey.BudgetMemoryPages = MemoryPages;
     ReuseKey.Compat32 = Compat32;
     ReuseKey.EnableMultiblock = EnableMultiblock;
     ReuseKey.EnableTailChaining = EnableTailChaining;

@@ -47,6 +47,11 @@ struct ColdFrontendReuseKey {
 
   // Compile options affecting frontend decoding / IR semantics.
   uint32_t MaxInstructions {0};
+  // Set true only after verifying Arch==X86_64 and all unkeyed frontend
+  // inputs (!IsThumb, no LiveSpecGPRs, !Compat32, !HasTrapFlag,
+  // !BLOCK_DEBUGGING, !SingleStepConfig, !GdbServer, !RFLAG_TF_RAW_LOC).
+  bool BudgetContextSafe {false};
+  uint64_t BudgetMemoryPages {0};
   bool Compat32 {false};
   bool EnableMultiblock {false};
   // True ONLY when a single-block decode is provably closed with no
@@ -80,6 +85,10 @@ struct ColdFrontendArtifact {
   uint64_t PageAuthFlags {0};
   bool HasTrailingPartialInsn {false};
   bool WasPostRA {false};
+  bool MultiblockClosed {false};
+  // Nonzero (32) ONLY when the producer proved a complete, closed,
+  // non-truncated, terminal-exit single block strictly shorter than 32.
+  uint32_t ProducerMaxInstructions {0};
   std::vector<uint8_t> Payload {};
 };
 
@@ -179,7 +188,8 @@ private:
   [[nodiscard]] static bool IsKeyWellFormed(const ColdFrontendReuseKey& Key) noexcept;
   [[nodiscard]] static ReuseRejectReason ValidateMatch(const ColdFrontendReuseKey& Stored,
                                                        const ColdFrontendReuseKey& Query,
-                                                       bool AllowCommonFrontend = false) noexcept;
+                                                       bool AllowCommonFrontend = false,
+                                                       const ColdFrontendArtifact* StoredArtifact = nullptr) noexcept;
   [[nodiscard]] static bool RangesOverlap(uint64_t ABase, uint64_t ASize,
                                           uint64_t BBase, uint64_t BSize) noexcept;
   [[nodiscard]] static bool PointInRange(uint64_t Point, uint64_t Base, uint64_t Size) noexcept;

@@ -462,9 +462,62 @@ int main() {
     CHECK(OpenMb.Success && !OpenMb.Telemetry.ReusedFrontendIR);
     CHECK(OpenMb.Telemetry.FrontendDecodeCount == 1u);
     CHECK(Session.SessionStats().ConsumerRejects > RejBefore);
+
+    // Part 5: Narrow cold 32 -> linked 64 budget equivalence proof + negative 32-insn cutoff.
+    std::fprintf(stderr, "[STEP] part5 budget-32-to-64\n"); std::fflush(stderr);
+    constexpr uint64_t kBudgetPC = 0x5100d000ULL;
+    constexpr uint64_t kCutoffPC = 0x5100e000ULL;
+    uint8_t kCutoff[35];
+    std::memset(kCutoff, 0x90, 34);
+    kCutoff[34] = 0xc3;
+
+    Compiler.SetColdFrontendReuseSession(nullptr);
+    Compiler.SetPreRACir3Mode({false, false, false, false});
+    const auto Budget64Base = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, kRdtsc, sizeof(kRdtsc), kBudgetPC, kBudgetPC, 64u,
+        false, 4, /*EnableTailChaining=*/true, {},
+        Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false,
+        /*EnableMultiblock=*/true);
+    CHECK(Budget64Base.Success && Budget64Base.Telemetry.PostRA);
+
+    Compiler.SetColdFrontendReuseSession(&Session, kSess, kEpoch, kAuth);
+    Compiler.SetPreRACir3Mode({true, false, false, false});
+    const auto Prod32 = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, kRdtsc, sizeof(kRdtsc), kBudgetPC, kBudgetPC, 32u);
+    CHECK(Prod32.Success && !Prod32.ShortCircuitedBeforeRA && Prod32.Telemetry.PreRAHookInvoked);
+
+    const uint64_t HitsBefore32 = Session.SessionStats().ConsumerHits;
+    Compiler.SetPreRACir3Mode({false, false, false, false});
+    const auto Reused64 = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, kRdtsc, sizeof(kRdtsc), kBudgetPC, kBudgetPC, 64u,
+        false, 4, /*EnableTailChaining=*/true, {},
+        Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false,
+        /*EnableMultiblock=*/true);
+    CHECK(Reused64.Success && Reused64.Telemetry.ReusedFrontendIR);
+    CHECK(Reused64.Telemetry.FrontendDecodeCount == 0u && Reused64.Telemetry.RARunCount == 0u);
+    CHECK(Reused64.WasmModuleBytes == Budget64Base.WasmModuleBytes);
+    CHECK(Session.SessionStats().ConsumerHits == HitsBefore32 + 1u);
+
+    // Negative 32-insn cutoff: 34x NOP + RET at count=32 -> count=64 MUST reject.
+    Compiler.SetPreRACir3Mode({true, false, false, false});
+    const auto ProdCut = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, kCutoff, sizeof(kCutoff), kCutoffPC, kCutoffPC, 32u);
+    CHECK(ProdCut.Success && !ProdCut.ShortCircuitedBeforeRA);
+    const uint64_t RejBeforeCut = Session.SessionStats().ConsumerRejects;
+    Compiler.SetPreRACir3Mode({false, false, false, false});
+    const auto AfterCut = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, kCutoff, sizeof(kCutoff), kCutoffPC, kCutoffPC, 64u,
+        false, 4, /*EnableTailChaining=*/true, {},
+        Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false,
+        /*EnableMultiblock=*/true);
+    CHECK(AfterCut.Success && !AfterCut.Telemetry.ReusedFrontendIR);
+    CHECK(AfterCut.Telemetry.FrontendDecodeCount == 1u);
+    CHECK(AfterCut.DecodedInstructions == 35u);
+    CHECK(Session.SessionStats().ConsumerRejects > RejBeforeCut);
+
     Compiler.SetColdFrontendReuseSession(nullptr);
   }
 
-  std::puts("PASS [Z2_W487_PRERA_CIR3_E2E] hits=6 declines=4 reuse=1 common_frontend=1");
+  std::puts("PASS [Z2_W487_PRERA_CIR3_E2E] hits=6 declines=4 reuse=1 common_frontend=1 budget_32_to_64=1");
   return 0;
 }
