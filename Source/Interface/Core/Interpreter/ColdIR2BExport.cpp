@@ -267,6 +267,29 @@ struct LoweredBlock {
       (!Conditional && (Blocks.size() != 1u ||
        (Kind != Cir3TermKind::StraightLine && Kind != Cir3TermKind::DirectJmp)))) return 0u;
 
+  // Cheap rejection only: the emitted CIR must be compatible with the
+  // supported full-width GPR-copy / register-ALU / zero-offset-load subset.
+  // This is not a provenance proof: even matching records must pass the
+  // complete IR and exit-source checks below. In particular, a numeric
+  // constant can equal a PC without being relocatable.
+  for (const auto& R : B.Records) {
+    if (R.Width != 8u || R.FlagsMode != 0u || R.Reserved != 0u || R.Imm != 0u) return 0u;
+    switch (static_cast<Cir3Op>(R.Op)) {
+    case Cir3Op::Copy:
+    case Cir3Op::Load:
+      if (R.Src2 != 0u) return 0u;
+      break;
+    case Cir3Op::Add:
+    case Cir3Op::Sub:
+    case Cir3Op::And:
+    case Cir3Op::Or:
+    case Cir3Op::Xor:
+      break;
+    default:
+      return 0u;
+    }
+  }
+
   // First establish the *source* of every exit and the exact CFG. A target
   // is accepted only when it is a full-width inline entry offset. Check its
   // mathematical sum as well as the emitted address (no wrap or truncation).
@@ -313,29 +336,40 @@ struct LoweredBlock {
   if ((GuestOps && GuestOps != Input.ExpectedGuestInsns) || TargetCount != (Conditional ? 2u : 1u) ||
       CondCount != (Conditional ? 1u : 0u)) return 0u;
 
-  // Whitelist only 64-bit GPR copies and structural nodes. Check every value
-  // input as well: no PC-derived value may escape into the body, even through
-  // a Copy or a physical-register immediate. Reject all other operations,
-  // including memory, flags, constants, truncation, calls, returns and all
-  // non-inline entry offsets. A later optimizer cannot hide an entry offset
-  // in an accepted literal: no literal-producing operation is permitted.
+  // Track the actual PostRA GPR slots, including operands encoded as
+  // physical-register immediates by register allocation. These are register
+  // identifiers, never numeric IR constants. Only architectural GPRs are
+  // initially known; a temporary is usable only after a proved definition.
+  // Every accepted definition depends solely on those GPRs or on an explicit
+  // zero-offset load from one. No PC value is allowed into this dataflow.
+  uint64_t KnownSlots = (uint64_t{1} << kGuestGPRCount) - 1u;
+  std::array<Ref, kCir3MaxRecords * 2u> ProvenNodes{};
+  size_t ProvenCount = 0u;
   auto GprSlot = [](std::optional<uint8_t> Slot) {
     return Slot && (*Slot < kGuestGPRCount || *Slot >= kGuestFixedGPRCount);
   };
-  auto IsLoad = [&](OrderedNodeWrapper V) {
-    if (V.IsInvalid() || V.IsImmediate()) return false;
-    const auto* H = IR.GetOp<IROp_Header>(V);
-    if (!H || H->Op != IROps::OP_LOADREGISTER || H->Size != OpSize::i64Bit) return false;
-    const auto* L = IR.GetOp<IROp_LoadRegister>(V);
-    return L->Class == RegClass::GPR && L->Reg < kGuestGPRCount && GprSlot(TryResolveRegSlot(IR, V));
+  auto IsKnown = [&](OrderedNodeWrapper V) {
+    if (V.IsInvalid() || V.HasKill() || (V.IsImmediate() && V.GetImmediate() > UINT8_MAX)) return false;
+    const auto Slot = TryResolveRegSlot(IR, V);
+    if (!GprSlot(Slot) || (KnownSlots & (uint64_t{1} << *Slot)) == 0u) return false;
+    if (V.IsImmediate()) return true;
+    const Ref Node = IR.GetNode(V);
+    for (size_t N = 0; N < ProvenCount; ++N) if (ProvenNodes[N] == Node) return true;
+    return false;
   };
-  auto IsCopyOfLoad = [&](OrderedNodeWrapper V) {
-    if (IsLoad(V)) return true;
-    if (V.IsInvalid() || V.IsImmediate()) return false;
-    const auto* H = IR.GetOp<IROp_Header>(V);
-    if (!H || H->Op != IROps::OP_COPY || H->Size != OpSize::i64Bit ||
-        !GprSlot(TryResolveRegSlot(IR, V))) return false;
-    return IsLoad(IR.GetOp<IROp_Copy>(V)->Source);
+  auto Define = [&](Ref Node) {
+    const auto Slot = SlotForPhysReg(PhysicalRegister(Node));
+    if (!GprSlot(Slot) || ProvenCount >= ProvenNodes.size()) return false;
+    KnownSlots |= uint64_t{1} << *Slot;
+    ProvenNodes[ProvenCount++] = Node;
+    return true;
+  };
+  auto Binary = [&](Ref Node, const auto* Op) {
+    return IsKnown(Op->Src1) && IsKnown(Op->Src2) && Define(Node);
+  };
+  auto Load = [&](Ref Node, const auto* Op) {
+    return Op->Class == RegClass::GPR && Op->Offset.IsInvalid() &&
+           IsKnown(Op->Addr) && Define(Node);
   };
   for (size_t I = 0; I < Blocks.size(); ++I) {
     for (auto [CN, H] : IR.GetCode(Blocks[I].Node)) {
@@ -353,19 +387,51 @@ struct LoweredBlock {
         if (!Matched || H->Size != OpSize::i64Bit) return 0u;
         break;
       }
-      case IROps::OP_LOADREGISTER:
-        if (I != 0u || !IsLoad(IR.WrapNode(CN))) return 0u;
+      case IROps::OP_LOADREGISTER: {
+        const auto* L = IR.GetOp<IROp_LoadRegister>(CN);
+        if (I != 0u || H->Size != OpSize::i64Bit || L->Class != RegClass::GPR ||
+            L->Reg >= kGuestGPRCount || !Define(CN)) return 0u;
         break;
+      }
       case IROps::OP_COPY:
-        if (I != 0u || !IsCopyOfLoad(IR.WrapNode(CN))) return 0u;
+        if (I != 0u || H->Size != OpSize::i64Bit ||
+            !IsKnown(IR.GetOp<IROp_Copy>(CN)->Source) || !Define(CN)) return 0u;
         break;
       case IROps::OP_STOREREGISTER: {
         const PhysicalRegister Dst(CN);
         if (I != 0u || H->Size != OpSize::i64Bit || Dst.AsRegClass() != RegClass::GPRFixed ||
-            Dst.Reg >= kGuestGPRCount || !IsCopyOfLoad(IR.GetOp<IROp_StoreRegister>(CN)->Value)) return 0u;
+            Dst.Reg >= kGuestGPRCount || !IsKnown(IR.GetOp<IROp_StoreRegister>(CN)->Value)) return 0u;
+        KnownSlots |= uint64_t{1} << Dst.Reg;
         break;
       }
-      default: return 0u;
+      case IROps::OP_ADD:
+        if (I != 0u || H->Size != OpSize::i64Bit || !Binary(CN, IR.GetOp<IROp_Add>(CN))) return 0u;
+        break;
+      case IROps::OP_SUB:
+        if (I != 0u || H->Size != OpSize::i64Bit || !Binary(CN, IR.GetOp<IROp_Sub>(CN))) return 0u;
+        break;
+      case IROps::OP_AND:
+        if (I != 0u || H->Size != OpSize::i64Bit || !Binary(CN, IR.GetOp<IROp_And>(CN))) return 0u;
+        break;
+      case IROps::OP_OR:
+        if (I != 0u || H->Size != OpSize::i64Bit || !Binary(CN, IR.GetOp<IROp_Or>(CN))) return 0u;
+        break;
+      case IROps::OP_XOR:
+        if (I != 0u || H->Size != OpSize::i64Bit || !Binary(CN, IR.GetOp<IROp_Xor>(CN))) return 0u;
+        break;
+      case IROps::OP_LOADMEM:
+        if (I != 0u || H->Size != OpSize::i64Bit || !Load(CN, IR.GetOp<IROp_LoadMem>(CN))) return 0u;
+        break;
+      case IROps::OP_LOADMEMTSO:
+        if (I != 0u || H->Size != OpSize::i64Bit || !Load(CN, IR.GetOp<IROp_LoadMemTSO>(CN))) return 0u;
+        break;
+      case IROps::OP_WASMLOADMEM:
+        if (I != 0u || H->Size != OpSize::i64Bit || !Load(CN, IR.GetOp<IROp_WasmLoadMem>(CN))) return 0u;
+        break;
+      case IROps::OP_WASMLOADMEMTSO:
+        if (I != 0u || H->Size != OpSize::i64Bit || !Load(CN, IR.GetOp<IROp_WasmLoadMemTSO>(CN))) return 0u;
+        break;
+      default: return 0u; // No constants, implicit addressing, flags, stores or truncation.
       }
     }
   }

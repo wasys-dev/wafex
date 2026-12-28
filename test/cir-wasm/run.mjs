@@ -103,12 +103,13 @@ try {
     {coldTrial:true,coldProbe:true});
   assert.deepEqual(pageBoundary, {needPage:0x401000n}, 'NeedPage must win over cold-probe decline');
   assert.equal(trial.WafexGetCirRelocationMaskV1(), 0);
-  for (const hex of ['4889d8', 'eb12', '7408', '488d0511000000']) {
+  for (const hex of ['4889d8', '488b03', '488d0413', 'eb12', '7408', '488d0511000000']) {
     const input = Uint8Array.from(Buffer.from(hex, 'hex'));
     const compile = pc => compiler.compile(pc, input, 1, 8192, {coldTrial:true,coldProbe:true});
     const a = compile(0x401010n);
     const mask = trial.WafexGetCirRelocationMaskV1();
     console.log('CIR relocation proof', hex, mask);
+    if (hex === 'eb12' || hex === '7408') assert.equal(mask, 7);
     if (hex === '488d0511000000') assert.equal(mask, 0);
     if (!mask) continue;
     assert([3,7].includes(mask));
