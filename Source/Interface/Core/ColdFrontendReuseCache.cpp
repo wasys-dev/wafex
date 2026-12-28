@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Interface/Core/ColdFrontendReuseCache.h"
 
+#include <cstring>
 #include <limits>
 
 namespace Wafex::GuestIR {
@@ -158,6 +159,29 @@ bool ColdFrontendReuseCache::PointInRange(uint64_t Point, uint64_t Base, uint64_
   return Point >= Base && Point <= End;
 }
 
+uint64_t ColdFrontendReuseCache::HashGuestBytes64(const std::vector<uint8_t>& Bytes) noexcept {
+  uint64_t H = 0xcbf29ce484222325ULL ^ static_cast<uint64_t>(Bytes.size());
+  const uint8_t* P = Bytes.data();
+  size_t Remaining = Bytes.size();
+  while (Remaining >= 8U) {
+    uint64_t Word = 0ULL;
+    std::memcpy(&Word, P, sizeof(Word));
+    H ^= Word;
+    H *= 0x100000001b3ULL;
+    H ^= H >> 32;
+    P += 8U;
+    Remaining -= 8U;
+  }
+  if (Remaining > 0U) {
+    uint64_t Tail = 0ULL;
+    std::memcpy(&Tail, P, Remaining);
+    H ^= Tail;
+    H *= 0x100000001b3ULL;
+    H ^= H >> 32;
+  }
+  return H;
+}
+
 bool ColdFrontendReuseCache::HasEntryForGuestPC(uint64_t EntryPC) const noexcept {
   if (ActiveCount_ == 0U) {
     return false;
@@ -166,17 +190,157 @@ bool ColdFrontendReuseCache::HasEntryForGuestPC(uint64_t EntryPC) const noexcept
   return ((PcBloom_[Bit >> 6] >> (Bit & 63U)) & 1ULL) != 0ULL;
 }
 
+bool ColdFrontendReuseCache::HasEntryOnPage(uint64_t Address) const noexcept {
+  if (ActiveCount_ == 0U) {
+    return false;
+  }
+  if (PageBloomSaturated_) {
+    return true;
+  }
+  const uint32_t Bit = PageBloomBit(Address);
+  return ((PageBloom_[Bit >> 6] >> (Bit & 63U)) & 1ULL) != 0ULL;
+}
+
 void ColdFrontendReuseCache::SetPcBloomBit(uint64_t EntryPC) noexcept {
   const uint32_t Bit = GuestPCBloomBit(EntryPC);
   PcBloom_[Bit >> 6] |= (1ULL << (Bit & 63U));
 }
 
-void ColdFrontendReuseCache::RebuildPcBloom() noexcept {
+void ColdFrontendReuseCache::SetPageBloomForRange(uint64_t Base, uint64_t Size) noexcept {
+  if (Size == 0ULL || PageBloomSaturated_) {
+    return;
+  }
+  const uint64_t FirstPage = Base >> 12;
+  const uint64_t Max = std::numeric_limits<uint64_t>::max();
+  const uint64_t End = ((Size - 1ULL) > (Max - Base)) ? Max : (Base + (Size - 1ULL));
+  const uint64_t LastPage = End >> 12;
+  if (LastPage - FirstPage >= 64ULL) {
+    PageBloomSaturated_ = true;
+    return;
+  }
+  for (uint64_t Pg = FirstPage; Pg <= LastPage; ++Pg) {
+    const uint32_t Bit = PageBloomBit(Pg << 12);
+    PageBloom_[Bit >> 6] |= (1ULL << (Bit & 63U));
+  }
+}
+
+void ColdFrontendReuseCache::SetPageBloomForKey(const ColdFrontendReuseKey& Key) noexcept {
+  SetPageBloomForRange(Key.EntryPC, 1ULL);
+  SetPageBloomForRange(Key.BasePC, Key.RegionCodeSize);
+  if (Key.HasPage2) {
+    SetPageBloomForRange(Key.Page2Base, Key.Page2Size);
+  }
+}
+
+bool ColdFrontendReuseCache::PageRangeMayHit(uint64_t Base, uint64_t Size) const noexcept {
+  if (ActiveCount_ == 0U || Size == 0ULL) {
+    return false;
+  }
+  if (PageBloomSaturated_) {
+    return true;
+  }
+  const uint64_t FirstPage = Base >> 12;
+  const uint64_t Max = std::numeric_limits<uint64_t>::max();
+  const uint64_t End = ((Size - 1ULL) > (Max - Base)) ? Max : (Base + (Size - 1ULL));
+  const uint64_t LastPage = End >> 12;
+  if (LastPage - FirstPage >= 16ULL) {
+    return true;
+  }
+  for (uint64_t Pg = FirstPage; Pg <= LastPage; ++Pg) {
+    const uint32_t Bit = PageBloomBit(Pg << 12);
+    if (((PageBloom_[Bit >> 6] >> (Bit & 63U)) & 1ULL) != 0ULL) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void ColdFrontendReuseCache::RebuildFilters() noexcept {
   for (auto& W : PcBloom_) {
     W = 0ULL;
   }
+  for (auto& W : PageBloom_) {
+    W = 0ULL;
+  }
+  PageBloomSaturated_ = false;
   for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
-    SetPcBloomBit(Slots_[Idx].Data.Key.EntryPC);
+    const auto& K = Slots_[Idx].Data.Key;
+    SetPcBloomBit(K.EntryPC);
+    SetPageBloomForKey(K);
+  }
+}
+
+void ColdFrontendReuseCache::IndexInsert(uint32_t SlotIdx) noexcept {
+  const size_t Mask = PcIndex_.size() - 1U;
+  size_t Pos = static_cast<size_t>(MixPC64(Slots_[SlotIdx].Data.Key.EntryPC)) & Mask;
+  while (PcIndex_[Pos] != kInvalidSlotIdx) {
+    Pos = (Pos + 1U) & Mask;
+  }
+  PcIndex_[Pos] = SlotIdx;
+}
+
+void ColdFrontendReuseCache::IndexErase(uint32_t SlotIdx, uint64_t OldEntryPC) noexcept {
+  if (PcIndex_.empty()) {
+    return;
+  }
+  const size_t Mask = PcIndex_.size() - 1U;
+  size_t Pos = static_cast<size_t>(MixPC64(OldEntryPC)) & Mask;
+  bool Found = false;
+  for (size_t Step = 0; Step < PcIndex_.size(); ++Step) {
+    const uint32_t CurVal = PcIndex_[Pos];
+    if (CurVal == SlotIdx) {
+      Found = true;
+      break;
+    }
+    if (CurVal == kInvalidSlotIdx) {
+      return;
+    }
+    Pos = (Pos + 1U) & Mask;
+  }
+  if (!Found) {
+    return;
+  }
+  // Tombstone-free Knuth backward-shift delete preserving probe chains.
+  size_t Empty = Pos;
+  size_t Cur = (Empty + 1U) & Mask;
+  while (PcIndex_[Cur] != kInvalidSlotIdx) {
+    const uint32_t Cand = PcIndex_[Cur];
+    const size_t Home = static_cast<size_t>(MixPC64(Slots_[Cand].Data.Key.EntryPC)) & Mask;
+    const size_t DistCur = (Cur - Home) & Mask;
+    const size_t DistEmpty = (Cur - Empty) & Mask;
+    if (DistCur >= DistEmpty) {
+      PcIndex_[Empty] = Cand;
+      Empty = Cur;
+    }
+    Cur = (Cur + 1U) & Mask;
+  }
+  PcIndex_[Empty] = kInvalidSlotIdx;
+}
+
+void ColdFrontendReuseCache::RebuildIndex() noexcept {
+  if (PcIndex_.empty()) {
+    return;
+  }
+  for (auto& V : PcIndex_) {
+    V = kInvalidSlotIdx;
+  }
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
+    IndexInsert(Idx);
+  }
+}
+
+void ColdFrontendReuseCache::EnsureIndexCapacity() {
+  if (PcIndex_.empty()) {
+    PcIndex_.assign(16U, kInvalidSlotIdx);
+    return;
+  }
+  if ((ActiveCount_ + 1U) * 2U <= PcIndex_.size()) {
+    return;
+  }
+  const size_t NewSize = PcIndex_.size() * 2U;
+  PcIndex_.assign(NewSize, kInvalidSlotIdx);
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
+    IndexInsert(Idx);
   }
 }
 
@@ -216,7 +380,7 @@ void ColdFrontendReuseCache::MoveToFront(uint32_t Idx) noexcept {
   PushFrontActive(Idx);
 }
 
-void ColdFrontendReuseCache::FreeActiveSlotNoBloom(uint32_t Idx) noexcept {
+void ColdFrontendReuseCache::FreeActiveSlotNoRebuild(uint32_t Idx) noexcept {
   auto& N = Slots_[Idx];
   if (!N.Active) {
     return;
@@ -224,6 +388,7 @@ void ColdFrontendReuseCache::FreeActiveSlotNoBloom(uint32_t Idx) noexcept {
   UnlinkActive(Idx);
   N.Active = false;
   --ActiveCount_;
+  N.BytesHash = 0ULL;
   N.Data.Key.GuestBytes.clear();
   N.Data.Artifact.Payload.clear();
   N.Next = FreeHead_;
@@ -285,22 +450,39 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
     return false;
   }
 
-  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
-    auto& E = Slots_[Idx].Data;
-    if (E.Key.EntryPC == Key.EntryPC &&
-        E.Key.BasePC == Key.BasePC &&
-        E.Key.SessionId == Key.SessionId &&
-        E.Key.RegionKind == Key.RegionKind) {
-      auto SavedBytes = std::move(E.Key.GuestBytes);
-      E.Key = Key;
-      SavedBytes.assign(Key.GuestBytes.begin(), Key.GuestBytes.end());
-      E.Key.GuestBytes = std::move(SavedBytes);
-      auto SavedPayload = std::move(E.Artifact.Payload);
-      E.Artifact = Artifact;
-      SavedPayload.assign(Artifact.Payload.begin(), Artifact.Payload.end());
-      E.Artifact.Payload = std::move(SavedPayload);
-      MoveToFront(Idx);
-      return true;
+  const uint64_t NewBytesHash = HashGuestBytes64(Key.GuestBytes);
+  // O(1) duplicate check via flat open-addressed EntryPC index.
+  if (!PcIndex_.empty() && HasEntryForGuestPC(Key.EntryPC)) {
+    const size_t Mask = PcIndex_.size() - 1U;
+    for (size_t Pos = static_cast<size_t>(MixPC64(Key.EntryPC)) & Mask;
+         PcIndex_[Pos] != kInvalidSlotIdx;
+         Pos = (Pos + 1U) & Mask) {
+      const uint32_t Idx = PcIndex_[Pos];
+      auto& E = Slots_[Idx].Data;
+      if (E.Key.EntryPC == Key.EntryPC &&
+          E.Key.BasePC == Key.BasePC &&
+          E.Key.SessionId == Key.SessionId &&
+          E.Key.RegionKind == Key.RegionKind) {
+        const bool PageShapeChanged =
+            E.Key.RegionCodeSize != Key.RegionCodeSize ||
+            E.Key.HasPage2 != Key.HasPage2 ||
+            E.Key.Page2Base != Key.Page2Base ||
+            E.Key.Page2Size != Key.Page2Size;
+        auto SavedBytes = std::move(E.Key.GuestBytes);
+        E.Key = Key;
+        SavedBytes.assign(Key.GuestBytes.begin(), Key.GuestBytes.end());
+        E.Key.GuestBytes = std::move(SavedBytes);
+        auto SavedPayload = std::move(E.Artifact.Payload);
+        E.Artifact = Artifact;
+        SavedPayload.assign(Artifact.Payload.begin(), Artifact.Payload.end());
+        E.Artifact.Payload = std::move(SavedPayload);
+        Slots_[Idx].BytesHash = NewBytesHash;
+        MoveToFront(Idx);
+        if (PageShapeChanged) {
+          RebuildFilters();
+        }
+        return true;
+      }
     }
   }
 
@@ -308,10 +490,12 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
   uint32_t Target = kInvalidSlotIdx;
   if (ActiveCount_ >= MaxEntries_) {
     Target = Tail_;
+    IndexErase(Target, Slots_[Target].Data.Key.EntryPC);
     MoveToFront(Target);
     ++Stats_.Evictions;
     Evicted = true;
   } else {
+    EnsureIndexCapacity();
     if (FreeHead_ != kInvalidSlotIdx) {
       Target = FreeHead_;
       FreeHead_ = Slots_[Target].Next;
@@ -336,11 +520,14 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
   Dst.Artifact = Artifact;
   SavedPayload.assign(Artifact.Payload.begin(), Artifact.Payload.end());
   Dst.Artifact.Payload = std::move(SavedPayload);
+  Slots_[Target].BytesHash = NewBytesHash;
+  IndexInsert(Target);
 
   if (Evicted) {
-    RebuildPcBloom();
+    RebuildFilters();
   } else {
     SetPcBloomBit(Key.EntryPC);
+    SetPageBloomForKey(Key);
   }
   return true;
 }
@@ -349,44 +536,72 @@ uint32_t ColdFrontendReuseCache::FindBestCandidate(const ColdFrontendReuseKey& Q
                                                    ReuseRejectReason& OutReason,
                                                    bool AllowCommonFrontend) const noexcept {
   OutReason = ReuseRejectReason::CacheMiss;
-  if (ActiveCount_ == 0U || (!HasEntryForGuestPC(Query.EntryPC) && !HasEntryForGuestPC(Query.BasePC))) {
+  if (ActiveCount_ == 0U || PcIndex_.empty()) {
     return kInvalidSlotIdx;
   }
 
-  // Pass 1: prefer exact same-session match (MRU -> LRU).
+  const bool EntryBloom = HasEntryForGuestPC(Query.EntryPC);
+  const bool BaseBloom = HasEntryForGuestPC(Query.BasePC);
+  if (!EntryBloom && !BaseBloom) {
+    return kInvalidSlotIdx;
+  }
+
+  // O(1) probe on Query.EntryPC via flat open-addressed index table.
   bool SawSameSessionMismatch = false;
   ReuseRejectReason SameSessionReason = ReuseRejectReason::CacheMiss;
-  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
-    const auto& E = Slots_[Idx].Data;
-    if (E.Key.SessionId != Query.SessionId) {
-      continue;
+  uint32_t OtherSessionIdx = kInvalidSlotIdx;
+  if (EntryBloom) {
+    const size_t Mask = PcIndex_.size() - 1U;
+    for (size_t Pos = static_cast<size_t>(MixPC64(Query.EntryPC)) & Mask;
+         PcIndex_[Pos] != kInvalidSlotIdx;
+         Pos = (Pos + 1U) & Mask) {
+      const uint32_t Idx = PcIndex_[Pos];
+      const auto& Slot = Slots_[Idx];
+      const auto& E = Slot.Data;
+      if (E.Key.EntryPC != Query.EntryPC) {
+        continue;
+      }
+      if (E.Key.SessionId != Query.SessionId) {
+        if (OtherSessionIdx == kInvalidSlotIdx) {
+          OtherSessionIdx = Idx;
+        }
+        continue;
+      }
+      const ReuseRejectReason Reason = ValidateMatch(E.Key, Query, AllowCommonFrontend, &E.Artifact);
+      if (Reason == ReuseRejectReason::None) {
+        OutReason = ReuseRejectReason::None;
+        return Idx;
+      }
+      if (!SawSameSessionMismatch) {
+        SawSameSessionMismatch = true;
+        SameSessionReason = Reason;
+      }
     }
-    const ReuseRejectReason Reason = ValidateMatch(E.Key, Query, AllowCommonFrontend, &E.Artifact);
-    if (Reason == ReuseRejectReason::None) {
-      OutReason = ReuseRejectReason::None;
-      return Idx;
+    if (SawSameSessionMismatch) {
+      OutReason = SameSessionReason;
+      return kInvalidSlotIdx;
     }
-    if (!SawSameSessionMismatch &&
-        (E.Key.EntryPC == Query.EntryPC || E.Key.BasePC == Query.BasePC)) {
-      SawSameSessionMismatch = true;
-      SameSessionReason = Reason;
-    }
-  }
-  if (SawSameSessionMismatch) {
-    OutReason = SameSessionReason;
-    return kInvalidSlotIdx;
-  }
-
-  // Pass 2: if no same-session entry at EntryPC existed, check if an entry at
-  // EntryPC exists in another session (or any other mismatched EntryPC entry).
-  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
-    const auto& E = Slots_[Idx].Data;
-    if (E.Key.EntryPC == Query.EntryPC) {
+    if (OtherSessionIdx != kInvalidSlotIdx) {
+      const auto& E = Slots_[OtherSessionIdx].Data;
       OutReason = ValidateMatch(E.Key, Query, AllowCommonFrontend, &E.Artifact);
       return kInvalidSlotIdx;
     }
   }
 
+  // Rare diagnostic fallback: report BoundaryMismatch if another entry shares BasePC.
+  if (BaseBloom && Query.BasePC != Query.EntryPC) {
+    const size_t Mask = PcIndex_.size() - 1U;
+    for (size_t Pos = static_cast<size_t>(MixPC64(Query.BasePC)) & Mask;
+         PcIndex_[Pos] != kInvalidSlotIdx;
+         Pos = (Pos + 1U) & Mask) {
+      const uint32_t Idx = PcIndex_[Pos];
+      const auto& E = Slots_[Idx].Data;
+      if (E.Key.SessionId == Query.SessionId && E.Key.BasePC == Query.BasePC) {
+        OutReason = ValidateMatch(E.Key, Query, AllowCommonFrontend, &E.Artifact);
+        return kInvalidSlotIdx;
+      }
+    }
+  }
   return kInvalidSlotIdx;
 }
 
@@ -405,9 +620,11 @@ bool ColdFrontendReuseCache::Take(const ColdFrontendReuseKey& Key,
     return false;
   }
 
+  const uint64_t OldPC = Slots_[Idx].Data.Key.EntryPC;
   std::swap(OutArtifact, Slots_[Idx].Data.Artifact);
-  FreeActiveSlotNoBloom(Idx);
-  RebuildPcBloom();
+  IndexErase(Idx, OldPC);
+  FreeActiveSlotNoRebuild(Idx);
+  RebuildFilters();
   ++Stats_.Hits;
   OutReason = ReuseRejectReason::None;
   return true;
@@ -446,9 +663,11 @@ bool ColdFrontendReuseCache::TakeCommonFrontend(const ColdFrontendReuseKey& Key,
     return false;
   }
 
+  const uint64_t OldPC = Slots_[Idx].Data.Key.EntryPC;
   std::swap(OutArtifact, Slots_[Idx].Data.Artifact);
-  FreeActiveSlotNoBloom(Idx);
-  RebuildPcBloom();
+  IndexErase(Idx, OldPC);
+  FreeActiveSlotNoRebuild(Idx);
+  RebuildFilters();
   ++Stats_.Hits;
   OutReason = ReuseRejectReason::None;
   return true;
@@ -476,18 +695,22 @@ size_t ColdFrontendReuseCache::InvalidateAll() noexcept {
   size_t Removed = 0;
   for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx;) {
     const uint32_t Next = Slots_[Idx].Next;
-    FreeActiveSlotNoBloom(Idx);
+    FreeActiveSlotNoRebuild(Idx);
     ++Removed;
     Idx = Next;
   }
   if (Removed > 0U) {
-    RebuildPcBloom();
+    RebuildIndex();
+    RebuildFilters();
   }
   Stats_.Invalidations += Removed;
   return Removed;
 }
 
 size_t ColdFrontendReuseCache::InvalidateByPC(uint64_t PC) noexcept {
+  if (!HasEntryOnPage(PC)) {
+    return 0; // O(1) page-bloom fast exit.
+  }
   size_t Removed = 0;
   for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx;) {
     const uint32_t Next = Slots_[Idx].Next;
@@ -497,21 +720,22 @@ size_t ColdFrontendReuseCache::InvalidateByPC(uint64_t PC) noexcept {
         PointInRange(PC, K.BasePC, K.RegionCodeSize) ||
         (K.HasPage2 && PointInRange(PC, K.Page2Base, K.Page2Size));
     if (Match) {
-      FreeActiveSlotNoBloom(Idx);
+      FreeActiveSlotNoRebuild(Idx);
       ++Removed;
     }
     Idx = Next;
   }
   if (Removed > 0U) {
-    RebuildPcBloom();
+    RebuildIndex();
+    RebuildFilters();
   }
   Stats_.Invalidations += Removed;
   return Removed;
 }
 
 size_t ColdFrontendReuseCache::InvalidateByPageRange(uint64_t Base, uint64_t Size) noexcept {
-  if (Size == 0ULL) {
-    return 0;
+  if (Size == 0ULL || !PageRangeMayHit(Base, Size)) {
+    return 0; // O(1) page-bloom fast exit.
   }
   size_t Removed = 0;
   for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx;) {
@@ -522,13 +746,14 @@ size_t ColdFrontendReuseCache::InvalidateByPageRange(uint64_t Base, uint64_t Siz
         RangesOverlap(K.BasePC, K.RegionCodeSize, Base, Size) ||
         (K.HasPage2 && RangesOverlap(K.Page2Base, K.Page2Size, Base, Size));
     if (Match) {
-      FreeActiveSlotNoBloom(Idx);
+      FreeActiveSlotNoRebuild(Idx);
       ++Removed;
     }
     Idx = Next;
   }
   if (Removed > 0U) {
-    RebuildPcBloom();
+    RebuildIndex();
+    RebuildFilters();
   }
   Stats_.Invalidations += Removed;
   return Removed;
@@ -539,13 +764,14 @@ size_t ColdFrontendReuseCache::InvalidateBeforeEpoch(uint64_t MinEpoch) noexcept
   for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx;) {
     const uint32_t Next = Slots_[Idx].Next;
     if (Slots_[Idx].Data.Key.CodePageEpoch < MinEpoch) {
-      FreeActiveSlotNoBloom(Idx);
+      FreeActiveSlotNoRebuild(Idx);
       ++Removed;
     }
     Idx = Next;
   }
   if (Removed > 0U) {
-    RebuildPcBloom();
+    RebuildIndex();
+    RebuildFilters();
   }
   Stats_.Invalidations += Removed;
   return Removed;
@@ -556,13 +782,14 @@ size_t ColdFrontendReuseCache::InvalidateSession(uint64_t SessionId) noexcept {
   for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx;) {
     const uint32_t Next = Slots_[Idx].Next;
     if (Slots_[Idx].Data.Key.SessionId == SessionId) {
-      FreeActiveSlotNoBloom(Idx);
+      FreeActiveSlotNoRebuild(Idx);
       ++Removed;
     }
     Idx = Next;
   }
   if (Removed > 0U) {
-    RebuildPcBloom();
+    RebuildIndex();
+    RebuildFilters();
   }
   Stats_.Invalidations += Removed;
   return Removed;

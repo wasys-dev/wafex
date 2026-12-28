@@ -446,17 +446,155 @@ bool ColdProbeFallbackReuseSession::HasEntryForGuestPC(uint64_t EntryPC) const n
   return ((PcBloom_[Bit >> 6] >> (Bit & 63U)) & 1ULL) != 0ULL;
 }
 
+bool ColdProbeFallbackReuseSession::HasEntryOnPage(uint64_t Address) const noexcept {
+  if (ActiveCount_ == 0U) {
+    return false;
+  }
+  if (PageBloomSaturated_) {
+    return true;
+  }
+  const uint32_t Bit = ColdFrontendReuseCache::PageBloomBit(Address);
+  return ((PageBloom_[Bit >> 6] >> (Bit & 63U)) & 1ULL) != 0ULL;
+}
+
 void ColdProbeFallbackReuseSession::SetPcBloomBit(uint64_t EntryPC) noexcept {
   const uint32_t Bit = ColdFrontendReuseCache::GuestPCBloomBit(EntryPC);
   PcBloom_[Bit >> 6] |= (1ULL << (Bit & 63U));
 }
 
-void ColdProbeFallbackReuseSession::RebuildPcBloom() noexcept {
+void ColdProbeFallbackReuseSession::SetPageBloomForRange(uint64_t Base, uint64_t Size) noexcept {
+  if (Size == 0ULL || PageBloomSaturated_) {
+    return;
+  }
+  const uint64_t FirstPage = Base >> 12;
+  const uint64_t Max = std::numeric_limits<uint64_t>::max();
+  const uint64_t End = ((Size - 1ULL) > (Max - Base)) ? Max : (Base + (Size - 1ULL));
+  const uint64_t LastPage = End >> 12;
+  if (LastPage - FirstPage >= 64ULL) {
+    PageBloomSaturated_ = true;
+    return;
+  }
+  for (uint64_t Pg = FirstPage; Pg <= LastPage; ++Pg) {
+    const uint32_t Bit = ColdFrontendReuseCache::PageBloomBit(Pg << 12);
+    PageBloom_[Bit >> 6] |= (1ULL << (Bit & 63U));
+  }
+}
+
+void ColdProbeFallbackReuseSession::SetPageBloomForKey(const ColdFrontendReuseKey& Key) noexcept {
+  SetPageBloomForRange(Key.EntryPC, 1ULL);
+  SetPageBloomForRange(Key.BasePC, Key.RegionCodeSize);
+  if (Key.HasPage2) {
+    SetPageBloomForRange(Key.Page2Base, Key.Page2Size);
+  }
+}
+
+bool ColdProbeFallbackReuseSession::PageRangeMayHit(uint64_t Base, uint64_t Size) const noexcept {
+  if (ActiveCount_ == 0U || Size == 0ULL) {
+    return false;
+  }
+  if (PageBloomSaturated_) {
+    return true;
+  }
+  const uint64_t FirstPage = Base >> 12;
+  const uint64_t Max = std::numeric_limits<uint64_t>::max();
+  const uint64_t End = ((Size - 1ULL) > (Max - Base)) ? Max : (Base + (Size - 1ULL));
+  const uint64_t LastPage = End >> 12;
+  if (LastPage - FirstPage >= 16ULL) {
+    return true;
+  }
+  for (uint64_t Pg = FirstPage; Pg <= LastPage; ++Pg) {
+    const uint32_t Bit = ColdFrontendReuseCache::PageBloomBit(Pg << 12);
+    if (((PageBloom_[Bit >> 6] >> (Bit & 63U)) & 1ULL) != 0ULL) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void ColdProbeFallbackReuseSession::RebuildFilters() noexcept {
   for (auto& W : PcBloom_) {
     W = 0ULL;
   }
+  for (auto& W : PageBloom_) {
+    W = 0ULL;
+  }
+  PageBloomSaturated_ = false;
   for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
-    SetPcBloomBit(Slots_[Idx].Data.Key.EntryPC);
+    const auto& K = Slots_[Idx].Data.Key;
+    SetPcBloomBit(K.EntryPC);
+    SetPageBloomForKey(K);
+  }
+}
+
+void ColdProbeFallbackReuseSession::IndexInsert(uint32_t SlotIdx) noexcept {
+  const size_t Mask = PcIndex_.size() - 1U;
+  size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(Slots_[SlotIdx].Data.Key.EntryPC)) & Mask;
+  while (PcIndex_[Pos] != kInvalidSlotIdx) {
+    Pos = (Pos + 1U) & Mask;
+  }
+  PcIndex_[Pos] = SlotIdx;
+}
+
+void ColdProbeFallbackReuseSession::IndexErase(uint32_t SlotIdx, uint64_t OldEntryPC) noexcept {
+  if (PcIndex_.empty()) {
+    return;
+  }
+  const size_t Mask = PcIndex_.size() - 1U;
+  size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(OldEntryPC)) & Mask;
+  bool Found = false;
+  for (size_t Step = 0; Step < PcIndex_.size(); ++Step) {
+    const uint32_t CurVal = PcIndex_[Pos];
+    if (CurVal == SlotIdx) {
+      Found = true;
+      break;
+    }
+    if (CurVal == kInvalidSlotIdx) {
+      return;
+    }
+    Pos = (Pos + 1U) & Mask;
+  }
+  if (!Found) {
+    return;
+  }
+  size_t Empty = Pos;
+  size_t Cur = (Empty + 1U) & Mask;
+  while (PcIndex_[Cur] != kInvalidSlotIdx) {
+    const uint32_t Cand = PcIndex_[Cur];
+    const size_t Home = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(Slots_[Cand].Data.Key.EntryPC)) & Mask;
+    const size_t DistCur = (Cur - Home) & Mask;
+    const size_t DistEmpty = (Cur - Empty) & Mask;
+    if (DistCur >= DistEmpty) {
+      PcIndex_[Empty] = Cand;
+      Empty = Cur;
+    }
+    Cur = (Cur + 1U) & Mask;
+  }
+  PcIndex_[Empty] = kInvalidSlotIdx;
+}
+
+void ColdProbeFallbackReuseSession::RebuildIndex() noexcept {
+  if (PcIndex_.empty()) {
+    return;
+  }
+  for (auto& V : PcIndex_) {
+    V = kInvalidSlotIdx;
+  }
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
+    IndexInsert(Idx);
+  }
+}
+
+void ColdProbeFallbackReuseSession::EnsureIndexCapacity() {
+  if (PcIndex_.empty()) {
+    PcIndex_.assign(16U, kInvalidSlotIdx);
+    return;
+  }
+  if ((ActiveCount_ + 1U) * 2U <= PcIndex_.size()) {
+    return;
+  }
+  PcIndex_.assign(PcIndex_.size() * 2U, kInvalidSlotIdx);
+  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
+    IndexInsert(Idx);
   }
 }
 
@@ -496,7 +634,7 @@ void ColdProbeFallbackReuseSession::MoveToFront(uint32_t Idx) noexcept {
   PushFrontActive(Idx);
 }
 
-void ColdProbeFallbackReuseSession::ClearAndRecycleNoBloom(uint32_t Idx) noexcept {
+void ColdProbeFallbackReuseSession::ClearAndRecycleNoRebuild(uint32_t Idx) noexcept {
   auto& N = Slots_[Idx];
   if (!N.Active) {
     return;
@@ -504,6 +642,7 @@ void ColdProbeFallbackReuseSession::ClearAndRecycleNoBloom(uint32_t Idx) noexcep
   UnlinkActive(Idx);
   N.Active = false;
   --ActiveCount_;
+  N.BytesHash = 0ULL;
   auto& D = N.Data;
   D.Key.GuestBytes.clear();
   D.MetaView = {};
@@ -516,47 +655,77 @@ void ColdProbeFallbackReuseSession::ClearAndRecycleNoBloom(uint32_t Idx) noexcep
   FreeHead_ = Idx;
 }
 
-void ColdProbeFallbackReuseSession::ClearAndRecycle(uint32_t Idx) noexcept {
-  ClearAndRecycleNoBloom(Idx);
-  RebuildPcBloom();
+void ColdProbeFallbackReuseSession::ClearAndRecycle(uint32_t Idx, uint64_t OldEntryPC) noexcept {
+  IndexErase(Idx, OldEntryPC);
+  ClearAndRecycleNoRebuild(Idx);
+  RebuildFilters();
 }
 
 uint32_t ColdProbeFallbackReuseSession::FindBestCandidate(const ColdFrontendReuseKey& Query,
                                                           ReuseRejectReason& OutReason,
                                                           bool AllowCommonFrontend) const noexcept {
   OutReason = ReuseRejectReason::CacheMiss;
-  if (ActiveCount_ == 0U || (!HasEntryForGuestPC(Query.EntryPC) && !HasEntryForGuestPC(Query.BasePC))) {
+  if (ActiveCount_ == 0U || PcIndex_.empty()) {
+    return kInvalidSlotIdx;
+  }
+  const bool EntryBloom = HasEntryForGuestPC(Query.EntryPC);
+  const bool BaseBloom = HasEntryForGuestPC(Query.BasePC);
+  if (!EntryBloom && !BaseBloom) {
     return kInvalidSlotIdx;
   }
   bool SawSameSessionMismatch = false;
   ReuseRejectReason SameSessionReason = ReuseRejectReason::CacheMiss;
-  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
-    const auto& D = Slots_[Idx].Data;
-    if (D.Key.SessionId != Query.SessionId) {
-      continue;
+  uint32_t OtherSessionIdx = kInvalidSlotIdx;
+  if (EntryBloom) {
+    const size_t Mask = PcIndex_.size() - 1U;
+    for (size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(Query.EntryPC)) & Mask;
+         PcIndex_[Pos] != kInvalidSlotIdx;
+         Pos = (Pos + 1U) & Mask) {
+      const uint32_t Idx = PcIndex_[Pos];
+      const auto& D = Slots_[Idx].Data;
+      if (D.Key.EntryPC != Query.EntryPC) {
+        continue;
+      }
+      if (D.Key.SessionId != Query.SessionId) {
+        if (OtherSessionIdx == kInvalidSlotIdx) {
+          OtherSessionIdx = Idx;
+        }
+        continue;
+      }
+      const ReuseRejectReason Reason = ColdFrontendReuseCache::ValidateMatch(
+          D.Key, Query, AllowCommonFrontend, &D.MetaView);
+      if (Reason == ReuseRejectReason::None) {
+        OutReason = ReuseRejectReason::None;
+        return Idx;
+      }
+      if (!SawSameSessionMismatch) {
+        SawSameSessionMismatch = true;
+        SameSessionReason = Reason;
+      }
     }
-    const ReuseRejectReason Reason = ColdFrontendReuseCache::ValidateMatch(
-        D.Key, Query, AllowCommonFrontend, &D.MetaView);
-    if (Reason == ReuseRejectReason::None) {
-      OutReason = ReuseRejectReason::None;
-      return Idx;
+    if (SawSameSessionMismatch) {
+      OutReason = SameSessionReason;
+      return kInvalidSlotIdx;
     }
-    if (!SawSameSessionMismatch &&
-        (D.Key.EntryPC == Query.EntryPC || D.Key.BasePC == Query.BasePC)) {
-      SawSameSessionMismatch = true;
-      SameSessionReason = Reason;
-    }
-  }
-  if (SawSameSessionMismatch) {
-    OutReason = SameSessionReason;
-    return kInvalidSlotIdx;
-  }
-  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
-    const auto& D = Slots_[Idx].Data;
-    if (D.Key.EntryPC == Query.EntryPC) {
+    if (OtherSessionIdx != kInvalidSlotIdx) {
+      const auto& D = Slots_[OtherSessionIdx].Data;
       OutReason = ColdFrontendReuseCache::ValidateMatch(
           D.Key, Query, AllowCommonFrontend, &D.MetaView);
       return kInvalidSlotIdx;
+    }
+  }
+  if (BaseBloom && Query.BasePC != Query.EntryPC) {
+    const size_t Mask = PcIndex_.size() - 1U;
+    for (size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(Query.BasePC)) & Mask;
+         PcIndex_[Pos] != kInvalidSlotIdx;
+         Pos = (Pos + 1U) & Mask) {
+      const uint32_t Idx = PcIndex_[Pos];
+      const auto& D = Slots_[Idx].Data;
+      if (D.Key.SessionId == Query.SessionId && D.Key.BasePC == Query.BasePC) {
+        OutReason = ColdFrontendReuseCache::ValidateMatch(
+            D.Key, Query, AllowCommonFrontend, &D.MetaView);
+        return kInvalidSlotIdx;
+      }
     }
   }
   return kInvalidSlotIdx;
@@ -606,29 +775,40 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
     return false;
   }
 
-  // Reuse an existing matching slot, or recycle a free/LRU flat slot so steady-state
-  // declined cold probes do ONE memcpy per buffer and ZERO node/alloc churn.
+  // O(1) lookup of an existing matching slot via flat open-addressed index,
+  // or recycle a free/LRU flat slot with ZERO node/alloc churn.
   uint32_t Target = kInvalidSlotIdx;
   bool ReplacingExisting = false;
-  for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
-    const auto& K = Slots_[Idx].Data.Key;
-    if (K.EntryPC == Key.EntryPC &&
-        K.BasePC == Key.BasePC &&
-        K.SessionId == Key.SessionId &&
-        K.RegionKind == Key.RegionKind) {
-      Target = Idx;
-      ReplacingExisting = true;
-      break;
+  uint64_t OldEntryPC = Key.EntryPC;
+  if (!PcIndex_.empty() && HasEntryForGuestPC(Key.EntryPC)) {
+    const size_t Mask = PcIndex_.size() - 1U;
+    for (size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(Key.EntryPC)) & Mask;
+         PcIndex_[Pos] != kInvalidSlotIdx;
+         Pos = (Pos + 1U) & Mask) {
+      const uint32_t Idx = PcIndex_[Pos];
+      const auto& K = Slots_[Idx].Data.Key;
+      if (K.EntryPC == Key.EntryPC &&
+          K.BasePC == Key.BasePC &&
+          K.SessionId == Key.SessionId &&
+          K.RegionKind == Key.RegionKind) {
+        Target = Idx;
+        OldEntryPC = K.EntryPC;
+        ReplacingExisting = true;
+        break;
+      }
     }
   }
   bool Evicted = false;
   if (Target == kInvalidSlotIdx) {
     if (ActiveCount_ >= MaxEntries_) {
       Target = Tail_;
+      OldEntryPC = Slots_[Target].Data.Key.EntryPC;
+      IndexErase(Target, OldEntryPC);
       ++CacheStats_.Evictions;
       Evicted = true;
       MoveToFront(Target);
     } else {
+      EnsureIndexCapacity();
       if (FreeHead_ != kInvalidSlotIdx) {
         Target = FreeHead_;
         FreeHead_ = Slots_[Target].Next;
@@ -650,16 +830,27 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
 
   auto& Dst = Slots_[Target].Data;
   if (!CapturedIRListSnapshot::CaptureIRListViewInto(IRView, Meta, Dst.Snapshot)) {
-    ClearAndRecycle(Target);
+    if (ReplacingExisting) {
+      ClearAndRecycle(Target, OldEntryPC);
+    } else {
+      ClearAndRecycleNoRebuild(Target);
+      RebuildFilters();
+    }
     ++SessionStats_.ProducerRejects;
     return false;
   }
 
+  const bool PageShapeChanged = ReplacingExisting &&
+      (Dst.Key.RegionCodeSize != Key.RegionCodeSize ||
+       Dst.Key.HasPage2 != Key.HasPage2 ||
+       Dst.Key.Page2Base != Key.Page2Base ||
+       Dst.Key.Page2Size != Key.Page2Size);
   // Preserve GuestBytes vector capacity across recycled slots.
   auto SavedBytes = std::move(Dst.Key.GuestBytes);
   Dst.Key = Key;
   SavedBytes.assign(Key.GuestBytes.begin(), Key.GuestBytes.end());
   Dst.Key.GuestBytes = std::move(SavedBytes);
+  Slots_[Target].BytesHash = ColdFrontendReuseCache::HashGuestBytes64(Dst.Key.GuestBytes);
 
   Dst.MetaView.DecodedInstructions = Dst.Snapshot.DecodedInstructions;
   Dst.MetaView.DecodedBytes = Dst.Snapshot.DecodedBytes;
@@ -671,10 +862,14 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
   Dst.MetaView.ProducerMaxInstructions = Dst.Snapshot.ProducerMaxInstructions;
   Dst.MetaView.Payload.clear();
 
-  if (Evicted) {
-    RebuildPcBloom();
+  if (!ReplacingExisting) {
+    IndexInsert(Target);
+  }
+  if (Evicted || PageShapeChanged) {
+    RebuildFilters();
   } else if (!ReplacingExisting) {
     SetPcBloomBit(Key.EntryPC);
+    SetPageBloomForKey(Key);
   }
   ++SessionStats_.ProducerStores;
   return true;
@@ -709,8 +904,9 @@ bool ColdProbeFallbackReuseSession::TryConsumeImpl(
     return false;
   }
   auto& D = Slots_[Idx].Data;
+  const uint64_t OldPC = D.Key.EntryPC;
   if (!D.Snapshot.IsValid()) {
-    ClearAndRecycle(Idx);
+    ClearAndRecycle(Idx, OldPC);
     OutReason = ReuseRejectReason::BytesMismatch;
     RecordReject(OutReason);
     ++SessionStats_.ConsumerRejects;
@@ -732,7 +928,7 @@ bool ColdProbeFallbackReuseSession::TryConsumeImpl(
   // Swap caller's OutSnapshot with the slot so repeated consumers recycle
   // aligned Data/ListData buffers with zero malloc/free churn.
   std::swap(OutSnapshot, D.Snapshot);
-  ClearAndRecycle(Idx);
+  ClearAndRecycle(Idx, OldPC);
 
   OutReason = ReuseRejectReason::None;
   ++CacheStats_.Hits;
@@ -760,12 +956,13 @@ size_t ColdProbeFallbackReuseSession::InvalidateAll() noexcept {
   size_t Removed = 0;
   for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx;) {
     const uint32_t Next = Slots_[Idx].Next;
-    ClearAndRecycleNoBloom(Idx);
+    ClearAndRecycleNoRebuild(Idx);
     ++Removed;
     Idx = Next;
   }
   if (Removed > 0U) {
-    RebuildPcBloom();
+    RebuildIndex();
+    RebuildFilters();
   }
   CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
@@ -773,6 +970,9 @@ size_t ColdProbeFallbackReuseSession::InvalidateAll() noexcept {
 }
 
 size_t ColdProbeFallbackReuseSession::InvalidateByPC(uint64_t PC) noexcept {
+  if (!HasEntryOnPage(PC)) {
+    return 0; // O(1) page-bloom fast exit.
+  }
   size_t Removed = 0;
   for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx;) {
     const uint32_t Next = Slots_[Idx].Next;
@@ -782,13 +982,14 @@ size_t ColdProbeFallbackReuseSession::InvalidateByPC(uint64_t PC) noexcept {
         ColdFrontendReuseCache::PointInRange(PC, K.BasePC, K.RegionCodeSize) ||
         (K.HasPage2 && ColdFrontendReuseCache::PointInRange(PC, K.Page2Base, K.Page2Size));
     if (Match) {
-      ClearAndRecycleNoBloom(Idx);
+      ClearAndRecycleNoRebuild(Idx);
       ++Removed;
     }
     Idx = Next;
   }
   if (Removed > 0U) {
-    RebuildPcBloom();
+    RebuildIndex();
+    RebuildFilters();
   }
   CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
@@ -796,8 +997,8 @@ size_t ColdProbeFallbackReuseSession::InvalidateByPC(uint64_t PC) noexcept {
 }
 
 size_t ColdProbeFallbackReuseSession::InvalidateByPageRange(uint64_t Base, uint64_t Size) noexcept {
-  if (Size == 0ULL) {
-    return 0;
+  if (Size == 0ULL || !PageRangeMayHit(Base, Size)) {
+    return 0; // O(1) page-bloom fast exit.
   }
   size_t Removed = 0;
   for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx;) {
@@ -808,13 +1009,14 @@ size_t ColdProbeFallbackReuseSession::InvalidateByPageRange(uint64_t Base, uint6
         ColdFrontendReuseCache::RangesOverlap(K.BasePC, K.RegionCodeSize, Base, Size) ||
         (K.HasPage2 && ColdFrontendReuseCache::RangesOverlap(K.Page2Base, K.Page2Size, Base, Size));
     if (Match) {
-      ClearAndRecycleNoBloom(Idx);
+      ClearAndRecycleNoRebuild(Idx);
       ++Removed;
     }
     Idx = Next;
   }
   if (Removed > 0U) {
-    RebuildPcBloom();
+    RebuildIndex();
+    RebuildFilters();
   }
   CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
@@ -826,13 +1028,14 @@ size_t ColdProbeFallbackReuseSession::InvalidateBeforeEpoch(uint64_t MinEpoch) n
   for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx;) {
     const uint32_t Next = Slots_[Idx].Next;
     if (Slots_[Idx].Data.Key.CodePageEpoch < MinEpoch) {
-      ClearAndRecycleNoBloom(Idx);
+      ClearAndRecycleNoRebuild(Idx);
       ++Removed;
     }
     Idx = Next;
   }
   if (Removed > 0U) {
-    RebuildPcBloom();
+    RebuildIndex();
+    RebuildFilters();
   }
   CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
@@ -844,13 +1047,14 @@ size_t ColdProbeFallbackReuseSession::InvalidateSession(uint64_t SessionId) noex
   for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx;) {
     const uint32_t Next = Slots_[Idx].Next;
     if (Slots_[Idx].Data.Key.SessionId == SessionId) {
-      ClearAndRecycleNoBloom(Idx);
+      ClearAndRecycleNoRebuild(Idx);
       ++Removed;
     }
     Idx = Next;
   }
   if (Removed > 0U) {
-    RebuildPcBloom();
+    RebuildIndex();
+    RebuildFilters();
   }
   CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;

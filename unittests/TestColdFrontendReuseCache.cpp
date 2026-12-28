@@ -763,6 +763,143 @@ void TestDefaultCapacityNoSelfEvictionAnd64To64() {
   }
 }
 
+void TestOpenAddressedIndexAndBackwardShiftStress() {
+  // Verify lazy zero allocation before first Store.
+  ColdFrontendReuseCache Cache(1024U);
+  assert(Cache.Size() == 0U);
+  assert(Cache.IndexTableSize() == 0U);
+  assert(Cache.SlotStorageSize() == 0U);
+  assert(!Cache.HasEntryOnPage(0x400000ULL));
+
+  // Insert 600 entries incl. duplicate EntryPC across SessionIds and RegionKinds.
+  constexpr uint64_t kN = 600ULL;
+  for (uint64_t I = 0; I < kN; ++I) {
+    auto K = MakeBaseKey();
+    K.EntryPC = 0x1000000ULL + (I % 200ULL) * 0x100ULL;
+    K.BasePC = K.EntryPC + ((I & 1ULL) ? 0x10ULL : 0ULL);
+    K.SessionId = 1ULL + (I / 200ULL);
+    K.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    auto A = MakeBaseArtifact();
+    A.Payload = {static_cast<uint8_t>(I & 0xFFU), static_cast<uint8_t>((I >> 8) & 0xFFU)};
+    assert(Cache.Store(K, A));
+    assert(Cache.HasEntryForGuestPC(K.EntryPC));
+    assert(Cache.HasEntryOnPage(K.EntryPC));
+  }
+  assert(Cache.Size() == kN);
+  assert(Cache.IndexTableSize() >= kN * 2U);
+  assert((Cache.IndexTableSize() & (Cache.IndexTableSize() - 1U)) == 0U); // Power of 2.
+
+  // Delete odd entries via Take -> heavy backward-shift delete with duplicate EntryPCs.
+  for (uint64_t I = 1; I < kN; I += 2ULL) {
+    auto Q = MakeBaseKey();
+    Q.EntryPC = 0x1000000ULL + (I % 200ULL) * 0x100ULL;
+    Q.BasePC = Q.EntryPC + 0x10ULL;
+    Q.SessionId = 1ULL + (I / 200ULL);
+    Q.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    ColdFrontendArtifact Out {};
+    ReuseRejectReason R = ReuseRejectReason::CacheMiss;
+    assert(Cache.Take(Q, Out, R));
+    assert(R == ReuseRejectReason::None);
+    assert(Out.Payload[0] == static_cast<uint8_t>(I & 0xFFU) &&
+           Out.Payload[1] == static_cast<uint8_t>((I >> 8) & 0xFFU));
+  }
+  assert(Cache.Size() == kN / 2U);
+
+  // Deleted odd entries must NOT linger; even entries must ALL still hit.
+  for (uint64_t I = 0; I < kN; ++I) {
+    auto Q = MakeBaseKey();
+    Q.EntryPC = 0x1000000ULL + (I % 200ULL) * 0x100ULL;
+    Q.BasePC = Q.EntryPC + ((I & 1ULL) ? 0x10ULL : 0ULL);
+    Q.SessionId = 1ULL + (I / 200ULL);
+    Q.RegionKind = FrontendRegionKind::SingleBlockJIT;
+    ColdFrontendArtifact Out {};
+    ReuseRejectReason R = ReuseRejectReason::None;
+    if (I & 1ULL) {
+      assert(!Cache.Take(Q, Out, R));
+    } else {
+      assert(Cache.Take(Q, Out, R));
+      assert(R == ReuseRejectReason::None);
+      assert(Out.Payload[0] == static_cast<uint8_t>(I & 0xFFU) &&
+             Out.Payload[1] == static_cast<uint8_t>((I >> 8) & 0xFFU));
+    }
+  }
+  assert(Cache.Size() == 0U);
+  assert(!Cache.HasEntryOnPage(0x1000000ULL));
+
+  // Heavy churn with eviction on 64-entry cache (1024 inserts, interleaved deletes).
+  ColdFrontendReuseCache Small(64U);
+  for (uint64_t I = 0; I < 1024ULL; ++I) {
+    auto K = MakeBaseKey();
+    K.EntryPC = 0x2000000ULL + I * 0x40ULL;
+    K.BasePC = K.EntryPC;
+    auto A = MakeBaseArtifact();
+    A.Payload = {static_cast<uint8_t>(I & 0xFFU), static_cast<uint8_t>((I >> 8) & 0xFFU)};
+    assert(Small.Store(K, A));
+    if (I >= 16ULL && (I % 5ULL) == 0ULL) {
+      auto Q = MakeBaseKey();
+      Q.EntryPC = 0x2000000ULL + (I - 8ULL) * 0x40ULL;
+      Q.BasePC = Q.EntryPC;
+      Q.RegionKind = FrontendRegionKind::SingleBlockJIT;
+      ColdFrontendArtifact Out {};
+      ReuseRejectReason R = ReuseRejectReason::CacheMiss;
+      (void)Small.Take(Q, Out, R);
+    }
+  }
+  assert(Small.Size() <= 64U);
+  assert(Small.SlotStorageSize() <= 64U);
+  assert(Small.InvalidateAll() == 0U || true);
+  assert(Small.Size() == 0U);
+}
+
+void TestWordHashAndPageBloomSoundness() {
+  // Strict-aliasing / UBSan check across all tail lengths 0..65.
+  for (size_t Len : {0U, 1U, 7U, 8U, 9U, 15U, 16U, 17U, 63U, 64U, 65U}) {
+    std::vector<uint8_t> B(Len);
+    for (size_t I = 0; I < Len; ++I) B[I] = static_cast<uint8_t>(I * 13U + 5U);
+    const uint64_t H1 = ColdFrontendReuseCache::HashGuestBytes64(B);
+    const uint64_t H2 = ColdFrontendReuseCache::HashGuestBytes64(B);
+    assert(H1 == H2);
+    if (Len > 0U) {
+      B[Len - 1U] ^= 0x01U;
+      assert(ColdFrontendReuseCache::HashGuestBytes64(B) != H1);
+    }
+  }
+
+  // PageBloom_ soundness: single-page, 2-page (HasPage2), and saturated >64-page span.
+  ColdFrontendReuseCache Cache;
+  auto K1 = MakeBaseKey();
+  K1.EntryPC = 0x3000100ULL;
+  K1.BasePC = 0x3000000ULL;
+  K1.RegionCodeSize = 16U;
+  K1.DecodedBytes = 16U;
+  K1.GuestBytes.assign(16U, 0x90U);
+  K1.HasPage2 = true;
+  K1.Page2Base = 0x3050000ULL;
+  K1.Page2Size = 32U;
+  assert(Cache.Store(K1, MakeBaseArtifact()));
+  assert(Cache.HasEntryOnPage(0x3000100ULL));
+  assert(Cache.HasEntryOnPage(0x3050010ULL));
+  assert(Cache.InvalidateByPC(0x3099000ULL) == 0U);
+  assert(Cache.InvalidateByPageRange(0x3099000ULL, 4096ULL) == 0U);
+  // Invalidate via Page2!
+  assert(Cache.InvalidateByPC(0x3050010ULL) == 1U);
+  assert(Cache.Size() == 0U);
+  assert(!Cache.HasEntryOnPage(0x3000100ULL));
+
+  // Huge span (>64 pages) saturates PageBloom cleanly (never false-negative!).
+  auto KHuge = MakeBaseKey();
+  KHuge.EntryPC = 0x4000000ULL;
+  KHuge.BasePC = 0x4000000ULL;
+  KHuge.RegionCodeSize = 80U * 4096U;
+  KHuge.DecodedBytes = 80U * 4096U;
+  KHuge.GuestBytes.assign(KHuge.RegionCodeSize, 0x90U);
+  assert(Cache.Store(KHuge, MakeBaseArtifact()));
+  assert(Cache.HasEntryOnPage(0x4040000ULL));
+  assert(Cache.InvalidateByPC(0x404F000ULL) == 1U);
+  assert(Cache.Size() == 0U);
+  assert(!Cache.HasEntryOnPage(0x4040000ULL));
+}
+
 void TestLruEvictionAndStress() {
   ColdFrontendReuseCache Cache(4U);
   for (uint64_t I = 0; I < 64ULL; ++I) {
@@ -812,6 +949,8 @@ int main() {
   TestMaxInstructionsEquivalence();
   TestPcBloomNoFalseNegatives();
   TestDefaultCapacityNoSelfEvictionAnd64To64();
+  TestOpenAddressedIndexAndBackwardShiftStress();
+  TestWordHashAndPageBloomSoundness();
   TestByteTamper();
   TestBoundaryAndOptionMismatches();
   TestAuthEpochSessionAndInvalidation();

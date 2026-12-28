@@ -166,8 +166,10 @@ public:
   size_t InvalidateBeforeEpoch(uint64_t MinEpoch) noexcept;
   size_t InvalidateSession(uint64_t SessionId) noexcept;
 
-  // O(1) zero-hash PC filter (never false-negative; true may still miss/reject).
+  // O(1) zero-hash PC and 4 KiB page filters (never false-negative).
   [[nodiscard]] bool HasEntryForGuestPC(uint64_t EntryPC) const noexcept;
+  [[nodiscard]] bool HasEntryOnPage(uint64_t Address) const noexcept;
+  [[nodiscard]] size_t IndexTableSize() const noexcept { return PcIndex_.size(); }
   [[nodiscard]] size_t Size() const noexcept { return ActiveCount_; }
   [[nodiscard]] size_t SlotStorageSize() const noexcept { return Slots_.size(); }
   [[nodiscard]] size_t Capacity() const noexcept { return MaxEntries_; }
@@ -193,6 +195,23 @@ public:
     const uint64_t H = EntryPC * 11400714819323198485ULL;
     return static_cast<uint32_t>((H >> 53) & 2047U);
   }
+  [[nodiscard]] static uint32_t PageBloomBit(uint64_t Address) noexcept {
+    const uint64_t Page = Address >> 12;
+    const uint64_t H = Page * 11400714819323198485ULL;
+    return static_cast<uint32_t>((H >> 56) & 255U);
+  }
+  [[nodiscard]] static uint64_t MixPC64(uint64_t EntryPC) noexcept {
+    uint64_t X = EntryPC;
+    X ^= X >> 30;
+    X *= 0xbf58476d1ce4e5b9ULL;
+    X ^= X >> 27;
+    X *= 0x94d049bb133111ebULL;
+    X ^= X >> 31;
+    return X;
+  }
+  // Strict-aliasing-clean 8-byte word-unrolled hash (zero UB under UBSan).
+  // Never used alone for equality; exact byte-by-byte compare still runs.
+  [[nodiscard]] static uint64_t HashGuestBytes64(const std::vector<uint8_t>& Bytes) noexcept;
 
 private:
   static constexpr uint32_t kInvalidSlotIdx = 0xFFFFFFFFU;
@@ -204,23 +223,34 @@ private:
     uint32_t Prev {kInvalidSlotIdx};
     uint32_t Next {kInvalidSlotIdx};
     bool Active {false};
+    uint64_t BytesHash {0};
     Entry Data {};
   };
 
   void RecordReject(ReuseRejectReason Reason) noexcept;
   void SetPcBloomBit(uint64_t EntryPC) noexcept;
-  void RebuildPcBloom() noexcept;
+  void SetPageBloomForKey(const ColdFrontendReuseKey& Key) noexcept;
+  void SetPageBloomForRange(uint64_t Base, uint64_t Size) noexcept;
+  void RebuildFilters() noexcept;
+  void RebuildIndex() noexcept;
+  void EnsureIndexCapacity();
+  void IndexInsert(uint32_t SlotIdx) noexcept;
+  void IndexErase(uint32_t SlotIdx, uint64_t OldEntryPC) noexcept;
+  [[nodiscard]] bool PageRangeMayHit(uint64_t Base, uint64_t Size) const noexcept;
   void UnlinkActive(uint32_t Idx) noexcept;
   void PushFrontActive(uint32_t Idx) noexcept;
   void MoveToFront(uint32_t Idx) noexcept;
-  void FreeActiveSlotNoBloom(uint32_t Idx) noexcept;
+  void FreeActiveSlotNoRebuild(uint32_t Idx) noexcept;
   uint32_t FindBestCandidate(const ColdFrontendReuseKey& Query,
                              ReuseRejectReason& OutReason,
                              bool AllowCommonFrontend = false) const noexcept;
 
   size_t MaxEntries_ {kDefaultMaxEntries};
-  uint64_t PcBloom_[32] {};      // 2048-bit PC bloom filter (keeps FP low at 512 entries).
+  uint64_t PcBloom_[32] {};        // 2048-bit PC bloom filter.
+  uint64_t PageBloom_[4] {};       // 256-bit 4 KiB page bloom filter.
+  bool PageBloomSaturated_ {false};
   std::vector<SlotNode> Slots_ {}; // Flat intrusive LRU (zero per-entry node heap allocs).
+  std::vector<uint32_t> PcIndex_ {}; // Flat power-of-2 open-addressed EntryPC index (backward-shift delete).
   uint32_t Head_ {kInvalidSlotIdx}; // MRU
   uint32_t Tail_ {kInvalidSlotIdx}; // LRU
   uint32_t FreeHead_ {kInvalidSlotIdx};
