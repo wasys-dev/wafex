@@ -652,6 +652,7 @@ struct GuestIRCompiler::Impl {
       std::vector<uint8_t>* OutPreRAPayload = nullptr
 #if WAFEX_HAS_PRERA_CIR3_E2E
       , const ColdFrontendReuseKeyView* ReuseStoreKeyTemplate = nullptr
+      , uint32_t SnapshotLimitDowngradedFrom = 0u
 #endif
   ) {
     if (OutDecodedBytes) {
@@ -1024,7 +1025,19 @@ struct GuestIRCompiler::Impl {
         if (Limit < OutDecodedInsns) {
           auto Prefix = Region;
           Prefix.MaxInstructions = Limit;
-          return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes, Compat32, CallSite);
+#if WAFEX_HAS_PRERA_CIR3_E2E
+          const uint32_t DowngradedFrom =
+              (SnapshotLimitDowngradedFrom != 0u) ? SnapshotLimitDowngradedFrom
+              : ((ReuseStoreKeyTemplate != nullptr && !ReuseStoreKeyTemplate->TrapFlagOrSingleStep)
+                     ? Region.MaxInstructions
+                     : 0u);
+          return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError,
+                                       EnableMultiblock, OutDecodedBytes, Compat32, CallSite, nullptr,
+                                       ReuseStoreKeyTemplate, DowngradedFrom);
+#else
+          return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError,
+                                       EnableMultiblock, OutDecodedBytes, Compat32, CallSite);
+#endif
         }
       }
 #endif
@@ -1221,6 +1234,8 @@ struct GuestIRCompiler::Impl {
         ExactView.RegionKind = EnableMultiblock ? FrontendRegionKind::MultiBlockJIT
                                                 : FrontendRegionKind::SingleBlockJIT;
         ExactView.EnableMultiblock = EnableMultiblock;
+        ExactView.MaxInstructions = Region.MaxInstructions;
+        ExactView.SnapshotLimitDowngradedFrom = SnapshotLimitDowngradedFrom;
         ExactView.CodePageEpoch = ReuseCodePageEpoch;
         ExactView.PageAuthFlags = ReusePageAuthFlags;
         ExactView.SessionId = ReuseSessionId;

@@ -448,6 +448,7 @@ public:
   void LocalSet(uint32_t Index) {
     // Elide literal no-op `local.get X; local.set X` (e.g. left behind when ZExt32
     // strips wrap+extend on an i32Bit self-move). Zero new FunctionEmitter members.
+    uint32_t CachedPhysIdx = UINT32_MAX;
     if (LastPureLocalGetEnd == Body.Size() && LastSimpleValOff != SIZE_MAX &&
         LastSimpleValEnd == Body.Size() &&
         (BranchHints.empty() || BranchHints.back().Offset < LastSimpleValOff)) {
@@ -466,11 +467,14 @@ public:
             break;
           }
         }
-        if (Ok && GotIdx == static_cast<uint64_t>(LocalIndex(Index))) {
-          Body.Truncate(LastSimpleValOff);
-          InvalidateAliasesTouching(Index);
-          ResetPeepholeTrackers();
-          return;
+        if (Ok) {
+          CachedPhysIdx = LocalIndex(Index);
+          if (GotIdx == static_cast<uint64_t>(CachedPhysIdx)) {
+            Body.Truncate(LastSimpleValOff);
+            InvalidateAliasesTouching(Index);
+            ResetPeepholeTrackers();
+            return;
+          }
         }
       }
     }
@@ -540,7 +544,8 @@ public:
     ResetZExt32Peephole();
     LastLocalSetOffset = Body.Size();
     LastLocalSetIndex = Index;
-    Body.EmitOpcodeAndULEB128(Wasm::LocalSet, LocalIndex(Index));
+    Body.EmitOpcodeAndULEB128(Wasm::LocalSet,
+                              CachedPhysIdx != UINT32_MAX ? CachedPhysIdx : LocalIndex(Index));
     LastLocalSetEnd = Body.Size();
   }
   void GlobalGet(uint32_t Index) {

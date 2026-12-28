@@ -873,13 +873,13 @@ try {
   console.log(
     `AUDIT [DIFF_PC_PER_FUNC] ${[...dpOn19.perFuncHits.entries()].map(([k, v]) => `${k}=${v}`).join(" ")}`
   );
-  // Expect 3/3 hits for all 12 eligible shapes (call_rel32_64 is leaf-inlined &
-  // guarded by W516/W441; ind_call_rip_got triggers SnapshotLimit MaxInstructions=1 retry).
-  // adv_const_baseA (literal movabs rax, 0x700000; ret) keeps its constant VERBATIM
-  // and passes Buffer.compare === 0 across all shifted bases.
-  assert(dpOn19.diffHits >= (DIFF_PC_FUNCS.length - 2) * (ASLR_BASES.length - 1),
-    `expected >=${(DIFF_PC_FUNCS.length - 2) * (ASLR_BASES.length - 1)} diff_pc_hits, got ${dpOn19.diffHits}`);
+  // Expect 3/3 hits for all 13 eligible shapes (including ind_call_rip_got via
+  // Z3 W443 SnapshotLimitDowngradedFrom 64->1! Only call_rel32_64 is leaf-inlined &
+  // guarded by W516/W441).
+  assert(dpOn19.diffHits >= (DIFF_PC_FUNCS.length - 1) * (ASLR_BASES.length - 1),
+    `expected >=${(DIFF_PC_FUNCS.length - 1) * (ASLR_BASES.length - 1)} diff_pc_hits, got ${dpOn19.diffHits}`);
   assert.equal(dpOn19.perFuncHits.get("call_rel32_64"), 0, "leaf-inlined call_rel32_64 must stay guarded");
+  assert.equal(dpOn19.perFuncHits.get("ind_call_rip_got"), ASLR_BASES.length - 1, "ind_call_rip_got must hit 3/3 via SnapshotLimitDowngradedFrom");
   assert.equal(dpOn19.perFuncHits.get("plt_got_jmp"), ASLR_BASES.length - 1, "plt_got_jmp must hit 3/3");
   assert.equal(dpOn19.perFuncHits.get("pic_switch_jt"), ASLR_BASES.length - 1, "pic_switch_jt must hit 3/3");
   assert.equal(dpOn19.perFuncHits.get("rmw_cmpxchg"), ASLR_BASES.length - 1, "rmw_cmpxchg must hit 3/3");
@@ -943,8 +943,18 @@ try {
   assert.equal(stat(STAT_DIFF_PC_HITS) - ccHitsBefore, 0, "adv_const_call must NOT hit diff-PC reuse");
   assert.equal(stat(STAT_TOTAL_DECODES) - ccDecBefore, 1, "adv_const_call must re-decode across ASLR bases");
   assert.equal(stat(STAT_TOTAL_RA_RUNS) - ccRaBefore, 1, "adv_const_call must re-run RA across ASLR bases");
+  // Explicit single-step (count=1, SnapshotLimitDowngradedFrom=0) MUST NEVER match count=64.
+  const SSTEP_CODE = Uint8Array.from([0x48, 0x89, 0xf8, 0xc3]); // mov rax, rdi; ret
+  compiler.compile(0x700f00n, SSTEP_CODE, 1, 8192, { multiblock: true, tailChaining: true, branchPage: true });
+  const ssHitsBefore = stat(STAT_DIFF_PC_HITS);
+  const ssDecBefore = stat(STAT_TOTAL_DECODES);
+  const ssRaBefore = stat(STAT_TOTAL_RA_RUNS);
+  compiler.compile(0x800f00n, SSTEP_CODE, 64, 8192, { multiblock: true, tailChaining: true, branchPage: true });
+  assert.equal(stat(STAT_DIFF_PC_HITS) - ssHitsBefore, 0, "explicit single-step must NOT match max=64");
+  assert.equal(stat(STAT_TOTAL_DECODES) - ssDecBefore, 1, "explicit single-step mismatch must re-decode");
+  assert.equal(stat(STAT_TOTAL_RA_RUNS) - ssRaBefore, 1, "explicit single-step mismatch must re-run RA");
   console.log(
-    `PASS [DIFF_PC_WASM_ASLR] funcs=${DIFF_PC_FUNCS.length} shifts=${ASLR_BASES.length} off_decode=${dpOff.decodes} on19_decode=${dpOn19.decodes} on19_ra=${dpOn19.ra} diff_pc_hits=${dpOn19.diffHits} wasm_byte_exact=1 false_const_safe=1 pie_rip_rel_ok=1 pie_ext4_ok=1 adv_const_call_reject=1 exact64_call_guard=1 page_cross_reject=1 prologue_tier_ok=1 page2_aslr_ok=1 mode3_diff_pc_hits=${dpMode3.diffHits}`
+    `PASS [DIFF_PC_WASM_ASLR] funcs=${DIFF_PC_FUNCS.length} shifts=${ASLR_BASES.length} off_decode=${dpOff.decodes} on19_decode=${dpOn19.decodes} on19_ra=${dpOn19.ra} diff_pc_hits=${dpOn19.diffHits} wasm_byte_exact=1 false_const_safe=1 pie_rip_rel_ok=1 pie_ext4_ok=1 adv_const_call_reject=1 explicit_sstep_reject=1 exact64_call_guard=1 page_cross_reject=1 prologue_tier_ok=1 page2_aslr_ok=1 mode3_diff_pc_hits=${dpMode3.diffHits}`
   );
 
   // 4c-ter. Closed SingleBlockColdProbe(32) -> shifted MultiBlock(64) Diff-PC under bit 4 (0x10).

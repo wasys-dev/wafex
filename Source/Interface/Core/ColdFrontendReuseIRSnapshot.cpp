@@ -652,7 +652,9 @@ uint64_t ComputeContentKeyHash(const ColdFrontendReuseKey& K,
   H = MixContentU64(H, static_cast<uint64_t>(K.AddressMode));
   H = MixContentU64(H, static_cast<uint64_t>(K.DispatchMode));
   H = MixContentU64(H, static_cast<uint64_t>(K.RegionKind));
-  H = MixContentU64(H, static_cast<uint64_t>(K.MaxInstructions));
+  const uint32_t EffBudget =
+      (K.SnapshotLimitDowngradedFrom != 0U) ? K.SnapshotLimitDowngradedFrom : K.MaxInstructions;
+  H = MixContentU64(H, static_cast<uint64_t>(EffBudget));
   const uint64_t Flags =
       (K.Compat32 ? (1ULL << 0) : 0ULL) |
       (K.EnableMultiblock ? (1ULL << 1) : 0ULL) |
@@ -677,7 +679,9 @@ uint64_t ComputeContentKeyHashView(const ColdFrontendReuseKeyView& K,
   H = MixContentU64(H, static_cast<uint64_t>(K.AddressMode));
   H = MixContentU64(H, static_cast<uint64_t>(K.DispatchMode));
   H = MixContentU64(H, static_cast<uint64_t>(K.RegionKind));
-  H = MixContentU64(H, static_cast<uint64_t>(K.MaxInstructions));
+  const uint32_t EffBudget =
+      (K.SnapshotLimitDowngradedFrom != 0U) ? K.SnapshotLimitDowngradedFrom : K.MaxInstructions;
+  H = MixContentU64(H, static_cast<uint64_t>(EffBudget));
   const uint64_t Flags =
       (K.Compat32 ? (1ULL << 0) : 0ULL) |
       (K.EnableMultiblock ? (1ULL << 1) : 0ULL) |
@@ -737,7 +741,9 @@ uint64_t ComputeTierPrefixModeHash(uint8_t Tier,
   H = MixContentU64(H, static_cast<uint64_t>(K.AddressMode));
   H = MixContentU64(H, static_cast<uint64_t>(K.DispatchMode));
   H = MixContentU64(H, static_cast<uint64_t>(K.RegionKind));
-  H = MixContentU64(H, static_cast<uint64_t>(K.MaxInstructions));
+  const uint32_t EffBudget =
+      (K.SnapshotLimitDowngradedFrom != 0U) ? K.SnapshotLimitDowngradedFrom : K.MaxInstructions;
+  H = MixContentU64(H, static_cast<uint64_t>(EffBudget));
   const uint64_t Flags =
       (K.Compat32 ? (1ULL << 0) : 0ULL) |
       (K.EnableMultiblock ? (1ULL << 1) : 0ULL) |
@@ -761,7 +767,9 @@ uint64_t ComputeTierPrefixModeHashView(uint8_t Tier,
   H = MixContentU64(H, static_cast<uint64_t>(K.AddressMode));
   H = MixContentU64(H, static_cast<uint64_t>(K.DispatchMode));
   H = MixContentU64(H, static_cast<uint64_t>(K.RegionKind));
-  H = MixContentU64(H, static_cast<uint64_t>(K.MaxInstructions));
+  const uint32_t EffBudget =
+      (K.SnapshotLimitDowngradedFrom != 0U) ? K.SnapshotLimitDowngradedFrom : K.MaxInstructions;
+  H = MixContentU64(H, static_cast<uint64_t>(EffBudget));
   const uint64_t Flags =
       (K.Compat32 ? (1ULL << 0) : 0ULL) |
       (K.EnableMultiblock ? (1ULL << 1) : 0ULL) |
@@ -785,11 +793,19 @@ inline uint32_t RawTierBloomBitFromHash(uint64_t BytesHash) noexcept {
 
 bool SameRebindModeAndBudget(const ColdFrontendReuseKey& Stored,
                              const ColdFrontendReuseKeyView& Query) noexcept {
+  const bool BudgetOk =
+      (Stored.MaxInstructions == Query.MaxInstructions &&
+       Stored.SnapshotLimitDowngradedFrom == Query.SnapshotLimitDowngradedFrom) ||
+      (Stored.SnapshotLimitDowngradedFrom != 0U &&
+       !Stored.TrapFlagOrSingleStep &&
+       Stored.MaxInstructions < Query.MaxInstructions &&
+       Stored.SnapshotLimitDowngradedFrom == Query.MaxInstructions &&
+       Query.SnapshotLimitDowngradedFrom == 0U);
   return Stored.GuestArch == Query.GuestArch &&
          Stored.AddressMode == Query.AddressMode &&
          Stored.DispatchMode == Query.DispatchMode &&
          Stored.RegionKind == Query.RegionKind &&
-         Stored.MaxInstructions == Query.MaxInstructions &&
+         BudgetOk &&
          Stored.BudgetContextSafe == Query.BudgetContextSafe &&
          Stored.BudgetMemoryPages == Query.BudgetMemoryPages &&
          Stored.Compat32 == Query.Compat32 &&
@@ -1443,23 +1459,25 @@ uint8_t CapturedIRListSnapshot::PrecomputeRebindPolicyMask(uint64_t ExpectedEntr
     return kRebindMaskNone;
   }
   const auto IRV = RestoreIRListView();
-  uint8_t Mask = kRebindMaskNone;
-  if (!HasPage2 &&
-      AnalyzeFrontendPCRebindabilityWithPolicy(
-          IRV, ExpectedEntryPC, FrontendPCRebindPolicy{false, false, false}).Rebindable) {
-    Mask = kRebindMaskStrict | kRebindMaskPieRipRel | kRebindMaskPieExact64;
-  } else if (AnalyzeFrontendPCRebindabilityWithPolicy(
-                 IRV, ExpectedEntryPC, FrontendPCRebindPolicy{true, false, false}).Rebindable) {
-    Mask = kRebindMaskPieRipRel | kRebindMaskPieExact64;
-  } else if (AllowExact64Call &&
-             AnalyzeFrontendPCRebindabilityWithPolicy(
-                 IRV, ExpectedEntryPC, FrontendPCRebindPolicy{true, true, false}).Rebindable) {
-    Mask = kRebindMaskPieExact64;
+  // Single IR walk (instead of up to 3) using the widest allowed policy for
+  // this entry kind; exact sub-tier eligibility is derived directly from counts.
+  const FrontendPCRebindPolicy WidestPol{true, AllowExact64Call, false};
+  const auto Rep = AnalyzeFrontendPCRebindabilityWithPolicy(IRV, ExpectedEntryPC, WidestPol);
+  if (!Rep.Rebindable) {
+    return kRebindMaskNone;
+  }
+  uint8_t Mask = kRebindMaskPieExact64;
+  if (Rep.NumCallExits == 0U) {
+    Mask |= kRebindMaskPieRipRel;
+    if (!HasPage2 && Rep.NumRipRelDataRefs == 0U && Rep.NumEntrypointOffsets == 0U) {
+      Mask |= kRebindMaskStrict;
+    }
+  }
+  if (!AllowExact64Call && Rep.NumCallExits > 0U) {
+    return kRebindMaskNone;
   }
   ProvenRebindPolicyMask = Mask;
-  if (Mask != kRebindMaskNone) {
-    ProvenRebindSourcePC = ExpectedEntryPC;
-  }
+  ProvenRebindSourcePC = ExpectedEntryPC;
   return Mask;
 }
 
@@ -2162,6 +2180,11 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
     const FEXCore::IR::IRListView& IRView,
     const ColdFrontendSnapshotMeta& Meta,
     bool IsExactStore) {
+  if (Key.SnapshotLimitDowngradedFrom != 0U &&
+      (Key.TrapFlagOrSingleStep || Key.MaxInstructions >= Key.SnapshotLimitDowngradedFrom)) {
+    ++SessionStats_.ProducerRejects;
+    return false;
+  }
   // Enforce strict role/multiblock consistency and mandatory Page2 bytes on HasPage2.
   if (MaxEntries_ == 0U ||
       (Key.RegionKind == FrontendRegionKind::MultiBlockJIT && !Key.EnableMultiblock) ||
@@ -2260,6 +2283,7 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
           K.SessionId == Key.SessionId &&
           K.RegionKind == Key.RegionKind &&
           K.MaxInstructions == Key.MaxInstructions &&
+          K.SnapshotLimitDowngradedFrom == Key.SnapshotLimitDowngradedFrom &&
           K.HasPage2 == Key.HasPage2 &&
           K.Page2Base == Key.Page2Base &&
           K.Page2Size == Key.Page2Size &&
@@ -2374,6 +2398,7 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
   Dst.Key.Page2Size = Key.Page2Size;
   Dst.Key.GuestBytes.clear();
   Dst.Key.MaxInstructions = Key.MaxInstructions;
+  Dst.Key.SnapshotLimitDowngradedFrom = Key.SnapshotLimitDowngradedFrom;
   Dst.Key.BudgetContextSafe = Key.BudgetContextSafe;
   Dst.Key.BudgetMemoryPages = Key.BudgetMemoryPages;
   Dst.Key.Compat32 = Key.Compat32;
@@ -3140,6 +3165,7 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
           N.Data.Key.TrapFlagOrSingleStep ||
           !N.Data.Key.MultiblockClosed ||
           !N.Data.Key.BudgetContextSafe ||
+          N.Data.Key.SnapshotLimitDowngradedFrom != 0U ||
           N.Data.Key.MaxInstructions != 32U ||
           N.Data.Key.EntryPC != N.Data.Key.BasePC ||
           N.Data.Snapshot.HasTrailingPartialInsn ||
@@ -3355,7 +3381,8 @@ constexpr uint32_t kPEFlagWasPostRA = 1U << 11;
 constexpr uint32_t kPEFlagHasTrailingPartialInsn = 1U << 12;
 constexpr uint32_t kPEFlagPage1SpanSliced = 1U << 13;
 constexpr uint32_t kPEFlagPage2SpanSliced = 1U << 14;
-constexpr uint32_t kPEFlagAllValid = (1U << 15) - 1U;
+constexpr uint32_t kPEFlagDowngraded = 1U << 15;
+constexpr uint32_t kPEFlagAllValid = (1U << 16) - 1U;
 
 struct PortableEntryHeader {
   uint32_t EntryMagic {0};
@@ -3508,7 +3535,12 @@ bool ColdProbeFallbackReuseSession::ExportBatchSince(uint64_t SinceSeq,
     EH.SnapshotMarkerFlags = S.SnapshotMarkerFlags;
     EH.DataSize = static_cast<uint32_t>(S.DataSize);
     EH.ListSize = static_cast<uint32_t>(S.ListSize);
-    EH.Reserved = 0U;
+    if (K.SnapshotLimitDowngradedFrom != 0U) {
+      EH.Flags |= kPEFlagDowngraded;
+      EH.Reserved = K.SnapshotLimitDowngradedFrom;
+    } else {
+      EH.Reserved = 0U;
+    }
     EH.BytesHash = N.BytesHash;
     EH.Page2BytesHash = N.Page2BytesHash;
 
@@ -3702,7 +3734,11 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
     std::memcpy(&EH, StreamBase + Off, sizeof(EH));
     Off += sizeof(EH);
 
-    if (EH.EntryMagic != kPortableEntryMagic || EH.Reserved != 0U || EH.Reserved2 != 0U ||
+    const bool HasDowngraded = (EH.Flags & kPEFlagDowngraded) != 0U;
+    if (EH.EntryMagic != kPortableEntryMagic || EH.Reserved2 != 0U ||
+        (!HasDowngraded && EH.Reserved != 0U) ||
+        (HasDowngraded && (EH.Reserved == 0U || EH.MaxInstructions >= EH.Reserved ||
+                           (EH.Flags & kPEFlagTrapFlagOrSingleStep) != 0U)) ||
         (EH.Flags & ~kPEFlagAllValid) != 0U || EH.RegionKind > 2U) {
       return false;
     }
@@ -4014,6 +4050,8 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
     Dst.Key.Page2Size = EH.Page2Size;
     Dst.Key.GuestBytes.clear();
     Dst.Key.MaxInstructions = EH.MaxInstructions;
+    Dst.Key.SnapshotLimitDowngradedFrom =
+        ((EH.Flags & kPEFlagDowngraded) != 0U) ? EH.Reserved : 0U;
     Dst.Key.BudgetContextSafe = (EH.Flags & kPEFlagBudgetContextSafe) != 0U;
     Dst.Key.BudgetMemoryPages = EH.BudgetMemoryPages;
     Dst.Key.Compat32 = (EH.Flags & kPEFlagCompat32) != 0U;
