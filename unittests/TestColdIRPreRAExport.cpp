@@ -4696,7 +4696,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             const uint64_t E17 = CodeBase2 + 0xd00u;
             const auto E17Exp = CaptureBothCir4("W488-TooManyBlocks17", E17, sizeof(TooMany17Code));
             CHECK(!E17Exp.Pre.Success && E17Exp.Pre.RejectReason == "unsupported_block_count");
-            CHECK(ScCasc.stats.cir4_entries_registered == 1u);
+            CHECK(ScCasc.stats.real_fex_cir4_exports == 1u);
             Decline17Ok = 1u;
 
             // 3) 2-page (pfn1 != 0) CIR4 sidecar invalidation & writable Page2 auth rejection.
