@@ -4,8 +4,10 @@
 #include <FEXCore/Core/GuestArch.h>
 
 #include <cstddef>
+#include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -52,6 +54,13 @@ struct GuestIRCompileResult {
   uint32_t DecodedBytes {0};
   std::vector<uint8_t> WasmModuleBytes;
   IRPassTelemetry Telemetry {};
+  // Present only when the emitted module accepts State.rip as its entry base.
+  std::optional<int64_t> RelocatableGuestPCOffset {};
+  int64_t LinkedPCMinExit {0};
+  int64_t LinkedPCMaxExit {0};
+  uint32_t LinkedPCObservation {0};
+  std::array<uint32_t, 6> LinkedPCShape {};
+  std::string LinkedPCRejectedOp {};
 };
 
 struct GuestRegionSpec {
@@ -108,7 +117,9 @@ public:
       bool ElideStraightlineBudgetCheck = false,
       bool EnableMultiblock = false,
       bool InlineExternalTLB = false,
-      bool Compat32 = false);
+      bool Compat32 = false,
+      bool RequestRelocatableGuestPC = false,
+      bool ObserveLinkedGuestPC = false);
 
   GuestBatchCompileResult CompileBatchRegions(
       FEXCore::GuestArch Arch,

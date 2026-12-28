@@ -21,6 +21,7 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <string>
 #include <utility>
 
 namespace FEXCore::CPU {
@@ -109,6 +110,12 @@ struct Wasm64IRCompileResult {
   fextl::vector<CodeEmitter::BranchHint> BranchHints {};
   fextl::vector<uint64_t> ExtraCodePages;
   uint32_t PrivateGlobalCount = 0;
+  std::optional<int64_t> RelocatableGuestPCOffset {};
+  int64_t LinkedPCMinExit = 0;
+  int64_t LinkedPCMaxExit = 0;
+  uint32_t LinkedPCObservation = 0;
+  std::array<uint32_t, 6> LinkedPCShape {};
+  std::string LinkedPCRejectedOp {};
 };
 
 struct WasmImportTracker {
@@ -253,6 +260,11 @@ struct WasmSystemImports {
   std::span<const WasmDirectModuleTarget> DirectModuleReturnTargets {};
   std::span<const WasmDirectModuleTarget> DirectModuleIndirectTargets {};
 
+  // Set only after proving a single block. run(state) must receive its entry RIP.
+  bool RelocatableGuestPC = false;
+  bool RequestRelocatableGuestPC = false;
+  bool ObserveLinkedGuestPC = false;
+
   std::optional<uint32_t> FindDirectModuleTarget(uint64_t GuestRIP) const {
     for (const auto& Target : DirectModuleTargets) {
       if (Target.GuestRIP == GuestRIP) {
@@ -352,6 +364,17 @@ namespace Wasm64 {
   // C1-w157: dedicated i32 boolean for DeferredCondJumpTail (eliminates i64.extend_i32_u
   // + i32.wrap_i64 round-trips on both w64 and w32).
   constexpr uint32_t WasmDeferredCondBoolLocal = WasmMemFastPtr32Local + 1;
+  constexpr uint32_t WasmRelocEntryPCLocal = WasmDeferredCondBoolLocal + 1;
+
+  inline void EmitGuestPC(CodeEmitter::FunctionEmitter& Function, uint64_t Entry, uint64_t Target, bool Relocatable) {
+    if (Relocatable) {
+      Function.LocalGet(WasmRelocEntryPCLocal);
+      Function.I64Const(std::bit_cast<int64_t>(Target - Entry));
+      Function.I64Add();
+    } else {
+      Function.I64Const(std::bit_cast<int64_t>(Target));
+    }
+  }
   constexpr uint64_t WasmInvalidStackPageSentinel = UINT64_C(0x5A5A5A5A5A5A5001);
 
   inline uint64_t ResolveSignedGuestOffset(uint64_t Base, uint32_t Offset) noexcept {
@@ -542,6 +565,9 @@ namespace Wasm64 {
     uint64_t CurrentGuestRIP = 0;
     bool PendingGuestRIP = false;
     bool DeferredFastSpanGuestRIP = false;
+    void EmitGuestPC(uint64_t Target) {
+      Wasm64::EmitGuestPC(Function, GuestEntry, Target, SystemImports && SystemImports->RelocatableGuestPC);
+    }
     void EmitPendingGuestRIP() {
       // Z2 W336-W342: Inside proven-fault-free EmitMode::Fast spans (no CheckTF),
       // per-op LocalSet(WasmActiveGuestRIPLocal) stores are dead; defer and
@@ -550,7 +576,7 @@ namespace Wasm64 {
         DeferredFastSpanGuestRIP = true;
         return;
       }
-      Function.I64Const(std::bit_cast<int64_t>(CurrentGuestRIP));
+      EmitGuestPC(CurrentGuestRIP);
       Function.LocalSet(WasmActiveGuestRIPLocal);
       DeferredFastSpanGuestRIP = false;
     }

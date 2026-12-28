@@ -24,6 +24,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   plan:
@@ -508,6 +509,21 @@ jobs:
             --repo-root "$PWD" --sdk-build-dir /tmp/wafex-wasm64-build \
             --output-dir "$RUNNER_TEMP/snapshot"
           ccache -s
+      # Immutable successful main build, used only as an independent JIT oracle.
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.snapshot == 'true'
+        with:
+          name: snapshot-087724f1b4029af805becf702dd78dc5c8432e06
+          run-id: 52181468642
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/snapshot-reference
+      - name: Verify the pinned main compiler
+        if: needs.plan.outputs.snapshot == 'true'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/snapshot-reference"
+          test "$(head -n 1 revisions.txt)" = 087724f1b4029af805becf702dd78dc5c8432e06
+          sha256sum -c SHA256SUMS
       - name: Check both memory widths and translation permissions
         if: needs.plan.outputs.snapshot == 'true'
         run: |
@@ -523,6 +539,7 @@ jobs:
           node test/snapshot-span-aliases.mjs --pkg "$pkg" --out "$RUNNER_TEMP/checks/aliases.json"
           node test/mem32-snapshot-smoke.mjs --pkg "$pkg"
           node test/snapshot-call-boundaries.mjs "$pkg/compiler.wasm"
+          node test/snapshot-linked-pc.mjs "$pkg/compiler.wasm" "$RUNNER_TEMP/snapshot-reference/compiler.wasm"
           node test/snapshot-addr32-rep-wrap.mjs "$pkg/compiler.wasm" | tee "$RUNNER_TEMP/checks/addr32-rep.json"
           node test/snapshot-indirect-call.mjs "$pkg/compiler.wasm" --require-two-way
           node test/snapshot-compiler-marker-count.mjs "$pkg/compiler.wasm" --require-compact
