@@ -5097,6 +5097,16 @@ int main() {
                       C.Name, Rep.Rebindable ? 1 : 0,
                       static_cast<unsigned>(Rep.RejectReason),
                       static_cast<unsigned>(C.ExpectReject));
+          for (auto [BN, BH] : GenA.IRView->GetBlocks()) {
+            (void)BH;
+            for (auto [ND, OP] : GenA.IRView->GetCode(BN)) {
+              (void)ND;
+              if (OP) {
+                std::printf("  op=%u nArgs=%u\n", static_cast<unsigned>(OP->Op),
+                            static_cast<unsigned>(FEXCore::IR::GetRAArgs(OP->Op)));
+              }
+            }
+          }
           std::fflush(stdout);
         }
         CHECK(!Rep.Rebindable && Rep.RejectReason == C.ExpectReject);

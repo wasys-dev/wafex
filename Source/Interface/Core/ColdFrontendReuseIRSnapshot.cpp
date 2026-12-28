@@ -739,6 +739,70 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindability(
       return false;
     };
 
+    auto PhysKey = [](FEXCore::IR::PhysicalRegister P) noexcept -> uint32_t {
+      return (static_cast<uint32_t>(P.AsRegClass()) << 8) | static_cast<uint32_t>(P.Reg);
+    };
+    auto IsGprClass = [](FEXCore::IR::RegClass C) noexcept -> bool {
+      return C == FEXCore::IR::RegClass::GPRFixed || C == FEXCore::IR::RegClass::GPR;
+    };
+    auto WrapperIsKnownConst = [&](FEXCore::IR::OrderedNodeWrapper W) noexcept -> bool {
+      const auto Ref = ChaseCopies(IRView, W);
+      if (Ref.IsInvalid()) {
+        return false;
+      }
+      if (Ref.IsImmediate()) {
+        if (IRView.PostRA()) {
+          const auto P = FEXCore::IR::PhysicalRegister(Ref);
+          return IsGprClass(P.AsRegClass()) && IsRegKnownConst(PhysKey(P));
+        }
+        return false;
+      }
+      const auto* H = IRView.GetOp<FEXCore::IR::IROp_Header>(Ref);
+      if (!H) {
+        return false;
+      }
+      if (IsConstantOp(H->Op)) {
+        return true;
+      }
+      if (H->Op == FEXCore::IR::IROps::OP_STOREREGISTER) {
+        const auto* SR = IRView.GetOp<FEXCore::IR::IROp_StoreRegister>(Ref);
+        if (SR) {
+          const auto VRef = ChaseCopies(IRView, SR->Value);
+          if (!VRef.IsInvalid() && !VRef.IsImmediate()) {
+            const auto* VH = IRView.GetOp<FEXCore::IR::IROp_Header>(VRef);
+            if (VH && IsConstantOp(VH->Op)) {
+              return true;
+            }
+          } else if (VRef.IsImmediate() && IRView.PostRA()) {
+            const auto VP = FEXCore::IR::PhysicalRegister(VRef);
+            if (IsGprClass(VP.AsRegClass()) && IsRegKnownConst(PhysKey(VP))) {
+              return true;
+            }
+          }
+        }
+      }
+      if (H->Op == FEXCore::IR::IROps::OP_LOADREGISTER) {
+        const auto* LR = IRView.GetOp<FEXCore::IR::IROp_LoadRegister>(Ref);
+        if (LR && IsRegKnownConst(
+                (static_cast<uint32_t>(LR->Class) << 8) | LR->Reg)) {
+          return true;
+        }
+      }
+      if (H->Op == FEXCore::IR::IROps::OP_LOADCONTEXT) {
+        const auto* LC = IRView.GetOp<FEXCore::IR::IROp_LoadContext>(Ref);
+        if (LC && IsRegKnownConst(0x10000U + LC->Offset)) {
+          return true;
+        }
+      }
+      if (IRView.PostRA()) {
+        const auto P = FEXCore::IR::PhysicalRegister(IRView.GetNode(Ref));
+        if (IsGprClass(P.AsRegClass()) && IsRegKnownConst(PhysKey(P))) {
+          return true;
+        }
+      }
+      return false;
+    };
+
     for (auto [Node, Op] : IRView.GetCode(BlockNode)) {
       if (!Op) {
         return Reject(FrontendPCRebindRejectReason::InvalidIR);
@@ -768,6 +832,10 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindability(
       }
       if (O == FEXCore::IR::IROps::OP_ENTRYPOINTOFFSET) {
         ++Rep.NumEntrypointOffsets;
+        if (IRView.PostRA()) {
+          const auto P = FEXCore::IR::PhysicalRegister(Node);
+          if (IsGprClass(P.AsRegClass())) { SetRegConst(PhysKey(P), false); }
+        }
         continue;
       }
       if (O == FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
@@ -777,28 +845,36 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindability(
       if (IsConstantOp(O)) {
         // ZERO value-guessing: literal constants are ALWAYS kept verbatim.
         ++Rep.NumConstantsKeptVerbatim;
+        if (IRView.PostRA()) {
+          const auto P = FEXCore::IR::PhysicalRegister(Node);
+          if (IsGprClass(P.AsRegClass())) { SetRegConst(PhysKey(P), true); }
+        }
         continue;
       }
       if (O == FEXCore::IR::IROps::OP_COPY) {
+        if (IRView.PostRA()) {
+          const auto* CP = IRView.GetOp<FEXCore::IR::IROp_Copy>(Node);
+          const auto P = FEXCore::IR::PhysicalRegister(Node);
+          if (CP && IsGprClass(P.AsRegClass())) {
+            SetRegConst(PhysKey(P), WrapperIsKnownConst(CP->Source));
+          }
+        }
         continue;
       }
       if (O == FEXCore::IR::IROps::OP_STOREREGISTER) {
         const auto* SR = IRView.GetOp<FEXCore::IR::IROp_StoreRegister>(Node);
         if (SR) {
           const auto ValRef = ChaseCopies(IRView, SR->Value);
-          bool IsConstVal = false;
           if (!ValRef.IsInvalid() && !ValRef.IsImmediate()) {
             const auto* VH = IRView.GetOp<FEXCore::IR::IROp_Header>(ValRef);
             if (VH && IsEntrypointOffsetOp(VH->Op)) {
               ++Rep.NumRipRelDataRefs;
             }
-            IsConstVal = (VH && IsConstantOp(VH->Op));
           }
           if (IRView.PostRA()) {
             const auto Dest = FEXCore::IR::PhysicalRegister(Node);
-            if (Dest.AsRegClass() == FEXCore::IR::RegClass::GPRFixed ||
-                Dest.AsRegClass() == FEXCore::IR::RegClass::GPR) {
-              SetRegConst(static_cast<uint32_t>(Dest.Reg), IsConstVal);
+            if (IsGprClass(Dest.AsRegClass())) {
+              SetRegConst(PhysKey(Dest), WrapperIsKnownConst(SR->Value));
             }
           }
         }
@@ -808,15 +884,13 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindability(
         const auto* SC = IRView.GetOp<FEXCore::IR::IROp_StoreContext>(Node);
         if (SC) {
           const auto ValRef = ChaseCopies(IRView, SC->Value);
-          bool IsConstVal = false;
           if (!ValRef.IsInvalid() && !ValRef.IsImmediate()) {
             const auto* VH = IRView.GetOp<FEXCore::IR::IROp_Header>(ValRef);
             if (VH && IsEntrypointOffsetOp(VH->Op)) {
               ++Rep.NumRipRelDataRefs;
             }
-            IsConstVal = (VH && IsConstantOp(VH->Op));
           }
-          SetRegConst(0x10000U + SC->Offset, IsConstVal);
+          SetRegConst(0x10000U + SC->Offset, WrapperIsKnownConst(SC->Value));
         }
         continue;
       }
@@ -843,34 +917,14 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindability(
           if (!TH) {
             return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
           }
-          if (IsConstantOp(TH->Op)) {
-            // Constant exit target (e.g., mov rax, 0x401000; jmp rax) is NOT
-            // structurally relative -> fail closed!
-            return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
-          }
-          if (TH->Op == FEXCore::IR::IROps::OP_LOADREGISTER) {
-            const auto* LR = IRView.GetOp<FEXCore::IR::IROp_LoadRegister>(TargetRef);
-            if (LR && IsRegKnownConst(LR->Reg)) {
-              return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
-            }
-          }
-          if (TH->Op == FEXCore::IR::IROps::OP_LOADCONTEXT) {
-            const auto* LC = IRView.GetOp<FEXCore::IR::IROp_LoadContext>(TargetRef);
-            if (LC && IsRegKnownConst(0x10000U + LC->Offset)) {
-              return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
-            }
-          }
           if (IsEntrypointOffsetOp(TH->Op)) {
             ++Rep.NumDirectExitTargets;
             continue;
           }
-        } else if (IRView.PostRA()) {
-          const auto Phys = FEXCore::IR::PhysicalRegister(TargetRef);
-          if ((Phys.AsRegClass() == FEXCore::IR::RegClass::GPRFixed ||
-               Phys.AsRegClass() == FEXCore::IR::RegClass::GPR) &&
-              IsRegKnownConst(static_cast<uint32_t>(Phys.Reg))) {
-            return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
-          }
+        }
+        // Fail closed on ANY constant-proven exit target (e.g., movabs rax, imm; jmp rax).
+        if (WrapperIsKnownConst(Exit->NewRIP)) {
+          return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
         }
         if (Exit->Hint == FEXCore::IR::BranchHint::Return) {
           ++Rep.NumReturnExits;
@@ -892,6 +946,13 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindability(
           if (AH && IsEntrypointOffsetOp(AH->Op)) {
             ++Rep.NumRipRelDataRefs;
           }
+        }
+      }
+      // Kill any prior constant tracking on the destination register.
+      if (IRView.PostRA()) {
+        const auto P = FEXCore::IR::PhysicalRegister(Node);
+        if (IsGprClass(P.AsRegClass())) {
+          SetRegConst(PhysKey(P), false);
         }
       }
     }
