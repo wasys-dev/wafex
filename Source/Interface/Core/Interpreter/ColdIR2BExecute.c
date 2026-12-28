@@ -404,7 +404,83 @@ static uint32_t vec_ensure_loaded(Cir3ShadowState *st, uint8_t idx) {
   return (uint32_t)WAFEX_CIR3_OK;
 }
 
-WAFEX_CIR_INLINE void init_shadow_state(Cir3ShadowState *st, const uint8_t *frame) {
+static inline int cir_rec_uses_vec(uint8_t op) {
+  return (op >= 43u && op <= 58u) || (op >= 70u && op <= 74u) ||
+         op == 78u || op == 79u || op == 81u || op == 82u;
+}
+
+static inline int cir_rec_touches_flags(uint8_t op, uint8_t fm) {
+  switch (op) {
+    case WAFEX_CIR3_OP_CONST:
+    case WAFEX_CIR3_OP_COPY:
+    case WAFEX_CIR3_OP_SHL:
+    case WAFEX_CIR3_OP_SHR:
+    case WAFEX_CIR3_OP_SAR:
+    case WAFEX_CIR3_OP_NOT:
+    case WAFEX_CIR3_OP_LOAD:
+    case WAFEX_CIR3_OP_STORE:
+    case WAFEX_CIR3_OP_CTZ:
+    case WAFEX_CIR3_OP_CLZ:
+    case WAFEX_CIR3_OP_BFE:
+    case WAFEX_CIR3_OP_BFI:
+    case WAFEX_CIR3_OP_MUL:
+    case WAFEX_CIR3_OP_ROR:
+    case WAFEX_CIR3_OP_REV:
+    case WAFEX_CIR3_OP_MULH:
+    case WAFEX_CIR3_OP_DIV_REM:
+    case WAFEX_CIR3_OP_STACK_PUSH_POP:
+    case WAFEX_CIR3_OP_EXTR:
+    case WAFEX_CIR3_OP_BSWAP:
+    case WAFEX_CIR3_OP_BFE_W:
+    case WAFEX_CIR3_OP_VEC_LOAD:
+    case WAFEX_CIR3_OP_VEC_STORE:
+    case WAFEX_CIR3_OP_VEC_MOV:
+    case WAFEX_CIR3_OP_VEC_XOR:
+    case WAFEX_CIR3_OP_VEC_AND:
+    case WAFEX_CIR3_OP_VEC_OR:
+    case WAFEX_CIR3_OP_VEC_FROM_GPR:
+    case WAFEX_CIR3_OP_VEC_TO_GPR:
+    case WAFEX_CIR3_OP_VEC_ZIP_LO:
+    case WAFEX_CIR3_OP_VEC_ZIP_HI:
+    case WAFEX_CIR3_OP_VEC_EXTRACT_ELEM:
+    case WAFEX_CIR3_OP_VEC_INSERT_ELEM:
+    case WAFEX_CIR3_OP_VEC_CMPEQ_B:
+    case WAFEX_CIR3_OP_VEC_PMOVMSKB:
+    case WAFEX_CIR3_OP_VEC_ADD_I:
+    case WAFEX_CIR3_OP_VEC_SUB_I:
+    case WAFEX_CIR3_OP_LOAD_SCALED:
+    case WAFEX_CIR3_OP_STORE_SCALED:
+    case WAFEX_CIR3_OP_LOAD_TLS:
+    case WAFEX_CIR3_OP_ATOMIC_RMW:
+    case WAFEX_CIR3_OP_CAS:
+    case WAFEX_CIR3_OP_VEC_ALU_EXT:
+    case WAFEX_CIR3_OP_VEC_SHIFT_I:
+    case WAFEX_CIR3_OP_VEC_EXTR:
+    case WAFEX_CIR3_OP_VEC_BSL:
+    case WAFEX_CIR3_OP_VEC_ELEM:
+    case WAFEX_CIR3_OP_CRC32:
+    case WAFEX_CIR3_OP_CAS_PAIR:
+    case WAFEX_CIR3_OP_CHECK_ALIGN:
+    case WAFEX_CIR3_OP_SCALAR_FALU_INSERT:
+    case WAFEX_CIR3_OP_SCALAR_FCONVERT_CMP:
+    case WAFEX_CIR3_OP_PACKED_FALU_CMP:
+      return 0;
+    case WAFEX_CIR3_OP_ADD:
+    case WAFEX_CIR3_OP_SUB:
+    case WAFEX_CIR3_OP_AND:
+    case WAFEX_CIR3_OP_OR:
+    case WAFEX_CIR3_OP_XOR:
+      return (fm & 0x0eu) != 0u;
+    case WAFEX_CIR3_OP_BITCOUNT:
+      return (fm & 0x04u) != 0u;
+    case WAFEX_CIR3_OP_LOAD_CTX_FIELD:
+      return fm == 0u;
+    default:
+      return 1;
+  }
+}
+
+WAFEX_CIR_INLINE void init_shadow_state_meta(Cir3ShadowState *st, const uint8_t *frame, uint8_t meta) {
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
   __builtin_memcpy(st->slots, frame + SnapshotGpr, (size_t)WAFEX_CIR3_GPR_COUNT * 8u);
 #else
@@ -412,25 +488,31 @@ WAFEX_CIR_INLINE void init_shadow_state(Cir3ShadowState *st, const uint8_t *fram
     st->slots[i] = read_u64_le(frame + SnapshotGpr + (size_t)i * 8u);
   }
 #endif
-  // Note: validate_cir3_record() + CIR4 must-def guarantee every temp slot (>=16)
-  // is defined before read, and store_* arrays are strictly bounded by pending_store_count.
-  const uint8_t nzcv = frame[SnapshotFlags + WAFEX_CIR3_NZCV_BYTE_OFFSET];
-  st->orig_nzcv = nzcv;
   st->dirty_flags = 0u;
-  st->caspair_armed = 0u;
-  st->caspair_width = 0u;
   st->pending_store_count = 0u;
-  st->sf = (uint32_t)((nzcv >> 7) & 1u);
-  st->zf = (uint32_t)((nzcv >> 6) & 1u);
-  st->cf = (uint32_t)(((nzcv >> 5) & 1u) ^ 1u);
-  st->of = (uint32_t)((nzcv >> 4) & 1u);
-  st->pf_raw = read_u32_le(frame + SnapshotParity);
-  st->af_raw = read_u32_le(frame + SnapshotAux);
-  st->vec_loaded_mask = 0u;
-  st->vec_dirty_mask = 0u;
   st->entry_frame = frame;
-  // Note: df_val, FS/GS bases, caspair_des_*, store_*, vec_* are lazy.
-  // Note: store_* and vec_* arrays are strictly gated by pending_store_count / vec_*_mask.
+  if ((meta & (uint8_t)WAFEX_CIR3_META_NO_FLAGS) == 0u) {
+    const uint8_t nzcv = frame[SnapshotFlags + WAFEX_CIR3_NZCV_BYTE_OFFSET];
+    st->orig_nzcv = nzcv;
+    st->sf = (uint32_t)((nzcv >> 7) & 1u);
+    st->zf = (uint32_t)((nzcv >> 6) & 1u);
+    st->cf = (uint32_t)(((nzcv >> 5) & 1u) ^ 1u);
+    st->of = (uint32_t)((nzcv >> 4) & 1u);
+    st->pf_raw = read_u32_le(frame + SnapshotParity);
+    st->af_raw = read_u32_le(frame + SnapshotAux);
+  }
+  if ((meta & (uint8_t)WAFEX_CIR3_META_NO_VEC) == 0u) {
+    st->vec_loaded_mask = 0u;
+    st->vec_dirty_mask = 0u;
+  }
+  if ((meta & (uint8_t)WAFEX_CIR3_META_NO_STORES) == 0u) {
+    st->caspair_armed = 0u;
+    st->caspair_width = 0u;
+  }
+}
+
+WAFEX_CIR_INLINE void init_shadow_state(Cir3ShadowState *st, const uint8_t *frame) {
+  init_shadow_state_meta(st, frame, 0u);
 }
 
 WAFEX_CIR_NOINLINE static uint32_t validate_cir3_record_cold(
@@ -4509,14 +4591,19 @@ WAFEX_CIR_NOINLINE static int commit_cir3_phase3_slow(Cir3ShadowState *st,
   return 1;
 }
 
-WAFEX_CIR_INLINE int commit_cir3_phase3(Cir3ShadowState *st,
-                                        uint8_t *frame,
-                                        const WafexColdIRMemOps *mem_ops,
-                                        uint32_t completed_insns,
-                                        uint64_t next_rip,
-                                        uint32_t taken,
-                                        WafexColdIR2BResult *out_result) {
-  if (st->pending_store_count == 0u && st->vec_dirty_mask == 0u && st->dirty_flags == 0u) {
+WAFEX_CIR_INLINE int commit_cir3_phase3_meta(Cir3ShadowState *st,
+                                             uint8_t *frame,
+                                             uint8_t meta,
+                                             const WafexColdIRMemOps *mem_ops,
+                                             uint32_t completed_insns,
+                                             uint64_t next_rip,
+                                             uint32_t taken,
+                                             WafexColdIR2BResult *out_result) {
+  const int need_slow =
+      (((meta & (uint8_t)WAFEX_CIR3_META_NO_STORES) == 0u) && st->pending_store_count != 0u) ||
+      (((meta & (uint8_t)WAFEX_CIR3_META_NO_VEC) == 0u) && st->vec_dirty_mask != 0u) ||
+      (((meta & (uint8_t)WAFEX_CIR3_META_NO_FLAGS) == 0u) && st->dirty_flags != 0u);
+  if (!need_slow) {
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     __builtin_memcpy(frame + SnapshotGpr, st->slots, (size_t)WAFEX_CIR3_GPR_COUNT * 8u);
 #else
@@ -4533,6 +4620,16 @@ WAFEX_CIR_INLINE int commit_cir3_phase3(Cir3ShadowState *st,
     return 1;
   }
   return commit_cir3_phase3_slow(st, frame, mem_ops, completed_insns, next_rip, taken, out_result);
+}
+
+WAFEX_CIR_INLINE int commit_cir3_phase3(Cir3ShadowState *st,
+                                        uint8_t *frame,
+                                        const WafexColdIRMemOps *mem_ops,
+                                        uint32_t completed_insns,
+                                        uint64_t next_rip,
+                                        uint32_t taken,
+                                        WafexColdIR2BResult *out_result) {
+  return commit_cir3_phase3_meta(st, frame, 0u, mem_ops, completed_insns, next_rip, taken, out_result);
 }
 
 typedef struct Cir4BlkInfo {
@@ -4604,6 +4701,8 @@ static int validate_cir4_blob(const uint8_t *buf, size_t buf_len,
   uint32_t rec_cursor = 0u;
   uint32_t needs_read = 0u;
   uint32_t needs_write = 0u;
+  uint32_t any_flags = 0u;
+  uint32_t any_vec = 0u;
 
   for (uint32_t b = 0; b < (uint32_t)block_count; ++b) {
     const uint8_t *bd = blk_base + (size_t)b * (size_t)WAFEX_CIR4_BLOCK_BYTES;
@@ -4720,12 +4819,15 @@ static int validate_cir4_blob(const uint8_t *buf, size_t buf_len,
     uint64_t local_use = 0u;
     uint32_t blk_seen_store = 0u;
     uint32_t blk_stores = (term_kind == (uint8_t)WAFEX_CIR3_TERM_CALL_REL) ? 1u : 0u;
+    if (term_kind == (uint8_t)WAFEX_CIR3_TERM_DIRECT_JCC) any_flags = 1u;
     const uint8_t *rec = blk_recs;
     for (uint32_t i = 0; i < (uint32_t)rec_count; ++i, rec += WAFEX_CIR3_RECORD_BYTES) {
       const uint32_t err = validate_cir3_record(rec, &local_def, &local_use, 0,
                                                 &blk_seen_store, &blk_stores,
                                                 &needs_read, &needs_write);
       if (err != (uint32_t)WAFEX_CIR3_OK) { *out_status = err; return 0; }
+      if (!any_flags && cir_rec_touches_flags(rec[0], rec[5])) any_flags = 1u;
+      if (!any_vec && cir_rec_uses_vec(rec[0])) any_vec = 1u;
     }
     if (blk_stores > (uint32_t)WAFEX_CIR3_MAX_STORES) {
       *out_status = (uint32_t)WAFEX_CIR3_ERR_MULTI_STORE;
@@ -4806,6 +4908,9 @@ static int validate_cir4_blob(const uint8_t *buf, size_t buf_len,
   uint8_t meta = (uint8_t)(WAFEX_CIR3_META_VALIDATED | WAFEX_CIR3_META_IS_CIR4);
   if (needs_read) meta |= (uint8_t)WAFEX_CIR3_META_NEEDS_READ;
   if (needs_write) meta |= (uint8_t)WAFEX_CIR3_META_NEEDS_WRITE;
+  else meta |= (uint8_t)WAFEX_CIR3_META_NO_STORES;
+  if (!any_flags) meta |= (uint8_t)WAFEX_CIR3_META_NO_FLAGS;
+  if (!any_vec) meta |= (uint8_t)WAFEX_CIR3_META_NO_VEC;
   *out_meta_flags = meta;
   *out_status = (uint32_t)WAFEX_CIR3_OK;
   if (opt_max_steps) *opt_max_steps = max_steps;
@@ -4877,6 +4982,8 @@ static int validate_cir3_blob(const uint8_t *buf, size_t buf_len,
   uint32_t seen_store = 0u;
   uint32_t needs_read = (term_kind == (uint8_t)WAFEX_CIR3_TERM_RET) ? 1u : 0u;
   uint32_t needs_write = (term_kind == (uint8_t)WAFEX_CIR3_TERM_CALL_REL) ? 1u : 0u;
+  uint32_t any_flags = (term_kind == (uint8_t)WAFEX_CIR3_TERM_DIRECT_JCC) ? 1u : 0u;
+  uint32_t any_vec = 0u;
 
   const uint8_t *vrec = buf + (size_t)WAFEX_CIR3_HEADER_BYTES;
   for (uint32_t i = 0; i < rec_count; ++i, vrec += WAFEX_CIR3_RECORD_BYTES) {
@@ -4884,6 +4991,8 @@ static int validate_cir3_blob(const uint8_t *buf, size_t buf_len,
                                               &seen_store, &total_stores,
                                               &needs_read, &needs_write);
     if (err != (uint32_t)WAFEX_CIR3_OK) { *out_status = err; return 0; }
+    if (!any_flags && cir_rec_touches_flags(vrec[0], vrec[5])) any_flags = 1u;
+    if (!any_vec && cir_rec_uses_vec(vrec[0])) any_vec = 1u;
   }
   if (total_stores > (uint32_t)WAFEX_CIR3_MAX_STORES) {
     *out_status = (uint32_t)WAFEX_CIR3_ERR_MULTI_STORE;
@@ -4900,7 +5009,10 @@ static int validate_cir3_blob(const uint8_t *buf, size_t buf_len,
   uint8_t meta = (uint8_t)WAFEX_CIR3_META_VALIDATED;
   if (needs_read) meta |= (uint8_t)WAFEX_CIR3_META_NEEDS_READ;
   if (needs_write) meta |= (uint8_t)WAFEX_CIR3_META_NEEDS_WRITE;
+  else meta |= (uint8_t)WAFEX_CIR3_META_NO_STORES;
   if (total_stores > 1u) meta |= (uint8_t)WAFEX_CIR3_META_MULTI_STORE;
+  if (!any_flags) meta |= (uint8_t)WAFEX_CIR3_META_NO_FLAGS;
+  if (!any_vec) meta |= (uint8_t)WAFEX_CIR3_META_NO_VEC;
   *out_meta_flags = meta;
   *out_status = (uint32_t)WAFEX_CIR3_OK;
   return 1;
@@ -5102,7 +5214,7 @@ static int exec_cir4_ondemand(uint8_t *frame, const uint8_t *buf, uint8_t meta,
   const uint8_t *const rec_base = blk_base + (size_t)block_count * (size_t)WAFEX_CIR4_BLOCK_BYTES;
 
   Cir3ShadowState st;
-  init_shadow_state(&st, frame);
+  init_shadow_state_meta(&st, frame, meta);
   uint32_t cur_blk = 0u;
   uint32_t accum_insns = 0u;
   uint32_t step = 0u;
@@ -5226,9 +5338,9 @@ static int exec_cir4_ondemand(uint8_t *frame, const uint8_t *buf, uint8_t meta,
 
   if (!exited) return fail3(out_result, WAFEX_CIR3_ERR_STEP_LIMIT);
   if (accum_insns == 0u) return fail3(out_result, WAFEX_CIR3_ERR_BAD_GUEST_INSNS);
-  if (st.caspair_armed != 0u) return fail3(out_result, WAFEX_CIR3_ERR_BAD_OPERAND);
+  if ((meta & (uint8_t)WAFEX_CIR3_META_NO_STORES) == 0u && st.caspair_armed != 0u) return fail3(out_result, WAFEX_CIR3_ERR_BAD_OPERAND);
 
-  return commit_cir3_phase3(&st, frame, mem_ops, accum_insns, next_rip, exit_taken, out_result);
+  return commit_cir3_phase3_meta(&st, frame, meta, mem_ops, accum_insns, next_rip, exit_taken, out_result);
 }
 
 static int exec_cir3_validated(uint8_t *frame, const uint8_t *buf, uint8_t meta,
@@ -5251,7 +5363,7 @@ static int exec_cir3_validated(uint8_t *frame, const uint8_t *buf, uint8_t meta,
   const uint32_t rec_count = read_u32_le(buf + 36);
 
   Cir3ShadowState st;
-  init_shadow_state(&st, frame);
+  init_shadow_state_meta(&st, frame, meta);
 
   const uint8_t *erec = buf + (size_t)WAFEX_CIR3_HEADER_BYTES;
   if (rec_count != 0u) {
@@ -5310,9 +5422,9 @@ static int exec_cir3_validated(uint8_t *frame, const uint8_t *buf, uint8_t meta,
     next_rip = target_rip;
   }
 
-  if (st.caspair_armed != 0u) return fail3(out_result, WAFEX_CIR3_ERR_BAD_OPERAND);
+  if ((meta & (uint8_t)WAFEX_CIR3_META_NO_STORES) == 0u && st.caspair_armed != 0u) return fail3(out_result, WAFEX_CIR3_ERR_BAD_OPERAND);
 
-  return commit_cir3_phase3(&st, frame, mem_ops, (uint32_t)guest_insns, next_rip, taken, out_result);
+  return commit_cir3_phase3_meta(&st, frame, meta, mem_ops, (uint32_t)guest_insns, next_rip, taken, out_result);
 }
 
 int WafexColdIR2BValidateBlob(const uint8_t *buf, size_t buf_len,
