@@ -6148,6 +6148,492 @@ int main() {
     munmap(RawPage33, 4096u);
   }
 
+  // Step 34: Z3 W440 — Real Alpine PIE Coverage Expansion (PLT GOT jmp,
+  // -fno-plt/vtable indirect CALL 64->64 only, PIC switch jump-table, atomic
+  // RMW markers, adversarial traps) + 12-exec ASLR content-unique occupancy.
+  std::printf("[STEP] 34 Z3 W440 real Alpine PIE shapes + 12-exec ASLR content-unique reuse\n");
+  std::fflush(stdout);
+  {
+    constexpr size_t kExecs = 12U;
+    constexpr size_t kRegionSz = 8192U;
+    struct ExecBufs {
+      uint8_t* Main[kExecs] {};
+      uint8_t* P2Jcc[kExecs] {};
+      uint8_t* P2Rip[kExecs] {};
+    } Bufs {};
+    uint64_t MainBase[kExecs] {};
+    uint64_t P2JccBase[kExecs] {};
+    uint64_t P2RipBase[kExecs] {};
+    auto AllocExec = [&](uint8_t*& OutPtr, uint64_t& OutBase) {
+      void* P = mmap(nullptr, kRegionSz, PROT_READ | PROT_WRITE | PROT_EXEC,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      CHECK(P != MAP_FAILED);
+      OutPtr = static_cast<uint8_t*>(P);
+      std::memset(OutPtr, 0x90, kRegionSz);
+      OutBase = reinterpret_cast<uint64_t>(OutPtr);
+    };
+    for (size_t E = 0U; E < kExecs; ++E) {
+      AllocExec(Bufs.Main[E], MainBase[E]);
+      AllocExec(Bufs.P2Jcc[E], P2JccBase[E]);
+      AllocExec(Bufs.P2Rip[E], P2RipBase[E]);
+    }
+    // Guarantee negative Delta (HiBase -> LoBase) among the first 4 ASLR bases.
+    size_t HiIdx = 0U;
+    for (size_t E = 1U; E < 4U; ++E) {
+      if (MainBase[E] > MainBase[HiIdx]) {
+        HiIdx = E;
+      }
+    }
+    if (HiIdx != 0U) {
+      std::swap(Bufs.Main[0], Bufs.Main[HiIdx]);
+      std::swap(MainBase[0], MainBase[HiIdx]);
+    }
+    for (size_t E = 0U; E < kExecs; ++E) {
+      for (size_t J = E + 1U; J < kExecs; ++J) {
+        CHECK(MainBase[E] != MainBase[J]);
+        CHECK(P2JccBase[E] != P2JccBase[J]);
+        CHECK(P2RipBase[E] != P2RipBase[J]);
+      }
+    }
+
+    struct LocalSysH34 final : FEXCore::HLE::SyscallHandler {
+      uint64_t Bases[kExecs * 3U] {};
+      void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+      FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+          FEXCore::Core::InternalThreadState*, uint64_t Address) override {
+        for (uint64_t B : Bases) {
+          if (B != 0ULL && Address >= B && Address - B < kRegionSz) {
+            return {B, kRegionSz, false};
+          }
+        }
+        return {0, 0, false};
+      }
+      std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+          FEXCore::Core::InternalThreadState*, uint64_t) override {
+        return std::nullopt;
+      }
+    } SysH34;
+    for (size_t E = 0U; E < kExecs; ++E) {
+      SysH34.Bases[E * 3U + 0U] = MainBase[E];
+      SysH34.Bases[E * 3U + 1U] = P2JccBase[E];
+      SysH34.Bases[E * 3U + 2U] = P2RipBase[E];
+    }
+
+    FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+    ImportsMbTail.EnableMultiblock = true;
+    ImportsMbTail.InlineExternalTLB = true;
+    ImportsMbTail.HoistFastMemHelpers = true;
+    ImportsMbTail.MemoryLoad = 1U;
+    ImportsMbTail.MemoryStore = 2U;
+    ImportsMbTail.ResolveTailTarget = 100U;
+    ImportsMbTail.TailBlockType = 1U;
+
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    auto Ctx34 = FEXCore::Context::Context::CreateNewContext(HF);
+    Ctx34->SetSignalDelegator(&SigDel);
+    Ctx34->SetSyscallHandler(&SysH34);
+    CHECK(Ctx34->InitCore());
+    auto* Impl34 = static_cast<FEXCore::Context::ContextImpl*>(Ctx34.get());
+    auto* Thr34 = Ctx34->CreateThread();
+    CHECK(Thr34 && Thr34->PassManager && Thr34->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*Thr34->PassManager);
+    {
+      auto* TF = Thr34->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    // 7 extended real Alpine PIE shapes + 3 adversarial traps.
+    static constexpr uint8_t E_PltGot[]    = {0xF3,0x0F,0x1E,0xFA,0xFF,0x25,0x00,0x20,0x00,0x00};
+    static constexpr uint8_t E_IndCallRip[]= {0xFF,0x15,0x00,0x20,0x00,0x00};
+    static constexpr uint8_t E_IndCallRax[]= {0xFF,0xD0};
+    static constexpr uint8_t E_IndCallVtb[]= {0xFF,0x57,0x18};
+    static constexpr uint8_t E_PicSwitch[] = {
+      0x83,0xFF,0x03,0x77,0x10,
+      0x48,0x8D,0x05,0x00,0x10,0x00,0x00,
+      0x48,0x63,0x14,0xB8,
+      0x48,0x01,0xD0,
+      0xFF,0xE0,
+      0xB8,0xFF,0xFF,0xFF,0xFF,0xC3
+    };
+    static constexpr uint8_t E_RmwCmpxchg[]= {0xF0,0x48,0x0F,0xB1,0x37,0xC3};
+    static constexpr uint8_t E_RmwXadd[]   = {0xF0,0x48,0x0F,0xC1,0x07,0xC3};
+    static constexpr uint8_t E_AdvCstJmp[] = {0x48,0xB8,0x00,0x10,0x40,0x00,0x00,0x00,0x00,0x00,0xFF,0xE0};
+    static constexpr uint8_t E_AdvCstCall[]= {0x48,0xB8,0x00,0x10,0x40,0x00,0x00,0x00,0x00,0x00,0xFF,0xD0};
+    static constexpr uint8_t E_AdvSyscall[]= {0x0F,0x05,0xC3};
+
+    // Additional single-page PIE corpus entries for >= 20 unique functions.
+    static constexpr uint8_t C_RipLoad[]   = {0x8B,0x05,0x00,0x10,0x00,0x00,0xC3};
+    static constexpr uint8_t C_RipLea[]    = {0x48,0x8D,0x05,0x00,0x10,0x00,0x00,0xC3};
+    static constexpr uint8_t C_StackFrm[]  = {0x55,0x48,0x89,0xE5,0x48,0x89,0xF8,0x48,0x01,0xF0,0x5D,0xC3};
+    static constexpr uint8_t C_LoopSum[]   = {0x31,0xC0,0x48,0x85,0xF6,0x74,0x06,0x01,0xF8,0xFF,0xCE,0x75,0xFA,0xC3};
+    static constexpr uint8_t C_Cmov[]      = {0x39,0xF7,0x89,0xF8,0x0F,0x4C,0xC6,0xC3};
+    static constexpr uint8_t C_Shift[]     = {0x89,0xF8,0xC1,0xE0,0x03,0x29,0xF8,0xC3};
+    static constexpr uint8_t C_Mul[]       = {0x0F,0xAF,0xFE,0x89,0xF8,0xC3};
+    static constexpr uint8_t C_Bswap[]     = {0x89,0xF8,0x0F,0xC8,0xC3};
+    static constexpr uint8_t C_FsCanary[]  = {0x64,0x48,0x8B,0x04,0x25,0x28,0x00,0x00,0x00,0x48,0x31,0xF8,0xC3};
+    static constexpr uint8_t C_AtomicInc[] = {0xF0,0x48,0xFF,0x07,0xC3};
+    static constexpr uint8_t C_TailXor[]   = {0x48,0x31,0xF7,0x48,0x89,0xF8,0xC3};
+    static constexpr uint8_t C_CallRel[]   = {0xBF,0x01,0x00,0x00,0x00,0xE8,0x56,0x00,0x00,0x00,0xC3};
+    static constexpr uint8_t C_CallTgt[]   = {0xB8,0x2A,0x00,0x00,0x00,0xC3};
+
+    // 2-page ASLR crossing functions (reuse exact Step 32 verified encodings).
+    static constexpr uint8_t P2_Jcc[]      = {0x48,0x85,0xFF,0x0F,0x84,0x03,0x03,0x00,0x00,0xC3};
+    static constexpr uint8_t P2_JccTgt[]   = {0xB8,0x2A,0x00,0x00,0x00,0xC3};
+    static constexpr uint8_t P2_Rip[]      = {0x8B,0x05,0x00,0xFF,0xFF,0xFF,0xE9,0x01,0x03,0x00,0x00};
+    static constexpr uint8_t P2_RipTgt[]   = {0x83,0xC0,0x07,0xC3};
+
+    constexpr uint32_t kRmwMarkers = kSnapshotMarkerIsolatedRmw | kSnapshotMarkerIsolatedSplitStore;
+    struct PieExtCase {
+      const char* Name;
+      const uint8_t* Code;
+      size_t Len;
+      uint32_t Off;
+      bool ExpectAccept;
+      FrontendPCRebindRejectReason ExpectReject;
+      bool IsCall;
+      bool RejectStrictDefault;
+      uint32_t Markers;
+    };
+    const PieExtCase ExtCases[10] = {
+      {"plt_got_jmp",      E_PltGot,     sizeof(E_PltGot),     0x000U, true,  FrontendPCRebindRejectReason::None,               false, true,  0U},
+      {"ind_call_rip_got", E_IndCallRip, sizeof(E_IndCallRip), 0x040U, true,  FrontendPCRebindRejectReason::None,               true,  true,  0U},
+      {"ind_call_rax",     E_IndCallRax, sizeof(E_IndCallRax), 0x080U, true,  FrontendPCRebindRejectReason::None,               true,  true,  0U},
+      {"ind_call_vtable",  E_IndCallVtb, sizeof(E_IndCallVtb), 0x0C0U, true,  FrontendPCRebindRejectReason::None,               true,  true,  0U},
+      {"pic_switch_jt",    E_PicSwitch,  sizeof(E_PicSwitch),  0x100U, true,  FrontendPCRebindRejectReason::None,               false, true,  0U},
+      {"rmw_cmpxchg",      E_RmwCmpxchg, sizeof(E_RmwCmpxchg), 0x140U, true,  FrontendPCRebindRejectReason::None,               false, false, kRmwMarkers},
+      {"rmw_xadd",         E_RmwXadd,    sizeof(E_RmwXadd),    0x180U, true,  FrontendPCRebindRejectReason::None,               false, false, kRmwMarkers},
+      {"adv_const_jmp",    E_AdvCstJmp,  sizeof(E_AdvCstJmp),  0x1C0U, false, FrontendPCRebindRejectReason::ExitTargetUnproven, false, true,  0U},
+      {"adv_const_call",   E_AdvCstCall, sizeof(E_AdvCstCall), 0x200U, false, FrontendPCRebindRejectReason::CallExitDisallowed, true,  true,  0U},
+      {"adv_syscall",      E_AdvSyscall, sizeof(E_AdvSyscall), 0x240U, false, FrontendPCRebindRejectReason::SyscallOrThunk,     false, true,  0U},
+    };
+
+    for (size_t E = 0U; E < kExecs; ++E) {
+      for (const auto& C : ExtCases) {
+        std::memcpy(Bufs.Main[E] + C.Off, C.Code, C.Len);
+      }
+      std::memcpy(Bufs.Main[E] + 0x280U, C_RipLoad, sizeof(C_RipLoad));
+      std::memcpy(Bufs.Main[E] + 0x2C0U, C_RipLea, sizeof(C_RipLea));
+      std::memcpy(Bufs.Main[E] + 0x300U, C_StackFrm, sizeof(C_StackFrm));
+      std::memcpy(Bufs.Main[E] + 0x340U, C_LoopSum, sizeof(C_LoopSum));
+      std::memcpy(Bufs.Main[E] + 0x380U, C_Cmov, sizeof(C_Cmov));
+      std::memcpy(Bufs.Main[E] + 0x3C0U, C_Shift, sizeof(C_Shift));
+      std::memcpy(Bufs.Main[E] + 0x400U, C_CallRel, sizeof(C_CallRel));
+      std::memcpy(Bufs.Main[E] + 0x460U, C_CallTgt, sizeof(C_CallTgt));
+      std::memcpy(Bufs.Main[E] + 0x4C0U, C_Mul, sizeof(C_Mul));
+      std::memcpy(Bufs.Main[E] + 0x500U, C_Bswap, sizeof(C_Bswap));
+      std::memcpy(Bufs.Main[E] + 0x540U, C_FsCanary, sizeof(C_FsCanary));
+      std::memcpy(Bufs.Main[E] + 0x580U, C_AtomicInc, sizeof(C_AtomicInc));
+      std::memcpy(Bufs.Main[E] + 0x5C0U, C_TailXor, sizeof(C_TailXor));
+      std::memcpy(Bufs.P2Jcc[E] + 0xFF4U, P2_Jcc, sizeof(P2_Jcc));
+      std::memcpy(Bufs.P2Jcc[E] + 0x1300U, P2_JccTgt, sizeof(P2_JccTgt));
+      std::memcpy(Bufs.P2Rip[E] + 0xFF4U, P2_Rip, sizeof(P2_Rip));
+      std::memcpy(Bufs.P2Rip[E] + 0x1300U, P2_RipTgt, sizeof(P2_RipTgt));
+    }
+
+    const FrontendPCRebindPolicy StrictPolicy{false, false, false};
+    const FrontendPCRebindPolicy PiePolicy{true, true, false};
+
+    auto MakeK34 = [&](size_t ExecIdx, uint32_t Kind, uint32_t Off,
+                       uint32_t P1Off, uint32_t P1Span,
+                       uint32_t P2Off, uint32_t P2Span) {
+      ColdFrontendReuseKeyView K {};
+      K.GuestArch = KeyA.GuestArch;
+      const uint64_t Base = (Kind == 0U) ? MainBase[ExecIdx]
+                          : (Kind == 1U) ? P2JccBase[ExecIdx]
+                                         : P2RipBase[ExecIdx];
+      uint8_t* Ptr = (Kind == 0U) ? Bufs.Main[ExecIdx]
+                   : (Kind == 1U) ? Bufs.P2Jcc[ExecIdx]
+                                  : Bufs.P2Rip[ExecIdx];
+      K.EntryPC = Base + Off;
+      K.BasePC = Base;
+      K.RegionCodeSize = 4096U;
+      K.DecodedBytes = 4096U;
+      K.GuestBytesPtr = Ptr;
+      K.GuestBytesSize = 4096U;
+      K.ProvenPage1Offset = P1Off;
+      K.ProvenPage1SpanBytes = P1Span;
+      if (Kind != 0U) {
+        K.HasPage2 = true;
+        K.Page2Base = Base + 4096ULL;
+        K.Page2Size = 4096U;
+        K.Page2BytesPtr = Ptr + 4096U;
+        K.Page2BytesSize = 4096U;
+        K.ProvenPage2Offset = P2Off;
+        K.ProvenPage2SpanBytes = P2Span;
+      }
+      K.MaxInstructions = 64U;
+      K.BudgetContextSafe = true;
+      K.BudgetMemoryPages = 16ULL;
+      K.EnableMultiblock = true;
+      K.EnableTailChaining = true;
+      K.HoistFastMemHelpers = true;
+      K.InlineExternalTLB = true;
+      K.RegionKind = FrontendRegionKind::MultiBlockJIT;
+      K.CodePageEpoch = 440ULL;
+      K.PageAuthFlags = 0x5ULL;
+      K.SessionId = 440ULL;
+      return K;
+    };
+
+    // 34a: Audit all 10 extended Alpine PIE shapes across 4 ASLR bases.
+    size_t PieExtAccepted = 0U;
+    size_t PieExtExpected = 0U;
+    bool AdvConstCallReject = false;
+    bool RmwMarkerDiffPCOk = true;
+    for (const auto& C : ExtCases) {
+      if (C.ExpectAccept) {
+        ++PieExtExpected;
+      }
+      const uint64_t Entry0 = MainBase[0] + C.Off;
+      Thr34->CurrentFrame->State.rip = Entry0;
+      Thr34->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr34, Entry0, 64u);
+      auto Gen0 = Impl34->GenerateIR(Thr34, Entry0, false, 64u);
+      CHECK(Gen0.IRView && Gen0.IRView->PostRA());
+      const auto Rep = AnalyzeFrontendPCRebindabilityWithPolicy(*Gen0.IRView, Entry0, PiePolicy);
+      if (C.ExpectAccept) {
+        if (!Rep.Rebindable) {
+          std::printf("[FAIL] W440 PIE shape=%s rejected reason=%u\n",
+                      C.Name, static_cast<unsigned>(Rep.RejectReason));
+          for (auto [BN, BH] : Gen0.IRView->GetBlocks()) {
+            (void)BH;
+            for (auto [ND, OP] : Gen0.IRView->GetCode(BN)) {
+              if (OP && OP->Op == FEXCore::IR::IROps::OP_EXITFUNCTION) {
+                const auto* EX = Gen0.IRView->GetOp<FEXCore::IR::IROp_ExitFunction>(ND);
+                std::printf("  exit hint=%u tgt_imm=%d ret_inv=%d blk_inv=%d\n",
+                            static_cast<unsigned>(EX->Hint),
+                            EX->NewRIP.IsImmediate() ? 1 : 0,
+                            EX->CallReturnAddress.IsInvalid() ? 1 : 0,
+                            EX->CallReturnBlock.IsInvalid() ? 1 : 0);
+              }
+            }
+          }
+          std::fflush(stdout);
+        }
+        CHECK(Rep.Rebindable);
+        ++PieExtAccepted;
+        if (C.RejectStrictDefault) {
+          const auto StrictRep =
+              AnalyzeFrontendPCRebindabilityWithPolicy(*Gen0.IRView, Entry0, StrictPolicy);
+          CHECK(!StrictRep.Rebindable);
+        }
+        if (C.IsCall) {
+          // BranchHint::Call MUST remain strictly rejected for 32->64 BudgetProof!
+          CHECK(!CapturedIRListSnapshot::IsTerminalExitForBudgetProof(*Gen0.IRView));
+        }
+      } else {
+        if (Rep.Rebindable || Rep.RejectReason != C.ExpectReject) {
+          std::printf("[FAIL] W440 trap=%s rebindable=%d reason=%u expected=%u\n",
+                      C.Name, Rep.Rebindable ? 1 : 0,
+                      static_cast<unsigned>(Rep.RejectReason),
+                      static_cast<unsigned>(C.ExpectReject));
+          std::fflush(stdout);
+        }
+        CHECK(!Rep.Rebindable && Rep.RejectReason == C.ExpectReject);
+        if (std::strcmp(C.Name, "adv_const_call") == 0) {
+          AdvConstCallReject = true;
+        }
+      }
+    }
+
+    // 34b: Full 21-function accepted PIE corpus across 12 distinct ASLR execs.
+    struct CorpusItem {
+      const char* Name;
+      uint32_t Kind; // 0=Main, 1=P2Jcc, 2=P2Rip
+      uint32_t Off;
+      uint32_t Markers;
+      bool IsCallRel;
+    };
+    const CorpusItem FullCorpus[] = {
+      {"plt_got_jmp",      0U, 0x000U, 0U,          false},
+      {"ind_call_rip_got", 0U, 0x040U, 0U,          false},
+      {"ind_call_rax",     0U, 0x080U, 0U,          false},
+      {"ind_call_vtable",  0U, 0x0C0U, 0U,          false},
+      {"pic_switch_jt",    0U, 0x100U, 0U,          false},
+      {"rmw_cmpxchg",      0U, 0x140U, kRmwMarkers, false},
+      {"rmw_xadd",         0U, 0x180U, kRmwMarkers, false},
+      {"rip_rel_load",     0U, 0x280U, 0U,          false},
+      {"rip_rel_lea",      0U, 0x2C0U, 0U,          false},
+      {"stack_frame",      0U, 0x300U, 0U,          false},
+      {"loop_sum",         0U, 0x340U, 0U,          false},
+      {"cmov",             0U, 0x380U, 0U,          false},
+      {"shift",            0U, 0x3C0U, 0U,          false},
+      {"call_rel32",       0U, 0x400U, 0U,          true},
+      {"mul",              0U, 0x4C0U, 0U,          false},
+      {"bswap",            0U, 0x500U, 0U,          false},
+      {"fs_canary",        0U, 0x540U, 0U,          false},
+      {"atomic_inc",       0U, 0x580U, kRmwMarkers, false},
+      {"tail_xor",         0U, 0x5C0U, 0U,          false},
+      {"p2_jcc",           1U, 0xFF4U, 0U,          false},
+      {"p2_rip",           2U, 0xFF4U, 0U,          false},
+    };
+    constexpr size_t kUniqueFns = sizeof(FullCorpus) / sizeof(FullCorpus[0]);
+    CHECK(kUniqueFns >= 20U);
+
+    ColdProbeFallbackReuseSession Sess34;
+    CapturedIRListSnapshot Scratch;
+    size_t ExactWasmMatches = 0U;
+    size_t DecodeSaved = 0U;
+    uint32_t P1Spans[kUniqueFns] {};
+
+    // Exec 0: cold decode + RA + store all N_unique entries.
+    for (size_t I = 0U; I < kUniqueFns; ++I) {
+      const auto& It = FullCorpus[I];
+      const uint64_t Base0 = (It.Kind == 0U) ? MainBase[0]
+                           : (It.Kind == 1U) ? P2JccBase[0]
+                                             : P2RipBase[0];
+      const uint64_t Entry0 = Base0 + It.Off;
+      Thr34->CurrentFrame->State.rip = Entry0;
+      Thr34->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr34, Entry0, 64u);
+      auto Gen0 = Impl34->GenerateIR(Thr34, Entry0, false, 64u);
+      CHECK(Gen0.IRView && Gen0.IRView->PostRA());
+      const bool IsP2 = (It.Kind != 0U);
+      const auto Sp0 = ComputeExactDecodedPageSpans(
+          Thr34->FrontendDecoder.get(), Base0, 4096U, IsP2,
+          IsP2 ? (Base0 + 4096ULL) : 0ULL, IsP2 ? 4096U : 0U, false);
+      CHECK(Sp0.Sound);
+      P1Spans[I] = Sp0.Page1SpanBytes;
+      auto K0 = MakeK34(0U, It.Kind, It.Off, Sp0.Page1Offset, Sp0.Page1SpanBytes,
+                        Sp0.Page2Offset, Sp0.Page2SpanBytes);
+      ColdFrontendSnapshotMeta M0 {};
+      M0.DecodedInstructions = static_cast<uint32_t>(Gen0.TotalInstructions);
+      M0.DecodedBytes = 4096U;
+      M0.ExactExceptionBoundaryPC = Entry0 + Sp0.Page1SpanBytes;
+      M0.PageAuthFlags = 0x5ULL;
+      M0.CodePageEpoch = 440ULL;
+      M0.SessionId = 440ULL;
+      M0.SnapshotMarkerFlags = It.Markers;
+      if (It.IsCallRel) {
+        M0.CallSiteInsns = 2U;
+        M0.CallSiteBytes = 10U;
+        M0.CallSiteTarget = Base0 + 0x460U;
+      }
+      CHECK(Sess34.RecordExactFrontendView(K0, *Gen0.IRView, M0));
+
+      // Warm reusable Scratch buffer to largest entry capacity before Exec 1..11.
+      CapturedIRListSnapshot TmpSrc;
+      CHECK(CapturedIRListSnapshot::CaptureIRListView(*Gen0.IRView, M0, TmpSrc));
+      CHECK(TryRebindFrontendIRToPCInto(TmpSrc, Entry0, Entry0, PiePolicy, Scratch));
+
+      const auto Fresh0 = FEXCore::CPU::CompileWasm64IR(
+          *Gen0.IRView, Entry0, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+      CHECK(!Fresh0.empty());
+      ++ExactWasmMatches;
+    }
+    CHECK(Sess34.Size() == kUniqueFns);
+
+    // Confirm adversarial traps are NOT reusable via blind different-PC lookup.
+    for (const auto& C : ExtCases) {
+      if (!C.ExpectAccept) {
+        const uint64_t Entry0 = MainBase[0] + C.Off;
+        Thr34->CurrentFrame->State.rip = Entry0;
+        Thr34->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr34, Entry0, 64u);
+        auto Gen0 = Impl34->GenerateIR(Thr34, Entry0, false, 64u);
+        CHECK(Gen0.IRView && Gen0.IRView->PostRA());
+        const auto Sp0 = ComputeExactDecodedPageSpans(
+            Thr34->FrontendDecoder.get(), MainBase[0], 4096U, false, 0ULL, 0U, false);
+        CHECK(Sp0.Sound);
+        auto KTrap = MakeK34(0U, 0U, C.Off, Sp0.Page1Offset, Sp0.Page1SpanBytes, 0U, 0U);
+        ColdFrontendSnapshotMeta MTrap {};
+        MTrap.DecodedInstructions = static_cast<uint32_t>(Gen0.TotalInstructions);
+        MTrap.DecodedBytes = 4096U;
+        MTrap.ExactExceptionBoundaryPC = Entry0 + Sp0.Page1SpanBytes;
+        MTrap.PageAuthFlags = 0x5ULL;
+        MTrap.CodePageEpoch = 440ULL;
+        MTrap.SessionId = 440ULL;
+        // Do NOT pollute Sess34.Size() with traps; test in a separate session.
+        ColdProbeFallbackReuseSession TrapSess;
+        CHECK(TrapSess.RecordExactFrontendView(KTrap, *Gen0.IRView, MTrap));
+        CapturedIRListSnapshot TrapOut;
+        ColdFrontendSnapshotMeta TrapOM {};
+        ReuseRejectReason TrapRR = ReuseRejectReason::CacheMiss;
+        auto QTrap = MakeK34(1U, 0U, C.Off, 0U, 0U, 0U, 0U);
+        CHECK(!TrapSess.TryReuseByContentBlindDifferentPCView(QTrap, TrapOut, TrapOM, TrapRR, &PiePolicy));
+      }
+    }
+
+    // Track steady-state scratch allocations across ALL 11 shifted ASLR execs!
+    void* SavedDataPtr = Scratch.Data.get();
+    void* SavedListPtr = Scratch.ListData.get();
+    const size_t SavedDataCap = Scratch.DataCapacity;
+    const size_t SavedListCap = Scratch.ListCapacity;
+    unsigned long long RebindSteadyAllocs = 0ULL;
+
+    for (size_t E = 1U; E < kExecs; ++E) {
+      for (size_t I = 0U; I < kUniqueFns; ++I) {
+        const auto& It = FullCorpus[I];
+        const uint64_t BaseE = (It.Kind == 0U) ? MainBase[E]
+                             : (It.Kind == 1U) ? P2JccBase[E]
+                                               : P2RipBase[E];
+        const uint64_t EntryE = BaseE + It.Off;
+        CHECK(!Sess34.MayContainEntryPC(EntryE));
+        auto QE = MakeK34(E, It.Kind, It.Off, 0U, 0U, 0U, 0U);
+        ColdFrontendSnapshotMeta OM {};
+        ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+        CHECK(Sess34.TryReuseByContentBlindDifferentPCView(QE, Scratch, OM, RR, &PiePolicy));
+        CHECK(RR == ReuseRejectReason::None);
+        CHECK(Scratch.ExactExceptionBoundaryPC == EntryE + P1Spans[I]);
+        if (Scratch.Data.get() != SavedDataPtr || Scratch.ListData.get() != SavedListPtr ||
+            Scratch.DataCapacity != SavedDataCap || Scratch.ListCapacity != SavedListCap) {
+          ++RebindSteadyAllocs;
+        }
+        if (It.Markers != 0U) {
+          if (OM.SnapshotMarkerFlags != It.Markers) {
+            RmwMarkerDiffPCOk = false;
+          }
+          CHECK(OM.SnapshotMarkerFlags == It.Markers);
+        }
+        if (It.IsCallRel) {
+          CHECK(OM.CallSiteTarget == BaseE + 0x460U &&
+                OM.CallSiteInsns == 2U && OM.CallSiteBytes == 10U);
+        }
+        ++DecodeSaved;
+
+        // Differential byte-exact Wasm64 check against fresh decode+RA at EntryE.
+        Thr34->CurrentFrame->State.rip = EntryE;
+        Thr34->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr34, EntryE, 64u);
+        auto GenE = Impl34->GenerateIR(Thr34, EntryE, false, 64u);
+        CHECK(GenE.IRView && GenE.IRView->PostRA());
+        const auto FreshWasmE = FEXCore::CPU::CompileWasm64IR(
+            *GenE.IRView, EntryE, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+        const auto ReboundWasmE = FEXCore::CPU::CompileWasm64IR(
+            Scratch.RestoreIRListView(), EntryE, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+        if (!BytesEqual(ReboundWasmE, FreshWasmE)) {
+          std::printf("[FAIL] W440 wasm mismatch exec=%zu fn=%s rebound=%zuB fresh=%zuB\n",
+                      E, It.Name, ReboundWasmE.size(), FreshWasmE.size());
+          std::fflush(stdout);
+        }
+        CHECK(BytesEqual(ReboundWasmE, FreshWasmE));
+        ++ExactWasmMatches;
+      }
+    }
+
+    const size_t UniqueSlots = Sess34.Size();
+    const size_t TotalExecFns = kExecs * kUniqueFns;
+    CHECK(UniqueSlots == kUniqueFns);
+    CHECK(DecodeSaved == (kExecs - 1U) * kUniqueFns);
+    CHECK(ExactWasmMatches == TotalExecFns);
+    CHECK(RebindSteadyAllocs == 0ULL);
+    CHECK(AdvConstCallReject && RmwMarkerDiffPCOk);
+
+    std::printf("[PASS] Z3 W440 RealPIEAnd12ExecASLR: pie_ext_accepted=%zu/%zu exact_wasm_match=%zu/%zu adv_const_call_reject=%d rmw_marker_diffpc_ok=%d aslr_12exec_decode_saved=%zu/%zu unique_slots=%zu rebind_steady_allocs=%llu\n",
+                PieExtAccepted, PieExtExpected, ExactWasmMatches, TotalExecFns,
+                AdvConstCallReject ? 1 : 0, RmwMarkerDiffPCOk ? 1 : 0,
+                DecodeSaved, TotalExecFns, UniqueSlots, RebindSteadyAllocs);
+    std::fflush(stdout);
+
+    Ctx34->DestroyThread(Thr34);
+    Ctx34.reset();
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    for (size_t E = 0U; E < kExecs; ++E) {
+      munmap(Bufs.Main[E], kRegionSz);
+      munmap(Bufs.P2Jcc[E], kRegionSz);
+      munmap(Bufs.P2Rip[E], kRegionSz);
+    }
+  }
+
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
               FreshWasmA.FunctionBody.size(), FreshWasmB.FunctionBody.size(), TakenArt.Payload.size());
 

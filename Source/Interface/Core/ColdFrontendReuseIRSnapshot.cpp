@@ -824,7 +824,7 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
       bool IsConst;
       bool IsEntryRel;
     };
-    RegConstEntry RegConsts[16] {};
+    RegConstEntry RegConsts[32] {};
     size_t RegConstCount = 0U;
     auto SetRegState = [&](uint32_t Off, bool IsConst, bool IsEntryRel) noexcept {
       for (size_t I = 0U; I < RegConstCount; ++I) {
@@ -834,7 +834,7 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
           return;
         }
       }
-      if (RegConstCount < 16U) {
+      if (RegConstCount < 32U) {
         RegConsts[RegConstCount++] = RegConstEntry{Off, IsConst, IsEntryRel};
       }
     };
@@ -921,6 +921,42 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
       }
       return false;
     };
+    auto WrapperIsEntryRel = [&](FEXCore::IR::OrderedNodeWrapper W) noexcept -> bool {
+      const auto Ref = ChaseCopies(IRView, W);
+      if (Ref.IsInvalid()) {
+        return false;
+      }
+      if (Ref.IsImmediate()) {
+        if (!IRView.PostRA()) {
+          return false;
+        }
+        const auto P = FEXCore::IR::PhysicalRegister(Ref);
+        return IsGprClass(P.AsRegClass()) && IsRegKnownEntryRel(PhysKey(P));
+      }
+      const auto* H = IRView.GetOp<FEXCore::IR::IROp_Header>(Ref);
+      if (!H) {
+        return false;
+      }
+      if (IsEntrypointOffsetOp(H->Op)) {
+        return true;
+      }
+      if (H->Op == FEXCore::IR::IROps::OP_LOADREGISTER) {
+        const auto* LR = IRView.GetOp<FEXCore::IR::IROp_LoadRegister>(Ref);
+        return LR && IsRegKnownEntryRel(
+                         (static_cast<uint32_t>(LR->Class) << 8) | LR->Reg);
+      }
+      if (H->Op == FEXCore::IR::IROps::OP_LOADCONTEXT) {
+        const auto* LC = IRView.GetOp<FEXCore::IR::IROp_LoadContext>(Ref);
+        return LC && IsRegKnownEntryRel(0x10000U + LC->Offset);
+      }
+      if (IRView.PostRA()) {
+        const auto P = FEXCore::IR::PhysicalRegister(IRView.GetNode(Ref));
+        if (IsGprClass(P.AsRegClass()) && IsRegKnownEntryRel(PhysKey(P))) {
+          return true;
+        }
+      }
+      return false;
+    };
 
     for (auto [Node, Op] : IRView.GetCode(BlockNode)) {
       if (!Op) {
@@ -986,7 +1022,31 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
           const auto* CP = IRView.GetOp<FEXCore::IR::IROp_Copy>(Node);
           const auto P = FEXCore::IR::PhysicalRegister(Node);
           if (CP && IsGprClass(P.AsRegClass())) {
-            SetRegConst(PhysKey(P), WrapperIsKnownConst(CP->Source));
+            SetRegState(PhysKey(P), WrapperIsKnownConst(CP->Source),
+                        WrapperIsEntryRel(CP->Source));
+          }
+        }
+        continue;
+      }
+      if (O == FEXCore::IR::IROps::OP_LOADREGISTER) {
+        if (IRView.PostRA()) {
+          const auto* LR = IRView.GetOp<FEXCore::IR::IROp_LoadRegister>(Node);
+          const auto P = FEXCore::IR::PhysicalRegister(Node);
+          if (LR && IsGprClass(P.AsRegClass())) {
+            const uint32_t Key =
+                (static_cast<uint32_t>(LR->Class) << 8) | LR->Reg;
+            SetRegState(PhysKey(P), IsRegKnownConst(Key), IsRegKnownEntryRel(Key));
+          }
+        }
+        continue;
+      }
+      if (O == FEXCore::IR::IROps::OP_LOADCONTEXT) {
+        if (IRView.PostRA()) {
+          const auto* LC = IRView.GetOp<FEXCore::IR::IROp_LoadContext>(Node);
+          const auto P = FEXCore::IR::PhysicalRegister(Node);
+          if (LC && IsGprClass(P.AsRegClass())) {
+            const uint32_t Key = 0x10000U + LC->Offset;
+            SetRegState(PhysKey(P), IsRegKnownConst(Key), IsRegKnownEntryRel(Key));
           }
         }
         continue;
@@ -1004,7 +1064,8 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
           if (IRView.PostRA()) {
             const auto Dest = FEXCore::IR::PhysicalRegister(Node);
             if (IsGprClass(Dest.AsRegClass())) {
-              SetRegConst(PhysKey(Dest), WrapperIsKnownConst(SR->Value));
+              SetRegState(PhysKey(Dest), WrapperIsKnownConst(SR->Value),
+                          WrapperIsEntryRel(SR->Value));
             }
           }
         }
@@ -1020,7 +1081,8 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
               ++Rep.NumRipRelDataRefs;
             }
           }
-          SetRegConst(0x10000U + SC->Offset, WrapperIsKnownConst(SC->Value));
+          SetRegState(0x10000U + SC->Offset, WrapperIsKnownConst(SC->Value),
+                      WrapperIsEntryRel(SC->Value));
         }
         continue;
       }
@@ -1040,27 +1102,21 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
               Exit->Hint != FEXCore::IR::BranchHint::Call) {
             return Reject(FrontendPCRebindRejectReason::CallExitDisallowed);
           }
-          // Exact 64->64 MultiBlockJIT CALL allowed ONLY when target (and
-          // optional CallReturnAddress) are structurally Entry-relative (never constants!).
-          auto WrapperIsEntryRel = [&](FEXCore::IR::OrderedNodeWrapper W) noexcept -> bool {
-            const auto R = ChaseCopies(IRView, W);
-            if (R.IsInvalid()) {
-              return false;
-            }
-            if (R.IsImmediate()) {
-              if (!IRView.PostRA()) {
-                return false;
-              }
-              const auto P = FEXCore::IR::PhysicalRegister(R);
-              return IsGprClass(P.AsRegClass()) && IsRegKnownEntryRel(PhysKey(P));
-            }
-            const auto* H = IRView.GetOp<FEXCore::IR::IROp_Header>(R);
-            return H && IsEntrypointOffsetOp(H->Op);
-          };
+          // Exact 64->64 MultiBlockJIT CALL allowed ONLY when:
+          //  - target is structurally Entry-relative (direct call rel32), OR
+          //  - target is dynamically loaded / non-constant with no fallthrough
+          //    CallReturnBlock (-fno-plt / vtable indirect call),
+          //  AND optional CallReturnAddress is structurally Entry-relative.
+          // Constant-proven targets (e.g. movabs rax, imm; call rax) are
+          // ALWAYS rejected!
           const auto TgtR = ChaseCopies(IRView, Exit->NewRIP);
           const auto RetR = ChaseCopies(IRView, Exit->CallReturnAddress);
-          const bool TgtOk = WrapperIsEntryRel(Exit->NewRIP);
-          const bool RetOk = RetR.IsInvalid() || WrapperIsEntryRel(Exit->CallReturnAddress);
+          const bool TgtEntryRel = WrapperIsEntryRel(Exit->NewRIP);
+          const bool TgtConst = WrapperIsKnownConst(Exit->NewRIP);
+          const bool TgtOk =
+              TgtEntryRel || (!TgtConst && Exit->CallReturnBlock.IsInvalid());
+          const bool RetOk =
+              RetR.IsInvalid() || WrapperIsEntryRel(Exit->CallReturnAddress);
           if (!TgtOk || !RetOk) {
             return Reject(FrontendPCRebindRejectReason::CallExitDisallowed);
           }
@@ -1070,7 +1126,17 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
               ++InlineEOExitUses;
             }
           }
-          ++Rep.NumDirectExitTargets;
+          if (!RetR.IsInvalid() && !RetR.IsImmediate()) {
+            const auto* RetH = IRView.GetOp<FEXCore::IR::IROp_Header>(RetR);
+            if (RetH && RetH->Op == FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+              ++InlineEOExitUses;
+            }
+          }
+          if (TgtEntryRel) {
+            ++Rep.NumDirectExitTargets;
+          } else {
+            ++Rep.NumIndirectExits;
+          }
           continue;
         }
         const auto TargetRef = ChaseCopies(IRView, Exit->NewRIP);
