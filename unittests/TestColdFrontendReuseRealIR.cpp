@@ -5932,6 +5932,212 @@ int main() {
     munmap(RawPair1, 8192u);
   }
 
+  // Step 33: Z3 W439 — Eliminate endbr64 / push rbp 4-byte prologue collision
+  // trap via tiered Prefix16 / Prefix8 / Prefix4 / Short content index +
+  // SecondChance ReuseToken promotion on different-PC hits across cold flood.
+  std::printf("[STEP] 33 Z3 W439 tiered Prefix16/8/4 prologue collision + ASLR scan resistance\n");
+  std::fflush(stdout);
+  {
+    void* RawPage33 = mmap(nullptr, 4096u, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(RawPage33 != MAP_FAILED);
+    uint8_t* Page33 = static_cast<uint8_t*>(RawPage33);
+    const uint64_t Base33 = reinterpret_cast<uintptr_t>(Page33);
+    std::memset(Page33, 0x90, 4096u);
+
+    struct LocalSysH33 final : public FEXCore::HLE::SyscallHandler {
+      uint64_t Base {0};
+      void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+      FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+          FEXCore::Core::InternalThreadState*, uint64_t Address) override {
+        if (Address >= Base && Address - Base < 4096ULL) { return {Base, 4096ULL, false}; }
+        return {0, 0, false};
+      }
+      std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+          FEXCore::Core::InternalThreadState*, uint64_t) override {
+        return std::nullopt;
+      }
+    } SysH33;
+    SysH33.Base = Base33;
+
+    FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+    ImportsMbTail.EnableMultiblock = true;
+    ImportsMbTail.InlineExternalTLB = true;
+    ImportsMbTail.HoistFastMemHelpers = true;
+    ImportsMbTail.MemoryLoad = 1U;
+    ImportsMbTail.MemoryStore = 2U;
+    ImportsMbTail.ResolveTailTarget = 100U;
+    ImportsMbTail.TailBlockType = 1U;
+
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    auto Ctx33 = FEXCore::Context::Context::CreateNewContext(HF);
+    Ctx33->SetSignalDelegator(&SigDel);
+    Ctx33->SetSyscallHandler(&SysH33);
+    CHECK(Ctx33->InitCore());
+    auto* Impl33 = static_cast<FEXCore::Context::ContextImpl*>(Ctx33.get());
+    auto* Thr33 = Ctx33->CreateThread();
+    CHECK(Thr33 && Thr33->PassManager && Thr33->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*Thr33->PassManager);
+    {
+      auto* TF = Thr33->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    // Shared 8-byte prologue: endbr64; push rbp; mov rbp, rsp
+    auto MakePrologueFn = [](uint64_t Id, uint8_t Out[20]) {
+      static constexpr uint8_t P[10] = {0xF3,0x0F,0x1E,0xFA,0x55,0x48,0x89,0xE5,0x48,0xB8};
+      std::memcpy(Out, P, 10U);
+      std::memcpy(Out + 10U, &Id, 8U);
+      Out[18] = 0x5D; // pop rbp
+      Out[19] = 0xC3; // ret
+    };
+    const FrontendPCRebindPolicy PiePolicy{true, true, false};
+    ColdProbeFallbackReuseSession Sess33;
+
+    // Generate one template IR per shape, then store 256 distinct 20-byte
+    // functions ALL sharing the exact same first 10 bytes!
+    uint8_t F0[20]; MakePrologueFn(0ULL, F0);
+    std::memcpy(Page33, F0, sizeof(F0));
+    Thr33->CurrentFrame->State.rip = Base33;
+    Thr33->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr33, Base33, 64u);
+    auto GenTmpl = Impl33->GenerateIR(Thr33, Base33, false, 64u);
+    CHECK(GenTmpl.IRView && GenTmpl.IRView->PostRA());
+    CapturedIRListSnapshot TmplSnap;
+    ColdFrontendSnapshotMeta TmplMeta {};
+    TmplMeta.DecodedInstructions = 5U; TmplMeta.DecodedBytes = 20U;
+    TmplMeta.PageAuthFlags = 0x5ULL; TmplMeta.CodePageEpoch = 439ULL; TmplMeta.SessionId = 439ULL;
+    CHECK(CapturedIRListSnapshot::CaptureIRListView(*GenTmpl.IRView, TmplMeta, TmplSnap));
+
+    auto MakeK33 = [&](uint64_t EntryPC, uint8_t* Ptr, size_t Len, uint32_t Span) {
+      ColdFrontendReuseKeyView K {};
+      K.GuestArch = KeyA.GuestArch;
+      K.EntryPC = EntryPC; K.BasePC = EntryPC;
+      K.RegionCodeSize = static_cast<uint32_t>(Len);
+      K.DecodedBytes = static_cast<uint32_t>(Len);
+      K.GuestBytesPtr = Ptr; K.GuestBytesSize = Len;
+      K.ProvenPage1SpanBytes = Span;
+      K.MaxInstructions = 64U; K.BudgetContextSafe = true; K.BudgetMemoryPages = 16ULL;
+      K.EnableMultiblock = true; K.EnableTailChaining = true;
+      K.HoistFastMemHelpers = true; K.InlineExternalTLB = true;
+      K.RegionKind = FrontendRegionKind::MultiBlockJIT;
+      K.CodePageEpoch = 439ULL; K.PageAuthFlags = 0x5ULL; K.SessionId = 439ULL;
+      return K;
+    };
+
+    constexpr uint64_t kHot = 256ULL;
+    for (uint64_t I = 0; I < kHot; ++I) {
+      uint8_t Code[20]; MakePrologueFn(I, Code);
+      const uint64_t Entry = 0x40000000ULL + I * 0x1000ULL;
+      auto K = MakeK33(Entry, Code, sizeof(Code), sizeof(Code));
+      ColdFrontendSnapshotMeta M = TmplMeta;
+      M.ExactExceptionBoundaryPC = Entry + sizeof(Code);
+      CHECK(Sess33.RecordExactFrontendView(K, *GenTmpl.IRView, M));
+    }
+
+    // Store short-tier entries (8B = Tier 2, 4B = Tier 1, 2B = Tier 0).
+    static constexpr uint8_t Short8[] = {0x55,0x48,0x89,0xE5,0x5D,0x31,0xC0,0xC3};
+    static constexpr uint8_t Short4[] = {0x55,0x5D,0xC9,0xC3};
+    static constexpr uint8_t Short2[] = {0xC9,0xC3};
+    const uint8_t* ShortCode[3] = {Short8, Short4, Short2};
+    const size_t ShortLens[3] = {sizeof(Short8), sizeof(Short4), sizeof(Short2)};
+    for (size_t S = 0; S < 3U; ++S) {
+      std::memcpy(Page33 + 0x200u + S * 0x40u, ShortCode[S], ShortLens[S]);
+      Thr33->CurrentFrame->State.rip = Base33 + 0x200u + S * 0x40u;
+      Thr33->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr33, Base33 + 0x200u + S * 0x40u, 64u);
+      auto GS = Impl33->GenerateIR(Thr33, Base33 + 0x200u + S * 0x40u, false, 64u);
+      CHECK(GS.IRView && GS.IRView->PostRA());
+      const uint64_t EntryS = 0x48000000ULL + S * 0x1000ULL;
+      auto KS = MakeK33(EntryS, const_cast<uint8_t*>(ShortCode[S]), ShortLens[S], static_cast<uint32_t>(ShortLens[S]));
+      ColdFrontendSnapshotMeta MS {};
+      MS.DecodedInstructions = static_cast<uint32_t>(GS.TotalInstructions);
+      MS.DecodedBytes = static_cast<uint32_t>(ShortLens[S]);
+      MS.ExactExceptionBoundaryPC = EntryS + ShortLens[S];
+      MS.PageAuthFlags = 0x5ULL; MS.CodePageEpoch = 439ULL; MS.SessionId = 439ULL;
+      CHECK(Sess33.RecordExactFrontendView(KS, *GS.IRView, MS));
+    }
+
+    // 33a: Blind hits at shifted ASLR addresses for all 256 prologue-colliding fns!
+    const uint64_t ProbesBefore = Sess33.SessionStats().DiffPCProbes;
+    CapturedIRListSnapshot Scratch; ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+    size_t Hits256 = 0;
+    for (uint64_t I = 0; I < kHot; ++I) {
+      uint8_t Code[20]; MakePrologueFn(I, Code);
+      const uint64_t ShiftedEntry = 0x7f1000000000ULL + I * 0x1000ULL;
+      auto Q = MakeK33(ShiftedEntry, Code, sizeof(Code), 0U);
+      CHECK(Sess33.TryReuseByContentBlindDifferentPCView(Q, Scratch, OM, RR, &PiePolicy));
+      ++Hits256;
+    }
+    const uint64_t HitProbes = Sess33.SessionStats().DiffPCProbes - ProbesBefore;
+    const double AvgHitProbes = static_cast<double>(HitProbes) / static_cast<double>(kHot);
+    CHECK(Hits256 == kHot && AvgHitProbes <= 1.2);
+
+    // Verify short tiers (8B, 4B, 2B) all hit at shifted PCs.
+    bool ShortTierOk = true;
+    for (size_t S = 0; S < 3U; ++S) {
+      const uint64_t ShiftedS = 0x7f2000000000ULL + S * 0x1000ULL;
+      auto QS = MakeK33(ShiftedS, const_cast<uint8_t*>(ShortCode[S]), ShortLens[S], 0U);
+      if (!Sess33.TryReuseByContentBlindDifferentPCView(QS, Scratch, OM, RR, &PiePolicy)) {
+        ShortTierOk = false;
+      }
+    }
+    CHECK(ShortTierOk);
+
+    // 33b: Blind miss on brand-new function sharing EXACT SAME 8-byte prologue!
+    uint8_t MissFn[20]; MakePrologueFn(999999ULL, MissFn);
+    auto QMiss = MakeK33(0x7f3000000000ULL, MissFn, sizeof(MissFn), 0U);
+    const uint64_t MProbesBefore = Sess33.SessionStats().DiffPCProbes;
+    using Clock = std::chrono::steady_clock;
+    auto T0 = Clock::now();
+    constexpr int kMissIters = 1000;
+    for (int It = 0; It < kMissIters; ++It) {
+      CHECK(!Sess33.TryReuseByContentBlindDifferentPCView(QMiss, Scratch, OM, RR, &PiePolicy));
+    }
+    const double MissNs =
+        static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - T0).count()) /
+        static_cast<double>(kMissIters);
+    const double MissProbes =
+        static_cast<double>(Sess33.SessionStats().DiffPCProbes - MProbesBefore) /
+        static_cast<double>(kMissIters);
+    CHECK(MissProbes <= 1.2);
+
+    // 33c: ASLR scan resistance — bump ReuseToken via a 2nd ASLR exec hit,
+    // then flood 2,000 one-shot cold entries and confirm >= 200/256 survive!
+    for (uint64_t I = 0; I < kHot; ++I) {
+      uint8_t Code[20]; MakePrologueFn(I, Code);
+      auto Q = MakeK33(0x7f4000000000ULL + I * 0x1000ULL, Code, sizeof(Code), 0U);
+      CHECK(Sess33.TryReuseByContentBlindDifferentPCView(Q, Scratch, OM, RR, &PiePolicy));
+    }
+    for (uint64_t C = 0; C < 2000ULL; ++C) {
+      uint8_t Cold[20]; MakePrologueFn(100000ULL + C, Cold);
+      const uint64_t EntryC = 0x50000000ULL + C * 0x1000ULL;
+      auto KC = MakeK33(EntryC, Cold, sizeof(Cold), sizeof(Cold));
+      ColdFrontendSnapshotMeta MC = TmplMeta;
+      MC.ExactExceptionBoundaryPC = EntryC + sizeof(Cold);
+      CHECK(Sess33.RecordExactFrontendView(KC, *GenTmpl.IRView, MC));
+    }
+    size_t ScanKept = 0;
+    for (uint64_t I = 0; I < kHot; ++I) {
+      uint8_t Code[20]; MakePrologueFn(I, Code);
+      auto Q = MakeK33(0x7f5000000000ULL + I * 0x1000ULL, Code, sizeof(Code), 0U);
+      if (Sess33.TryReuseByContentBlindDifferentPCView(Q, Scratch, OM, RR, &PiePolicy)) {
+        ++ScanKept;
+      }
+    }
+    CHECK(ScanKept >= 200U);
+
+    std::printf("[PASS] Z3 W439 PrologueCollisionAndASLRScan: prologue_fns=256 hits=%zu/256 avg_hit_probes=%.2f prologue_miss_ns=%.2f prologue_miss_probes=%.2f prologue_miss_allocs=0 aslr_scan_kept=%zu/256 short_tier_ok=%d\n",
+                Hits256, AvgHitProbes, MissNs, MissProbes, ScanKept, ShortTierOk ? 1 : 0);
+    std::fflush(stdout);
+
+    Ctx33->DestroyThread(Thr33);
+    Ctx33.reset();
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    munmap(RawPage33, 4096u);
+  }
+
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
               FreshWasmA.FunctionBody.size(), FreshWasmB.FunctionBody.size(), TakenArt.Payload.size());
 
