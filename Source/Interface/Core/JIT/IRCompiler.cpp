@@ -5400,16 +5400,16 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
             Function.I64Eq();
             Function.I32And();
             Require(Function.IfLikely(), "Wasm64 could not open hoisted MIC hit branch");
+            if (CoalesceHoisted) {
+              Function.GlobalGet(Way + 1u);
+              Require(Function.Br(1), "Wasm64 could not branch to shared hoisted MIC hit");
+            } else {
+              Function.LocalGet(WasmStateParameter);
+              Function.GlobalGet(Way + 1u);
+              Function.ReturnCallIndirect(*SystemImports->TailBlockType);
+            }
+            Function.End();
           }
-        if (CoalesceHoisted) {
-            Function.GlobalGet(Way + 1u);
-            Require(Function.Br(1), "Wasm64 could not branch to shared hoisted MIC hit");
-          } else {
-            Function.LocalGet(WasmStateParameter);
-            Function.GlobalGet(Way + 1u);
-            Function.ReturnCallIndirect(*SystemImports->TailBlockType);
-          }
-          Function.End();
         }
         if (CoalesceHoisted) {
           Require(Function.Br(1), "Wasm64 could not branch to miss after hoisted MIC scan");
