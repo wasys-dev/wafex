@@ -52,8 +52,13 @@ void LoweringContext::Op_EntrypointOffset(IR::Ref CodeNode, const IR::IROp_Heade
   const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
   const IR::PhysicalRegister DestReg(CodeNode);
   const auto* Offset = IR.GetOp<IR::IROp_EntrypointOffset>(CodeNode);
-  const uint64_t Normalized = (GuestEntry + static_cast<uint64_t>(Offset->Offset)) & LowBitsMask(BitWidth);
-  Function.I64Const(std::bit_cast<int64_t>(Normalized));
+  const uint64_t Target = GuestEntry + static_cast<uint64_t>(Offset->Offset);
+  if (SystemImports && SystemImports->RelocatableGuestPC) {
+    EmitGuestPC(Target);
+    NormalizeIntegerTop(Function, IROp->Size);
+  } else {
+    Function.I64Const(std::bit_cast<int64_t>(Target & LowBitsMask(BitWidth)));
+  }
   Function.LocalSet(LocalForRegister(DestReg));
   return;
 }

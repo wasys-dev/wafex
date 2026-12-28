@@ -221,6 +221,20 @@ inline std::array<uint32_t, 6> ObserveLinkedPCShape(const IR::IRListView& List,
   };
   std::array<bool, 4096> SeenMarkers {};
   std::array<bool, 4096> LiteralStarts {};
+  // A RIP-relative LEA computes a value without accessing guest memory.
+  // Admit only one exact 64-bit instruction and a direct write to its
+  // encoded GPR. No other PC-derived data flow is permitted in this case.
+  const bool Lea = Code && BlockCount == 1 && DecodedInstructions == 1 && DecodedBytes == 7 &&
+      (Code[0] & 0xf8) == 0x48 && Code[1] == 0x8d && (Code[2] & 0xc7) == 0x05;
+  const uint32_t LeaDest = Lea ? (((Code[0] & 4u) << 1) | ((Code[2] >> 3) & 7u)) : 0;
+  int64_t LeaOffset = 0;
+  if (Lea) {
+    const uint32_t Disp = uint32_t{Code[3]} | (uint32_t{Code[4]} << 8) |
+                          (uint32_t{Code[5]} << 16) | (uint32_t{Code[6]} << 24);
+    LeaOffset = 7 + static_cast<int64_t>(Disp) - ((Disp & 0x80000000u) ? (int64_t{1} << 32) : 0);
+  }
+  Ref LeaNode {};
+  bool LeaStored = false;
   bool LiteralChecked = false;
   auto CheckLiterals = [&]() noexcept {
     if (LiteralChecked) return true;
@@ -254,6 +268,12 @@ inline std::array<uint32_t, 6> ObserveLinkedPCShape(const IR::IRListView& List,
           H->Op != IROps::OP_ENDBLOCK && H->Op != IROps::OP_CODEBLOCK &&
           H->Op != IROps::OP_INLINEENTRYPOINTOFFSET && H->Op != IROps::OP_EXITFUNCTION)
         return Reject(LinkedPCProofStatus::UnsupportedIR);
+      if (Lea && H->Op != IROps::OP_DUMMY && H->Op != IROps::OP_BEGINBLOCK &&
+          H->Op != IROps::OP_ENDBLOCK && H->Op != IROps::OP_CODEBLOCK &&
+          H->Op != IROps::OP_INVALIDATEFLAGS && H->Op != IROps::OP_GUESTOPCODE &&
+          H->Op != IROps::OP_ENTRYPOINTOFFSET && H->Op != IROps::OP_STOREREGISTER &&
+          H->Op != IROps::OP_STORECONTEXT && H->Op != IROps::OP_INLINEENTRYPOINTOFFSET &&
+          H->Op != IROps::OP_EXITFUNCTION) return Reject(LinkedPCProofStatus::UnsupportedIR);
       switch (H->Op) {
       case IROps::OP_DUMMY:
       case IROps::OP_BEGINBLOCK:
@@ -286,16 +306,35 @@ inline std::array<uint32_t, 6> ObserveLinkedPCShape(const IR::IRListView& List,
       }
       case IROps::OP_STOREREGISTER: {
         const PhysicalRegister D(N);
-        if (!BlockMarkers || !Scalar(H->Size) || D.AsRegClass() != RegClass::GPRFixed || D.Reg >= 16 ||
-            !KnownValue(List.GetOp<IROp_StoreRegister>(N)->Value)) return Reject(LinkedPCProofStatus::UnsupportedIR);
+        const auto V = List.GetOp<IROp_StoreRegister>(N)->Value;
+        if (Lea) {
+          if (!BlockMarkers || H->Size != OpSize::i64Bit || LeaStored || !LeaNode ||
+              D.AsRegClass() != RegClass::GPRFixed || D.Reg != LeaDest ||
+              V.IsInvalid() || V.IsImmediate() || List.GetNode(V) != LeaNode)
+            return Reject(LinkedPCProofStatus::UnsupportedIR);
+          LeaStored = true;
+        } else if (!BlockMarkers || !Scalar(H->Size) || D.AsRegClass() != RegClass::GPRFixed ||
+                   D.Reg >= 16 || !KnownValue(V)) return Reject(LinkedPCProofStatus::UnsupportedIR);
         break;
       }
       case IROps::OP_STORECONTEXT: {
         const auto* S = List.GetOp<IROp_StoreContext>(N);
-        if (!BlockMarkers || !Scalar(H->Size) || S->Class != RegClass::GPR ||
-            !IsGprOffset(S->Offset) || !KnownValue(S->Value)) return Reject(LinkedPCProofStatus::UnsupportedIR);
+        if (Lea) {
+          if (!BlockMarkers || H->Size != OpSize::i64Bit || LeaStored || !LeaNode ||
+              S->Class != RegClass::GPR || S->Offset != GprBase + LeaDest * GprStride ||
+              S->Value.IsInvalid() || S->Value.IsImmediate() || List.GetNode(S->Value) != LeaNode)
+            return Reject(LinkedPCProofStatus::UnsupportedIR);
+          LeaStored = true;
+        } else if (!BlockMarkers || !Scalar(H->Size) || S->Class != RegClass::GPR ||
+                   !IsGprOffset(S->Offset) || !KnownValue(S->Value)) return Reject(LinkedPCProofStatus::UnsupportedIR);
         break;
       }
+      case IROps::OP_ENTRYPOINTOFFSET:
+        if (!Lea || !BlockMarkers || LeaNode || H->Size != OpSize::i64Bit ||
+            List.GetOp<IROp_EntrypointOffset>(N)->Offset != LeaOffset ||
+            !Gpr(PhysicalRegister(N))) return Reject(LinkedPCProofStatus::UnsupportedIR);
+        LeaNode = N;
+        break;
       case IROps::OP_COPY:
         if (!BlockMarkers || !Scalar(H->Size) || !KnownValue(List.GetOp<IROp_Copy>(N)->Source) || !Define(N))
           return Reject(LinkedPCProofStatus::UnsupportedIR);
@@ -400,7 +439,7 @@ inline std::array<uint32_t, 6> ObserveLinkedPCShape(const IR::IRListView& List,
         BlockExitOffset = List.GetOp<IROp_InlineEntrypointOffset>(N)->Offset;
         // Restrict the target to the same page and avoid a self-loop. No
         // arithmetic on untrusted signed offsets until they have been bounded.
-        if (!BlockExitOffset || BlockExitOffset < -4095 || BlockExitOffset > 4095 ||
+        if ((Lea && BlockExitOffset != 7) || !BlockExitOffset || BlockExitOffset < -4095 || BlockExitOffset > 4095 ||
             static_cast<int64_t>(Entry & 4095) + BlockExitOffset < 0 ||
             static_cast<int64_t>(Entry & 4095) + BlockExitOffset > 4095) return Reject(LinkedPCProofStatus::UnsafeExit);
         OffsetNode = N;
@@ -408,7 +447,7 @@ inline std::array<uint32_t, 6> ObserveLinkedPCShape(const IR::IRListView& List,
       }
       case IROps::OP_EXITFUNCTION: {
         const auto* E = List.GetOp<IROp_ExitFunction>(N);
-        if (!OffsetNode || E->Hint != BranchHint::None || E->PatchSiteAddress || E->PatchSiteSize ||
+        if ((Lea && !LeaStored) || !OffsetNode || E->Hint != BranchHint::None || E->PatchSiteAddress || E->PatchSiteSize ||
             !E->CallReturnAddress.IsInvalid() || !E->CallReturnBlock.IsInvalid() ||
             E->NewRIP.IsInvalid() || E->NewRIP.IsImmediate() || List.GetNode(E->NewRIP) != OffsetNode)
           return Reject(LinkedPCProofStatus::UnsafeExit);

@@ -1179,7 +1179,7 @@ struct GuestIRCompiler::Impl {
         if (snapshot_linked_pc_observe_requested()) {
           uint32_t FirstUnsupported = 0;
           Shape = FEXCore::CPU::ObserveLinkedPCShape(*Generated.IRView, FirstUnsupported);
-          if (!Rejected) Rejected = FirstUnsupported;
+          if (!Rejected && Status != FEXCore::CPU::LinkedPCProofStatus::Proven) Rejected = FirstUnsupported;
         }
         if (Rejected && snapshot_linked_pc_observe_requested()) {
           const auto Name = FEXCore::IR::GetName(static_cast<FEXCore::IR::IROps>(Rejected - 1));

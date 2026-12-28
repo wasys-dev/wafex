@@ -112,6 +112,28 @@ try {
         execute(ordinary.block, b, budget, {...flags, nzcv}), 'literal execution: '+hex);
     }
   }
+  // RIP-relative LEA only computes an address. The generated value must use
+  // the runtime entry, including signed displacement, and never access memory.
+  for (const [hex, reg, disp] of [
+    ['488d0500000000', 0, 0n], ['4c8d0dffffffff', 9, -1n],
+    ['4c8d3d00000080', 15, -2147483648n], ['488d1dffffff7f', 3, 2147483647n],
+  ]) {
+    const bytes = Buffer.from(hex, 'hex');
+    const flags = {multiblock:true, hoistFastMem:true, tailChaining:true, mem32Table32:true};
+    const first = compiler.compile(a, bytes, 1, 1, {...flags, relocatablePC:true});
+    const second = compiler.compile(b, bytes, 1, 1, {...flags, relocatablePC:true});
+    assert.equal(first.relocatablePC?.exitOffset, 7n, 'LEA proof: '+hex);
+    assert.equal(second.relocatablePC?.exitOffset, 7n, 'second LEA proof: '+hex);
+    assert.deepEqual(first.block, second.block, 'LEA module: '+hex);
+    assert(canReuseLinkedGuestPC(first.relocatablePC, bytes, b, bytes, {memoryPages:1, ...flags}));
+    const ordinary = reference.compile(b, bytes, 1, 1, flags);
+    for (const budget of [0, 1, 32]) {
+      const actual = execute(first.block, b, budget, flags);
+      assert.deepEqual(actual, execute(ordinary.block, b, budget, flags), 'LEA frame: '+hex);
+      if (budget === 32) assert.equal(actual.frame.readBigUInt64LE(32 + reg * 8),
+        BigInt.asUintN(64, b + 7n + disp), 'LEA result: '+hex);
+    }
+  }
   // A PC-derived value, a guest store, or an indirect exit in either arm
   // invalidates the whole graph, even if the other arm is otherwise safe.
   for (const hex of ['74054889d8eb0b488d0d00000000', '74054889d8eb0b488901', '74054889d8eb0bffe0']) {
@@ -171,7 +193,7 @@ try {
   // RIP as data, a memory load, an immediate, indirect exit and a call must
   // retain the ordinary module, without a relocation proof.
   for (const [hex, count] of [
-    ['488d0500000000', 1], ['488b0500000000', 1], ['48b80100000000000000', 1],
+    ['8d0500000000', 1], ['488b0500000000', 1], ['48b80100000000000000', 1],
     ['ffe0', 1], ['e800000000', 1],
     ['b801000000ffe0', 2], ['4883c001488d0500000000', 2],
   ]) {

@@ -354,6 +354,12 @@ void EmitUnsupported(const IR::IROp_Header* IROp) {
 }
 
 bool LoweringContext::TryResolveConstantValue(IR::OrderedNodeWrapper Value, uint64_t& Out) const {
+  // A relocatable entry offset is a runtime value, even if the original
+  // compilation address is known. Never fold it into an absolute constant.
+  if (SystemImports && SystemImports->RelocatableGuestPC && !Value.IsInvalid() && !Value.IsImmediate()) {
+    const auto Op = IR.GetOp<IR::IROp_Header>(Value)->Op;
+    if (Op == IR::IROps::OP_ENTRYPOINTOFFSET || Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) return false;
+  }
   if (TryGetRIPConstant(IR, Value, GuestEntry, Out)) {
     return true;
   }
@@ -19612,9 +19618,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                                       IR.GetOp<IR::IROp_Constant>(CodeNode)->Constant & BitMask());
           break;
         case IR::IROps::OP_ENTRYPOINTOFFSET: {
-          const uint64_t Target =
-            GuestEntry + static_cast<uint64_t>(IR.GetOp<IR::IROp_EntrypointOffset>(CodeNode)->Offset);
-          Context.SetKnownGPRConstant(IR::PhysicalRegister(CodeNode), Target & BitMask());
+          if (SystemImports.RelocatableGuestPC) {
+            Context.SetKnownGPRConstant(IR::PhysicalRegister(CodeNode), std::nullopt);
+          } else {
+            const uint64_t Target =
+              GuestEntry + static_cast<uint64_t>(IR.GetOp<IR::IROp_EntrypointOffset>(CodeNode)->Offset);
+            Context.SetKnownGPRConstant(IR::PhysicalRegister(CodeNode), Target & BitMask());
+          }
           break;
         }
         case IR::IROps::OP_STOREREGISTER: {
