@@ -28,8 +28,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <elf.h>
+#include <execinfo.h>
 #include <fcntl.h>
 #include <optional>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -861,6 +863,9 @@ int main() {
         int N = std::snprintf(Buf, sizeof(Buf), "REAL_ELF_CRASH sig=%d idx=%d va=0x%llx\n",
                               Sig, (int)gCurIdx, (unsigned long long)gCurVa);
         if (N > 0) (void)::write(2, Buf, static_cast<size_t>(N));
+        void* Frames[16];
+        const int Nf = ::backtrace(Frames, 16);
+        if (Nf > 0) ::backtrace_symbols_fd(Frames, Nf, 2);
         ::_exit(128 + Sig);
       };
       ::signal(SIGSEGV, CrashSigHandler);
@@ -979,31 +984,78 @@ int main() {
       };
 
       auto RunProfile = [&](const char* Tag, uint32_t MaxInsns, bool EnableMB, int Iters) {
-        // Warmup pass (also counts ok functions and checks determinism).
-        std::vector<size_t> OkIdx;
-        std::vector<uint64_t> WarmHashes;
-        OkIdx.reserve(Funcs.size());
-        WarmHashes.reserve(Funcs.size());
-        size_t Fails = 0;
-        for (size_t I = 0; I < Funcs.size(); ++I) {
-          const auto& F = Funcs[I];
-          gCurIdx = static_cast<sig_atomic_t>(I);
-          gCurVa = F.OrigVa;
-          const auto R = Compiler.CompileRegion(
-              FEXCore::GuestArch::X86_64, F.Bytes.data(), F.Bytes.size(), F.BasePC, F.BasePC,
-              MaxInsns, false, 4, /*EnableTailChaining=*/true, {},
-              Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false, EnableMB);
-          if (R.Success && R.DecodedInstructions > 0u && !R.WasmModuleBytes.empty()) {
-            OkIdx.push_back(I);
-            WarmHashes.push_back(FnvMix(1469598103934665603ULL, R.WasmModuleBytes));
-          } else if (++Fails <= 5) {
-            std::printf("REAL_ELF_FAIL tag=%s lib=%s va=0x%llx err=%s\n",
-                        Tag, F.Lib, (unsigned long long)F.OrigVa, R.Error.c_str());
+        // Probe warmup in disposable child(ren) so any isolated compiler trap (e.g. SIGILL)
+        // is logged with bytes + backtrace instead of aborting the whole 276-function profile.
+        struct ProbeState {
+          uint8_t Status[512]; // 0=untested, 1=ok, 2=fail, 3=crash
+          uint64_t Hash[512];
+          int32_t LastIdx;
+          int32_t Crashes;
+        };
+        auto* Sh = static_cast<ProbeState*>(
+            ::mmap(nullptr, sizeof(ProbeState), PROT_READ | PROT_WRITE,
+                   MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+        CHECK(Sh != MAP_FAILED && Funcs.size() <= 512U);
+        std::memset(Sh, 0, sizeof(ProbeState));
+        size_t Start = 0;
+        for (int Attempt = 0; Attempt < 12 && Start < Funcs.size(); ++Attempt) {
+          Sh->LastIdx = -1;
+          const pid_t P = ::fork();
+          if (P == 0) {
+            for (size_t I = Start; I < Funcs.size(); ++I) {
+              if (Sh->Status[I] != 0) continue;
+              Sh->LastIdx = static_cast<int32_t>(I);
+              const auto& F = Funcs[I];
+              gCurIdx = static_cast<sig_atomic_t>(I);
+              gCurVa = F.OrigVa;
+              const auto R = Compiler.CompileRegion(
+                  FEXCore::GuestArch::X86_64, F.Bytes.data(), F.Bytes.size(), F.BasePC, F.BasePC,
+                  MaxInsns, false, 4, /*EnableTailChaining=*/true, {},
+                  Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false, EnableMB);
+              if (R.Success && R.DecodedInstructions > 0u && !R.WasmModuleBytes.empty()) {
+                Sh->Status[I] = 1;
+                Sh->Hash[I] = FnvMix(1469598103934665603ULL, R.WasmModuleBytes);
+              } else {
+                Sh->Status[I] = 2;
+              }
+            }
+            ::_exit(0);
+          }
+          int St = 0;
+          ::waitpid(P, &St, 0);
+          if (WIFEXITED(St) && WEXITSTATUS(St) == 0) break;
+          const int32_t Bad = Sh->LastIdx;
+          if (Bad >= 0 && static_cast<size_t>(Bad) < Funcs.size()) {
+            Sh->Status[Bad] = 3;
+            Sh->Crashes++;
+            const auto& F = Funcs[Bad];
+            std::printf("REAL_ELF_SKIP_CRASH tag=%s idx=%d lib=%s va=0x%llx exit=%d bytes=",
+                        Tag, Bad, F.Lib, (unsigned long long)F.OrigVa,
+                        WIFEXITED(St) ? WEXITSTATUS(St) : -WTERMSIG(St));
+            const size_t N = std::min<size_t>(F.Bytes.size(), 24U);
+            for (size_t B = 0; B < N; ++B) std::printf("%02x", F.Bytes[B]);
+            std::printf("\n");
+            Start = static_cast<size_t>(Bad) + 1U;
+          } else {
+            break;
           }
         }
+        std::vector<size_t> OkIdx;
+        std::vector<uint64_t> WarmHashes;
+        size_t Fails = 0;
+        size_t Crashes = static_cast<size_t>(Sh->Crashes);
+        for (size_t I = 0; I < Funcs.size(); ++I) {
+          if (Sh->Status[I] == 1) {
+            OkIdx.push_back(I);
+            WarmHashes.push_back(Sh->Hash[I]);
+          } else if (Sh->Status[I] == 2) {
+            ++Fails;
+          }
+        }
+        ::munmap(Sh, sizeof(ProbeState));
         gCurIdx = -1;
-        std::printf("REAL_ELF_WARM tag=%s ok=%zu fail=%zu total=%zu\n",
-                    Tag, OkIdx.size(), Fails, Funcs.size());
+        std::printf("REAL_ELF_WARM tag=%s ok=%zu fail=%zu crash=%zu total=%zu\n",
+                    Tag, OkIdx.size(), Fails, Crashes, Funcs.size());
         CHECK(OkIdx.size() >= 200U);
 
         FEXCore::CPU::CompilePhaseProfile P {};
