@@ -9583,11 +9583,12 @@ int main() {
             Hit = true;
             ++DiffPCHits;
             ++Accepted;
-            if (SDP == nullptr) {
-              SDP = Scratch49.Data.get(); SLP = Scratch49.ListData.get();
-              SDC = Scratch49.DataCapacity; SLC = Scratch49.ListCapacity;
-            } else if (Scratch49.Data.get() != SDP || Scratch49.ListData.get() != SLP ||
-                       Scratch49.DataCapacity != SDC || Scratch49.ListCapacity != SLC) {
+            if (Scratch49.DataCapacity > SDC || Scratch49.ListCapacity > SLC) {
+              SDC = Scratch49.DataCapacity;
+              SLC = Scratch49.ListCapacity;
+              SDP = Scratch49.Data.get();
+              SLP = Scratch49.ListData.get();
+            } else if (Scratch49.Data.get() != SDP || Scratch49.ListData.get() != SLP) {
               ++SteadyAllocs49;
             }
             OutW = FEXCore::CPU::CompileWasm64IR(
@@ -9619,6 +9620,20 @@ int main() {
         }
       }
       const double OnMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - TOn0).count() / 1e6;
+      // Steady-state Exec 2 zero-alloc proof across all accepted real ELF functions.
+      for (size_t I = 0U; I < Uniq.size(); ++I) {
+        if (!Valid[I]) { continue; }
+        const uint64_t EntryOff = Uniq[I].VAddr - SegBaseVAddr;
+        bool UnusedP2C = false;
+        auto QC = MakeK43(BaseB, PtrB, EntryOff, 0U, 0U, 0U, 0U, UnusedP2C);
+        ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+        if (Sess49.TryReuseByContentBlindDifferentPCView(QC, Scratch49, OM, RR, &PiePolicy)) {
+          if (Scratch49.Data.get() != SDP || Scratch49.ListData.get() != SLP ||
+              Scratch49.DataCapacity != SDC || Scratch49.ListCapacity != SLC) {
+            ++SteadyAllocs49;
+          }
+        }
+      }
       const size_t Rejected = FuncsEval - Accepted;
       const double AcceptPct = (FuncsEval > 0U) ? (100.0 * static_cast<double>(Accepted) / static_cast<double>(FuncsEval)) : 0.0;
       const double SavedPct = (OffDecode > 0U) ? (100.0 * static_cast<double>(OffDecode - OnDecode) / static_cast<double>(OffDecode)) : 0.0;
