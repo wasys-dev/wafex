@@ -173,6 +173,7 @@ try {
   for (const [hex, count] of [
     ['488d0500000000', 1], ['488b0500000000', 1], ['48b80100000000000000', 1],
     ['ffe0', 1], ['e800000000', 1],
+    ['b801000000ffe0', 2], ['4883c001488d0500000000', 2],
   ]) {
     const bytes = Buffer.from(hex, 'hex');
     const requested = compiler.compile(a, bytes, count, 1, {relocatablePC:true});

@@ -1151,7 +1151,23 @@ struct GuestIRCompiler::Impl {
         if (Region.EntryPC >= Region.BasePC &&
             Region.EntryPC - Region.BasePC <= Region.CodeSize &&
             *OutDecodedBytes <= Region.CodeSize - (Region.EntryPC - Region.BasePC)) {
-          ProofCode = Region.Code + (Region.EntryPC - Region.BasePC);
+          // IR guest offsets alone are not a proof that every decoded block
+          // came from this span: a staged second page may have a distant
+          // address. Check the decoder's full-width addresses as well.
+          const auto* Decoded = Thread && Thread->FrontendDecoder
+              ? Thread->FrontendDecoder->GetDecodedBlockInfo() : nullptr;
+          bool InSpan = Decoded && !Decoded->Blocks.empty();
+          if (InSpan) {
+            for (const auto& B : Decoded->Blocks) {
+              if (!B.Size || B.Entry < Region.EntryPC ||
+                  B.Entry - Region.EntryPC > *OutDecodedBytes ||
+                  B.Size > *OutDecodedBytes - (B.Entry - Region.EntryPC)) {
+                InSpan = false;
+                break;
+              }
+            }
+          }
+          if (InSpan) ProofCode = Region.Code + (Region.EntryPC - Region.BasePC);
         }
         const auto Offset = FEXCore::CPU::ProveLinkedGuestPC(
             *Generated.IRView, Region.EntryPC, *OutDecodedBytes, OutDecodedInsns, &Status,
