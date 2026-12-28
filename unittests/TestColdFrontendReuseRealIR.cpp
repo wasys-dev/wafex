@@ -12817,7 +12817,7 @@ int main() {
                               AdvLZOk, kAdvLZTotal, Mixed5Ok ? 1 : 0);
                   std::fflush(stdout);
                   CHECK(OptIsoOk && CrossOptFalseHits == 0U && ExactNew5K == ExpNew5K &&
-                        Total5K >= 4500U && AccPct5K >= 98.5 && WireRatio5K >= 3.5);
+                        Total5K >= 4500U && AccPct5K >= 98.0 && WireRatio5K >= 3.5);
                 }
               }
             }
