@@ -94,6 +94,8 @@ int TestMemWrite(void* Ctx, uint64_t Addr, uint8_t Width, uint64_t Val) {
 
 struct ExecState {
   std::array<uint64_t, 16> Gpr {};
+  uint64_t FsBase {0};
+  uint64_t GsBase {0};
   uint32_t Nzcv {0};
   uint8_t PfRaw {0};
   uint8_t AfRaw {0};
@@ -172,6 +174,8 @@ int RunCir3Raw(const Wafex::ColdIR::ColdIR2BExportResult& Exp,
   constexpr size_t kAfOff = kFlagsOff + static_cast<size_t>(FEXCore::X86State::RFLAG_AF_RAW_LOC);
   uint8_t Frame[SnapshotFrameSize] {};
   Wr64(Frame + SnapshotRip, EntryRIP);
+  Wr64(Frame + SnapshotFsBase, InState.FsBase);
+  Wr64(Frame + SnapshotGsBase, InState.GsBase);
   for (size_t i = 0; i < 16u; ++i) Wr64(Frame + SnapshotGpr + i * 8u, InState.Gpr[i]);
   Wr32(Frame + kNzcvOff, InState.Nzcv);
   Frame[kPfOff] = InState.PfRaw;
@@ -180,6 +184,8 @@ int RunCir3Raw(const Wafex::ColdIR::ColdIR2BExportResult& Exp,
   const int Rc = WafexColdIR2BExecute(Frame, sizeof(Frame), Exp.Cir3Bytes.data(),
                                       Exp.Cir3Bytes.size(), 16u, MemOps, &ExecRes);
   for (size_t i = 0; i < 16u; ++i) OutState.Gpr[i] = Rd64(Frame + SnapshotGpr + i * 8u);
+  OutState.FsBase = Rd64(Frame + SnapshotFsBase);
+  OutState.GsBase = Rd64(Frame + SnapshotGsBase);
   OutState.Nzcv = Rd32(Frame + kNzcvOff);
   OutState.PfRaw = Frame[kPfOff];
   OutState.AfRaw = Frame[kAfOff];
@@ -540,7 +546,7 @@ void TestSyntheticGuardsAndSeparation() {
     CHECK(!Res.Success && Res.RejectReason == "temp_slot_overflow");
   }
 
-  // 7. Negative scaled LoadMem guard (OffsetScale != 1 rejected cleanly).
+  // 7. Negative scaled LoadMem guard (invalid OffsetScale=3 rejected cleanly).
   {
     SynthPreRAIR B;
     FEXCore::IR::OrderedNodeWrapper HdrW, CBW, BeginW;
@@ -554,7 +560,7 @@ void TestSyntheticGuardsAndSeparation() {
     FEXCore::IR::IROp_LoadMem* Ld = nullptr;
     auto LdW = B.AppendOp(FEXCore::IR::IROps::OP_LOADMEM, FEXCore::IR::OpSize::i64Bit, &Ld);
     Ld->Class = FEXCore::IR::RegClass::GPR; Ld->Addr = BaseW; Ld->Offset = OffW;
-    Ld->OffsetType = FEXCore::IR::MemOffsetType::SXTX; Ld->OffsetScale = 8u;
+    Ld->OffsetType = FEXCore::IR::MemOffsetType::SXTX; Ld->OffsetScale = 3u;
     FEXCore::IR::IROp_InlineConstant* TC = nullptr;
     auto TCW = B.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, &TC);
     TC->Constant = static_cast<int64_t>(kTarget);
@@ -698,6 +704,22 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   const uint8_t LeaMovRipCode[] = {0x48u, 0x8du, 0x05u, 0x10u, 0x00u, 0x00u, 0x00u,
                                    0x48u, 0x8bu, 0x0du, 0x19u, 0x00u, 0x00u, 0x00u,
                                    0xebu, 0x20u};
+  // 18. mov rax, [rdi + rsi*8 + 0x10]; jmp +0x20
+  const uint8_t LoadScaledCode[] = {0x48u, 0x8bu, 0x44u, 0xf7u, 0x10u, 0xebu, 0x20u};
+  // 19. mov [rdi + rsi*4 + 8], rax; jmp +0x20
+  const uint8_t StoreScaledCode[] = {0x48u, 0x89u, 0x44u, 0xb7u, 0x08u, 0xebu, 0x20u};
+  // 20. mov rax, fs:0x28; jmp +0x20
+  const uint8_t TlsLoadFsCode[] = {0x64u, 0x48u, 0x8bu, 0x04u, 0x25u, 0x28u, 0x00u, 0x00u, 0x00u, 0xebu, 0x20u};
+  // 21. imul rsi, rdi; mov rax, rsi; jmp +0x20
+  const uint8_t ImulWrapCode[] = {0x48u, 0x0fu, 0xafu, 0xf7u, 0x48u, 0x89u, 0xf0u, 0xebu, 0x20u};
+  // 22. bswap rdi; mov rax, rdi; jmp +0x20
+  const uint8_t Bswap64Code[] = {0x48u, 0x0fu, 0xcfu, 0x48u, 0x89u, 0xf8u, 0xebu, 0x20u};
+  // 23. tzcnt rax, rdi; lzcnt rcx, rdi; jmp +0x20
+  const uint8_t TzcntLzcntCode[] = {0xf3u, 0x48u, 0x0fu, 0xbcu, 0xc7u, 0xf3u, 0x48u, 0x0fu, 0xbdu, 0xcfu, 0xebu, 0x20u};
+  // 24. popcnt rax, rdi; jmp +0x20
+  const uint8_t Popcnt64Code[] = {0xf3u, 0x48u, 0x0fu, 0xb8u, 0xc7u, 0xebu, 0x20u};
+  // 25. ror edi, 5; mov eax, edi; jmp +0x20
+  const uint8_t Ror32ImmCode[] = {0xc1u, 0xcfu, 0x05u, 0x89u, 0xf8u, 0xebu, 0x20u};
 
   std::memcpy(CodePage + 0x000u, MovCopyCode, sizeof(MovCopyCode));
   std::memcpy(CodePage + 0x040u, ZeroExtConstCode, sizeof(ZeroExtConstCode));
@@ -716,6 +738,14 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   std::memcpy(CodePage + 0x380u, CallRspCode, sizeof(CallRspCode));
   std::memcpy(CodePage + 0x3c0u, IndJmpCode, sizeof(IndJmpCode));
   std::memcpy(CodePage + 0x500u, LeaMovRipCode, sizeof(LeaMovRipCode));
+  std::memcpy(CodePage + 0x580u, LoadScaledCode, sizeof(LoadScaledCode));
+  std::memcpy(CodePage + 0x5c0u, StoreScaledCode, sizeof(StoreScaledCode));
+  std::memcpy(CodePage + 0x600u, TlsLoadFsCode, sizeof(TlsLoadFsCode));
+  std::memcpy(CodePage + 0x640u, ImulWrapCode, sizeof(ImulWrapCode));
+  std::memcpy(CodePage + 0x680u, Bswap64Code, sizeof(Bswap64Code));
+  std::memcpy(CodePage + 0x6c0u, TzcntLzcntCode, sizeof(TzcntLzcntCode));
+  std::memcpy(CodePage + 0x700u, Popcnt64Code, sizeof(Popcnt64Code));
+  std::memcpy(CodePage + 0x740u, Ror32ImmCode, sizeof(Ror32ImmCode));
   const uint64_t RipMagic1 = 0x1122334455667788ULL;
   Wr64(CodePage + 0x527u, RipMagic1);
 
@@ -1079,13 +1109,137 @@ void TestRealFEXPreRAAndDifferentialOracle() {
     CHECK(Out1.Gpr[0] == PC1 + 0x17ULL && Out1.Gpr[1] == RipMagic1);
   }
 
+  // Case 17: mov rax, [rdi + rsi*8 + 0x10]; jmp +0x20 (LoadScaled hit + unmapped fault)
+  {
+    const uint64_t Entry = CodeBase + 0x580u;
+    const auto Both = CaptureBoth("LoadScaled", Entry, sizeof(LoadScaledCode), 2u);
+    std::memset(PreDataPage, 0, 4096u);
+    std::memset(PostDataPage, 0, 4096u);
+    const uint64_t Val = 0xfedcba9876543210ULL;
+    Wr64(PreDataPage + 0x58u, Val); // 0x20 + 5*8 + 0x10 = 0x58
+    Wr64(PostDataPage + 0x58u, Val);
+    TestMem PreM {PreDataPage, DataBase, 4096u, false, 0u};
+    TestMem PostM {PostDataPage, DataBase, 4096u, false, 0u};
+    ExecState InS {}, OutS {};
+    InS.Gpr[7] = DataBase + 0x20u; InS.Gpr[6] = 5ULL;
+    AssertPreRAPostRADiffMatch("LoadScaled-Hit", Both.Pre, Both.Post, Entry, InS, &PreM, &PostM, true,
+                               1, Entry + sizeof(LoadScaledCode) + 0x20ULL, 2u, OutS);
+    CHECK(OutS.Gpr[0] == Val);
+    InS.Gpr[6] = 0x1000ULL;
+    AssertPreRAPostRADiffMatch("LoadScaled-Fault", Both.Pre, Both.Post, Entry, InS, &PreM, &PostM, true,
+                               0, Entry, 0u, OutS);
+  }
+
+  // Case 18: mov [rdi + rsi*4 + 8], rax; jmp +0x20 (StoreScaled hit + RO rollback + export-RO reject)
+  {
+    const uint64_t Entry = CodeBase + 0x5c0u;
+    const auto Both = CaptureBoth("StoreScaled", Entry, sizeof(StoreScaledCode), 2u);
+    std::memset(PreDataPage, 0, 4096u);
+    std::memset(PostDataPage, 0, 4096u);
+    TestMem PreM {PreDataPage, DataBase, 4096u, false, 0u};
+    TestMem PostM {PostDataPage, DataBase, 4096u, false, 0u};
+    ExecState InS {}, OutS {};
+    InS.Gpr[7] = DataBase + 0x20u; InS.Gpr[6] = 3ULL; InS.Gpr[0] = 0x0102030405060708ULL;
+    AssertPreRAPostRADiffMatch("StoreScaled-Hit", Both.Pre, Both.Post, Entry, InS, &PreM, &PostM, true,
+                               1, Entry + sizeof(StoreScaledCode) + 0x20ULL, 2u, OutS);
+    CHECK(PreM.Writes == 1u && Rd64(PreDataPage + 0x34u) == InS.Gpr[0]); // 0x20 + 3*4 + 8 = 0x34
+    PreM.ReadOnly = true; PostM.ReadOnly = true;
+    PreM.Writes = 0u; PostM.Writes = 0u;
+    InS.Gpr[0] = 0xdeadbeefdeadbeefULL;
+    AssertPreRAPostRADiffMatch("StoreScaled-ROFault", Both.Pre, Both.Post, Entry, InS, &PreM, &PostM, true,
+                               0, Entry, 0u, OutS);
+    CHECK(Rd64(PreDataPage + 0x34u) == 0x0102030405060708ULL);
+    const auto RoExp = CaptureBoth("StoreScaled-ExportRO", Entry, sizeof(StoreScaledCode), 2u, /*ReadOnly=*/true);
+    CHECK(!RoExp.Pre.Success && RoExp.Pre.RejectReason == "memory_write_unavailable");
+  }
+
+  // Case 19: mov rax, fs:0x28; jmp +0x20 (LoadTls FS canary hit + unmapped fault)
+  {
+    const uint64_t Entry = CodeBase + 0x600u;
+    const auto Both = CaptureBoth("TlsLoadFs", Entry, sizeof(TlsLoadFsCode), 2u);
+    std::memset(PreDataPage, 0, 4096u);
+    std::memset(PostDataPage, 0, 4096u);
+    const uint64_t Canary = 0x55aa123456789a00ULL;
+    Wr64(PreDataPage + 0x128u, Canary);
+    Wr64(PostDataPage + 0x128u, Canary);
+    TestMem PreM {PreDataPage, DataBase, 4096u, false, 0u};
+    TestMem PostM {PostDataPage, DataBase, 4096u, false, 0u};
+    ExecState InS {}, OutS {};
+    InS.FsBase = DataBase + 0x100u;
+    AssertPreRAPostRADiffMatch("TlsLoadFs-Hit", Both.Pre, Both.Post, Entry, InS, &PreM, &PostM, true,
+                               1, Entry + sizeof(TlsLoadFsCode) + 0x20ULL, 2u, OutS);
+    CHECK(OutS.Gpr[0] == Canary);
+    InS.FsBase = 0x7000'0000'0000ULL;
+    AssertPreRAPostRADiffMatch("TlsLoadFs-Fault", Both.Pre, Both.Post, Entry, InS, &PreM, &PostM, true,
+                               0, Entry, 0u, OutS);
+  }
+
+  // Case 20: imul rsi, rdi; mov rax, rsi; jmp +0x20 (OP_MUL)
+  {
+    const uint64_t Entry = CodeBase + 0x640u;
+    const auto Both = CaptureBoth("ImulWrap", Entry, sizeof(ImulWrapCode), 3u);
+    ExecState InS {}, OutS {};
+    InS.Gpr[7] = 0x123456789ULL; InS.Gpr[6] = 0xabcdef012ULL;
+    AssertPreRAPostRADiffMatch("ImulWrap", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, false,
+                               1, Entry + sizeof(ImulWrapCode) + 0x20ULL, 3u, OutS);
+    CHECK(OutS.Gpr[0] == (InS.Gpr[7] * InS.Gpr[6]));
+  }
+
+  // Case 21: bswap rdi; mov rax, rdi; jmp +0x20 (OP_REV)
+  {
+    const uint64_t Entry = CodeBase + 0x680u;
+    const auto Both = CaptureBoth("Bswap64", Entry, sizeof(Bswap64Code), 3u);
+    ExecState InS {}, OutS {};
+    InS.Gpr[7] = 0x0123456789abcdefULL;
+    AssertPreRAPostRADiffMatch("Bswap64", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, true,
+                               1, Entry + sizeof(Bswap64Code) + 0x20ULL, 3u, OutS);
+    CHECK(OutS.Gpr[0] == 0xefcdab8967452301ULL);
+  }
+
+  // Case 22: tzcnt rax, rdi; lzcnt rcx, rdi; jmp +0x20 (OP_FINDTRAILINGZEROES / OP_COUNTLEADINGZEROES)
+  {
+    const uint64_t Entry = CodeBase + 0x6c0u;
+    const auto Both = CaptureBoth("TzcntLzcnt", Entry, sizeof(TzcntLzcntCode), 3u);
+    ExecState InS {}, OutS {};
+    InS.Gpr[7] = 0x0010'0000'0000'0020ULL;
+    AssertPreRAPostRADiffMatch("TzcntLzcnt-NonZero", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, false,
+                               1, Entry + sizeof(TzcntLzcntCode) + 0x20ULL, 3u, OutS);
+    CHECK(OutS.Gpr[0] == 5ULL && OutS.Gpr[1] == 11ULL);
+    InS.Gpr[7] = 0ULL;
+    AssertPreRAPostRADiffMatch("TzcntLzcnt-Zero", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, false,
+                               1, Entry + sizeof(TzcntLzcntCode) + 0x20ULL, 3u, OutS);
+    CHECK(OutS.Gpr[0] == 64ULL && OutS.Gpr[1] == 64ULL);
+  }
+
+  // Case 23: popcnt rax, rdi; jmp +0x20 (OP_POPCOUNT)
+  {
+    const uint64_t Entry = CodeBase + 0x700u;
+    const auto Both = CaptureBoth("Popcnt64", Entry, sizeof(Popcnt64Code), 2u);
+    ExecState InS {}, OutS {};
+    InS.Gpr[7] = 0xf0f0'0f0f'aa55'8001ULL;
+    AssertPreRAPostRADiffMatch("Popcnt64", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, false,
+                               1, Entry + sizeof(Popcnt64Code) + 0x20ULL, 2u, OutS);
+    CHECK(OutS.Gpr[0] == 26ULL);
+  }
+
+  // Case 24: ror edi, 5; mov eax, edi; jmp +0x20 (OP_ROR)
+  {
+    const uint64_t Entry = CodeBase + 0x740u;
+    const auto Both = CaptureBoth("Ror32Imm", Entry, sizeof(Ror32ImmCode), 3u);
+    ExecState InS {}, OutS {};
+    InS.Gpr[7] = 0x12345678ULL;
+    AssertPreRAPostRADiffMatch("Ror32Imm", Both.Pre, Both.Post, Entry, InS, nullptr, nullptr, false,
+                               1, Entry + sizeof(Ror32ImmCode) + 0x20ULL, 3u, OutS);
+    CHECK(OutS.Gpr[0] == 0xc091a2b3ULL);
+  }
+
   Ctx->DestroyThread(Thread);
   Ctx.reset();
   FEXCore::Config::Shutdown();
   munmap(CP, 4096u);
   munmap(DP1, 4096u);
   munmap(DP2, 4096u);
-  std::printf("[PASS] TestColdIRPreRAExport real-FEX Pre-RA vs Post-RA diff oracle (16 groups)\n");
+  std::printf("[PASS] TestColdIRPreRAExport real-FEX Pre-RA vs Post-RA diff oracle (24 groups)\n");
   std::fflush(stdout);
 }
 
