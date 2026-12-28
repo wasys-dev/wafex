@@ -8104,7 +8104,9 @@ int main() {
         ColdFrontendSnapshotMeta MM = HoldMs[0];
         MM.ExactExceptionBoundaryPC = Bases[0] + Off + sizeof(F01_Alu);
         MM.SnapshotMarkerFlags = Modes[M].Mark;
-        CHECK(M5Sess.RecordExactFrontendView(K, HoldIRs[0].RestoreIRListView(), MM));
+        auto VM = HoldIRs[0].RestoreIRListView();
+        VM.GetHeader()->OriginalRIP = Bases[0] + Off;
+        CHECK(M5Sess.RecordExactFrontendView(K, VM, MM));
       }
       CapturedIRListSnapshot Out5;
       for (int E = 1; E < 4; ++E) {
