@@ -681,6 +681,18 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   SmallNodeMap<RspDeltaInfo, kFastMapCap> RspSub8Map;
   SmallNodeMap<RspDeltaInfo, kFastMapCap> RspAdd8Map;
   SmallNodeMap<SignExtInfo, kFastMapCap> NodeSignExt;
+  SmallNodeMap<uint8_t, kFastMapCap> NodeBaseGpr;
+  SignExtInfo GprSignExt[kGuestGPRCount]{};
+  uint16_t GprSignExtMask = 0u;
+  auto InvalGprSignExt = [&](uint8_t Reg) noexcept {
+    if (Reg >= kGuestGPRCount) return;
+    GprSignExtMask &= static_cast<uint16_t>(~(1u << Reg));
+    for (uint8_t r = 0u; r < kGuestGPRCount; ++r) {
+      if ((GprSignExtMask & (1u << r)) != 0u && GprSignExt[r].SrcSlot == Reg) {
+        GprSignExtMask &= static_cast<uint16_t>(~(1u << r));
+      }
+    }
+  };
 
   uint64_t SsaSlotValid[kMaxFastSSA / 64u]{};
   uint8_t SsaToSlot[kMaxFastSSA];
@@ -1403,6 +1415,9 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         return Reject(Input.EntryRIP, "unsupported_loadreg", "LoadRegister");
       }
       const uint8_t Reg = static_cast<uint8_t>(Load->Reg);
+      if ((GprSignExtMask & (1u << Reg)) != 0u) {
+        (void)NodeSignExt.Set(Id, GprSignExt[Reg]);
+      }
       if (CanAliasGprRead(Id, Reg, *W)) {
         SetSlot(Id, Reg);
         if (Reg == kGuestRspSlot && *W == 8u) MarkRspDerived(CN, Reg);
@@ -1413,6 +1428,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (const char* E = Emit(Cir3Op::Copy, *W, *Dst, Reg, 0u, 0u, 0u); E) {
         return Reject(Input.EntryRIP, E, "LoadRegister");
       }
+      (void)NodeBaseGpr.Set(Id, Reg);
       if (Reg == kGuestRspSlot && *W == 8u) {
         MarkRspDerived(CN, *Dst);
       }
@@ -1457,6 +1473,9 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         return Reject(Input.EntryRIP, "unsupported_loadctx", "LoadContext");
       }
       const uint32_t Id = IR.GetID(CN).Value;
+      if ((GprSignExtMask & (1u << *GprIdx)) != 0u) {
+        (void)NodeSignExt.Set(Id, GprSignExt[*GprIdx]);
+      }
       if (CanAliasGprRead(Id, *GprIdx, *W)) {
         SetSlot(Id, *GprIdx);
         if (*GprIdx == kGuestRspSlot && *W == 8u) MarkRspDerived(CN, *GprIdx);
@@ -1467,6 +1486,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (const char* E = Emit(Cir3Op::Copy, *W, *Dst, *GprIdx, 0u, 0u, 0u); E) {
         return Reject(Input.EntryRIP, E, "LoadContext");
       }
+      (void)NodeBaseGpr.Set(Id, *GprIdx);
       if (*GprIdx == kGuestRspSlot && *W == 8u) {
         MarkRspDerived(CN, *Dst);
       }
@@ -1497,6 +1517,13 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       }
       const uint8_t ArchDst = static_cast<uint8_t>(DPR.Reg);
       GprWrittenBeforeMask |= static_cast<uint16_t>(1u << ArchDst);
+      InvalGprSignExt(ArchDst);
+      if (const auto StValId = NodeIdOf(St->Value)) {
+        if (const SignExtInfo* Se = NodeSignExt.Find(*StValId); Se && Se->Width <= *W) {
+          GprSignExt[ArchDst] = *Se;
+          GprSignExtMask |= static_cast<uint16_t>(1u << ArchDst);
+        }
+      }
       if (const auto C = TryResolveConst(IR, St->Value, Input.EntryRIP)) {
         if (const char* E = Emit(Cir3Op::Const, *W, ArchDst, 0u, 0u, kCir3FlagImmMode, C->Value & WidthMask(*W)); E) {
           return Reject(Input.EntryRIP, E, "StoreRegister");
@@ -1598,6 +1625,13 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         return Reject(Input.EntryRIP, "unsupported_ir_op", "StoreContext");
       }
       GprWrittenBeforeMask |= static_cast<uint16_t>(1u << *GprIdx);
+      InvalGprSignExt(*GprIdx);
+      if (const auto StValId = NodeIdOf(P->Value)) {
+        if (const SignExtInfo* Se = NodeSignExt.Find(*StValId); Se && Se->Width <= *W) {
+          GprSignExt[*GprIdx] = *Se;
+          GprSignExtMask |= static_cast<uint16_t>(1u << *GprIdx);
+        }
+      }
       if (const auto C = TryResolveConst(IR, P->Value, Input.EntryRIP)) {
         if (const char* E = Emit(Cir3Op::Const, *W, *GprIdx, 0u, 0u, kCir3FlagImmMode, C->Value & WidthMask(*W)); E) {
           return Reject(Input.EntryRIP, E, "StoreContext");
@@ -1687,6 +1721,11 @@ ColdIR2BExportResult ExportPreRAToCIR3(
           if (const SignExtInfo* Se = NodeSignExt.Find(*SrcId); Se && *W == Se->Width) {
             (void)NodeSignExt.Set(IR.GetID(CN).Value, *Se);
           }
+          if (const uint8_t* Bg = NodeBaseGpr.Find(*SrcId)) {
+            (void)NodeBaseGpr.Set(IR.GetID(CN).Value, *Bg);
+          } else if (*Src < kGuestGPRCount) {
+            (void)NodeBaseGpr.Set(IR.GetID(CN).Value, *Src);
+          }
           if (IsRspNodeId(*SrcId) && *W == 8u) MarkRspDerived(CN, *Dst);
         }
       }
@@ -1710,7 +1749,17 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (((Sb->Width == 1u && Sb->lsb == static_cast<uint32_t>(*W) * 8u - 1u) ||
            (Sb->lsb == 0u && Sb->Width == *W * 8u)) &&
           (*W == 4u || *W == 8u)) {
-        (void)NodeSignExt.Set(IR.GetID(CN).Value, SignExtInfo{*Src, *W});
+        uint8_t OrigSrc = *Src;
+        if (const auto SrcId = NodeIdOf(Sb->Src)) {
+          if (const uint8_t* Bg = NodeBaseGpr.Find(*SrcId)) OrigSrc = *Bg;
+        }
+        (void)NodeSignExt.Set(IR.GetID(CN).Value, SignExtInfo{OrigSrc, *W});
+      } else if (Sb->Width == 1u && Sb->lsb == 31u && *W == 8u) {
+        uint8_t OrigSrc = *Src;
+        if (const auto SrcId = NodeIdOf(Sb->Src)) {
+          if (const uint8_t* Bg = NodeBaseGpr.Find(*SrcId)) OrigSrc = *Bg;
+        }
+        (void)NodeSignExt.Set(IR.GetID(CN).Value, SignExtInfo{OrigSrc, 4u});
       }
       break;
     }
@@ -1728,6 +1777,16 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (*W == 8u && Bfe->lsb == 0u && Bfe->Width == 32u) {
         if (const char* E = Emit(Cir3Op::Copy, 4u, *Dst, *Src, 0u, 0u, 0u); E) {
           return Reject(Input.EntryRIP, E, "Bfe");
+        }
+        if (const auto SrcId = NodeIdOf(Bfe->Src)) {
+          if (const SignExtInfo* Se = NodeSignExt.Find(*SrcId); Se && Se->Width == 4u) {
+            (void)NodeSignExt.Set(IR.GetID(CN).Value, *Se);
+          }
+          if (const uint8_t* Bg = NodeBaseGpr.Find(*SrcId)) {
+            (void)NodeBaseGpr.Set(IR.GetID(CN).Value, *Bg);
+          } else if (*Src < kGuestGPRCount) {
+            (void)NodeBaseGpr.Set(IR.GetID(CN).Value, *Src);
+          }
         }
       } else {
         const uint64_t Imm = static_cast<uint64_t>(Bfe->Width) | (static_cast<uint64_t>(Bfe->lsb) << 8);
@@ -1845,7 +1904,11 @@ ColdIR2BExportResult ExportPreRAToCIR3(
           return Reject(Input.EntryRIP, E, OpName);
         }
         if (ShOp == Cir3Op::Sar && (C2->Value & ShiftMask) == ShiftMask) {
-          (void)NodeSignExt.Set(IR.GetID(CN).Value, SignExtInfo{*Src1, *W});
+          uint8_t OrigSrc = *Src1;
+          if (const auto S1Id = NodeIdOf(S1)) {
+            if (const uint8_t* Bg = NodeBaseGpr.Find(*S1Id)) OrigSrc = *Bg;
+          }
+          (void)NodeSignExt.Set(IR.GetID(CN).Value, SignExtInfo{OrigSrc, *W});
         }
       } else {
         const auto Src2 = ResolveSsaSlot(S2);
@@ -5296,9 +5359,13 @@ ColdIR2BExportResult ExportPreRAToCIR3(
             UpperOk = true;
           }
         } else {
+          uint8_t LoOrig = *LowerSlot;
+          if (const auto LoId = NodeIdOf(LowerW)) {
+            if (const uint8_t* Bg = NodeBaseGpr.Find(*LoId)) LoOrig = *Bg;
+          }
           if (const auto UpId = NodeIdOf(UpperW)) {
             if (const SignExtInfo* Se = NodeSignExt.Find(*UpId);
-                Se && Se->SrcSlot == *LowerSlot && Se->Width == *W) {
+                Se && Se->Width == *W && (Se->SrcSlot == *LowerSlot || Se->SrcSlot == LoOrig)) {
               UpperOk = true;
             }
           }
