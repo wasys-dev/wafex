@@ -5178,9 +5178,11 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       const int PostRc = RunCir3Raw(PostR, EntryPC, InS, &PostOps, PostOut, PostEr, /*Budget=*/64u);
                       if (PreRc != PostRc || PreEr.status != PostEr.status) {
                         if (DiffMismatches < 10u) {
-                          std::printf("[AUDIT-W491-DIFF-MISMATCH] bin=%s vaddr=0x%llx in=%u rc_st pre=(%d,%u) post=(%d,%u)\n",
+                          const unsigned PBlks = (std::memcmp(PreR.Cir3Bytes.data(), "CIR4", 4u) == 0 && PreR.Cir3Bytes.size() > 16u) ? PreR.Cir3Bytes[16] : 1u;
+                          std::printf("[AUDIT-W491-DIFF-MISMATCH] bin=%s vaddr=0x%llx in=%u rc_st pre=(%d,%u,%.4s,blks=%u,recs=%u) post=(%d,%u,%.4s,recs=%u)\n",
                                       Spec.Label, (unsigned long long)Fn.VAddr, InIdx,
-                                      PreRc, PreEr.status, PostRc, PostEr.status);
+                                      PreRc, PreEr.status, reinterpret_cast<const char*>(PreR.Cir3Bytes.data()), PBlks, PreR.RecordCount,
+                                      PostRc, PostEr.status, reinterpret_cast<const char*>(PostR.Cir3Bytes.data()), PostR.RecordCount);
                         }
                         ++DiffMismatches;
                         FuncCleanOk = false;

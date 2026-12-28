@@ -719,7 +719,7 @@ static inline bool RecWritesGprSlotCir3(const Cir3Record& R, uint8_t Slot) noexc
       Op == Cir3Op::VecElem || Op == Cir3Op::VecLoad || Op == Cir3Op::VecStore ||
       Op == Cir3Op::Store || Op == Cir3Op::StoreScaled || Op == Cir3Op::StoreNzcv ||
       Op == Cir3Op::StorePf || Op == Cir3Op::StoreAf || Op == Cir3Op::StoreDf ||
-      Op == Cir3Op::CarryInvert || Op == Cir3Op::RmifNzcv || Op == Cir3Op::ShiftFlags ||
+      Op == Cir3Op::CarryInvert || Op == Cir3Op::RmifNzcv ||
       Op == Cir3Op::CondSubNZCV || Op == Cir3Op::CondAddNZCV || Op == Cir3Op::CheckAlign) {
     return false;
   }
@@ -767,6 +767,8 @@ static inline bool RecReadsGprSlotCir3(const Cir3Record& R, uint8_t Slot) noexce
   if (Op == Cir3Op::LoadScaled && R.Src2 == Slot) return true;
   if (Op == Cir3Op::StoreScaled && (R.Src2 == Slot || R.Dst == Slot)) return true;
   if (Op == Cir3Op::Cas && R.Reserved == Slot) return true;
+  if (Op == Cir3Op::ShiftFlags &&
+      ((R.Reserved & 0x3fu) == Slot || ((R.Reserved >> 8) & 0x3fu) == Slot)) return true;
   if (Op == Cir3Op::DivRem && (R.FlagsMode & 0x80u) != 0u && R.Reserved == Slot) return true;
   return false;
 }
@@ -7126,6 +7128,11 @@ template<bool AllowMultiBlock>
           const uint8_t EHi = ResolveGpr(static_cast<uint8_t>(R.Reserved & 0x3fu));
           R.Reserved = static_cast<uint16_t>((static_cast<uint16_t>(ELo) << 8) | static_cast<uint16_t>(EHi));
         }
+        if (Op == Cir3Op::ShiftFlags) {
+          const uint8_t PfS = ResolveGpr(static_cast<uint8_t>(R.Reserved & 0x3fu));
+          const uint8_t ResS = ResolveGpr(static_cast<uint8_t>((R.Reserved >> 8) & 0x3fu));
+          R.Reserved = static_cast<uint16_t>(static_cast<uint16_t>(PfS) | (static_cast<uint16_t>(ResS) << 8));
+        }
         if (Op == Cir3Op::DivRem && (R.FlagsMode & 0x80u) != 0u) {
           R.Reserved = ResolveGpr(static_cast<uint8_t>(R.Reserved));
         }
@@ -7367,6 +7374,10 @@ template<bool AllowMultiBlock>
       }
       if (Op == Cir3Op::StoreScaled) MarkGprRead(R.Dst);
       if (Op == Cir3Op::Cas) MarkGprRead(static_cast<uint8_t>(R.Reserved));
+      if (Op == Cir3Op::ShiftFlags) {
+        MarkGprRead(static_cast<uint8_t>(R.Reserved & 0x3fu));
+        MarkGprRead(static_cast<uint8_t>((R.Reserved >> 8) & 0x3fu));
+      }
       if (Op == Cir3Op::DivRem && (R.FlagsMode & 0x80u) != 0u) MarkGprRead(static_cast<uint8_t>(R.Reserved));
     };
     uint8_t Keep[kCir3MaxRecords];
@@ -7535,6 +7546,13 @@ template<bool AllowMultiBlock>
       if (Op == Cir3Op::StoreScaled) { UseG(R.Dst); UseG(R.Src2); continue; }
       if (Op == Cir3Op::LoadScaled) { UseG(R.Src2); DefG(R.Dst); continue; }
       if (Op == Cir3Op::Cas) { UseG(static_cast<uint8_t>(R.Reserved)); if ((R.FlagsMode & kCir3FlagImmMode) == 0u) UseG(R.Src2); DefG(R.Dst); continue; }
+      if (Op == Cir3Op::ShiftFlags) {
+        UseG(static_cast<uint8_t>(R.Reserved & 0x3fu));
+        UseG(static_cast<uint8_t>((R.Reserved >> 8) & 0x3fu));
+        if ((R.FlagsMode & kCir3FlagImmMode) == 0u) UseG(R.Src2);
+        DefG(R.Dst);
+        continue;
+      }
       if (Op == Cir3Op::DivRem) {
         if ((R.FlagsMode & kCir3FlagImmMode) == 0u) UseG(R.Src2);
         if ((R.FlagsMode & 0x80u) != 0u) UseG(static_cast<uint8_t>(R.Reserved));
@@ -7775,6 +7793,12 @@ template<bool AllowMultiBlock>
       if (Op == Cir3Op::StoreScaled) { UseG(R.Dst); UseG(R.Src2); return; }
       if (Op == Cir3Op::LoadScaled) { UseG(R.Src2); return; }
       if (Op == Cir3Op::Cas) { UseG(static_cast<uint8_t>(R.Reserved)); if ((R.FlagsMode & kCir3FlagImmMode) == 0u) UseG(R.Src2); return; }
+      if (Op == Cir3Op::ShiftFlags) {
+        UseG(static_cast<uint8_t>(R.Reserved & 0x3fu));
+        UseG(static_cast<uint8_t>((R.Reserved >> 8) & 0x3fu));
+        if ((R.FlagsMode & kCir3FlagImmMode) == 0u) UseG(R.Src2);
+        return;
+      }
       if (Op == Cir3Op::DivRem) {
         if ((R.FlagsMode & kCir3FlagImmMode) == 0u) UseG(R.Src2);
         if ((R.FlagsMode & 0x80u) != 0u) UseG(static_cast<uint8_t>(R.Reserved));
