@@ -3606,16 +3606,39 @@ template<bool AllowMultiBlock>
 
     case FEXCore::IR::IROps::OP_LOADNAMEDVECTORCONSTANT: {
       const auto* L = IR.GetOp<FEXCore::IR::IROp_LoadNamedVectorConstant>(CN);
-      if (L->Constant != FEXCore::IR::NamedVectorConstant::NAMED_VECTOR_ZERO ||
-          (IROp->Size != FEXCore::IR::OpSize::i128Bit &&
-           IROp->Size != FEXCore::IR::OpSize::i64Bit &&
-           IROp->Size != FEXCore::IR::OpSize::i32Bit)) {
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit &&
+          IROp->Size != FEXCore::IR::OpSize::i64Bit &&
+          IROp->Size != FEXCore::IR::OpSize::i32Bit) {
         return Reject(Input.EntryRIP, "unsupported_named_vec_const", "LoadNamedVectorConstant");
       }
+      if (L->Constant == FEXCore::IR::NamedVectorConstant::NAMED_VECTOR_ZERO) {
+        const auto Dst = AllocVecTemp(CN);
+        if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", "LoadNamedVectorConstant");
+        if (const char* E = Emit(Cir3Op::VecXor, 16u, *Dst, *Dst, *Dst, 0u, 0u); E) {
+          return Reject(Input.EntryRIP, E, "LoadNamedVectorConstant");
+        }
+        break;
+      }
+      const uint32_t Idx = static_cast<uint32_t>(L->Constant);
+      if (Input.NamedVectorConstants == nullptr ||
+          Idx >= static_cast<uint32_t>(FEXCore::IR::NamedVectorConstant::NAMED_VECTOR_CONST_POOL_MAX)) {
+        return Reject(Input.EntryRIP, "unsupported_named_vec_const", "LoadNamedVectorConstant");
+      }
+      const auto* Table = static_cast<const uint8_t*>(Input.NamedVectorConstants);
+      uint64_t Lo = 0u, Hi = 0u;
+      std::memcpy(&Lo, Table + static_cast<size_t>(Idx) * 16u, 8u);
+      std::memcpy(&Hi, Table + static_cast<size_t>(Idx) * 16u + 8u, 8u);
+      if (IROp->Size == FEXCore::IR::OpSize::i32Bit) { Lo &= 0xffff'ffffULL; Hi = 0ULL; }
+      else if (IROp->Size == FEXCore::IR::OpSize::i64Bit) { Hi = 0ULL; }
       const auto Dst = AllocVecTemp(CN);
       if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", "LoadNamedVectorConstant");
-      if (const char* E = Emit(Cir3Op::VecXor, 16u, *Dst, *Dst, *Dst, 0u, 0u); E) {
+      if (const char* E = Emit(Cir3Op::VecAluExt, 8u, *Dst, 0u, 0u, 90u, Lo); E) {
         return Reject(Input.EntryRIP, E, "LoadNamedVectorConstant");
+      }
+      if (Hi != 0ULL) {
+        if (const char* E = Emit(Cir3Op::VecAluExt, 8u, *Dst, 0u, 0u, 91u, Hi); E) {
+          return Reject(Input.EntryRIP, E, "LoadNamedVectorConstant");
+        }
       }
       break;
     }
