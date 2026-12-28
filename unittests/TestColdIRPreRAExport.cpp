@@ -8657,9 +8657,9 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 const uint64_t Pfn0 = (Pc >> 12);
                 const uint64_t LastPfn = ((Pc + (GLen ? static_cast<uint64_t>(GLen) - 1ULL : 0ULL)) >> 12);
                 if (LastPfn > Pfn0 + 1ULL) return 0;
-                const uint64_t Pfn1 = (LastPfn > Pfn0) ? LastPfn : 0ULL;
-                if (ExpPfn0 != 0ULL && ExpPfn0 != Pfn0) return 0;
-                if (ExpPfn1 != 0ULL && ExpPfn1 != Pfn1) return 0;
+                const uint64_t Pfn1 = (LastPfn > Pfn0) ? LastPfn : 0xffffffffffffffffULL;
+                if (ExpPfn0 != 0ULL && ExpPfn0 != 0xffffffffffffffffULL && ExpPfn0 != Pfn0) return 0;
+                if (ExpPfn1 != 0ULL && ExpPfn1 != 0xffffffffffffffffULL && ExpPfn1 != Pfn1) return 0;
                 if (OutPfn0) *OutPfn0 = Pfn0;
                 if (OutPfn1) *OutPfn1 = Pfn1;
                 return 1;
@@ -8751,6 +8751,13 @@ void TestRealFEXPreRAAndDifferentialOracle() {
 
               // (b) Promotion lifecycle + Codex 054d739 invariant:
               //     promote_threshold=4 -> PROMOTE/FALLBACK -> invalidate PFN -> re-insert -> executes again!
+              auto MakeCir3Rec511 = [](uint8_t* Out, uint8_t Op, uint8_t W, uint8_t Dst,
+                                       uint8_t Src, uint8_t Src2, uint8_t Fm, uint16_t Rsv, uint64_t Imm) {
+                Out[0] = Op; Out[1] = W; Out[2] = Dst; Out[3] = Src; Out[4] = Src2; Out[5] = Fm;
+                Out[6] = static_cast<uint8_t>(Rsv & 0xffu);
+                Out[7] = static_cast<uint8_t>((Rsv >> 8) & 0xffu);
+                Wr64(Out + 8u, Imm);
+              };
               uint32_t SidecarInvOk = 1u;
               {
                 const uint64_t kPcP = 0x80000000ULL;
@@ -8760,10 +8767,10 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 Wr32(kCirP + 4u, sizeof(kCirP));
                 Wr64(kCirP + 8u, kPcP);
                 Wr64(kCirP + 16u, kPcP + 4u);
-                kCirP[32] = static_cast<uint8_t>(WAFEX_CIR3_TERM_DIRECT_JMP);
+                kCirP[32] = static_cast<uint8_t>(WAFEX_CIR3_TERM_STRAIGHTLINE);
                 Wr16(kCirP + 34u, 1u);
                 Wr32(kCirP + 36u, 1u);
-                MakeCir3Rec(kCirP + 40u, WAFEX_CIR3_OP_ADD, 8u, 0u, 0u, 0u, 1u, 0u, 1ULL);
+                MakeCir3Rec511(kCirP + 40u, WAFEX_CIR3_OP_ADD, 8u, 0u, 0u, 0u, 1u, 0u, 1ULL);
                 WafexCirSidecarInit(Sc511, &Auth511, /*enabled=*/1u, /*promote_threshold=*/4u);
                 if (WafexCirSidecarRegisterRecordEx(Sc511, kPcP, kGuestP, 4u, kCirP, sizeof(kCirP),
                                                     WAFEX_CIR_SRC_REAL_FEX_IR) != 1) SidecarInvOk = 0u;
@@ -8785,13 +8792,16 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     Sc511->pending_promote_valid != 1u) {
                   SidecarInvOk = 0u;
                 }
-                // Invalidate PFN, re-insert, clear stale promote mark, must execute cleanly again!
-                (void)WafexCirSidecarInvalidatePfn(Sc511, kPcP >> 12);
-                Sc511->pending_promote_valid = 0u;
+                // Codex 054d739: WafexCirSidecarInvalidatePfn MUST automatically clear pending_promote_valid.
+                if (WafexCirSidecarInvalidatePfn(Sc511, kPcP >> 12) != 1u ||
+                    Sc511->pending_promote_valid != 0u) {
+                  SidecarInvOk = 0u;
+                }
                 if (WafexCirSidecarRegisterRecordEx(Sc511, kPcP, kGuestP, 4u, kCirP, sizeof(kCirP),
                                                     WAFEX_CIR_SRC_REAL_FEX_IR) != 1) SidecarInvOk = 0u;
                 std::memset(FrP, 0, sizeof(FrP));
                 Wr64(FrP + SnapshotRip, kPcP);
+                Wr64(FrP + SnapshotGpr, 41ULL);
                 GprP[0] = 41ULL;
                 RunP = WafexRun{}; RunP.gpr = GprP; RunP.xmm = XmmP; RunP.pc = kPcP; RunP.budget = 16u;
                 if (WafexCirSidecarTryExec(Sc511, FrP, sizeof(FrP), &RunP, kGuestP, 4u, &StopP) != WAFEX_CIR_STEP_EXECUTED ||
@@ -8806,7 +8816,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 WafexCirPageAuthOps RbAuth = Auth511;
                 RbAuth.mem_ops.ctx = &RbSt;
                 RbAuth.mem_ops.read = [](void*, uint64_t, uint8_t, uint64_t* Out) -> int { *Out = 0x11223344ULL; return 0; };
-                RbAuth.mem_ops.probe = [](void*, uint64_t, uint8_t, int) -> int { return 0; };
+                RbAuth.mem_ops.probe_write = [](void*, uint64_t, uint8_t) -> int { return 0; };
                 RbAuth.mem_ops.write = [](void* C, uint64_t, uint8_t, uint64_t) -> int {
                   auto* S = static_cast<RbCtx511*>(C);
                   return (S->Writes++ == 0) ? 0 : -1;
@@ -8818,11 +8828,11 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 Wr32(kCirRb + 4u, sizeof(kCirRb));
                 Wr64(kCirRb + 8u, kPcRb);
                 Wr64(kCirRb + 16u, kPcRb + 4u);
-                kCirRb[32] = static_cast<uint8_t>(WAFEX_CIR3_TERM_DIRECT_JMP);
+                kCirRb[32] = static_cast<uint8_t>(WAFEX_CIR3_TERM_STRAIGHTLINE);
                 Wr16(kCirRb + 34u, 2u);
                 Wr32(kCirRb + 36u, 2u);
-                MakeCir3Rec(kCirRb + 40u, WAFEX_CIR3_OP_STORE, 8u, 0u, 7u, 0u, 1u, 0u, 0ULL);
-                MakeCir3Rec(kCirRb + 56u, WAFEX_CIR3_OP_STORE, 8u, 0u, 7u, 0u, 1u, 0u, 8ULL);
+                MakeCir3Rec511(kCirRb + 40u, WAFEX_CIR3_OP_STORE, 8u, 0u, 7u, 0u, 1u, 0u, 0ULL);
+                MakeCir3Rec511(kCirRb + 56u, WAFEX_CIR3_OP_STORE, 8u, 0u, 7u, 0u, 1u, 0u, 8ULL);
                 WafexCirSidecarInit(Sc511, &RbAuth, /*enabled=*/1u, /*promote_threshold=*/16u);
                 if (WafexCirSidecarRegisterRecordEx(Sc511, kPcRb, kGuestRb, 4u, kCirRb, sizeof(kCirRb),
                                                     WAFEX_CIR_SRC_REAL_FEX_IR) != 1) SidecarInvOk = 0u;
@@ -8913,11 +8923,11 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 Wr32(B + 4u, sizeof(B));
                 Wr64(B + 8u, 0x400000ULL);
                 Wr64(B + 16u, 0x400004ULL);
-                B[32] = static_cast<uint8_t>(WAFEX_CIR3_TERM_DIRECT_JMP);
+                B[32] = static_cast<uint8_t>(WAFEX_CIR3_TERM_STRAIGHTLINE);
                 Wr16(B + 34u, 1u);
                 Wr32(B + 36u, 1u);
                 const uint8_t Fm = static_cast<uint8_t>(0x80u | (IsSigned ? 0x20u : 0x00u) | (IsRem ? 0x40u : 0x00u));
-                MakeCir3Rec(B + 40u, WAFEX_CIR3_OP_DIV_REM, Width, 0u, 1u, 3u, Fm, 2u, 0ULL);
+                MakeCir3Rec511(B + 40u, WAFEX_CIR3_OP_DIV_REM, Width, 0u, 1u, 3u, Fm, 2u, 0ULL);
                 uint8_t Fr[SnapshotFrameSize]{};
                 Wr64(Fr + SnapshotRip, 0x400000ULL);
                 Wr64(Fr + SnapshotGpr + 1u * 8u, Lo);
@@ -8949,7 +8959,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 {0xffffffffffffffffULL, 0x8000000000000001ULL, static_cast<uint64_t>(-1LL), true},
                 {0ULL, 0x7fffffffffffffffULL, static_cast<uint64_t>(-1LL), true},
                 {0x12345ULL, 0xfedcba9876543210ULL, 0x123456ULL, true},
-                {0xffffffffffedcbaULL, 0x123456789abcdef0ULL, 0x2345678ULL, true},
+                {0xffffffffffedcba0ULL, 0x123456789abcdef0ULL, 0x2345678ULL, true},
                 {0x0000000000000001ULL, 0ULL, static_cast<uint64_t>(-3LL), true},
               };
               for (const auto& C : kDivCases) {
