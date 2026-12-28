@@ -12,6 +12,69 @@
 
 namespace FEXCore::CPU {
 
+// Recognize a deliberately small x86-64 language in which immediates are
+// literals, never implicit PC values. No memory operands, address-size or
+// segment prefixes, indirect branches, calls, or returns are admitted. The IR
+// proof below must independently validate every use and every exit.
+inline bool ProveLiteralInstructionBoundaries(const uint8_t* Code, uint32_t Bytes,
+                                              uint32_t Instructions,
+                                              std::array<bool, 4096>& Starts) noexcept {
+  if (!Code || !Bytes || Bytes > Starts.size()) return false;
+  uint32_t Pos = 0, Count = 0;
+  auto Skip = [&](uint32_t N) noexcept {
+    if (N > Bytes - Pos) return false;
+    Pos += N;
+    return true;
+  };
+  while (Pos < Bytes) {
+    Starts[Pos] = true;
+    ++Count;
+    bool Rex = false, Wide = false;
+    uint8_t Op = Code[Pos++];
+    if ((Op & 0xf0) == 0x40) {
+      Rex = true;
+      Wide = (Op & 8) != 0;
+      if (Pos == Bytes) return false;
+      Op = Code[Pos++];
+    }
+    auto RegModRM = [&]() noexcept {
+      if (Pos == Bytes || (Code[Pos] & 0xc0) != 0xc0) return false;
+      ++Pos;
+      return true;
+    };
+    if (Op >= 0xb8 && Op <= 0xbf) {
+      // Only 32-bit immediates in this subset; no movabs.
+      if (Wide || !Skip(4)) return false;
+    } else if (Op == 0x81 || Op == 0x83) {
+      if (Pos == Bytes) return false;
+      const uint8_t Group = (Code[Pos] >> 3) & 7;
+      if (!(Group == 0 || Group == 1 || Group == 4 || Group == 5 ||
+            Group == 6 || Group == 7) || !RegModRM() || !Skip(Op == 0x81 ? 4 : 1)) return false;
+    } else if (Op == 0x05 || Op == 0x0d || Op == 0x25 || Op == 0x2d ||
+               Op == 0x35 || Op == 0x3d || Op == 0xa9) {
+      if (!Skip(4)) return false;
+    } else if (Op == 0x89 || Op == 0x8b || Op == 0x01 || Op == 0x03 ||
+               Op == 0x09 || Op == 0x0b || Op == 0x21 || Op == 0x23 ||
+               Op == 0x29 || Op == 0x2b || Op == 0x31 || Op == 0x33 ||
+               Op == 0x39 || Op == 0x3b || Op == 0x85) {
+      if (!RegModRM()) return false;
+    } else if (!Rex && Op == 0x90) {
+      // NOP
+    } else if (!Rex && ((Op >= 0x70 && Op <= 0x7f) || Op == 0xeb)) {
+      if (!Skip(1)) return false;
+    } else if (!Rex && Op == 0xe9) {
+      if (!Skip(4)) return false;
+    } else if (!Rex && Op == 0x0f) {
+      if (Pos == Bytes || Code[Pos] < 0x80 || Code[Pos] > 0x8f) return false;
+      ++Pos;
+      if (!Skip(4)) return false;
+    } else {
+      return false;
+    }
+  }
+  return Count == Instructions;
+}
+
 // Observation only: these categories never authorize reuse.
 enum class LinkedPCProofStatus : uint32_t {
   NotChecked = 0,
@@ -48,6 +111,7 @@ inline std::array<uint32_t, 6> ObserveLinkedPCShape(const IR::IRListView& List,
       // are reported by the proof itself for a single-block candidate.
       case IROps::OP_DUMMY: case IROps::OP_BEGINBLOCK: case IROps::OP_ENDBLOCK:
       case IROps::OP_CODEBLOCK: case IROps::OP_INVALIDATEFLAGS:
+      case IROps::OP_INLINECONSTANT: case IROps::OP_CONSTANT:
       case IROps::OP_GUESTOPCODE: case IROps::OP_LOADREGISTER: case IROps::OP_LOADCONTEXT:
       case IROps::OP_STOREREGISTER: case IROps::OP_STORECONTEXT: case IROps::OP_COPY:
       case IROps::OP_ADD: case IROps::OP_SUB: case IROps::OP_AND: case IROps::OP_OR:
@@ -68,14 +132,16 @@ inline std::array<uint32_t, 6> ObserveLinkedPCShape(const IR::IRListView& List,
 }
 
 // Proof for post-RA x86-64 blocks. Offsets may only feed terminal exits;
-// other values must originate in guest GPRs or architectural flags. No
-// constants, memory, PC-as-data, spills or unknown operations are accepted.
+// other values must originate in guest GPRs, flags or independently verified
+// literal instructions. No memory, PC-as-data, spills or unknown operations
+// are accepted.
 // Multi-block graphs have one entry and only forward internal edges. The
 // caller must recheck the exact code bytes and page at the new entry.
 [[nodiscard]] inline std::optional<int64_t> ProveLinkedGuestPC(
     const IR::IRListView& List, uint64_t Entry, uint32_t DecodedBytes,
     uint32_t DecodedInstructions, LinkedPCProofStatus* Status = nullptr,
-    uint32_t* RejectedOp = nullptr, int64_t* MinExit = nullptr, int64_t* MaxExit = nullptr) noexcept {
+    uint32_t* RejectedOp = nullptr, int64_t* MinExit = nullptr, int64_t* MaxExit = nullptr,
+    const uint8_t* Code = nullptr) noexcept {
   uint32_t CurrentOp = 0;
   if (RejectedOp) *RejectedOp = 0;
   auto Reject = [&](LinkedPCProofStatus Reason) noexcept -> std::optional<int64_t> {
@@ -154,6 +220,16 @@ inline std::array<uint32_t, 6> ObserveLinkedPCShape(const IR::IRListView& List,
     return Id < MaxNodes && BlockOrder[Id] > From + 1;
   };
   std::array<bool, 4096> SeenMarkers {};
+  std::array<bool, 4096> LiteralStarts {};
+  bool LiteralChecked = false;
+  auto CheckLiterals = [&]() noexcept {
+    if (LiteralChecked) return true;
+    if (!ProveLiteralInstructionBoundaries(Code, DecodedBytes, DecodedInstructions, LiteralStarts)) return false;
+    for (uint32_t I = 0; I < DecodedBytes; ++I)
+      if (SeenMarkers[I] && !LiteralStarts[I]) return false;
+    LiteralChecked = true;
+    return true;
+  };
   uint32_t Markers = 0;
   size_t Nodes = 0;
   size_t ExitCount = 0;
@@ -187,7 +263,8 @@ inline std::array<uint32_t, 6> ObserveLinkedPCShape(const IR::IRListView& List,
         break;
       case IROps::OP_GUESTOPCODE: {
         const uint32_t O = List.GetOp<IROp_GuestOpcode>(N)->GuestEntryOffset;
-        if (O >= DecodedBytes || SeenMarkers[O] || (!BlockMarkers ? O != BlockHeader->GuestEntryOffset : O <= LastOffset) ||
+        if (O >= DecodedBytes || (LiteralChecked && !LiteralStarts[O]) || SeenMarkers[O] ||
+            (!BlockMarkers ? O != BlockHeader->GuestEntryOffset : O <= LastOffset) ||
             ++Markers > DecodedInstructions)
           return Reject(LinkedPCProofStatus::UnsupportedIR);
         SeenMarkers[O] = true;
@@ -221,6 +298,17 @@ inline std::array<uint32_t, 6> ObserveLinkedPCShape(const IR::IRListView& List,
       }
       case IROps::OP_COPY:
         if (!BlockMarkers || !Scalar(H->Size) || !KnownValue(List.GetOp<IROp_Copy>(N)->Source) || !Define(N))
+          return Reject(LinkedPCProofStatus::UnsupportedIR);
+        break;
+      case IROps::OP_INLINECONSTANT:
+        // An inline constant has no allocated register. Its uses are still
+        // checked by KnownValue; it can never be an exit target.
+        if (!BlockMarkers || H->Size != OpSize::i64Bit || !CheckLiterals())
+          return Reject(LinkedPCProofStatus::UnsupportedIR);
+        Known[List.GetID(N).Value] = true;
+        break;
+      case IROps::OP_CONSTANT:
+        if (!BlockMarkers || !Integer(H->Size) || !CheckLiterals() || !Define(N))
           return Reject(LinkedPCProofStatus::UnsupportedIR);
         break;
       case IROps::OP_ADD: case IROps::OP_SUB: case IROps::OP_AND: case IROps::OP_OR: case IROps::OP_XOR:

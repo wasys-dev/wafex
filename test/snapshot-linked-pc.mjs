@@ -92,6 +92,26 @@ try {
         execute(ordinary.block, b, budget, {...flags, nzcv}), 'multi-block execution: '+hex);
     }
   }
+  // Literal operands of register-only instructions do not change with the
+  // guest PC. Check independent compilation and actual frame/flag effects.
+  for (const [hex, count] of [
+    ['4883c001', 1], ['4883f801', 1], ['4883e0f0', 1],
+    ['4883e801', 1], ['4883f001', 1], ['b801000000', 1],
+    ['4883c0014889d8', 2],
+  ]) {
+    const bytes = Buffer.from(hex, 'hex');
+    const flags = {multiblock:true, hoistFastMem:true, tailChaining:true, mem32Table32:true};
+    const first = compiler.compile(a, bytes, count, 1, {...flags, relocatablePC:true});
+    const second = compiler.compile(b, bytes, count, 1, {...flags, relocatablePC:true});
+    assert(first.relocatablePC, 'literal proof: '+hex);
+    assert(second.relocatablePC, 'second literal proof: '+hex);
+    assert.deepEqual(first.block, second.block, 'literal module: '+hex);
+    const ordinary = reference.compile(b, bytes, count, 1, flags);
+    for (const nzcv of [0, 1 << 30]) for (const budget of [0, 1, 32]) {
+      assert.deepEqual(execute(first.block, b, budget, {...flags, nzcv}),
+        execute(ordinary.block, b, budget, {...flags, nzcv}), 'literal execution: '+hex);
+    }
+  }
   // A PC-derived value, a guest store, or an indirect exit in either arm
   // invalidates the whole graph, even if the other arm is otherwise safe.
   for (const hex of ['74054889d8eb0b488d0d00000000', '74054889d8eb0b488901', '74054889d8eb0bffe0']) {

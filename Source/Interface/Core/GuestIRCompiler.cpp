@@ -1147,9 +1147,15 @@ struct GuestIRCompiler::Impl {
         FEXCore::CPU::LinkedPCProofStatus Status {};
         int64_t MinExit = 0, MaxExit = 0;
         uint32_t Rejected = 0;
+        const uint8_t* ProofCode = nullptr;
+        if (Region.EntryPC >= Region.BasePC &&
+            Region.EntryPC - Region.BasePC <= Region.CodeSize &&
+            *OutDecodedBytes <= Region.CodeSize - (Region.EntryPC - Region.BasePC)) {
+          ProofCode = Region.Code + (Region.EntryPC - Region.BasePC);
+        }
         const auto Offset = FEXCore::CPU::ProveLinkedGuestPC(
             *Generated.IRView, Region.EntryPC, *OutDecodedBytes, OutDecodedInsns, &Status,
-            snapshot_linked_pc_observe_requested() ? &Rejected : nullptr, &MinExit, &MaxExit);
+            snapshot_linked_pc_observe_requested() ? &Rejected : nullptr, &MinExit, &MaxExit, ProofCode);
         BlockImports.RelocatableGuestPC = Imports.RequestRelocatableGuestPC && Offset.has_value() &&
             !Imports.DirectFunctionBaseIndex && Imports.DirectModuleTargets.empty() &&
             Imports.DirectModuleReturnTargets.empty() && Imports.DirectModuleIndirectTargets.empty();
