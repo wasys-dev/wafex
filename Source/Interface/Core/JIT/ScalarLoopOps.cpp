@@ -3915,7 +3915,7 @@ void EmitVectorSearchBurstLoopPrefix(LoweringContext& Context, IR::Ref HeaderBlo
         Loads[NumLoads++] = {DstXmm, Register::Invalid(), true, DirectConst + Off, 0};
         continue;
       }
-      const Register AddrR = Operand(AddrW);
+      const Register AddrR = VecOperand(AddrW);
       if (!IsGPR(AddrR)) { return; }
       uint64_t BaseConst = 0;
       if (LookupConst(AddrR, BaseConst)) {
@@ -4014,12 +4014,26 @@ void EmitVectorSearchBurstLoopPrefix(LoweringContext& Context, IR::Ref HeaderBlo
       SawMaskTest = true;
       continue;
     }
-    case IR::OP_SUBNZCV: {
+    case IR::OP_SUBNZCV:
+    case IR::OP_SUBWITHFLAGS: {
       if (SawHeaderCondJump || !SawMask || SawMaskTest) { return; }
-      const auto* S = IR.GetOp<IR::IROp_SubNZCV>(Node);
+      const IR::OrderedNodeWrapper S1W = (Op->Op == IR::OP_SUBNZCV)
+        ? IR.GetOp<IR::IROp_SubNZCV>(Node)->Src1
+        : IR.GetOp<IR::IROp_SubWithFlags>(Node)->Src1;
+      const IR::OrderedNodeWrapper S2W = (Op->Op == IR::OP_SUBNZCV)
+        ? IR.GetOp<IR::IROp_SubNZCV>(Node)->Src2
+        : IR.GetOp<IR::IROp_SubWithFlags>(Node)->Src2;
       uint64_t Imm = 0;
-      if (!S || VecOperand(S->Src1) != MaskReg || !TryConst64(S->Src2, Imm) || Imm != 0ULL) {
+      if (VecOperand(S1W) != MaskReg || !TryConst64(S2W, Imm) || Imm != 0ULL) {
         return;
+      }
+      if (Op->Op == IR::OP_SUBWITHFLAGS) {
+        const Register Out(Node);
+        if (IsGPR(Out)) {
+          HeaderTracker.Invalidate(Out);
+          ClearConst(Out);
+          if (!RecordHeaderWrite(Out)) { return; }
+        }
       }
       SawMaskTest = true;
       continue;
