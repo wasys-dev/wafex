@@ -5323,28 +5323,34 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         // no slot reads
       } else {
         R.Src = ResolveGpr(R.Src);
-        if ((R.FlagsMode & kCir3FlagImmMode) == 0u || Op == Cir3Op::Store ||
-            Op == Cir3Op::StoreScaled || Op == Cir3Op::LoadScaled ||
-            Op == Cir3Op::Bfi || Op == Cir3Op::Extr) {
-          R.Src2 = ResolveGpr(R.Src2);
+        if (Op != Cir3Op::Copy && Op != Cir3Op::Not && Op != Cir3Op::Ctz &&
+            Op != Cir3Op::Clz && Op != Cir3Op::Rev && Op != Cir3Op::Bswap &&
+            Op != Cir3Op::BitCount && Op != Cir3Op::Bfe && Op != Cir3Op::StoreNzcv &&
+            Op != Cir3Op::StorePf && Op != Cir3Op::StoreAf && Op != Cir3Op::Load &&
+            Op != Cir3Op::RmifNzcv && Op != Cir3Op::CheckAlign) {
+          if ((R.FlagsMode & kCir3FlagImmMode) == 0u || Op == Cir3Op::Store ||
+              Op == Cir3Op::StoreScaled || Op == Cir3Op::LoadScaled ||
+              Op == Cir3Op::Bfi || Op == Cir3Op::Extr) {
+            R.Src2 = ResolveGpr(R.Src2);
+          }
         }
         if (Op == Cir3Op::StoreScaled) R.Dst = ResolveGpr(R.Dst);
         if (Op == Cir3Op::DivRem && (R.FlagsMode & 0x80u) != 0u) {
           R.Reserved = ResolveGpr(static_cast<uint8_t>(R.Reserved));
         }
       }
-      // 2) Invalidate written Dst and record new full-width Copy/VecMov aliases.
+      // 2) Invalidate written Dst and record new full-width Copy/VecMov temp aliases.
       if (RecWritesGprSlot(R, R.Dst)) {
         InvalGpr(R.Dst);
         if (Op == Cir3Op::Copy && R.Width == 8u && R.FlagsMode == 0u && R.Imm == 0u &&
-            R.Dst != R.Src && R.Dst < 64u) {
+            R.Dst != R.Src && IsTempSlot(R.Dst)) {
           GprAliasOf[R.Dst] = R.Src;
           GprAliasValid |= (1ULL << R.Dst);
         }
       } else if (RecWritesVecSlot(R, R.Dst)) {
         InvalVec(R.Dst);
         if (Op == Cir3Op::VecMov && R.Width == 16u && R.FlagsMode == 0u && R.Imm == 0u &&
-            R.Dst != R.Src && R.Dst < kCir3VecSlots) {
+            R.Dst != R.Src && R.Dst >= kCir3VecTempBase && R.Dst < kCir3VecSlots) {
           VecAliasOf[R.Dst] = R.Src;
           VecAliasValid |= (1u << R.Dst);
         }
