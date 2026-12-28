@@ -177,15 +177,6 @@ public:
                                                    FrontendRegionKind QueryKind,
                                                    bool QueryMultiblock,
                                                    bool StoredMultiblockClosed = false) noexcept;
-
-private:
-  struct Entry {
-    ColdFrontendReuseKey Key;
-    ColdFrontendArtifact Artifact;
-  };
-
-  using EntryList = std::list<Entry>;
-
   [[nodiscard]] static bool IsKeyWellFormed(const ColdFrontendReuseKey& Key) noexcept;
   [[nodiscard]] static ReuseRejectReason ValidateMatch(const ColdFrontendReuseKey& Stored,
                                                        const ColdFrontendReuseKey& Query,
@@ -194,6 +185,14 @@ private:
   [[nodiscard]] static bool RangesOverlap(uint64_t ABase, uint64_t ASize,
                                           uint64_t BBase, uint64_t BSize) noexcept;
   [[nodiscard]] static bool PointInRange(uint64_t Point, uint64_t Base, uint64_t Size) noexcept;
+
+private:
+  struct Entry {
+    ColdFrontendReuseKey Key;
+    ColdFrontendArtifact Artifact;
+  };
+
+  using EntryList = std::list<Entry>;
   void RecordReject(ReuseRejectReason Reason) noexcept;
   EntryList::const_iterator FindBestCandidate(const ColdFrontendReuseKey& Query,
                                               ReuseRejectReason& OutReason,

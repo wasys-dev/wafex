@@ -85,9 +85,27 @@ FEXCore::IR::IRListView CapturedIRListSnapshot::RestoreIRListView() const {
       ListSize);
 }
 
-bool CapturedIRListSnapshot::CaptureIRListView(const FEXCore::IR::IRListView& IRView,
-                                               const ColdFrontendSnapshotMeta& Meta,
-                                               CapturedIRListSnapshot& OutSnapshot) {
+namespace {
+bool EnsureAlignedCapacity(CapturedIRListSnapshot::AlignedBuffer& Buf,
+                           size_t& Cap,
+                           size_t Needed) noexcept {
+  if (Buf && Cap >= Needed) {
+    return true;
+  }
+  uint8_t* Raw = static_cast<uint8_t*>(
+      ::operator new[](Needed, std::align_val_t{CapturedIRListSnapshot::kBufferAlignment}, std::nothrow));
+  if (!Raw) {
+    return false;
+  }
+  Buf.reset(Raw);
+  Cap = Needed;
+  return true;
+}
+} // namespace
+
+bool CapturedIRListSnapshot::CaptureIRListViewInto(const FEXCore::IR::IRListView& IRView,
+                                                   const ColdFrontendSnapshotMeta& Meta,
+                                                   CapturedIRListSnapshot& OutSnapshot) {
   const uintptr_t SrcData = IRView.GetData();
   const size_t SrcDataSize = IRView.GetDataSize();
   const uintptr_t SrcList = IRView.GetListData();
@@ -96,37 +114,45 @@ bool CapturedIRListSnapshot::CaptureIRListView(const FEXCore::IR::IRListView& IR
   if (!ValidateBufferGeometry(SrcData, SrcDataSize, SrcList, SrcListSize)) {
     return false;
   }
-
-  AlignedBuffer DataCopy = AllocateAlignedCopy(reinterpret_cast<const void*>(SrcData), SrcDataSize);
-  AlignedBuffer ListCopy = AllocateAlignedCopy(reinterpret_cast<const void*>(SrcList), SrcListSize);
-  if (!DataCopy || !ListCopy) {
+  const bool WasPostRA = IRView.PostRA();
+  if (Meta.ProducerMaxInstructions != 0U &&
+      (Meta.ProducerMaxInstructions != 32U || !WasPostRA ||
+       !Meta.MultiblockClosed || Meta.HasTrailingPartialInsn ||
+       Meta.DecodedInstructions == 0U || Meta.DecodedInstructions >= Meta.ProducerMaxInstructions)) {
     return false;
   }
 
+  if (!EnsureAlignedCapacity(OutSnapshot.Data, OutSnapshot.DataCapacity, SrcDataSize) ||
+      !EnsureAlignedCapacity(OutSnapshot.ListData, OutSnapshot.ListCapacity, SrcListSize)) {
+    return false;
+  }
+
+  std::memcpy(OutSnapshot.Data.get(), reinterpret_cast<const void*>(SrcData), SrcDataSize);
+  std::memcpy(OutSnapshot.ListData.get(), reinterpret_cast<const void*>(SrcList), SrcListSize);
+  OutSnapshot.DataSize = SrcDataSize;
+  OutSnapshot.ListSize = SrcListSize;
+  OutSnapshot.WasPostRA = WasPostRA;
+  OutSnapshot.DecodedInstructions = Meta.DecodedInstructions;
+  OutSnapshot.DecodedBytes = Meta.DecodedBytes;
+  OutSnapshot.ExactExceptionBoundaryPC = Meta.ExactExceptionBoundaryPC;
+  OutSnapshot.PageAuthFlags = Meta.PageAuthFlags;
+  OutSnapshot.HasTrailingPartialInsn = Meta.HasTrailingPartialInsn;
+  OutSnapshot.CodePageEpoch = Meta.CodePageEpoch;
+  OutSnapshot.SessionId = Meta.SessionId;
+  OutSnapshot.VerifiedSnapshotReads = Meta.VerifiedSnapshotReads;
+  OutSnapshot.VerifiedMarkerCount = Meta.VerifiedMarkerCount;
+  OutSnapshot.MultiblockClosed = Meta.MultiblockClosed;
+  OutSnapshot.ProducerMaxInstructions = Meta.ProducerMaxInstructions;
+  return true;
+}
+
+bool CapturedIRListSnapshot::CaptureIRListView(const FEXCore::IR::IRListView& IRView,
+                                               const ColdFrontendSnapshotMeta& Meta,
+                                               CapturedIRListSnapshot& OutSnapshot) {
   CapturedIRListSnapshot Tmp;
-  Tmp.Data = std::move(DataCopy);
-  Tmp.DataSize = SrcDataSize;
-  Tmp.ListData = std::move(ListCopy);
-  Tmp.ListSize = SrcListSize;
-  Tmp.WasPostRA = IRView.PostRA();
-  Tmp.DecodedInstructions = Meta.DecodedInstructions;
-  Tmp.DecodedBytes = Meta.DecodedBytes;
-  Tmp.ExactExceptionBoundaryPC = Meta.ExactExceptionBoundaryPC;
-  Tmp.PageAuthFlags = Meta.PageAuthFlags;
-  Tmp.HasTrailingPartialInsn = Meta.HasTrailingPartialInsn;
-  Tmp.CodePageEpoch = Meta.CodePageEpoch;
-  Tmp.SessionId = Meta.SessionId;
-  Tmp.VerifiedSnapshotReads = Meta.VerifiedSnapshotReads;
-  Tmp.VerifiedMarkerCount = Meta.VerifiedMarkerCount;
-  Tmp.MultiblockClosed = Meta.MultiblockClosed;
-  Tmp.ProducerMaxInstructions = Meta.ProducerMaxInstructions;
-  if (Tmp.ProducerMaxInstructions != 0U &&
-      (Tmp.ProducerMaxInstructions != 32U || !Tmp.WasPostRA ||
-       !Tmp.MultiblockClosed || Tmp.HasTrailingPartialInsn ||
-       Tmp.DecodedInstructions == 0U || Tmp.DecodedInstructions >= Tmp.ProducerMaxInstructions)) {
+  if (!CaptureIRListViewInto(IRView, Meta, Tmp)) {
     return false;
   }
-
   OutSnapshot = std::move(Tmp);
   return true;
 }
@@ -202,8 +228,10 @@ bool CapturedIRListSnapshot::DeserializePayload(const std::vector<uint8_t>& Payl
   CapturedIRListSnapshot Tmp;
   Tmp.Data = std::move(DataCopy);
   Tmp.DataSize = DataLen;
+  Tmp.DataCapacity = DataLen;
   Tmp.ListData = std::move(ListCopy);
   Tmp.ListSize = ListLen;
+  Tmp.ListCapacity = ListLen;
   Tmp.WasPostRA = (Hdr.Flags & kFlagWasPostRA) != 0U;
   Tmp.HasTrailingPartialInsn = (Hdr.Flags & kFlagHasTrailingPartialInsn) != 0U;
   Tmp.MultiblockClosed = (Hdr.Flags & kFlagMultiblockClosed) != 0U;
@@ -371,13 +399,82 @@ bool CapturedIRListSnapshot::RestoreFromArtifact(const ColdFrontendArtifact& Art
 }
 
 ColdProbeFallbackReuseSession::ColdProbeFallbackReuseSession(size_t MaxEntries) noexcept
-    : Cache_(MaxEntries) {}
+    : MaxEntries_(MaxEntries) {}
+
+void ColdProbeFallbackReuseSession::RecordReject(ReuseRejectReason Reason) noexcept {
+  switch (Reason) {
+  case ReuseRejectReason::None: return;
+  case ReuseRejectReason::CacheMiss: ++CacheStats_.Misses; return;
+  case ReuseRejectReason::SessionMismatch: ++CacheStats_.RejectSession; return;
+  case ReuseRejectReason::ArchMismatch: ++CacheStats_.RejectArch; return;
+  case ReuseRejectReason::MultiblockMismatch: ++CacheStats_.RejectMultiblock; return;
+  case ReuseRejectReason::BoundaryMismatch: ++CacheStats_.RejectBoundary; return;
+  case ReuseRejectReason::OptionsMismatch: ++CacheStats_.RejectOptions; return;
+  case ReuseRejectReason::PageAuthMismatch: ++CacheStats_.RejectPageAuth; return;
+  case ReuseRejectReason::EpochMismatch: ++CacheStats_.RejectEpoch; return;
+  case ReuseRejectReason::BytesMismatch: ++CacheStats_.RejectBytes; return;
+  }
+}
+
+void ColdProbeFallbackReuseSession::ClearAndRecycle(SlotList::iterator It) noexcept {
+  It->Key.GuestBytes.clear();
+  It->MetaView = {};
+  It->Snapshot.DataSize = 0;
+  It->Snapshot.ListSize = 0;
+  It->Snapshot.WasPostRA = false;
+  It->Snapshot.MultiblockClosed = false;
+  It->Snapshot.ProducerMaxInstructions = 0;
+  FreeSlots_.splice(FreeSlots_.begin(), Entries_, It);
+}
+
+ColdProbeFallbackReuseSession::SlotList::const_iterator
+ColdProbeFallbackReuseSession::FindBestCandidate(const ColdFrontendReuseKey& Query,
+                                                 ReuseRejectReason& OutReason,
+                                                 bool AllowCommonFrontend) const noexcept {
+  OutReason = ReuseRejectReason::CacheMiss;
+  if (Entries_.empty()) {
+    return Entries_.end();
+  }
+  bool SawSameSessionMismatch = false;
+  ReuseRejectReason SameSessionReason = ReuseRejectReason::CacheMiss;
+  for (auto It = Entries_.cbegin(); It != Entries_.cend(); ++It) {
+    if (It->Key.SessionId != Query.SessionId) {
+      continue;
+    }
+    const ReuseRejectReason Reason = ColdFrontendReuseCache::ValidateMatch(
+        It->Key, Query, AllowCommonFrontend, &It->MetaView);
+    if (Reason == ReuseRejectReason::None) {
+      OutReason = ReuseRejectReason::None;
+      return It;
+    }
+    if (!SawSameSessionMismatch &&
+        (It->Key.EntryPC == Query.EntryPC || It->Key.BasePC == Query.BasePC)) {
+      SawSameSessionMismatch = true;
+      SameSessionReason = Reason;
+    }
+  }
+  if (SawSameSessionMismatch) {
+    OutReason = SameSessionReason;
+    return Entries_.end();
+  }
+  for (auto It = Entries_.cbegin(); It != Entries_.cend(); ++It) {
+    if (It->Key.EntryPC == Query.EntryPC) {
+      OutReason = ColdFrontendReuseCache::ValidateMatch(
+          It->Key, Query, AllowCommonFrontend, &It->MetaView);
+      return Entries_.end();
+    }
+  }
+  return Entries_.end();
+}
 
 bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
     const ColdFrontendReuseKey& Key,
     const FEXCore::IR::IRListView& IRView,
     const ColdFrontendSnapshotMeta& Meta) {
-  if (Key.RegionKind != FrontendRegionKind::SingleBlockColdProbe || Key.EnableMultiblock) {
+  if (MaxEntries_ == 0U ||
+      !ColdFrontendReuseCache::IsKeyWellFormed(Key) ||
+      Key.RegionKind != FrontendRegionKind::SingleBlockColdProbe ||
+      Key.EnableMultiblock) {
     ++SessionStats_.ProducerRejects;
     return false;
   }
@@ -391,13 +488,116 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbe(
     ++SessionStats_.ProducerRejects;
     return false;
   }
-  ColdFrontendArtifact Art {};
-  if (!CapturedIRListSnapshot::CaptureToArtifact(IRView, Meta, Art) ||
-      !Cache_.Store(Key, Art)) {
+
+  // Reuse an existing matching slot, or recycle a free/LRU slot so steady-state
+  // declined cold probes do ONE memcpy per buffer and ZERO serialization/alloc churn.
+  SlotList::iterator Target = Entries_.end();
+  bool ReplacingExisting = false;
+  for (auto It = Entries_.begin(); It != Entries_.end(); ++It) {
+    if (It->Key.EntryPC == Key.EntryPC &&
+        It->Key.BasePC == Key.BasePC &&
+        It->Key.SessionId == Key.SessionId &&
+        It->Key.RegionKind == Key.RegionKind) {
+      Target = It;
+      ReplacingExisting = true;
+      break;
+    }
+  }
+  if (Target == Entries_.end()) {
+    if (Entries_.size() >= MaxEntries_) {
+      Target = std::prev(Entries_.end());
+      ++CacheStats_.Evictions;
+      Entries_.splice(Entries_.begin(), Entries_, Target);
+    } else if (!FreeSlots_.empty()) {
+      Target = FreeSlots_.begin();
+      Entries_.splice(Entries_.begin(), FreeSlots_, Target);
+    } else {
+      Entries_.emplace_front();
+      Target = Entries_.begin();
+    }
+  } else if (Target != Entries_.begin()) {
+    Entries_.splice(Entries_.begin(), Entries_, Target);
+  }
+
+  if (!CapturedIRListSnapshot::CaptureIRListViewInto(IRView, Meta, Target->Snapshot)) {
+    ClearAndRecycle(Target);
     ++SessionStats_.ProducerRejects;
     return false;
   }
+  (void)ReplacingExisting;
+
+  // Preserve GuestBytes vector capacity across recycled slots.
+  auto SavedBytes = std::move(Target->Key.GuestBytes);
+  Target->Key = Key;
+  SavedBytes.assign(Key.GuestBytes.begin(), Key.GuestBytes.end());
+  Target->Key.GuestBytes = std::move(SavedBytes);
+
+  Target->MetaView.DecodedInstructions = Target->Snapshot.DecodedInstructions;
+  Target->MetaView.DecodedBytes = Target->Snapshot.DecodedBytes;
+  Target->MetaView.ExactExceptionBoundaryPC = Target->Snapshot.ExactExceptionBoundaryPC;
+  Target->MetaView.PageAuthFlags = Target->Snapshot.PageAuthFlags;
+  Target->MetaView.HasTrailingPartialInsn = Target->Snapshot.HasTrailingPartialInsn;
+  Target->MetaView.WasPostRA = Target->Snapshot.WasPostRA;
+  Target->MetaView.MultiblockClosed = Target->Snapshot.MultiblockClosed;
+  Target->MetaView.ProducerMaxInstructions = Target->Snapshot.ProducerMaxInstructions;
+  Target->MetaView.Payload.clear();
+
   ++SessionStats_.ProducerStores;
+  return true;
+}
+
+bool ColdProbeFallbackReuseSession::TryConsumeImpl(
+    const ColdFrontendReuseKey& QueryKey,
+    bool AllowCommonFrontend,
+    CapturedIRListSnapshot& OutSnapshot,
+    ColdFrontendSnapshotMeta& OutMeta,
+    ReuseRejectReason& OutReason) {
+  if (!ColdFrontendReuseCache::IsKeyWellFormed(QueryKey)) {
+    OutReason = ReuseRejectReason::BoundaryMismatch;
+    RecordReject(OutReason);
+    ++SessionStats_.ConsumerRejects;
+    return false;
+  }
+  const auto ConstIt = FindBestCandidate(QueryKey, OutReason, AllowCommonFrontend);
+  if (ConstIt == Entries_.cend()) {
+    RecordReject(OutReason);
+    if (OutReason == ReuseRejectReason::CacheMiss) {
+      ++SessionStats_.ConsumerMisses;
+    } else {
+      ++SessionStats_.ConsumerRejects;
+    }
+    return false;
+  }
+  auto It = Entries_.begin();
+  std::advance(It, std::distance(Entries_.cbegin(), ConstIt));
+  if (!It->Snapshot.IsValid()) {
+    ClearAndRecycle(It);
+    OutReason = ReuseRejectReason::BytesMismatch;
+    RecordReject(OutReason);
+    ++SessionStats_.ConsumerRejects;
+    return false;
+  }
+  const auto& S = It->Snapshot;
+  OutMeta.DecodedInstructions = S.DecodedInstructions;
+  OutMeta.DecodedBytes = S.DecodedBytes;
+  OutMeta.ExactExceptionBoundaryPC = S.ExactExceptionBoundaryPC;
+  OutMeta.PageAuthFlags = S.PageAuthFlags;
+  OutMeta.HasTrailingPartialInsn = S.HasTrailingPartialInsn;
+  OutMeta.CodePageEpoch = S.CodePageEpoch;
+  OutMeta.SessionId = S.SessionId;
+  OutMeta.VerifiedSnapshotReads = S.VerifiedSnapshotReads;
+  OutMeta.VerifiedMarkerCount = S.VerifiedMarkerCount;
+  OutMeta.MultiblockClosed = S.MultiblockClosed;
+  OutMeta.ProducerMaxInstructions = S.ProducerMaxInstructions;
+
+  // Swap caller's OutSnapshot with the slot so repeated consumers recycle
+  // aligned Data/ListData buffers with zero malloc/free churn.
+  std::swap(OutSnapshot, It->Snapshot);
+  ClearAndRecycle(It);
+
+  OutReason = ReuseRejectReason::None;
+  ++CacheStats_.Hits;
+  ++SessionStats_.ConsumerHits;
   return true;
 }
 
@@ -406,36 +606,7 @@ bool ColdProbeFallbackReuseSession::TryConsumeForJitFallback(
     CapturedIRListSnapshot& OutSnapshot,
     ColdFrontendSnapshotMeta& OutMeta,
     ReuseRejectReason& OutReason) {
-  ColdFrontendArtifact Art {};
-  if (!Cache_.Take(QueryKey, Art, OutReason)) {
-    if (OutReason == ReuseRejectReason::CacheMiss) {
-      ++SessionStats_.ConsumerMisses;
-    } else {
-      ++SessionStats_.ConsumerRejects;
-    }
-    return false;
-  }
-  CapturedIRListSnapshot Tmp;
-  if (!CapturedIRListSnapshot::RestoreFromArtifact(Art, Tmp)) {
-    OutReason = ReuseRejectReason::BytesMismatch;
-    ++SessionStats_.ConsumerRejects;
-    return false;
-  }
-  OutMeta.DecodedInstructions = Tmp.DecodedInstructions;
-  OutMeta.DecodedBytes = Tmp.DecodedBytes;
-  OutMeta.ExactExceptionBoundaryPC = Tmp.ExactExceptionBoundaryPC;
-  OutMeta.PageAuthFlags = Tmp.PageAuthFlags;
-  OutMeta.HasTrailingPartialInsn = Tmp.HasTrailingPartialInsn;
-  OutMeta.CodePageEpoch = Tmp.CodePageEpoch;
-  OutMeta.SessionId = Tmp.SessionId;
-  OutMeta.VerifiedSnapshotReads = Tmp.VerifiedSnapshotReads;
-  OutMeta.VerifiedMarkerCount = Tmp.VerifiedMarkerCount;
-  OutMeta.MultiblockClosed = Tmp.MultiblockClosed;
-  OutMeta.ProducerMaxInstructions = Tmp.ProducerMaxInstructions;
-  OutSnapshot = std::move(Tmp);
-  OutReason = ReuseRejectReason::None;
-  ++SessionStats_.ConsumerHits;
-  return true;
+  return TryConsumeImpl(QueryKey, false, OutSnapshot, OutMeta, OutReason);
 }
 
 bool ColdProbeFallbackReuseSession::TryConsumeCommonFrontendForJitFallback(
@@ -443,64 +614,97 @@ bool ColdProbeFallbackReuseSession::TryConsumeCommonFrontendForJitFallback(
     CapturedIRListSnapshot& OutSnapshot,
     ColdFrontendSnapshotMeta& OutMeta,
     ReuseRejectReason& OutReason) {
-  ColdFrontendArtifact Art {};
-  if (!Cache_.TakeCommonFrontend(QueryKey, Art, OutReason)) {
-    if (OutReason == ReuseRejectReason::CacheMiss) {
-      ++SessionStats_.ConsumerMisses;
-    } else {
-      ++SessionStats_.ConsumerRejects;
-    }
-    return false;
-  }
-  CapturedIRListSnapshot Tmp;
-  if (!CapturedIRListSnapshot::RestoreFromArtifact(Art, Tmp)) {
-    OutReason = ReuseRejectReason::BytesMismatch;
-    ++SessionStats_.ConsumerRejects;
-    return false;
-  }
-  OutMeta.DecodedInstructions = Tmp.DecodedInstructions;
-  OutMeta.DecodedBytes = Tmp.DecodedBytes;
-  OutMeta.ExactExceptionBoundaryPC = Tmp.ExactExceptionBoundaryPC;
-  OutMeta.PageAuthFlags = Tmp.PageAuthFlags;
-  OutMeta.HasTrailingPartialInsn = Tmp.HasTrailingPartialInsn;
-  OutMeta.CodePageEpoch = Tmp.CodePageEpoch;
-  OutMeta.SessionId = Tmp.SessionId;
-  OutMeta.VerifiedSnapshotReads = Tmp.VerifiedSnapshotReads;
-  OutMeta.VerifiedMarkerCount = Tmp.VerifiedMarkerCount;
-  OutMeta.MultiblockClosed = Tmp.MultiblockClosed;
-  OutMeta.ProducerMaxInstructions = Tmp.ProducerMaxInstructions;
-  OutSnapshot = std::move(Tmp);
-  OutReason = ReuseRejectReason::None;
-  ++SessionStats_.ConsumerHits;
-  return true;
+  return TryConsumeImpl(QueryKey, true, OutSnapshot, OutMeta, OutReason);
 }
 
 size_t ColdProbeFallbackReuseSession::InvalidateAll() noexcept {
-  const size_t Removed = Cache_.InvalidateAll();
+  size_t Removed = 0;
+  while (!Entries_.empty()) {
+    ClearAndRecycle(Entries_.begin());
+    ++Removed;
+  }
+  CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
   return Removed;
 }
 
 size_t ColdProbeFallbackReuseSession::InvalidateByPC(uint64_t PC) noexcept {
-  const size_t Removed = Cache_.InvalidateByPC(PC);
+  size_t Removed = 0;
+  for (auto It = Entries_.begin(); It != Entries_.end();) {
+    const auto& K = It->Key;
+    const bool Match =
+        (K.EntryPC == PC) ||
+        ColdFrontendReuseCache::PointInRange(PC, K.BasePC, K.RegionCodeSize) ||
+        (K.HasPage2 && ColdFrontendReuseCache::PointInRange(PC, K.Page2Base, K.Page2Size));
+    if (Match) {
+      auto Next = std::next(It);
+      ClearAndRecycle(It);
+      It = Next;
+      ++Removed;
+    } else {
+      ++It;
+    }
+  }
+  CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
   return Removed;
 }
 
 size_t ColdProbeFallbackReuseSession::InvalidateByPageRange(uint64_t Base, uint64_t Size) noexcept {
-  const size_t Removed = Cache_.InvalidateByPageRange(Base, Size);
+  if (Size == 0ULL) {
+    return 0;
+  }
+  size_t Removed = 0;
+  for (auto It = Entries_.begin(); It != Entries_.end();) {
+    const auto& K = It->Key;
+    const bool Match =
+        ColdFrontendReuseCache::PointInRange(K.EntryPC, Base, Size) ||
+        ColdFrontendReuseCache::RangesOverlap(K.BasePC, K.RegionCodeSize, Base, Size) ||
+        (K.HasPage2 && ColdFrontendReuseCache::RangesOverlap(K.Page2Base, K.Page2Size, Base, Size));
+    if (Match) {
+      auto Next = std::next(It);
+      ClearAndRecycle(It);
+      It = Next;
+      ++Removed;
+    } else {
+      ++It;
+    }
+  }
+  CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
   return Removed;
 }
 
 size_t ColdProbeFallbackReuseSession::InvalidateBeforeEpoch(uint64_t MinEpoch) noexcept {
-  const size_t Removed = Cache_.InvalidateBeforeEpoch(MinEpoch);
+  size_t Removed = 0;
+  for (auto It = Entries_.begin(); It != Entries_.end();) {
+    if (It->Key.CodePageEpoch < MinEpoch) {
+      auto Next = std::next(It);
+      ClearAndRecycle(It);
+      It = Next;
+      ++Removed;
+    } else {
+      ++It;
+    }
+  }
+  CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
   return Removed;
 }
 
 size_t ColdProbeFallbackReuseSession::InvalidateSession(uint64_t SessionId) noexcept {
-  const size_t Removed = Cache_.InvalidateSession(SessionId);
+  size_t Removed = 0;
+  for (auto It = Entries_.begin(); It != Entries_.end();) {
+    if (It->Key.SessionId == SessionId) {
+      auto Next = std::next(It);
+      ClearAndRecycle(It);
+      It = Next;
+      ++Removed;
+    } else {
+      ++It;
+    }
+  }
+  CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
   return Removed;
 }
