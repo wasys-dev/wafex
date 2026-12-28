@@ -549,7 +549,7 @@ int main() {
     static constexpr uint8_t C_JmpInd[] = {0xFF, 0xE0};
     static constexpr uint8_t C_Syscall[] = {0x0F, 0x05};
     static constexpr uint8_t C_SyscallTailRet[] = {0x0F, 0x05, 0xC3};
-    static constexpr uint8_t C_JmpOut[] = {0xE9, 0xFB, 0x07, 0x00, 0x00}; // jmp +0x800 from PC
+    static constexpr uint8_t C_JmpOut[] = {0xE9, 0xFB, 0x1F, 0x00, 0x00}; // jmp +0x2000 (outside 4 KiB page)
     static constexpr uint8_t C_JeIn[] = {0x48, 0x85, 0xFF, 0x74, 0x04, 0x90, 0x90, 0x90, 0x90, 0xC3};
     static constexpr uint8_t C_JmpIn[] = {0xEB, 0x04, 0x90, 0x90, 0x90, 0x90, 0xC3};
     static constexpr uint8_t C_CallIn[] = {0xE8, 0x08, 0x00, 0x00, 0x00, 0xC3, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0xC3};
@@ -560,7 +560,7 @@ int main() {
       {"jmp_ind", C_JmpInd, sizeof(C_JmpInd), 0x480u, true, false},
       {"syscall_only", C_Syscall, sizeof(C_Syscall), 0x4C0u, false, false},
       {"syscall_tail_ret", C_SyscallTailRet, sizeof(C_SyscallTailRet), 0x4E0u, false, false},
-      {"jmp_out_800", C_JmpOut, sizeof(C_JmpOut), 0x500u, true, false},
+      {"jmp_out_2000", C_JmpOut, sizeof(C_JmpOut), 0x500u, true, false},
       {"ret_page2", C_Ret, sizeof(C_Ret), 0x540u, false, true},
       {"je_in", C_JeIn, sizeof(C_JeIn), 0x580u, false, false},
       {"jmp_in", C_JmpIn, sizeof(C_JmpIn), 0x5C0u, false, false},
