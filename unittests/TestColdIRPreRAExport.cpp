@@ -5795,7 +5795,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     Wr32(F + SnapshotParity, S.PfRaw);
                     Wr32(F + SnapshotAux, S.AfRaw);
                     F[SnapshotFlags + 10] = S.DfRaw;
-                    for (size_t x = 0u; x < 16u; ++x) std::memcpy(F + SnapshotXmm + x * 16u, S.Xmm[x], 16u);
+                    for (size_t x = 0u; x < 16u; ++x) std::memcpy(F + SnapshotXmm + x * 16u, S.Xmm[x].data(), 16u);
                   };
                   InitFrame(F1); InitFrame(F2);
                   WafexColdIRMemOps Ops1{&M1, SandRead, SandProbe, SandWrite};
