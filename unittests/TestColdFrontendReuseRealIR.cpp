@@ -49,11 +49,12 @@ struct LocalSigDel final : public FEXCore::SignalDelegator {};
 
 struct LocalSysH final : public FEXCore::HLE::SyscallHandler {
   uint64_t Base {0};
+  uint64_t Size {4096ULL};
   void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
   FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
       FEXCore::Core::InternalThreadState*, uint64_t Address) override {
-    if (Address >= Base && Address - Base < 4096ULL) {
-      return {Base, 4096ULL, false};
+    if (Address >= Base && Address - Base < Size) {
+      return {Base, Size, false};
     }
     return {0, 0, false};
   }
@@ -939,6 +940,7 @@ int main() {
       AuditThr->FrontendDecoder->SetupDecodeInstructionsAtEntry(AuditThr, PC, 64u);
       auto GenM = AuditImpl->GenerateIR(AuditThr, PC, false, 64u);
       CHECK(GenM.IRView && GenM.IRView->PostRA());
+      CHECK(GenM.TotalInstructions > 0U);
       const auto MDataSize = GenM.IRView->GetDataSize();
       const auto MListSize = GenM.IRView->GetListSize();
       const bool IrDataEq = (SDataSize == MDataSize) && (std::memcmp(SDataCopy.data(), reinterpret_cast<const void*>(GenM.IRView->GetData()), SDataSize) == 0);
@@ -1051,6 +1053,7 @@ int main() {
       IThr->FrontendDecoder->SetupDecodeInstructionsAtEntry(IThr, PC, 64u);
       auto GenM = IImpl->GenerateIR(IThr, PC, false, 64u);
       CHECK(GenM.IRView && GenM.IRView->PostRA());
+      CHECK(GenM.TotalInstructions > 0U);
       const auto MD = GenM.IRView->GetDataSize();
       const auto ML = GenM.IRView->GetListSize();
       const bool DataEq = (SD == MD) && (std::memcmp(SDC.data(), reinterpret_cast<const void*>(GenM.IRView->GetData()), SD) == 0);
@@ -1226,6 +1229,7 @@ int main() {
       AThr->FrontendDecoder->SetupDecodeInstructionsAtEntry(AThr, PC, 64u);
       auto GenM = AImpl->GenerateIR(AThr, PC, false, 64u);
       CHECK(GenM.IRView && GenM.IRView->PostRA());
+      CHECK(GenM.TotalInstructions > 0U);
       const auto MD = GenM.IRView->GetDataSize();
       const auto ML = GenM.IRView->GetListSize();
       const bool DataEq = (SD == MD) && (std::memcmp(SDC.data(), reinterpret_cast<const void*>(GenM.IRView->GetData()), SD) == 0);
@@ -1491,6 +1495,7 @@ int main() {
       MbThr13->FrontendDecoder->SetupDecodeInstructionsAtEntry(MbThr13, PC, 64u);
       auto GenM = MbImpl13->GenerateIR(MbThr13, PC, false, 64u);
       CHECK(GenM.IRView && GenM.IRView->PostRA());
+      CHECK(GenM.TotalInstructions > 0U);
       const auto MD = GenM.IRView->GetDataSize();
       const auto ML = GenM.IRView->GetListSize();
       const bool DataEq = (SD == MD) && (std::memcmp(SDC.data(), reinterpret_cast<const void*>(GenM.IRView->GetData()), SD) == 0);
@@ -1667,10 +1672,14 @@ int main() {
       }
     };
 
+    LocalSysH SysH14;
+    SysH14.Base = Base14;
+    SysH14.Size = 8192ULL;
+
     Pre14Result Pre14 {};
     auto S14Ctx = FEXCore::Context::Context::CreateNewContext(HF);
     S14Ctx->SetSignalDelegator(&SigDel);
-    S14Ctx->SetSyscallHandler(&SysH);
+    S14Ctx->SetSyscallHandler(&SysH14);
     CHECK(S14Ctx->InitCore());
     auto* S14Impl = static_cast<FEXCore::Context::ContextImpl*>(S14Ctx.get());
     auto* S14Thr = S14Ctx->CreateThread();
@@ -1697,7 +1706,7 @@ int main() {
     FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
     auto M14Ctx = FEXCore::Context::Context::CreateNewContext(HF);
     M14Ctx->SetSignalDelegator(&SigDel);
-    M14Ctx->SetSyscallHandler(&SysH);
+    M14Ctx->SetSyscallHandler(&SysH14);
     CHECK(M14Ctx->InitCore());
     auto* M14Impl = static_cast<FEXCore::Context::ContextImpl*>(M14Ctx.get());
     auto* M14Thr = M14Ctx->CreateThread();
@@ -1732,6 +1741,7 @@ int main() {
       auto GenS = S14Impl->GenerateIR(S14Thr, PC, false, 32u);
       CHECK(Pre14.Captured && !Pre14.WasPostRA);
       CHECK(GenS.IRView && GenS.IRView->PostRA());
+      CHECK(GenS.TotalInstructions > 0U);
       const auto* SInfo = S14Thr->FrontendDecoder->GetDecodedBlockInfo();
       const size_t SDBlks = SInfo ? SInfo->Blocks.size() : 0U;
       const size_t SDPages = SInfo ? SInfo->CodePages.size() : 0U;
@@ -1748,6 +1758,7 @@ int main() {
       M14Thr->FrontendDecoder->SetupDecodeInstructionsAtEntry(M14Thr, PC, 64u);
       auto GenM = M14Impl->GenerateIR(M14Thr, PC, false, 64u);
       CHECK(GenM.IRView && GenM.IRView->PostRA());
+      CHECK(GenM.TotalInstructions > 0U);
       const auto* MInfo = M14Thr->FrontendDecoder->GetDecodedBlockInfo();
       const size_t MDBlks = MInfo ? MInfo->Blocks.size() : 0U;
       const size_t MDPages = MInfo ? MInfo->CodePages.size() : 0U;
