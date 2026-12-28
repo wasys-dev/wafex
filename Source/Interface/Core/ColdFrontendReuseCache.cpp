@@ -600,7 +600,13 @@ bool ColdFrontendReuseCache::Store(const ColdFrontendReuseKey& Key,
       if (E.Key.EntryPC == Key.EntryPC &&
           E.Key.BasePC == Key.BasePC &&
           E.Key.SessionId == Key.SessionId &&
-          E.Key.RegionKind == Key.RegionKind) {
+          E.Key.RegionKind == Key.RegionKind &&
+          E.Key.MaxInstructions == Key.MaxInstructions &&
+          E.Key.HasPage2 == Key.HasPage2 &&
+          E.Key.Page2Base == Key.Page2Base &&
+          E.Key.Page2Size == Key.Page2Size &&
+          E.Key.CodePageEpoch == Key.CodePageEpoch &&
+          E.Key.PageAuthFlags == Key.PageAuthFlags) {
         const size_t OldBytes = Slots_[Idx].StoredBytes;
         size_t EffectiveBytes = (TotalStorageBytes_ >= OldBytes) ? (TotalStorageBytes_ - OldBytes) : 0U;
         bool Evicted = false;
@@ -713,6 +719,7 @@ uint32_t ColdFrontendReuseCache::FindBestCandidate(const ColdFrontendReuseKeyVie
   bool SawSameSessionMismatch = false;
   ReuseRejectReason SameSessionReason = ReuseRejectReason::CacheMiss;
   uint32_t OtherSessionIdx = kInvalidSlotIdx;
+  uint32_t BestCrossModeIdx = kInvalidSlotIdx;
   if (EntryBloom) {
     const size_t Mask = PcIndex_.size() - 1U;
     for (size_t Pos = static_cast<size_t>(MixPC64(Query.EntryPC)) & Mask;
@@ -732,13 +739,25 @@ uint32_t ColdFrontendReuseCache::FindBestCandidate(const ColdFrontendReuseKeyVie
       }
       const ReuseRejectReason Reason = ValidateMatchView(E.Key, Query, AllowCommonFrontend, &E.Artifact);
       if (Reason == ReuseRejectReason::None) {
-        OutReason = ReuseRejectReason::None;
-        return Idx;
+        if (E.Key.RegionKind == Query.RegionKind &&
+            E.Key.EnableMultiblock == Query.EnableMultiblock &&
+            E.Key.MaxInstructions == Query.MaxInstructions) {
+          OutReason = ReuseRejectReason::None;
+          return Idx;
+        }
+        if (BestCrossModeIdx == kInvalidSlotIdx) {
+          BestCrossModeIdx = Idx;
+        }
+        continue;
       }
       if (!SawSameSessionMismatch) {
         SawSameSessionMismatch = true;
         SameSessionReason = Reason;
       }
+    }
+    if (BestCrossModeIdx != kInvalidSlotIdx) {
+      OutReason = ReuseRejectReason::None;
+      return BestCrossModeIdx;
     }
     if (SawSameSessionMismatch) {
       OutReason = SameSessionReason;

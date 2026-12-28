@@ -1387,6 +1387,93 @@ void TestByteBudgetAndAntiThrash4xReplay() {
   }
 }
 
+void TestSameEntryPCMultiKeyCoexistence() {
+  static constexpr uint8_t kCode[8] = {0x48, 0x89, 0xF8, 0x48, 0x83, 0xC0, 0x01, 0xC3};
+  static constexpr uint8_t kP2[16] = {
+    0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3, 0x90, 0x90,
+    0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90
+  };
+  constexpr uint64_t kPC = 0xA00000ULL;
+  constexpr uint64_t kP2Base = 0xA01000ULL;
+
+  ColdFrontendReuseCache Cache;
+  auto KProbe = MakeBaseKey();
+  KProbe.EntryPC = kPC; KProbe.BasePC = kPC;
+  KProbe.RegionCodeSize = 8U; KProbe.DecodedBytes = 8U;
+  KProbe.GuestBytes.assign(kCode, kCode + 8U);
+  KProbe.MaxInstructions = 32U;
+  KProbe.BudgetContextSafe = true; KProbe.BudgetMemoryPages = 16ULL;
+  KProbe.EnableMultiblock = false; KProbe.MultiblockClosed = true;
+  KProbe.ReadOnlyMemory = true;
+  KProbe.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
+  KProbe.CodePageEpoch = 10ULL; KProbe.PageAuthFlags = 0x5ULL; KProbe.SessionId = 55ULL;
+  auto AProbe = MakeBaseArtifact();
+  AProbe.DecodedInstructions = 3U; AProbe.DecodedBytes = 8U;
+  AProbe.ExactExceptionBoundaryPC = kPC + 7ULL;
+  AProbe.WasPostRA = true; AProbe.MultiblockClosed = true;
+  AProbe.ProducerMaxInstructions = 32U;
+  AProbe.Payload = {0x11U};
+
+  auto KMb = KProbe;
+  KMb.MaxInstructions = 64U; KMb.EnableMultiblock = true; KMb.MultiblockClosed = false;
+  KMb.ReadOnlyMemory = false; KMb.RegionKind = FrontendRegionKind::MultiBlockJIT;
+  auto AMb = MakeBaseArtifact(); AMb.Payload = {0x22U};
+
+  auto KMbP2 = KMb;
+  KMbP2.HasPage2 = true; KMbP2.Page2Base = kP2Base; KMbP2.Page2Size = sizeof(kP2);
+  auto AMbP2 = MakeBaseArtifact(); AMbP2.Payload = {0x33U};
+
+  auto KMbEpoch = KMb;
+  KMbEpoch.CodePageEpoch = 99ULL;
+  auto AMbEpoch = MakeBaseArtifact(); AMbEpoch.Payload = {0x44U};
+
+  assert(Cache.Store(KProbe, AProbe));
+  assert(Cache.Store(KMb, AMb));
+  assert(Cache.Store(KMbP2, AMbP2));
+  assert(Cache.Store(KMbEpoch, AMbEpoch));
+  assert(Cache.Size() == 4U);
+
+  auto VProbe = MakeKeyView(KProbe);
+  auto VMb = MakeKeyView(KMb);
+  auto VMbP2 = MakeKeyView(KMbP2); VMbP2.Page2BytesPtr = kP2; VMbP2.Page2BytesSize = sizeof(kP2);
+  auto VMbEpoch = MakeKeyView(KMbEpoch);
+
+#if !WAFEX_TEST_HAS_ASAN
+  g_alloc_count = 0ULL;
+  g_count_allocs = true;
+#endif
+  for (int Round = 0; Round < 4; ++Round) {
+    ReuseRejectReason R = ReuseRejectReason::CacheMiss;
+    const auto* P0 = Cache.LookupReusableDirect(VProbe, R, false);
+    assert(P0 && R == ReuseRejectReason::None && P0->Payload.size() == 1U && P0->Payload[0] == 0x11U);
+    const auto* P1 = Cache.LookupReusableDirect(VMb, R, false);
+    assert(P1 && R == ReuseRejectReason::None && P1->Payload.size() == 1U && P1->Payload[0] == 0x22U);
+    const auto* P2 = Cache.LookupReusableDirect(VMbP2, R, false);
+    assert(P2 && R == ReuseRejectReason::None && P2->Payload.size() == 1U && P2->Payload[0] == 0x33U);
+    const auto* P3 = Cache.LookupReusableDirect(VMbEpoch, R, false);
+    assert(P3 && R == ReuseRejectReason::None && P3->Payload.size() == 1U && P3->Payload[0] == 0x44U);
+  }
+  // Common-frontend query for MultiBlockJIT must prefer exact MultiBlockJIT (0x22)
+  // over cross-mode SingleBlockColdProbe (0x11) sharing the same EntryPC bucket.
+  {
+    ReuseRejectReason R = ReuseRejectReason::CacheMiss;
+    const auto* Pref = Cache.LookupReusableDirect(VMb, R, true);
+    assert(Pref && R == ReuseRejectReason::None && Pref->Payload.size() == 1U && Pref->Payload[0] == 0x22U);
+  }
+#if !WAFEX_TEST_HAS_ASAN
+  g_count_allocs = false;
+  assert(g_alloc_count == 0ULL);
+#endif
+
+  // InvalidateByPageRange(Page2Base) must evict ONLY the HasPage2=true entry.
+  assert(Cache.InvalidateByPageRange(kP2Base, 4096ULL) == 1U);
+  assert(Cache.Size() == 3U);
+  // InvalidateByPC(kPC) must evict the remaining 3 entries.
+  assert(Cache.InvalidateByPC(kPC) == 3U);
+  assert(Cache.Size() == 0U);
+  std::cout << "[PASS] Z3 W429 SameEntryPCCoexistenceCache: keys=4 hits=16 steady_allocs=0 exact_pref=1 p2_only_inval=1 pc_inval=3\n";
+}
+
 void TestLruEvictionAndStress() {
   ColdFrontendReuseCache Cache(4U);
   for (uint64_t I = 0; I < 64ULL; ++I) {
@@ -1441,6 +1528,7 @@ int main() {
   TestZeroAllocFastPathAndKeyView();
   TestRepeatableCrossExecReuse();
   TestByteBudgetAndAntiThrash4xReplay();
+  TestSameEntryPCMultiKeyCoexistence();
   TestByteTamper();
   TestBoundaryAndOptionMismatches();
   TestAuthEpochSessionAndInvalidation();

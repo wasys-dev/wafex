@@ -298,6 +298,7 @@ bool CapturedIRListSnapshot::CaptureIRListViewCompactWithPage2Into(
   OutSnapshot.CallSiteInsns = Meta.CallSiteInsns;
   OutSnapshot.CallSiteBytes = Meta.CallSiteBytes;
   OutSnapshot.CallSiteTarget = Meta.CallSiteTarget;
+  OutSnapshot.SnapshotMarkerFlags = Meta.SnapshotMarkerFlags;
   return true;
 }
 
@@ -341,6 +342,7 @@ bool CapturedIRListSnapshot::CaptureIRListViewInto(const FEXCore::IR::IRListView
   OutSnapshot.VerifiedMarkerCount = Meta.VerifiedMarkerCount;
   OutSnapshot.MultiblockClosed = Meta.MultiblockClosed;
   OutSnapshot.ProducerMaxInstructions = Meta.ProducerMaxInstructions;
+  OutSnapshot.SnapshotMarkerFlags = Meta.SnapshotMarkerFlags;
   return true;
 }
 
@@ -856,6 +858,7 @@ void ColdProbeFallbackReuseSession::ClearAndRecycleNoRebuild(uint32_t Idx) noexc
   D.Snapshot.CallSiteInsns = 0;
   D.Snapshot.CallSiteBytes = 0;
   D.Snapshot.CallSiteTarget = 0;
+  D.Snapshot.SnapshotMarkerFlags = kSnapshotMarkerNone;
   N.Next = FreeHead_;
   FreeHead_ = Idx;
 }
@@ -881,6 +884,7 @@ uint32_t ColdProbeFallbackReuseSession::FindBestCandidate(const ColdFrontendReus
   bool SawSameSessionMismatch = false;
   ReuseRejectReason SameSessionReason = ReuseRejectReason::CacheMiss;
   uint32_t OtherSessionIdx = kInvalidSlotIdx;
+  uint32_t BestCrossModeIdx = kInvalidSlotIdx;
   if (EntryBloom) {
     const size_t Mask = PcIndex_.size() - 1U;
     for (size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(Query.EntryPC)) & Mask;
@@ -926,13 +930,25 @@ uint32_t ColdProbeFallbackReuseSession::FindBestCandidate(const ColdFrontendReus
         }
       }
       if (Reason == ReuseRejectReason::None) {
-        OutReason = ReuseRejectReason::None;
-        return Idx;
+        if (D.Key.RegionKind == Query.RegionKind &&
+            D.Key.EnableMultiblock == Query.EnableMultiblock &&
+            D.Key.MaxInstructions == Query.MaxInstructions) {
+          OutReason = ReuseRejectReason::None;
+          return Idx;
+        }
+        if (BestCrossModeIdx == kInvalidSlotIdx) {
+          BestCrossModeIdx = Idx;
+        }
+        continue;
       }
       if (!SawSameSessionMismatch) {
         SawSameSessionMismatch = true;
         SameSessionReason = Reason;
       }
+    }
+    if (BestCrossModeIdx != kInvalidSlotIdx) {
+      OutReason = ReuseRejectReason::None;
+      return BestCrossModeIdx;
     }
     if (SawSameSessionMismatch) {
       OutReason = SameSessionReason;
@@ -984,6 +1000,14 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendView(
     const ColdFrontendReuseKeyView& Key,
     const FEXCore::IR::IRListView& IRView,
     const ColdFrontendSnapshotMeta& Meta) {
+  return RecordExactFrontendViewImpl(Key, IRView, Meta, true);
+}
+
+bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
+    const ColdFrontendReuseKeyView& Key,
+    const FEXCore::IR::IRListView& IRView,
+    const ColdFrontendSnapshotMeta& Meta,
+    bool IsExactStore) {
   // Enforce strict role/multiblock consistency and mandatory Page2 bytes on HasPage2.
   if (MaxEntries_ == 0U ||
       (Key.RegionKind == FrontendRegionKind::MultiBlockJIT && !Key.EnableMultiblock) ||
@@ -1080,7 +1104,13 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendView(
       if (K.EntryPC == Key.EntryPC &&
           K.BasePC == Key.BasePC &&
           K.SessionId == Key.SessionId &&
-          K.RegionKind == Key.RegionKind) {
+          K.RegionKind == Key.RegionKind &&
+          K.MaxInstructions == Key.MaxInstructions &&
+          K.HasPage2 == Key.HasPage2 &&
+          K.Page2Base == Key.Page2Base &&
+          K.Page2Size == Key.Page2Size &&
+          K.CodePageEpoch == Key.CodePageEpoch &&
+          K.PageAuthFlags == Key.PageAuthFlags) {
         Target = Idx;
         OldEntryPC = K.EntryPC;
         ReplacingExisting = true;
@@ -1229,6 +1259,9 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendView(
     SetPageBloomForKey(Dst.Key);
   }
   ++SessionStats_.ProducerStores;
+  if (IsExactStore) {
+    ++SessionStats_.ExactRepeatableStores;
+  }
   return true;
 }
 
@@ -1263,7 +1296,7 @@ bool ColdProbeFallbackReuseSession::RecordDeclinedColdProbeView(
     ++SessionStats_.ProducerSkippedIneligible;
     return false;
   }
-  return RecordExactFrontendView(Key, IRView, Meta);
+  return RecordExactFrontendViewImpl(Key, IRView, Meta, false);
 }
 
 bool ColdProbeFallbackReuseSession::TryConsumeImpl(
@@ -1318,6 +1351,7 @@ bool ColdProbeFallbackReuseSession::TryConsumeImpl(
   OutMeta.CallSiteInsns = S.CallSiteInsns;
   OutMeta.CallSiteBytes = S.CallSiteBytes;
   OutMeta.CallSiteTarget = S.CallSiteTarget;
+  OutMeta.SnapshotMarkerFlags = S.SnapshotMarkerFlags;
 
   // Subtract slot bytes BEFORE swapping OutSnapshot so caller's recycled
   // OutSnapshot.CompactUsedBytes can never corrupt TotalStorageBytes_.
@@ -1420,6 +1454,7 @@ const CapturedIRListSnapshot* ColdProbeFallbackReuseSession::LookupReusableSnaps
   OutMeta.CallSiteInsns = S.CallSiteInsns;
   OutMeta.CallSiteBytes = S.CallSiteBytes;
   OutMeta.CallSiteTarget = S.CallSiteTarget;
+  OutMeta.SnapshotMarkerFlags = S.SnapshotMarkerFlags;
   OutReason = ReuseRejectReason::None;
   ++CacheStats_.Hits;
   ++SessionStats_.ConsumerHits;
@@ -1437,6 +1472,7 @@ bool ColdProbeFallbackReuseSession::TryReuseCommonFrontendRepeatableView(
     return false;
   }
   OutView.emplace(Snap->RestoreIRListView());
+  ++SessionStats_.CommonFrontendRepeatableHits;
   return true;
 }
 
@@ -1451,6 +1487,7 @@ bool ColdProbeFallbackReuseSession::TryReuseExactRepeatableView(
     return false;
   }
   OutView.emplace(Snap->RestoreIRListView());
+  ++SessionStats_.ExactRepeatableHits;
   return true;
 }
 

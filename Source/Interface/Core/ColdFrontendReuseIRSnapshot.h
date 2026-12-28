@@ -45,6 +45,13 @@ struct ExactDecodedPageSpans {
     size_t Page2Size,
     bool HasTrailingPartialInsn = false) noexcept;
 
+// Bitfield flags for ColdFrontendSnapshotMeta::SnapshotMarkerFlags preserving
+// SnapshotLimit isolation markers (e.g., isolated_rmw / isolated_split_store)
+// across cached hits so callers never silently drop isolation semantics.
+inline constexpr uint32_t kSnapshotMarkerNone = 0U;
+inline constexpr uint32_t kSnapshotMarkerIsolatedRmw = 1U << 0;
+inline constexpr uint32_t kSnapshotMarkerIsolatedSplitStore = 1U << 1;
+
 struct ColdFrontendSnapshotMeta {
   uint32_t DecodedInstructions {0};
   uint32_t DecodedBytes {0};
@@ -64,6 +71,8 @@ struct ColdFrontendSnapshotMeta {
   uint32_t CallSiteInsns {0};
   uint32_t CallSiteBytes {0};
   uint64_t CallSiteTarget {0};
+  // Optional SnapshotLimit isolation markers (kSnapshotMarker* bitfield).
+  uint32_t SnapshotMarkerFlags {kSnapshotMarkerNone};
 };
 
 // Deep-copy, arena-independent snapshot of a FEXCore::IR::IRListView.
@@ -132,6 +141,7 @@ struct CapturedIRListSnapshot {
   uint32_t CallSiteInsns {0};
   uint32_t CallSiteBytes {0};
   uint64_t CallSiteTarget {0};
+  uint32_t SnapshotMarkerFlags {kSnapshotMarkerNone};
 
   [[nodiscard]] bool IsValid() const noexcept;
 
@@ -224,6 +234,9 @@ struct ColdProbeFallbackStats {
   uint64_t ConsumerMisses {0};
   uint64_t ConsumerRejects {0};
   uint64_t Invalidations {0};
+  uint64_t ExactRepeatableStores {0};
+  uint64_t ExactRepeatableHits {0};
+  uint64_t CommonFrontendRepeatableHits {0};
 };
 
 // Producer/consumer helper coupling ColdFrontendReuseCache with deep-copied
@@ -377,6 +390,10 @@ private:
   uint32_t FindBestCandidate(const ColdFrontendReuseKeyView& Query,
                              ReuseRejectReason& OutReason,
                              bool AllowCommonFrontend) const noexcept;
+  [[nodiscard]] bool RecordExactFrontendViewImpl(const ColdFrontendReuseKeyView& Key,
+                                                 const FEXCore::IR::IRListView& IRView,
+                                                 const ColdFrontendSnapshotMeta& Meta,
+                                                 bool IsExactStore);
   [[nodiscard]] bool TryConsumeImpl(const ColdFrontendReuseKeyView& QueryKey,
                                     bool AllowCommonFrontend,
                                     CapturedIRListSnapshot& OutSnapshot,

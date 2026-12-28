@@ -3331,6 +3331,186 @@ int main() {
     munmap(RawPage22, 8192u);
   }
 
+  // Step 23: Z3 W429 — Production integration readiness:
+  //   (a) Same-EntryPC 3-key coexistence (SingleBlockColdProbe(32) +
+  //       MultiBlockJIT(64, HasPage2=false) + MultiBlockJIT(64, HasPage2=true))
+  //       with deterministic exact-match precedence & selective invalidation.
+  //   (b) Real-FEX `lock xadd` RMW SnapshotMarkerFlags round-trip.
+  //   (c) Separate diagnostic stats (ExactRepeatableStores/Hits, CommonFrontendRepeatableHits).
+  std::printf("[STEP] 23 Z3 W429 same-EntryPC coexistence + SnapshotMarkerFlags + separate stats\n");
+  std::fflush(stdout);
+  {
+    void* RawPage23 = mmap(nullptr, 8192u, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(RawPage23 != MAP_FAILED);
+    auto* Page23 = static_cast<uint8_t*>(RawPage23);
+    const uint64_t Base23 = reinterpret_cast<uintptr_t>(Page23);
+    const uint64_t P2Base23 = Base23 + 0x1000u;
+    std::memset(Page23, 0x90, 8192u);
+    LocalSysH SysH23; SysH23.Base = Base23; SysH23.Size = 8192ULL;
+
+    FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+    ImportsMbTail.EnableMultiblock = true;
+    ImportsMbTail.InlineExternalTLB = true;
+    ImportsMbTail.HoistFastMemHelpers = true;
+    ImportsMbTail.MemoryLoad = 1U;
+    ImportsMbTail.MemoryStore = 2U;
+    ImportsMbTail.ResolveTailTarget = 100U;
+    ImportsMbTail.TailBlockType = 1U;
+
+    // Single-block probe context.
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    auto SbCtx23 = FEXCore::Context::Context::CreateNewContext(HF);
+    SbCtx23->SetSignalDelegator(&SigDel);
+    SbCtx23->SetSyscallHandler(&SysH23);
+    CHECK(SbCtx23->InitCore());
+    auto* SbImpl23 = static_cast<FEXCore::Context::ContextImpl*>(SbCtx23.get());
+    auto* SbThr23 = SbCtx23->CreateThread();
+    CHECK(SbThr23 && SbThr23->PassManager && SbThr23->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*SbThr23->PassManager);
+    {
+      auto* TF = SbThr23->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    // Multi-block JIT context.
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    auto MbCtx23 = FEXCore::Context::Context::CreateNewContext(HF);
+    MbCtx23->SetSignalDelegator(&SigDel);
+    MbCtx23->SetSyscallHandler(&SysH23);
+    CHECK(MbCtx23->InitCore());
+    auto* MbImpl23 = static_cast<FEXCore::Context::ContextImpl*>(MbCtx23.get());
+    auto* MbThr23 = MbCtx23->CreateThread();
+    CHECK(MbThr23 && MbThr23->PassManager && MbThr23->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*MbThr23->PassManager);
+    {
+      auto* TF = MbThr23->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    static constexpr uint8_t CoexCode[] = {0x48, 0x89, 0xF8, 0x48, 0x83, 0xC0, 0x01, 0xC3};
+    static constexpr uint8_t P2Code23[] = {0xB8, 0x07, 0x00, 0x00, 0x00, 0xC3};
+    static constexpr uint8_t RmwCode[]  = {0xF0, 0x48, 0x0F, 0xC1, 0x07, 0xC3}; // lock xadd [rdi], rax; ret
+    std::memcpy(Page23 + 0x000u, CoexCode, sizeof(CoexCode));
+    std::memcpy(Page23 + 0x1000u, P2Code23, sizeof(P2Code23));
+    std::memcpy(Page23 + 0x200u, RmwCode, sizeof(RmwCode));
+    const uint64_t CoexPC = Base23 + 0x000u;
+    const uint64_t RmwPC = Base23 + 0x200u;
+
+    SbThr23->CurrentFrame->State.rip = CoexPC;
+    SbThr23->FrontendDecoder->SetupDecodeInstructionsAtEntry(SbThr23, CoexPC, 32u);
+    auto GenProbe23 = SbImpl23->GenerateIR(SbThr23, CoexPC, false, 32u);
+    CHECK(GenProbe23.IRView && GenProbe23.IRView->PostRA() && GenProbe23.TotalInstructions > 0U);
+    CHECK(CapturedIRListSnapshot::IsTerminalExitForBudgetProof(*GenProbe23.IRView));
+
+    MbThr23->CurrentFrame->State.rip = CoexPC;
+    MbThr23->FrontendDecoder->SetupDecodeInstructionsAtEntry(MbThr23, CoexPC, 64u);
+    auto GenMb23 = MbImpl23->GenerateIR(MbThr23, CoexPC, false, 64u);
+    CHECK(GenMb23.IRView && GenMb23.IRView->PostRA() && GenMb23.TotalInstructions > 0U);
+
+    MbThr23->CurrentFrame->State.rip = RmwPC;
+    MbThr23->FrontendDecoder->SetupDecodeInstructionsAtEntry(MbThr23, RmwPC, 64u);
+    auto GenRmw23 = MbImpl23->GenerateIR(MbThr23, RmwPC, false, 64u);
+    CHECK(GenRmw23.IRView && GenRmw23.IRView->PostRA() && GenRmw23.TotalInstructions > 0U);
+
+    ColdProbeFallbackReuseSession Sess23;
+    ColdFrontendReuseKeyView KProbe23 {};
+    KProbe23.GuestArch = KeyA.GuestArch;
+    KProbe23.EntryPC = CoexPC; KProbe23.BasePC = CoexPC;
+    KProbe23.RegionCodeSize = sizeof(CoexCode); KProbe23.DecodedBytes = sizeof(CoexCode);
+    KProbe23.GuestBytesPtr = Page23; KProbe23.GuestBytesSize = sizeof(CoexCode);
+    KProbe23.MaxInstructions = 32U; KProbe23.BudgetContextSafe = true; KProbe23.BudgetMemoryPages = 16ULL;
+    KProbe23.EnableMultiblock = false; KProbe23.MultiblockClosed = true;
+    KProbe23.ReadOnlyMemory = true;
+    KProbe23.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
+    KProbe23.CodePageEpoch = 11ULL; KProbe23.PageAuthFlags = 0x5ULL; KProbe23.SessionId = 429ULL;
+    ColdFrontendSnapshotMeta MProbe23 {};
+    MProbe23.DecodedInstructions = static_cast<uint32_t>(GenProbe23.TotalInstructions);
+    MProbe23.DecodedBytes = sizeof(CoexCode);
+    MProbe23.ExactExceptionBoundaryPC = CoexPC + sizeof(CoexCode);
+    MProbe23.PageAuthFlags = 0x5ULL; MProbe23.CodePageEpoch = 11ULL; MProbe23.SessionId = 429ULL;
+    MProbe23.MultiblockClosed = true; MProbe23.ProducerMaxInstructions = 32U;
+
+    auto KMb23 = KProbe23;
+    KMb23.MaxInstructions = 64U; KMb23.EnableMultiblock = true; KMb23.MultiblockClosed = false;
+    KMb23.EnableTailChaining = true; KMb23.HoistFastMemHelpers = true; KMb23.InlineExternalTLB = true;
+    KMb23.ReadOnlyMemory = false; KMb23.RegionKind = FrontendRegionKind::MultiBlockJIT;
+    ColdFrontendSnapshotMeta MMb23 = MProbe23;
+    MMb23.DecodedInstructions = static_cast<uint32_t>(GenMb23.TotalInstructions);
+    MMb23.MultiblockClosed = false; MMb23.ProducerMaxInstructions = 0U;
+
+    auto KMbP2_23 = KMb23;
+    KMbP2_23.HasPage2 = true; KMbP2_23.Page2Base = P2Base23; KMbP2_23.Page2Size = sizeof(P2Code23);
+    KMbP2_23.Page2BytesPtr = Page23 + 0x1000u; KMbP2_23.Page2BytesSize = sizeof(P2Code23);
+
+    // 23a: All 3 keys coexist at exact same EntryPC.
+    CHECK(Sess23.RecordDeclinedColdProbeView(KProbe23, *GenProbe23.IRView, MProbe23));
+    CHECK(Sess23.RecordExactFrontendView(KMb23, *GenMb23.IRView, MMb23));
+    CHECK(Sess23.RecordExactFrontendView(KMbP2_23, *GenMb23.IRView, MMb23));
+    CHECK(Sess23.Size() == 3U);
+    CHECK(Sess23.SessionStats().ProducerStores == 3U);
+    CHECK(Sess23.SessionStats().ExactRepeatableStores == 2U);
+
+    for (int Exec = 0; Exec < 4; ++Exec) {
+      std::optional<FEXCore::IR::IRListView> V; ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::None;
+      CHECK(Sess23.TryReuseExactRepeatableView(KMb23, V, OM, RR) && V.has_value() && RR == ReuseRejectReason::None);
+      CHECK(Sess23.TryReuseExactRepeatableView(KMbP2_23, V, OM, RR) && V.has_value() && RR == ReuseRejectReason::None);
+      CHECK(Sess23.TryReuseCommonFrontendRepeatableView(KMb23, V, OM, RR) && V.has_value() && RR == ReuseRejectReason::None);
+    }
+    CHECK(Sess23.SessionStats().ExactRepeatableHits == 8U);
+    CHECK(Sess23.SessionStats().CommonFrontendRepeatableHits == 4U);
+    CHECK(Sess23.SessionStats().ConsumerHits == 12U);
+
+    const size_t P2Removed = Sess23.InvalidateByPageRange(P2Base23, 4096ULL);
+    CHECK(P2Removed == 1U && Sess23.Size() == 2U);
+    const size_t PcRemoved = Sess23.InvalidateByPC(CoexPC);
+    CHECK(PcRemoved == 2U && Sess23.Size() == 0U);
+
+    // 23b: Real-FEX lock xadd RMW SnapshotMarkerFlags round-trip.
+    constexpr uint32_t kMarkers = kSnapshotMarkerIsolatedRmw | kSnapshotMarkerIsolatedSplitStore;
+    auto KRmw = KMb23;
+    KRmw.EntryPC = RmwPC; KRmw.BasePC = RmwPC;
+    KRmw.RegionCodeSize = sizeof(RmwCode); KRmw.DecodedBytes = sizeof(RmwCode);
+    KRmw.GuestBytesPtr = Page23 + 0x200u; KRmw.GuestBytesSize = sizeof(RmwCode);
+    ColdFrontendSnapshotMeta MRmw = MMb23;
+    MRmw.DecodedInstructions = static_cast<uint32_t>(GenRmw23.TotalInstructions);
+    MRmw.DecodedBytes = sizeof(RmwCode);
+    MRmw.ExactExceptionBoundaryPC = RmwPC + sizeof(RmwCode);
+    MRmw.SnapshotMarkerFlags = kMarkers;
+    CHECK(Sess23.RecordExactFrontendView(KRmw, *GenRmw23.IRView, MRmw));
+    for (int Exec = 0; Exec < 4; ++Exec) {
+      std::optional<FEXCore::IR::IRListView> V; ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::None;
+      CHECK(Sess23.TryReuseExactRepeatableView(KRmw, V, OM, RR) && V.has_value() && RR == ReuseRejectReason::None);
+      CHECK(OM.SnapshotMarkerFlags == kMarkers);
+    }
+    CHECK(Sess23.SessionStats().ExactRepeatableStores == 3U);
+    CHECK(Sess23.SessionStats().ProducerStores == 4U);
+    CHECK(Sess23.SessionStats().ExactRepeatableHits == 12U);
+    CHECK(Sess23.SessionStats().CommonFrontendRepeatableHits == 4U);
+    CHECK(Sess23.SessionStats().ConsumerHits == 16U);
+
+    std::printf("[PASS] Z3 W429 ProductionReadinessRealIR: coexist_keys=3 exact_hits=%llu cf_hits=%llu exact_stores=%llu prod_stores=%llu p2_only_inval=%zu pc_inval=%zu rmw_marker_rt=%u\n",
+                static_cast<unsigned long long>(Sess23.SessionStats().ExactRepeatableHits),
+                static_cast<unsigned long long>(Sess23.SessionStats().CommonFrontendRepeatableHits),
+                static_cast<unsigned long long>(Sess23.SessionStats().ExactRepeatableStores),
+                static_cast<unsigned long long>(Sess23.SessionStats().ProducerStores),
+                P2Removed, PcRemoved, kMarkers);
+    std::fflush(stdout);
+
+    MbCtx23->DestroyThread(MbThr23);
+    MbCtx23.reset();
+    SbCtx23->DestroyThread(SbThr23);
+    SbCtx23.reset();
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    munmap(RawPage23, 8192u);
+  }
+
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
               FreshWasmA.FunctionBody.size(), FreshWasmB.FunctionBody.size(), TakenArt.Payload.size());
 
