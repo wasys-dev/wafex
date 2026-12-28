@@ -10314,9 +10314,10 @@ int main() {
                   if (!Ex || Ex->NewRIP.IsInvalid() || !Ex->CallReturnBlock.IsInvalid()) {
                     ++NCTailCallRetBlk; break;
                   }
-                  if (Ex->Hint == FEXCore::IR::BranchHint::Jump) { ++NCTailHintJmp; break; }
                   if (Ex->Hint != FEXCore::IR::BranchHint::Return && Ex->Hint != FEXCore::IR::BranchHint::None) {
-                    ++NCTailHintOther; break;
+                    if (Ex->Hint == FEXCore::IR::BranchHint::Call) { ++NCTailHintJmp; }
+                    else { ++NCTailHintOther; }
+                    break;
                   }
                   if (Ex->Hint == FEXCore::IR::BranchHint::None) {
                     FEXCore::IR::OrderedNodeWrapper Ref = Ex->NewRIP;
@@ -10483,7 +10484,7 @@ int main() {
       };
       const std::string TopTailOps = FmtTopOps(NCTailOps);
       const std::string TopTgtOps = FmtTopOps(NCTargetOps);
-      std::printf("[AUDIT-W453-OTHER69] total_other=%zu breakdown=ir_null:%zu,not_closed:%zu(hdr:%zu,empty:%zu,tail_not_exit:%zu[%s],call_ret_blk:%zu,hint_jmp:%zu,hint_other:%zu,target_bad:%zu[%s],dummy:%zu,multi_exit:%zu),rebind_policy:%zu(patch_nz:%zu,break_fault:%zu,exit_unprov:%zu,validate:%zu,compat32:%zu,dummy:%zu),cap_fail:%zu,rebind_fail:%zu unlocked=0 closed32to64_total=%zu exact_wasm=%zu/%zu\n",
+      std::printf("[AUDIT-W453-OTHER69] total_other=%zu breakdown=ir_null:%zu,not_closed:%zu(hdr:%zu,empty:%zu,tail_not_exit:%zu[%s],call_ret_blk:%zu,hint_call:%zu,hint_other:%zu,target_bad:%zu[%s],dummy:%zu,multi_exit:%zu),rebind_policy:%zu(patch_nz:%zu,break_fault:%zu,exit_unprov:%zu,validate:%zu,compat32:%zu,dummy:%zu),cap_fail:%zu,rebind_fail:%zu unlocked=0 closed32to64_total=%zu exact_wasm=%zu/%zu\n",
                   ROther, OIrNull, ONotClosed,
                   NCHdrNull, NCBlkEmpty, NCTailNotExit, TopTailOps.c_str(),
                   NCTailCallRetBlk, NCTailHintJmp, NCTailHintOther,
