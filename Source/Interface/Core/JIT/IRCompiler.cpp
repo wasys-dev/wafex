@@ -10780,6 +10780,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         CodeEmitter::MemoryAddressWidth::I32});
     Function.EnableCachedI32Param(WasmStateParameter);
   }
+  const uint64_t ProfFnCtorEnd = PhaseProf ? PhaseProfileNowNs() : 0;
+  if (PhaseProf) {
+    PhaseProf->IrFnCtorOnlyNs += ProfFnCtorEnd - ProfT3;
+  }
 
   // These operations have no exit edge and cannot observe the active RIP.
   const auto IsRegisterOnlyOp = [](IR::IROps Op) noexcept -> bool {
@@ -11363,6 +11367,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   const uint32_t PrologueBudgetMin =
     HoistAcyclicMaxPathBudget ? MaxPathInsns
     : (HoistCyclicHeaderBudget && GuestEntries.size() == 1 ? MaxPathFromHeader[EntryBlockIndex] : EntryBBInsns);
+  const uint64_t ProfDefUseEnd = PhaseProf ? PhaseProfileNowNs() : 0;
+  if (PhaseProf) {
+    PhaseProf->IrDefUseNs += ProfDefUseEnd - ProfFnCtorEnd;
+  }
   const bool ElideAcyclicProlog =
     SystemImports.ElideStraightlineBudgetCheck &&
     !SystemImports.ResolveTailTarget.has_value() &&
@@ -11460,6 +11468,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     RestoreRegisters.ExtGPRMask |= (1u << 15);
   }
   RestoreRegisters.GPRMask &= ~DeferredGPRDefBeforeUse;
+  const uint64_t ProfBudgetEnd = PhaseProf ? PhaseProfileNowNs() : 0;
+  if (PhaseProf) {
+    PhaseProf->IrBudgetEmitNs += ProfBudgetEnd - ProfDefUseEnd;
+  }
   EmitRestoreGuestRegisters(Function, RestoreRegisters);
   if (HasHoistedPageCache) {
     constexpr uint32_t PageCachePtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTopEnterEC);
@@ -11867,7 +11879,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   }
 
   if (PhaseProf) {
-    PhaseProf->IrFnCtorPrologueNs += PhaseProfileNowNs() - ProfT3;
+    const uint64_t ProfFnProEnd = PhaseProfileNowNs();
+    PhaseProf->IrRestoreRestNs += ProfFnProEnd - ProfBudgetEnd;
+    PhaseProf->IrFnCtorPrologueNs += ProfFnProEnd - ProfT3;
   }
   const uint64_t ProfFlagsT0 = PhaseProf ? PhaseProfileNowNs() : 0;
   // The initial entry and every backedge select block zero in this case.

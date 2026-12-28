@@ -644,6 +644,10 @@ int main() {
       Total.IrCfgSccLocalsNs += CaseP.IrCfgSccLocalsNs;
       Total.IrMruPlansNs += CaseP.IrMruPlansNs;
       Total.IrFnCtorPrologueNs += CaseP.IrFnCtorPrologueNs;
+      Total.IrFnCtorOnlyNs += CaseP.IrFnCtorOnlyNs;
+      Total.IrDefUseNs += CaseP.IrDefUseNs;
+      Total.IrBudgetEmitNs += CaseP.IrBudgetEmitNs;
+      Total.IrRestoreRestNs += CaseP.IrRestoreRestNs;
       Total.IrFlagsLiveNs += CaseP.IrFlagsLiveNs;
       Total.IrDefCondTablesNs += CaseP.IrDefCondTablesNs;
       Total.IrTempGprLiveNs += CaseP.IrTempGprLiveNs;
@@ -676,11 +680,12 @@ int main() {
         Total.PassAlgNs / 1e6, Total.PassFlagSelNs / 1e6, Total.PassCtxAccNs / 1e6);
     std::printf(
         "PHASE_PROFILE_IR_PRE blocks_reorder=%.2f allops_scan=%.2f cfg_scc_locals=%.2f "
-        "mru_plans=%.2f(fn_pro=%.2f flagslive=%.2f defcond=%.2f tempgpr=%.2f) "
+        "mru_plans=%.2f(fn_pro=%.2f[ctor=%.2f defuse=%.2f budget=%.2f rest=%.2f] flagslive=%.2f defcond=%.2f tempgpr=%.2f) "
         "deadflag_rmw=%.2f liveafter_ext=%.2f\n",
         Total.IrBlocksReorderNs / 1e6, Total.IrAllOpsScanNs / 1e6, Total.IrCfgSccLocalsNs / 1e6,
-        Total.IrMruPlansNs / 1e6, Total.IrFnCtorPrologueNs / 1e6, Total.IrFlagsLiveNs / 1e6,
-        Total.IrDefCondTablesNs / 1e6, Total.IrTempGprLiveNs / 1e6,
+        Total.IrMruPlansNs / 1e6, Total.IrFnCtorPrologueNs / 1e6,
+        Total.IrFnCtorOnlyNs / 1e6, Total.IrDefUseNs / 1e6, Total.IrBudgetEmitNs / 1e6, Total.IrRestoreRestNs / 1e6,
+        Total.IrFlagsLiveNs / 1e6, Total.IrDefCondTablesNs / 1e6, Total.IrTempGprLiveNs / 1e6,
         Total.IrDeadFlagRmwNs / 1e6, Total.IrLiveAfterExtNs / 1e6);
 
     // Z2 W508: True multi-block (Blocks.size() >= 3) host profile coverage.
@@ -689,9 +694,10 @@ int main() {
       Wafex::GuestIR::GuestIRCompiler MBCompiler;
       FEXCore::CPU::CompilePhaseProfile MBTotal {};
       for (const auto& C : kCases) {
+        const uint64_t MBPC = C.BasePC + 0x100000ULL;
         FEXCore::CPU::CompilePhaseProfile CaseP {};
         const auto W = MBCompiler.CompileRegion(
-            FEXCore::GuestArch::X86_64, C.Code, C.Size, C.BasePC, C.BasePC, 64u,
+            FEXCore::GuestArch::X86_64, C.Code, C.Size, MBPC, MBPC, 64u,
             false, 4, /*EnableTailChaining=*/true, {},
             Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false,
             /*EnableMultiblock=*/true);
@@ -702,7 +708,7 @@ int main() {
         size_t LastBytes = 0;
         for (int I = 0; I < kIters; ++I) {
           const auto R = MBCompiler.CompileRegion(
-              FEXCore::GuestArch::X86_64, C.Code, C.Size, C.BasePC, C.BasePC, 64u,
+              FEXCore::GuestArch::X86_64, C.Code, C.Size, MBPC, MBPC, 64u,
               false, 4, /*EnableTailChaining=*/true, {},
               Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false,
               /*EnableMultiblock=*/true);
