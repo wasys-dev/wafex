@@ -2272,7 +2272,8 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
                        HasConstRIP ? std::optional<uint64_t> {ConstRIP} : std::nullopt,
                        GuestEntry, SelfReturnCallRelocs, HasLocalBudget, HasDeferredSyscallR11, FastMem,
                        Exit->Hint == IR::BranchHint::Return, nullptr, PrivateGlobalMIC,
-                       Exit->Hint == IR::BranchHint::Call);
+                       Exit->Hint == IR::BranchHint::Call,
+                       Exit->Hint == IR::BranchHint::None && !HasConstRIP);
   SawTerminator = true;
   return;
 }
