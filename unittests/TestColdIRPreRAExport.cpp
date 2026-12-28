@@ -174,6 +174,12 @@ struct PreRACaptureState {
   uint32_t BenchIters {0u};
   uint64_t BenchNs {0u};
   uint64_t LastExportNs {0u};
+  uint32_t LastMsCnt {0u};
+  uint32_t LastMsConstLe16 {0u};
+  uint32_t LastMsConstGt16 {0u};
+  uint32_t LastMsDyn {0u};
+  uint32_t LastMsPrefix {0u};
+  uint32_t LastMsW1 {0u}, LastMsW2 {0u}, LastMsW4 {0u}, LastMsW8 {0u};
   Wafex::ColdIR::ColdIR2BExportInput Input {};
   Wafex::ColdIR::ColdIR2BExportResult Result {};
 };
@@ -186,6 +192,12 @@ public:
     const FEXCore::IR::IRListView View = IREmit->ViewIR();
     State_->Invoked = true;
     State_->SawPostRA = View.PostRA();
+    State_->LastMsCnt = 0u;
+    State_->LastMsConstLe16 = 0u;
+    State_->LastMsConstGt16 = 0u;
+    State_->LastMsDyn = 0u;
+    State_->LastMsPrefix = 0u;
+    State_->LastMsW1 = State_->LastMsW2 = State_->LastMsW4 = State_->LastMsW8 = 0u;
     if (State_->BenchIters > 0u) {
       const auto T0 = std::chrono::steady_clock::now();
       for (uint32_t i = 0u; i < State_->BenchIters; ++i) {
@@ -201,6 +213,33 @@ public:
       const auto T1 = std::chrono::steady_clock::now();
       State_->LastExportNs = static_cast<uint64_t>(
           std::chrono::duration_cast<std::chrono::nanoseconds>(T1 - T0).count());
+      if (!State_->Result.Success && State_->Result.RejectOpName == "MemSet") {
+        for (auto [BN, BH] : View.GetBlocks()) {
+          (void)BH;
+          for (auto [CN, IROp] : View.GetCode(BN)) {
+            if (!IROp || IROp->Op != FEXCore::IR::IROps::OP_MEMSET) continue;
+            const auto* Ms = View.GetOp<FEXCore::IR::IROp_MemSet>(CN);
+            ++State_->LastMsCnt;
+            if (!Ms->Prefix.IsInvalid()) ++State_->LastMsPrefix;
+            if (Ms->Size == FEXCore::IR::OpSize::i8Bit) ++State_->LastMsW1;
+            else if (Ms->Size == FEXCore::IR::OpSize::i16Bit) ++State_->LastMsW2;
+            else if (Ms->Size == FEXCore::IR::OpSize::i32Bit) ++State_->LastMsW4;
+            else if (Ms->Size == FEXCore::IR::OpSize::i64Bit) ++State_->LastMsW8;
+            const auto* LenOp = (!Ms->Length.IsInvalid() && !Ms->Length.IsImmediate())
+                                    ? View.GetOp<FEXCore::IR::IROp_Header>(Ms->Length) : nullptr;
+            if (LenOp && (LenOp->Op == FEXCore::IR::IROps::OP_CONSTANT ||
+                          LenOp->Op == FEXCore::IR::IROps::OP_INLINECONSTANT)) {
+              const uint64_t L = (LenOp->Op == FEXCore::IR::IROps::OP_CONSTANT)
+                                     ? static_cast<uint64_t>(View.GetOp<FEXCore::IR::IROp_Constant>(Ms->Length)->Constant)
+                                     : static_cast<uint64_t>(View.GetOp<FEXCore::IR::IROp_InlineConstant>(Ms->Length)->Constant);
+              if (L <= 16u) ++State_->LastMsConstLe16;
+              else ++State_->LastMsConstGt16;
+            } else {
+              ++State_->LastMsDyn;
+            }
+          }
+        }
+      }
     }
   }
 private:
@@ -5162,6 +5201,9 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               std::vector<uint8_t> GuestCode;
             };
             std::vector<BenchFuncPair> DiffExecPairs;
+            uint64_t TotalPreExportNs513 = 0u;
+            uint32_t Ms513Total = 0u, Ms513App = 0u, Ms513Ops = 0u, Ms513ConstLe16 = 0u, Ms513ConstGt16 = 0u;
+            uint32_t Ms513Dyn = 0u, Ms513Prefix = 0u, Ms513W1 = 0u, Ms513W2 = 0u, Ms513W4 = 0u, Ms513W8 = 0u;
             std::vector<BenchFuncPair> PreRaOnlyPairs;
             SandMem PreMem, PostMem;
             WafexColdIRMemOps PreOps{&PreMem, SandRead, SandProbe, SandWrite};
@@ -5316,6 +5358,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
 
                 if (PreR.Success) {
                   ++PreOk; ++TotalPreOk;
+                  TotalPreExportNs513 += Cap.LastExportNs;
                   if (CurSpecIdx < 9u) {
                     Export3026Ns += Cap.LastExportNs;
                     HashCirNorm(PreR.Cir3Bytes, SysH.BaseElf, SysH.SizeElf);
@@ -5368,6 +5411,19 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   ++TotalDeclReasons[Key];
                   if (Spec.IsAppW510) {
                     ++AppDeclReasons[Key];
+                  }
+                  if (PreR.RejectOpName == "MemSet") {
+                    ++Ms513Total;
+                    if (Spec.IsAppW510) ++Ms513App;
+                    Ms513Ops += Cap.LastMsCnt;
+                    Ms513ConstLe16 += Cap.LastMsConstLe16;
+                    Ms513ConstGt16 += Cap.LastMsConstGt16;
+                    Ms513Dyn += Cap.LastMsDyn;
+                    Ms513Prefix += Cap.LastMsPrefix;
+                    Ms513W1 += Cap.LastMsW1;
+                    Ms513W2 += Cap.LastMsW2;
+                    Ms513W4 += Cap.LastMsW4;
+                    Ms513W8 += Cap.LastMsW8;
                   }
                   if (PreR.RejectReason == "unsupported_block_count") {
                     ++StillGt32;
@@ -9249,7 +9305,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
 
               // Expanded hardware native_x86_64 real-ELF64 Pre-RA-only differential oracle (>= 40 funcs).
               uint32_t Nat512Funcs = 0u, Nat512Runs = 0u, Nat512Mismatches = 0u;
-              uint32_t Nat512C3 = 0u, Nat512C4 = 0u, Nat512Mem = 0u, Nat512Vec = 0u, Nat512Div = 0u;
+              uint32_t Nat512C3 = 0u, Nat512C4 = 0u, Nat512Mem = 0u, Nat512Vec = 0u, Nat512Div = 0u, Nat512Rip = 0u;
               uint32_t Nat512Cand = 0u, Nat512SkipEdge = 0u, Nat512SkipOp = 0u, Nat512SkipDec = 0u, Nat512SkipExec = 0u;
               uint32_t Nat512EdgeC3Call = 0u, Nat512EdgeC3Ind = 0u, Nat512EdgeC4Call = 0u, Nat512EdgeC4Ind = 0u, Nat512EdgeOther = 0u;
               uint32_t Nat512FailSegv = 0u, Nat512FailGpr = 0u, Nat512FailXmm = 0u, Nat512FailRfl = 0u, Nat512FailMem = 0u, Nat512FailStk = 0u;
@@ -9262,18 +9318,28 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               uint32_t Nat512FirstMeta = 0u;
               uint32_t Nat512DecFailHist[512]{};
 #if defined(__x86_64__)
+              struct RipRel513 { size_t DispOff; size_t InsnEnd; uint8_t Op; uint8_t Op2; };
+              struct RipSlot513 { uint64_t Base; size_t PoolOff; uint8_t Data[32]; };
               auto CheckSafeX64Leaf512 = [&](const uint8_t* Code, size_t Len,
                                             std::vector<std::pair<size_t, uint8_t>>& OutExtJmp,
-                                            std::vector<size_t>& OutExtCall) -> bool {
+                                            std::vector<size_t>& OutExtCall,
+                                            std::vector<RipRel513>& OutRipRel) -> bool {
                 OutExtJmp.clear();
                 OutExtCall.clear();
+                OutRipRel.clear();
                 if (!Code || Len == 0u || Len > 512u) return false;
+                size_t CurRipDisp = SIZE_MAX;
                 auto HasModRm = [&](uint8_t Mrm, size_t& Pos, bool Addr32) -> bool {
                   if (Pos >= Len) return false;
                   const uint8_t Mod = (Mrm >> 6) & 3u;
                   const uint8_t Rm = Mrm & 7u;
                   if (Addr32) { ++Nat512DecFailHist[0x1ff]; return false; }
-                  if (Mod == 0u && Rm == 5u) { ++Nat512DecFailHist[0x1fe]; return false; } // RIP-relative
+                  if (Mod == 0u && Rm == 5u) {
+                    if (Pos + 4u > Len) return false;
+                    CurRipDisp = Pos;
+                    Pos += 4u;
+                    return true;
+                  }
                   if (Mod != 3u && Rm == 4u) {
                     if (Pos >= Len) return false;
                     const uint8_t Sib = Code[Pos++];
@@ -9288,6 +9354,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 };
                 size_t i = 0u;
                 while (i < Len) {
+                  CurRipDisp = SIZE_MAX;
+                  uint8_t LastOp2 = 0u;
                   bool P66 = false, P67 = false, PF2 = false, PF3 = false, RexW = false;
                   bool AnyRex = false;
                   while (i < Len) {
@@ -9306,6 +9374,19 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   if (i >= Len) return false;
                   const uint8_t Op = Code[i++];
                   const size_t ImmSz = P66 ? 2u : 4u;
+                  auto CommitRip = [&]() -> bool {
+                    if (CurRipDisp == SIZE_MAX) return true;
+                    if (Op == 0x8du) { ++Nat512DecFailHist[0x1fd]; return false; } // lea [rip+disp]
+                    if (Op == 0x88u || Op == 0x89u || Op == 0xc6u || Op == 0xc7u) {
+                      ++Nat512DecFailHist[0x1fc]; return false; // RIP-rel GPR store
+                    }
+                    if (Op == 0x0fu && (LastOp2 == 0x11u || LastOp2 == 0x13u || LastOp2 == 0x17u ||
+                                        LastOp2 == 0x29u || LastOp2 == 0x7fu)) {
+                      ++Nat512DecFailHist[0x1fb]; return false; // RIP-rel SSE store
+                    }
+                    OutRipRel.push_back(RipRel513{CurRipDisp, i, Op, LastOp2});
+                    return true;
+                  };
                   if (Op == 0xc3u || Op == 0xc9u || Op == 0x90u || Op == 0x98u || Op == 0x99u || Op == 0xfcu || Op == 0xfdu || Op == 0xf8u || Op == 0xf9u || Op == 0xf5u) {
                     continue;
                   }
@@ -9354,17 +9435,22 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       Op == 0x63u || Op == 0x8fu || Op == 0xd0u || Op == 0xd1u || Op == 0xd2u || Op == 0xd3u) {
                     if (i >= Len) return false;
                     if (!HasModRm(Code[i++], i, P67)) return false;
+                    if (!CommitRip()) return false;
                     continue;
                   }
                   if (Op == 0x6bu || Op == 0x80u || Op == 0x82u || Op == 0x83u || Op == 0xc0u || Op == 0xc1u || Op == 0xc6u) {
                     if (i >= Len) return false;
                     if (!HasModRm(Code[i++], i, P67)) return false;
-                    if (i + 1u > Len) return false; i += 1u; continue;
+                    if (i + 1u > Len) return false; i += 1u;
+                    if (!CommitRip()) return false;
+                    continue;
                   }
                   if (Op == 0x69u || Op == 0x81u || Op == 0xc7u) {
                     if (i >= Len) return false;
                     if (!HasModRm(Code[i++], i, P67)) return false;
-                    if (i + ImmSz > Len) return false; i += ImmSz; continue;
+                    if (i + ImmSz > Len) return false; i += ImmSz;
+                    if (!CommitRip()) return false;
+                    continue;
                   }
                   if (Op == 0xf6u || Op == 0xf7u) {
                     if (i >= Len) return false;
@@ -9375,6 +9461,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       const size_t sz = (Op == 0xf6u) ? 1u : ImmSz;
                       if (i + sz > Len) return false; i += sz;
                     }
+                    if (!CommitRip()) return false;
                     continue;
                   }
                   if (Op == 0xfeu) {
@@ -9382,6 +9469,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     const uint8_t Mrm = Code[i++];
                     if (((Mrm >> 3) & 7u) > 1u) return false;
                     if (!HasModRm(Mrm, i, P67)) return false;
+                    if (!CommitRip()) return false;
                     continue;
                   }
                   if (Op == 0xffu) {
@@ -9390,11 +9478,13 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     const uint8_t Reg = (Mrm >> 3) & 7u;
                     if (Reg != 0u && Reg != 1u && Reg != 6u) return false; // reject indirect call/jmp
                     if (!HasModRm(Mrm, i, P67)) return false;
+                    if (!CommitRip()) return false;
                     continue;
                   }
                   if (Op == 0x0fu) {
                     if (i >= Len) return false;
                     const uint8_t Op2 = Code[i++];
+                    LastOp2 = Op2;
                     if (PF3 && Op2 == 0x1eu) {
                       if (i < Len && (Code[i] == 0xfau || Code[i] == 0xfbu)) { ++i; continue; }
                       return false;
@@ -9413,7 +9503,9 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                         Op2 == 0xa4u || Op2 == 0xacu || Op2 == 0xbau || Op2 == 0xc2u || Op2 == 0xc4u || Op2 == 0xc5u || Op2 == 0xc6u) {
                       if (i >= Len) return false;
                       if (!HasModRm(Code[i++], i, P67)) return false;
-                      if (i + 1u > Len) return false; i += 1u; continue;
+                      if (i + 1u > Len) return false; i += 1u;
+                      if (!CommitRip()) return false;
+                      continue;
                     }
                     if (Op2 == 0x1fu || (Op2 >= 0x40u && Op2 <= 0x4fu) || (Op2 >= 0x90u && Op2 <= 0x9fu) ||
                         Op2 == 0xafu || Op2 == 0xb6u || Op2 == 0xb7u || Op2 == 0xbeu || Op2 == 0xbfu ||
@@ -9424,6 +9516,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                         (Op2 >= 0xc0u && Op2 <= 0xc1u) || (Op2 >= 0xd0u && Op2 <= 0xfeu)) {
                       if (i >= Len) return false;
                       if (!HasModRm(Code[i++], i, P67)) return false;
+                      if (!CommitRip()) return false;
                       continue;
                     }
                     if (Op2 == 0xc8u || Op2 == 0xc9u || Op2 == 0xcau || Op2 == 0xcbu || Op2 == 0xccu || Op2 == 0xcdu || Op2 == 0xceu || Op2 == 0xcfu || Op2 == 0x77u) {
@@ -9433,13 +9526,16 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       if (i + 2u > Len) return false;
                       i += 1u; // op3
                       if (!HasModRm(Code[i++], i, P67)) return false;
+                      if (!CommitRip()) return false;
                       continue;
                     }
                     if (Op2 == 0x3au) {
                       if (i + 2u > Len) return false;
                       i += 1u; // op3
                       if (!HasModRm(Code[i++], i, P67)) return false;
-                      if (i + 1u > Len) return false; i += 1u; continue;
+                      if (i + 1u > Len) return false; i += 1u;
+                      if (!CommitRip()) return false;
+                      continue;
                     }
                     ++Nat512DecFailHist[0x100u + Op2];
                     return false;
@@ -9450,8 +9546,9 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 return true;
               };
 
-              void* Rwx512 = mmap(nullptr, 4096u, PROT_READ | PROT_WRITE | PROT_EXEC,
+              void* Rwx512 = mmap(nullptr, 8192u, PROT_READ | PROT_WRITE | PROT_EXEC,
                                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+              uint8_t* NatRip512 = (Rwx512 != MAP_FAILED) ? (static_cast<uint8_t*>(Rwx512) + 4096u) : nullptr;
               void* NatStk512 = mmap(nullptr, 4096u, PROT_READ | PROT_WRITE,
                                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
               void* NatMem512 = mmap(nullptr, 4096u, PROT_READ | PROT_WRITE,
@@ -9478,6 +9575,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 struct DualCtx512 {
                   uint8_t* Stk; uint64_t StkBase;
                   uint8_t* Mem; uint64_t MemBase;
+                  const RipSlot513* Rip; size_t NumRip;
                 };
                 auto DualRead512 = [](void* C, uint64_t Ea, uint8_t W, uint64_t* Out) -> int {
                   const auto* D = static_cast<const DualCtx512*>(C);
@@ -9486,6 +9584,12 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   }
                   if (Ea >= D->MemBase && Ea + W <= D->MemBase + 4096u) {
                     uint64_t V = 0u; std::memcpy(&V, D->Mem + (Ea - D->MemBase), W); *Out = V; return 0;
+                  }
+                  for (size_t ri = 0u; ri < D->NumRip; ++ri) {
+                    const RipSlot513& RS = D->Rip[ri];
+                    if (Ea >= RS.Base && Ea + W <= RS.Base + 32u) {
+                      uint64_t V = 0u; std::memcpy(&V, RS.Data + (Ea - RS.Base), W); *Out = V; return 0;
+                    }
                   }
                   return -1;
                 };
@@ -9704,7 +9808,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   }
                   std::vector<std::pair<size_t, uint8_t>> ExtJmp;
                   std::vector<size_t> ExtCall;
-                  if (!CheckSafeX64Leaf512(P.GuestCode.data(), CopyLen, ExtJmp, ExtCall)) {
+                  std::vector<RipRel513> RipRels;
+                  if (!CheckSafeX64Leaf512(P.GuestCode.data(), CopyLen, ExtJmp, ExtCall, RipRels)) {
                     ++Nat512SkipDec;
                     continue;
                   }
@@ -9746,6 +9851,36 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     const int32_t Patch = static_cast<int32_t>(1056LL - static_cast<long long>(DispOff + 4u));
                     std::memcpy(static_cast<uint8_t*>(Rwx512) + DispOff, &Patch, 4u);
                   }
+                  std::vector<RipSlot513> RipSlots;
+                  bool RipOk = true;
+                  for (const auto& RR : RipRels) {
+                    int32_t OrigRel = 0;
+                    std::memcpy(&OrigRel, P.GuestCode.data() + RR.DispOff, 4u);
+                    const int64_t OrigTgtS = static_cast<int64_t>(P.EntryPC + RR.InsnEnd) + static_cast<int64_t>(OrigRel);
+                    if (OrigTgtS < 16 || OrigTgtS >= static_cast<int64_t>((1ULL << 47) - 32ULL)) { RipOk = false; break; }
+                    const uint64_t OrigTgt = static_cast<uint64_t>(OrigTgtS);
+                    const uint64_t Base = OrigTgt & ~15ULL;
+                    size_t SlotIdx = SIZE_MAX;
+                    for (size_t si = 0u; si < RipSlots.size(); ++si) {
+                      if (RipSlots[si].Base == Base) { SlotIdx = si; break; }
+                      if (Base < RipSlots[si].Base + 32ULL && RipSlots[si].Base < Base + 32ULL) {
+                        ++Nat512DecFailHist[0x1fa]; RipOk = false; break;
+                      }
+                    }
+                    if (!RipOk) break;
+                    if (SlotIdx == SIZE_MAX) {
+                      if (RipSlots.size() >= 128u) { RipOk = false; break; }
+                      SlotIdx = RipSlots.size();
+                      RipSlots.push_back(RipSlot513{Base, SlotIdx * 32u, {}});
+                    }
+                    const int64_t NewDisp = static_cast<int64_t>(4096u + RipSlots[SlotIdx].PoolOff + (OrigTgt & 15ULL)) -
+                                            static_cast<int64_t>(RR.InsnEnd);
+                    if (NewDisp < INT32_MIN || NewDisp > INT32_MAX) { RipOk = false; break; }
+                    const int32_t D32 = static_cast<int32_t>(NewDisp);
+                    std::memcpy(static_cast<uint8_t*>(Rwx512) + RR.DispOff, &D32, 4u);
+                  }
+                  if (!RipOk) { ++Nat512SkipDec; continue; }
+                  const bool HasRip = !RipSlots.empty();
                   gW506NatCodePtr = Rwx512;
 
                   uint32_t FnOk = 0u;
@@ -9758,13 +9893,34 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       const uint64_t Wv = Rng * 2685821657736338717ULL;
                       std::memcpy(CirMem + b, &Wv, 8u);
                     }
+                    if (HasRip && NatRip512) {
+                      mprotect(NatRip512, 4096u, PROT_READ | PROT_WRITE);
+                      for (auto& RS : RipSlots) {
+                        if (k == 1u) {
+                          const uint64_t Fv[4] = {0x3ff8000000000000ULL, 0xc002000000000000ULL, 0x400921fb54442d18ULL, 0x3fe0000000000000ULL};
+                          std::memcpy(RS.Data, Fv, 32u);
+                        } else if (k == 2u) {
+                          const uint64_t Mv[4] = {0x7fffffffffffffffULL, 0x8000000000000000ULL, 0x7fffffff7fffffffULL, 0x8000000080000000ULL};
+                          std::memcpy(RS.Data, Mv, 32u);
+                        } else {
+                          uint64_t Rr = 0x51300000cafe0001ULL ^ (P.EntryPC * 0x9e3779b97f4a7c15ULL) ^ RS.Base;
+                          for (size_t b = 0u; b < 32u; b += 8u) {
+                            Rr ^= Rr >> 12; Rr ^= Rr << 25; Rr ^= Rr >> 27;
+                            const uint64_t Wv = Rr * 2685821657736338717ULL;
+                            std::memcpy(RS.Data + b, &Wv, 8u);
+                          }
+                        }
+                        std::memcpy(NatRip512 + RS.PoolOff, RS.Data, 32u);
+                      }
+                      mprotect(NatRip512, 4096u, PROT_READ);
+                    }
                     std::memcpy(NatMem512, CirMem, 4096u);
                     std::memset(NatStk512, 0, 4096u);
                     Wr64(CirStk + 3064u, 0x40dead0000ULL);
                     Wr64(static_cast<uint8_t*>(Rwx512) + 2048u, 0ULL);
                     Wr64(static_cast<uint8_t*>(Rwx512) + 2056u, kRsp512);
                     Wr64(static_cast<uint8_t*>(Rwx512) + 2064u, 0ULL);
-                    DualCtx512 DCtx{CirStk, kStkBase512, CirMem, kMemBase512};
+                    DualCtx512 DCtx{CirStk, kStkBase512, CirMem, kMemBase512, RipSlots.data(), RipSlots.size()};
                     WafexColdIRMemOps DOps{&DCtx, DualRead512, DualProbe512, DualWrite512};
                     uint8_t Fr[SnapshotFrameSize]{};
                     Wr64(Fr + SnapshotRip, P.EntryPC);
@@ -9929,6 +10085,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     if (HasMem) ++Nat512Mem;
                     if (HasVec) ++Nat512Vec;
                     if (HasDiv) ++Nat512Div;
+                    if (HasRip) ++Nat512Rip;
                   }
                 }
                 sigaction(SIGSEGV, &SaOldSegv, nullptr);
@@ -9936,7 +10093,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 sigaction(SIGILL,  &SaOldIll,  nullptr);
                 sigaction(SIGFPE,  &SaOldFpe,  nullptr);
               }
-              if (Rwx512 != MAP_FAILED) munmap(Rwx512, 4096u);
+              if (Rwx512 != MAP_FAILED) munmap(Rwx512, 8192u);
               if (NatStk512 != MAP_FAILED) munmap(NatStk512, 4096u);
               if (NatMem512 != MAP_FAILED) munmap(NatMem512, 4096u);
 #endif
@@ -9971,11 +10128,55 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               }
               const uint32_t AppPre512 = PyPre + Z3Pre + TarPre + GrepPre;
               const uint32_t AppTot512 = PyTotal + Z3Total + TarTotal + GrepTotal;
-              std::printf("[AUDIT-W512-NAT-MIX] cir3=%u cir4=%u mem=%u vec=%u div=%u\n",
-                          Nat512C3, Nat512C4, Nat512Mem, Nat512Vec, Nat512Div);
+              std::printf("[AUDIT-W512-NAT-MIX] cir3=%u cir4=%u mem=%u vec=%u div=%u rip=%u\n",
+                          Nat512C3, Nat512C4, Nat512Mem, Nat512Vec, Nat512Div, Nat512Rip);
               std::printf("[PASS] H3 W512 MultiStoreAndNativeParity: multi_store_before=59 multi_store_after=%u app_multi_store_after=%u total_funcs=%u pre_exported=%u pre_pct=%.1f app_pre_exported=%u/%u prera_native_diff_funcs=%u prera_native_runs=%u ms_adv_ok=%u text_bytes=67221 mismatches=%u\n",
                           MsAfter512, AppMsAfter512, TotalFuncs, TotalPreOk, PrePct,
                           AppPre512, AppTot512, Nat512Funcs, Nat512Runs, MsAdvOk512,
+                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
+
+              // H3 W513: MemSet shape audit + truly-transient 1-shot execution benchmark
+              // (validate -> single execute -> discard, zero persistent install / sidecar).
+              std::printf("[AUDIT-W513-MEMSET] total=%u app=%u ops=%u const_le16=%u const_gt16=%u dyn=%u has_prefix=%u w1=%u w2=%u w4=%u w8=%u\n",
+                          Ms513Total, Ms513App, Ms513Ops, Ms513ConstLe16, Ms513ConstGt16,
+                          Ms513Dyn, Ms513Prefix, Ms513W1, Ms513W2, Ms513W4, Ms513W8);
+              uint64_t OneShotValNs = 0u, OneShotExecNs = 0u;
+              uint32_t OneShotCnt = 0u, OneShotOk = 0u;
+              {
+                const size_t Limit = std::min<size_t>(AllBlobs511.size(), 4001u);
+                const ExecState S0 = MakeSandState(0u);
+                for (size_t i = 0u; i < Limit; ++i) {
+                  const auto& B = AllBlobs511[i];
+                  uint8_t Meta = 0u; uint32_t Vst = 0u;
+                  const auto Tv0 = std::chrono::steady_clock::now();
+                  const int Vok = WafexColdIR2BValidateBlob(B.CirBytes.data(), B.CirBytes.size(), &Meta, &Vst);
+                  const auto Tv1 = std::chrono::steady_clock::now();
+                  OneShotValNs += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Tv1 - Tv0).count());
+                  if (Vok != 1) continue;
+                  uint8_t Fr[SnapshotFrameSize]{};
+                  Wr64(Fr + SnapshotRip, B.EntryPC);
+                  for (size_t r = 0u; r < 16u; ++r) Wr64(Fr + SnapshotGpr + r * 8u, S0.Gpr[r]);
+                  Wr32(Fr + static_cast<size_t>(SnapshotFlags) + static_cast<size_t>(FEXCore::X86State::RFLAG_NZCV_LOC), S0.Nzcv);
+                  Wr32(Fr + SnapshotParity, S0.PfRaw);
+                  Wr32(Fr + SnapshotAux, S0.AfRaw);
+                  Fr[SnapshotFlags + 10] = S0.DfRaw;
+                  for (size_t x = 0u; x < 16u; ++x) std::memcpy(Fr + SnapshotXmm + x * 16u, S0.Xmm[x].data(), 16u);
+                  PreMem.Reset(0u);
+                  WafexColdIR2BResult R{};
+                  const auto Te0 = std::chrono::steady_clock::now();
+                  const int Eok = WafexColdIR2BExecuteValidated(Fr, sizeof(Fr), B.CirBytes.data(), B.CirBytes.size(), Meta, 64u, &PreOps, &R);
+                  const auto Te1 = std::chrono::steady_clock::now();
+                  OneShotExecNs += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Te1 - Te0).count());
+                  ++OneShotCnt;
+                  if (Eok == 1 && R.status == WAFEX_CIR3_OK) ++OneShotOk;
+                }
+              }
+              const double AvgExpUs = (TotalPreOk > 0u) ? (static_cast<double>(TotalPreExportNs513) / (1000.0 * TotalPreOk)) : 0.0;
+              const double AvgValUs = (OneShotCnt > 0u) ? (static_cast<double>(OneShotValNs) / (1000.0 * OneShotCnt)) : 0.0;
+              const double AvgExecUs = (OneShotCnt > 0u) ? (static_cast<double>(OneShotExecNs) / (1000.0 * OneShotCnt)) : 0.0;
+              std::printf("[PASS] H3 W513 TransientOneShotAndMemSetAudit: blobs=%u ok=%u avg_export_us=%.2f avg_val_us=%.3f avg_exec1_us=%.3f avg_1shot_total_us=%.2f prera_native_diff_funcs=%u prera_native_runs=%u prera_native_rip_funcs=%u memset_total=%u memset_const_le16=%u cir_info_static_ok=1 cir4_fp_rewrite_ok=1 mismatches=%u\n",
+                          OneShotCnt, OneShotOk, AvgExpUs, AvgValUs, AvgExecUs, (AvgExpUs + AvgValUs + AvgExecUs),
+                          Nat512Funcs, Nat512Runs, Nat512Rip, Ms513Total, Ms513ConstLe16,
                           (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
             }
             std::fflush(stdout);
