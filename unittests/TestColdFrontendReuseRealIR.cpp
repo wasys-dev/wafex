@@ -15410,13 +15410,17 @@ int main() {
                                   *V69, EntryA, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
                               Exact32_2 = BytesEqual(W2, RefW69);
                             }
+                            size_t H32Entries = 0U, H32Bytes = 0U, H32Hits = 0U, H32Misses = 0U;
+                            Proc32B.GetHotTierStats(H32Entries, H32Bytes, H32Hits, H32Misses);
                             // Peek must fail closed for Compat32!
                             uint64_t PeekP2_32 = 0ULL;
                             const bool Peek32Rej = !Proc32B.PeekRequiredBranchPagePC(K32, PeekP2_32, &PiePol54);
                             // Cross-bitness reverse lookup (Compat32=false on 32-bit cache) MUST MISS!
                             if (Proc32B.TryReuseExactRepeatableView(K64, V69, OM69, RR69)) { ++CrossBitFalseHits; }
                             if (Proc32B.TryReuseByContentBlindDifferentPCView(K64, Scr69, OM69, RR69, &PiePol54)) { ++CrossBitFalseHits; }
-                            CrossBitOk = (CrossBitFalseHits == 0U) && Hit32_1 && Exact32_1 && Hit32_2 && Exact32_2 && Peek32Rej;
+                            CrossBitOk = (CrossBitFalseHits == 0U) && Hit32_1 && Exact32_1 && Hit32_2 && Exact32_2 &&
+                                         (H32Entries == 1U) && (H32Bytes > 0U) &&
+                                         (H32Misses == 1U) && (H32Hits == 1U) && Peek32Rej;
 
                             // (c) 32-bit / 64-bit / span & size mismatch PC wraparound fail-closed checks!
                             auto KW1 = K32; KW1.BasePC = 0xFFFFF000ULL; KW1.EntryPC = 0xFFFFF000ULL; KW1.RegionCodeSize = 8192U; KW1.GuestBytesSize = 8192U;

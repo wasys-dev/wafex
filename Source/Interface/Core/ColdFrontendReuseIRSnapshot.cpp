@@ -2992,18 +2992,89 @@ const CapturedIRListSnapshot* ColdProbeFallbackReuseSession::LookupReusableSnaps
     return nullptr;
   }
   auto& D = Slots_[Idx].Data;
-  if (!D.Snapshot.IsValid()) {
+  const auto& S = D.Snapshot;
+  const bool IsLZ = (Slots_[Idx].InMemLZBytes > 0U);
+  const bool SlotOk = IsLZ
+      ? (static_cast<bool>(S.CompactStorage) && S.DataSize > 0U && S.ListSize > 0U)
+      : S.IsValid();
+  if (!SlotOk) {
     ClearAndRecycle(Idx, D.Key.EntryPC);
     OutReason = ReuseRejectReason::BytesMismatch;
     RecordReject(OutReason);
     ++SessionStats_.ConsumerRejects;
     return nullptr;
   }
+  const CapturedIRListSnapshot* RetSnap = &S;
+  if (IsLZ) {
+    const uint8_t* SrcD = nullptr;
+    const uint8_t* SrcL = nullptr;
+    bool HotHit = false;
+    if (HotDecodedCap_ > 0U && Slots_[Idx].HotIdx != kInvalidSlotIdx &&
+        Slots_[Idx].HotIdx < HotSlots_.size()) {
+      const auto& HS = HotSlots_[Slots_[Idx].HotIdx];
+      if (HS.OwnerSlotIdx == Idx &&
+          HS.DataSize == S.DataSize && HS.ListSize == S.ListSize &&
+          HS.Data && HS.ListData) {
+        SrcD = HS.Data.get();
+        SrcL = HS.ListData.get();
+        HotMoveToFront(Slots_[Idx].HotIdx);
+        ++HotHits_;
+        HotHit = true;
+      }
+    }
+    if (!HotHit) {
+      if (!DecompressSlotIRToScratch(Slots_[Idx], SrcD, SrcL)) {
+        ClearAndRecycle(Idx, D.Key.EntryPC);
+        OutReason = ReuseRejectReason::CacheMiss;
+        ++SessionStats_.ConsumerRejects;
+        return nullptr;
+      }
+      if (HotDecodedCap_ > 0U) {
+        ++HotMisses_;
+        HotPromoteDecoded(Idx, Slots_[Idx], SrcD, S.DataSize, SrcL, S.ListSize);
+      }
+    }
+    if (!EnsureAlignedCapacity(RepeatableLZScratch_.Data, RepeatableLZScratch_.DataCapacity, S.DataSize) ||
+        !EnsureAlignedCapacity(RepeatableLZScratch_.ListData, RepeatableLZScratch_.ListCapacity, S.ListSize)) {
+      OutReason = ReuseRejectReason::CacheMiss;
+      ++SessionStats_.ConsumerRejects;
+      return nullptr;
+    }
+    std::memcpy(RepeatableLZScratch_.Data.get(), SrcD, S.DataSize);
+    std::memcpy(RepeatableLZScratch_.ListData.get(), SrcL, S.ListSize);
+    RepeatableLZScratch_.CompactStorage.reset();
+    RepeatableLZScratch_.CompactCapacity = 0U;
+    RepeatableLZScratch_.CompactUsedBytes = 0U;
+    RepeatableLZScratch_.GuestBytesSize = 0U;
+    RepeatableLZScratch_.Page2BytesSize = 0U;
+    RepeatableLZScratch_.DataOffset = 0U;
+    RepeatableLZScratch_.ListOffset = 0U;
+    RepeatableLZScratch_.DataSize = S.DataSize;
+    RepeatableLZScratch_.ListSize = S.ListSize;
+    RepeatableLZScratch_.WasPostRA = S.WasPostRA;
+    RepeatableLZScratch_.DecodedInstructions = S.DecodedInstructions;
+    RepeatableLZScratch_.DecodedBytes = S.DecodedBytes;
+    RepeatableLZScratch_.ExactExceptionBoundaryPC = S.ExactExceptionBoundaryPC;
+    RepeatableLZScratch_.PageAuthFlags = S.PageAuthFlags;
+    RepeatableLZScratch_.HasTrailingPartialInsn = S.HasTrailingPartialInsn;
+    RepeatableLZScratch_.CodePageEpoch = S.CodePageEpoch;
+    RepeatableLZScratch_.SessionId = S.SessionId;
+    RepeatableLZScratch_.VerifiedSnapshotReads = S.VerifiedSnapshotReads;
+    RepeatableLZScratch_.VerifiedMarkerCount = S.VerifiedMarkerCount;
+    RepeatableLZScratch_.MultiblockClosed = S.MultiblockClosed;
+    RepeatableLZScratch_.ProducerMaxInstructions = S.ProducerMaxInstructions;
+    RepeatableLZScratch_.CallSiteInsns = S.CallSiteInsns;
+    RepeatableLZScratch_.CallSiteBytes = S.CallSiteBytes;
+    RepeatableLZScratch_.CallSiteTarget = S.CallSiteTarget;
+    RepeatableLZScratch_.SnapshotMarkerFlags = S.SnapshotMarkerFlags;
+    RepeatableLZScratch_.ProvenRebindPolicyMask = S.ProvenRebindPolicyMask;
+    RepeatableLZScratch_.ProvenRebindSourcePC = S.ProvenRebindSourcePC;
+    RetSnap = &RepeatableLZScratch_;
+  }
   if (Slots_[Idx].ReuseToken < kMaxReuseToken) {
     ++Slots_[Idx].ReuseToken;
   }
   MoveToFront(Idx);
-  const auto& S = D.Snapshot;
   OutMeta.DecodedInstructions = S.DecodedInstructions;
   OutMeta.DecodedBytes = S.DecodedBytes;
   OutMeta.ExactExceptionBoundaryPC = S.ExactExceptionBoundaryPC;
@@ -3022,7 +3093,7 @@ const CapturedIRListSnapshot* ColdProbeFallbackReuseSession::LookupReusableSnaps
   OutReason = ReuseRejectReason::None;
   ++CacheStats_.Hits;
   ++SessionStats_.ConsumerHits;
-  return &S;
+  return RetSnap;
 }
 
 bool ColdProbeFallbackReuseSession::TryReuseCommonFrontendRepeatableView(

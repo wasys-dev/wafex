@@ -844,6 +844,9 @@ private:
   mutable size_t HotBytes_ {0};
   mutable size_t HotHits_ {0};
   mutable size_t HotMisses_ {0};
+  // Per-session decoded scratch for LookupReusableSnapshotView / *RepeatableView
+  // when a matching slot is stored compressed (InMemLZBytes > 0U — Z3 W469).
+  mutable CapturedIRListSnapshot RepeatableLZScratch_ {};
   ColdProbeFallbackStats SessionStats_ {};
 };
 
