@@ -3027,6 +3027,16 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentDifferentPCView(
     if (!SameRebindModeAndBudget(N.Data.Key, QueryKey)) {
       return false;
     }
+    // A SnapshotLimit-downgraded entry may only satisfy a full-budget query
+    // when the downgrade was provably triggered by instruction 1 itself
+    // (MaxInstructions == 1 && DecodedInstructions == 1). Otherwise the
+    // trigger instruction lies past the sliced GuestBytes prefix and would
+    // silently miscompile unrelated functions sharing the prefix (e.g. endbr64).
+    if (N.Data.Key.SnapshotLimitDowngradedFrom != 0U &&
+        QueryKey.SnapshotLimitDowngradedFrom == 0U &&
+        (N.Data.Key.MaxInstructions != 1U || N.Data.Snapshot.DecodedInstructions != 1U)) {
+      return false;
+    }
     const size_t StoredP1Len = N.Data.Snapshot.GuestBytesSize;
     const uint8_t* StoredP1Ptr = SlotP1Ptr(N);
     if (!StoredP1Ptr || StoredP1Len == 0U) {
@@ -3175,6 +3185,11 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
       return false;
     }
     if (!SameRebindModeAndBudget(N.Data.Key, QueryKey)) {
+      return false;
+    }
+    if (N.Data.Key.SnapshotLimitDowngradedFrom != 0U &&
+        QueryKey.SnapshotLimitDowngradedFrom == 0U &&
+        (N.Data.Key.MaxInstructions != 1U || N.Data.Snapshot.DecodedInstructions != 1U)) {
       return false;
     }
     const size_t StoredP1Len = N.Data.Snapshot.GuestBytesSize;

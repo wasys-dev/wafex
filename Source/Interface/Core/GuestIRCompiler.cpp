@@ -128,9 +128,21 @@ public:
 // Locate a load/store pair in one guest instruction before reporting or
 // lowering the block. FEX can discard a preceding flag producer if the
 // arithmetic overwrites its flags. Regenerate the prefix to make it live.
-uint32_t SnapshotLimit(const FEXCore::IR::IRListView& View, uint32_t Count, bool AllowAlignedFaultInMultiblock = false, bool DryRun = false) {
+uint32_t SnapshotLimit(const FEXCore::IR::IRListView& View, uint32_t Count, bool AllowAlignedFaultInMultiblock = false, bool DryRun = false, bool* OutSafeFirstInsnDowngrade = nullptr) {
   using namespace FEXCore::IR;
+  if (OutSafeFirstInsnDowngrade) {
+    *OutSafeFirstInsnDowngrade = false;
+  }
   uint32_t Position = 0;
+  auto ReturnLimit = [&](bool SafeSingleInsn) -> uint32_t {
+    if (Position <= 1) {
+      if (OutSafeFirstInsnDowngrade && Position == 1 && SafeSingleInsn) {
+        *OutSafeFirstInsnDowngrade = true;
+      }
+      return 1;
+    }
+    return Position - 1;
+  };
   bool HasLoad = false;
   RegClass LoadClass = RegClass::Invalid;
   OpSize LoadSize = OpSize::i8Bit;
@@ -170,22 +182,24 @@ uint32_t SnapshotLimit(const FEXCore::IR::IRListView& View, uint32_t Count, bool
         // Post-RA pairing can move either access across an instruction
         // marker. Isolate to a single instruction boundary rather than
         // dropping the block when Count == 1.
-        if (Count > 1) return Position <= 1 ? 1 : Position - 1;
+        // Pairing depends on instruction 2, so instruction 1 alone does NOT
+        // prove the downgrade for a full-budget query.
+        if (Count > 1) return ReturnLimit(false);
         break;
       case OP_WASMLOADMEM:
-        if (SawRmwInInsn && Count > 1) return Position <= 1 ? 1 : Position - 1;
+        if (SawRmwInInsn && Count > 1) return ReturnLimit(true);
         PlainLoad = true;
         break;
       case OP_LOADMEM:
       case OP_LOADMEMPAIR:
-        if (SawRmwInInsn && Count > 1) return Position <= 1 ? 1 : Position - 1;
+        if (SawRmwInInsn && Count > 1) return ReturnLimit(true);
         SawOtherMemInInsn = true;
         break;
       case OP_WASMVLOADVECTORELEMENT:
         // FLDT splits an 80-bit load into WasmLoadMem (8B) + element load (2B).
         // Keep the instruction isolated so a faulting second page cannot commit
         // partial prefix state.
-        if ((PlainLoad || SawRmwInInsn) && Count > 1) return Position <= 1 ? 1 : Position - 1;
+        if ((PlainLoad || SawRmwInInsn) && Count > 1) return ReturnLimit(true);
         break;
       case OP_LOADNAMEDVECTORCONSTANT: {
         // Synthesized inline via SystemImports.NamedVectorConstants so
@@ -203,16 +217,16 @@ uint32_t SnapshotLimit(const FEXCore::IR::IRListView& View, uint32_t Count, bool
         // FSTPT splits an 80-bit store into two StoreMem ops (8B + 2B), and
         // MOVS pairs a load with a store. Isolate so prefix state stays exact
         // and the first store can pre-probe the full 10-byte write span.
-        if ((PlainLoad || StoreMemCount > 1 || SawRmwInInsn) && Count > 1) return Position <= 1 ? 1 : Position - 1;
+        if ((PlainLoad || StoreMemCount > 1 || SawRmwInInsn) && Count > 1) return ReturnLimit(true);
         break;
       case OP_STOREMEMPAIR:
-        if (SawRmwInInsn && Count > 1) return Position <= 1 ? 1 : Position - 1;
+        if (SawRmwInInsn && Count > 1) return ReturnLimit(true);
         HasStoreMemPair = true;
         break;
       case OP_PUSH:
         // Indirect memory CALL reads its target before pushing the return
         // address. Neither fault may commit a new RSP.
-        if ((HasLoad || SawRmwInInsn) && Count > 1) return Position <= 1 ? 1 : Position - 1;
+        if ((HasLoad || SawRmwInInsn) && Count > 1) return ReturnLimit(true);
         SawOtherMemInInsn = true;
         break;
       case OP_MEMSET:
@@ -222,7 +236,7 @@ uint32_t SnapshotLimit(const FEXCore::IR::IRListView& View, uint32_t Count, bool
         // exact partial RCX/RSI/RDI/DF progress via EmitRepMovsProgress/EmitRepStosProgress
         // and SnapshotCompleted/SnapshotRip via EmitBulkSnapshotLocation/EmitSnapshotFault).
         if (AllowAlignedFaultInMultiblock && Count > 1 && !SawRmwInInsn) break;
-        if (Count > 1) return Position <= 1 ? 1 : Position - 1;
+        if (Count > 1) return ReturnLimit(true);
         break;
       case OP_WASMCHECKALIGNMENT:
         HasCheckAlignment = true;
@@ -235,11 +249,11 @@ uint32_t SnapshotLimit(const FEXCore::IR::IRListView& View, uint32_t Count, bool
       case OP_WASMCHECKX87PENDINGINVALID:
         // Synchronous faults do not retire the faulting instruction. Keep
         // preceding state live and committed even if the op would kill flags.
-        if (Count > 1) return Position <= 1 ? 1 : Position - 1;
+        if (Count > 1) return ReturnLimit(true);
         break;
       case OP_LOADMEMTSO:
         if (!DryRun) break;
-        if ((HasLoad || SawRmwInInsn) && Count > 1) return Position <= 1 ? 1 : Position - 1;
+        if ((HasLoad || SawRmwInInsn) && Count > 1) return ReturnLimit(true);
         {
           const auto* L = View.GetOp<IROp_LoadMemTSO>(Node);
           HasLoad = true;
@@ -249,7 +263,7 @@ uint32_t SnapshotLimit(const FEXCore::IR::IRListView& View, uint32_t Count, bool
         }
         break;
       case OP_WASMLOADMEMTSO:
-        if ((HasLoad || SawRmwInInsn) && Count > 1) return Position <= 1 ? 1 : Position - 1;
+        if ((HasLoad || SawRmwInInsn) && Count > 1) return ReturnLimit(true);
         {
           const auto* L = View.GetOp<IROp_WasmLoadMemTSO>(Node);
           HasLoad = true;
@@ -259,7 +273,7 @@ uint32_t SnapshotLimit(const FEXCore::IR::IRListView& View, uint32_t Count, bool
         }
         break;
       case OP_STOREMEMTSO: {
-        if (SawRmwInInsn && Count > 1) return Position <= 1 ? 1 : Position - 1;
+        if (SawRmwInInsn && Count > 1) return ReturnLimit(true);
         if (!HasLoad || !Position) break;
         const auto* Store = View.GetOp<IROp_StoreMemTSO>(Node);
         const bool IsScalarGprRmw =
@@ -285,7 +299,7 @@ uint32_t SnapshotLimit(const FEXCore::IR::IRListView& View, uint32_t Count, bool
           SawRmwInInsn = true;
           break;
         }
-        if (Count > 1) return Position == 1 ? 1 : Position - 1;
+        if (Count > 1) return ReturnLimit(true);
         if (!IsScalarGprRmw) return 0;
         if (!DryRun) {
           set_isolated_rmw(true);
@@ -1023,8 +1037,10 @@ struct GuestIRCompiler::Impl {
         set_snapshot_decoded_end(*OutDecodedBytes);
       }
       if (memory_snapshot()) {
+        bool SafeFirstInsnDowngrade = false;
         const uint32_t Limit = SnapshotLimit(*Generated.IRView, OutDecodedInsns,
-                                             EnableMultiblock && Arch == FEXCore::GuestArch::X86_64);
+                                             EnableMultiblock && Arch == FEXCore::GuestArch::X86_64,
+                                             /*DryRun=*/false, &SafeFirstInsnDowngrade);
         if (!Limit || OutDecodedInsns > Region.MaxInstructions) {
           OutError = "Unsupported snapshot operand or instruction boundary";
           return false;
@@ -1033,11 +1049,16 @@ struct GuestIRCompiler::Impl {
           auto Prefix = Region;
           Prefix.MaxInstructions = Limit;
 #if WAFEX_HAS_PRERA_CIR3_E2E
+          // Only stamp SnapshotLimitDowngradedFrom when instruction 1 itself
+          // triggered Limit == 1 (and not a 2-insn OP_PUSHTWO/OP_POPTWO pair).
+          // Otherwise the trigger lies past the sliced GuestBytes prefix and
+          // must not match unrelated full-budget functions sharing that prefix.
           const uint32_t DowngradedFrom =
-              (SnapshotLimitDowngradedFrom != 0u) ? SnapshotLimitDowngradedFrom
-              : ((ReuseStoreKeyTemplate != nullptr && !ReuseStoreKeyTemplate->TrapFlagOrSingleStep)
-                     ? Region.MaxInstructions
-                     : 0u);
+              (SafeFirstInsnDowngrade && Limit == 1u &&
+               SnapshotLimitDowngradedFrom == 0u &&
+               ReuseStoreKeyTemplate != nullptr && !ReuseStoreKeyTemplate->TrapFlagOrSingleStep)
+                  ? Region.MaxInstructions
+                  : 0u;
           return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError,
                                        EnableMultiblock, OutDecodedBytes, Compat32, CallSite, nullptr,
                                        ReuseStoreKeyTemplate, DowngradedFrom);
