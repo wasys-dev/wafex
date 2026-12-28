@@ -1983,6 +1983,8 @@ void ColdProbeFallbackReuseSession::ClearAndRecycleNoRebuild(uint32_t Idx) noexc
   N.RawPrefixHash = 0ULL;
   N.Prefix4Bytes = 0U;
   N.InMemLZBytes = 0U;
+  ReleaseGuestBlob(N.P1PoolIdx);
+  ReleaseGuestBlob(N.P2PoolIdx);
   N.EntryByteLen = 0U;
   N.PrefixTier = 0U;
   N.FirstByte = 0U;
@@ -2050,7 +2052,7 @@ uint32_t ColdProbeFallbackReuseSession::FindBestCandidate(const ColdFrontendReus
         }
         continue;
       }
-      const uint8_t* StoredBytes = D.Snapshot.CompactStorage ? D.Snapshot.CompactStorage.get()
+      const uint8_t* StoredBytes = D.Snapshot.CompactStorage ? SlotP1Ptr(Slots_[Idx])
                                                              : D.Key.GuestBytes.data();
       const size_t StoredLen = D.Snapshot.CompactStorage ? D.Snapshot.GuestBytesSize
                                                          : D.Key.GuestBytes.size();
@@ -2060,7 +2062,7 @@ uint32_t ColdProbeFallbackReuseSession::FindBestCandidate(const ColdFrontendReus
           Slots_[Idx].Page2SpanSliced);
       if (Reason == ReuseRejectReason::None && D.Key.HasPage2 &&
           (D.Snapshot.Page2BytesSize > 0U || Query.Page2BytesSize > 0U)) {
-        const uint8_t* StoredP2 = D.Snapshot.Page2BytesPtr();
+        const uint8_t* StoredP2 = SlotP2Ptr(Slots_[Idx]);
         const size_t StoredP2Len = D.Snapshot.Page2BytesSize;
         if (Slots_[Idx].Page2SpanSliced) {
           const size_t Off2 = static_cast<size_t>(Slots_[Idx].Page2SpanOffset);
@@ -2256,7 +2258,7 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
           reinterpret_cast<const uint8_t*>(IRView.GetData()), IRView.GetDataSize(),
           reinterpret_cast<const uint8_t*>(IRView.GetListData()), IRView.GetListSize(),
           PreCompLen)) {
-    const size_t LZTotal = StorePage1Len + StorePage2Len + PreCompLen;
+    const size_t LZTotal = PreCompLen;
     if (LZTotal < NeedBytes) {
       NeedBytes = LZTotal;
       UseLZSlot = true;
@@ -2368,6 +2370,8 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
 
   auto& Dst = Slots_[Target].Data;
   Slots_[Target].InMemLZBytes = 0U;
+  ReleaseGuestBlob(Slots_[Target].P1PoolIdx);
+  ReleaseGuestBlob(Slots_[Target].P2PoolIdx);
   bool CaptureOk = false;
   if (UseLZSlot) {
     const bool WasPostRA = IRView.PostRA();
@@ -2377,22 +2381,21 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
          Meta.DecodedInstructions > 0U && Meta.DecodedInstructions < Meta.ProducerMaxInstructions);
     if (ProdOk && StorePage1Len <= CapturedIRListSnapshot::kMaxDataBytes &&
         StorePage2Len <= CapturedIRListSnapshot::kMaxDataBytes &&
-        EnsureAlignedCapacity(Dst.Snapshot.CompactStorage, Dst.Snapshot.CompactCapacity, NeedBytes)) {
-      uint8_t* Base = Dst.Snapshot.CompactStorage.get();
-      if (StorePage1Len > 0U) {
-        std::memcpy(Base, StorePage1Ptr, StorePage1Len);
-      }
-      if (StorePage2Len > 0U) {
-        std::memcpy(Base + StorePage1Len, StorePage2Ptr, StorePage2Len);
-      }
-      std::memcpy(Base + StorePage1Len + StorePage2Len, InMemLZCompScratch_.get(), PreCompLen);
+        EnsureAlignedCapacity(Dst.Snapshot.CompactStorage, Dst.Snapshot.CompactCapacity, PreCompLen)) {
+      const uint64_t H1 = ColdFrontendReuseCache::HashGuestBytes64(StorePage1Ptr, StorePage1Len);
+      const uint64_t H2 = (StorePage2Len > 0U)
+          ? ColdFrontendReuseCache::HashGuestBytes64(StorePage2Ptr, StorePage2Len) : 0ULL;
+      Slots_[Target].P1PoolIdx = AcquireGuestBlob(StorePage1Ptr, StorePage1Len, H1);
+      Slots_[Target].P2PoolIdx = (StorePage2Len > 0U)
+          ? AcquireGuestBlob(StorePage2Ptr, StorePage2Len, H2) : kInvalidSlotIdx;
+      std::memcpy(Dst.Snapshot.CompactStorage.get(), InMemLZCompScratch_.get(), PreCompLen);
       auto& S = Dst.Snapshot;
       S.Data.reset(); S.DataCapacity = 0U;
       S.ListData.reset(); S.ListCapacity = 0U;
       S.GuestBytesSize = StorePage1Len;
       S.Page2BytesSize = StorePage2Len;
-      S.CompactUsedBytes = NeedBytes;
-      S.DataOffset = StorePage1Len + StorePage2Len;
+      S.CompactUsedBytes = PreCompLen;
+      S.DataOffset = 0U;
       S.ListOffset = 0U;
       S.DataSize = IRView.GetDataSize();
       S.ListSize = IRView.GetListSize();
@@ -2970,7 +2973,7 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentDifferentPCView(
       return false;
     }
     const size_t StoredP1Len = N.Data.Snapshot.GuestBytesSize;
-    const uint8_t* StoredP1Ptr = N.Data.Snapshot.GuestBytesPtr();
+    const uint8_t* StoredP1Ptr = SlotP1Ptr(N);
     if (!StoredP1Ptr || StoredP1Len == 0U) {
       return false;
     }
@@ -3120,7 +3123,7 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
       return false;
     }
     const size_t StoredP1Len = N.Data.Snapshot.GuestBytesSize;
-    const uint8_t* StoredP1Ptr = N.Data.Snapshot.GuestBytesPtr();
+    const uint8_t* StoredP1Ptr = SlotP1Ptr(N);
     if (!StoredP1Ptr || StoredP1Len == 0U) {
       return false;
     }
@@ -3162,7 +3165,7 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
         return false;
       }
       const size_t StoredP2Len = N.Data.Snapshot.Page2BytesSize;
-      const uint8_t* StoredP2Ptr = N.Data.Snapshot.Page2BytesPtr();
+      const uint8_t* StoredP2Ptr = SlotP2Ptr(N);
       if (StoredP2Len > 0U) {
         const size_t P2Off = static_cast<size_t>(N.Page2SpanOffset);
         if (!StoredP2Ptr || P2Off > QueryKey.Page2BytesSize ||
@@ -3582,11 +3585,11 @@ bool ColdProbeFallbackReuseSession::ExportBatchSince(uint64_t SinceSeq,
     std::memcpy(OutBlob.data() + Off, &EH, sizeof(EH));
     Off += sizeof(EH);
     if (S.GuestBytesSize > 0U) {
-      std::memcpy(OutBlob.data() + Off, S.GuestBytesPtr(), S.GuestBytesSize);
+      std::memcpy(OutBlob.data() + Off, SlotP1Ptr(N), S.GuestBytesSize);
       Off += S.GuestBytesSize;
     }
     if (S.Page2BytesSize > 0U) {
-      std::memcpy(OutBlob.data() + Off, S.Page2BytesPtr(), S.Page2BytesSize);
+      std::memcpy(OutBlob.data() + Off, SlotP2Ptr(N), S.Page2BytesSize);
       Off += S.Page2BytesSize;
     }
     if (N.InMemLZBytes > 0U) {
@@ -3802,21 +3805,89 @@ bool DecompressLZ77Raw(const uint8_t* In, size_t InSize, size_t RawLen, uint8_t*
 }
 } // namespace
 
+uint32_t ColdProbeFallbackReuseSession::AcquireGuestBlob(const uint8_t* Ptr, size_t Len, uint64_t Hash) {
+  if (!Ptr || Len == 0U || Len > std::numeric_limits<uint32_t>::max()) {
+    return kInvalidSlotIdx;
+  }
+  for (uint32_t I = 0U; I < static_cast<uint32_t>(GuestBlobPool_.size()); ++I) {
+    auto& E = GuestBlobPool_[I];
+    if (E.RefCount > 0U && E.Hash == Hash && E.Len == Len &&
+        std::memcmp(E.Bytes.get(), Ptr, Len) == 0) {
+      ++E.RefCount;
+      return I;
+    }
+  }
+  uint32_t Idx = kInvalidSlotIdx;
+  if (!GuestBlobFree_.empty()) {
+    Idx = GuestBlobFree_.back();
+    GuestBlobFree_.pop_back();
+  } else {
+    Idx = static_cast<uint32_t>(GuestBlobPool_.size());
+    GuestBlobPool_.emplace_back();
+  }
+  auto& E = GuestBlobPool_[Idx];
+  E.Hash = Hash;
+  E.Len = static_cast<uint32_t>(Len);
+  E.RefCount = 1U;
+  E.Bytes.reset(new uint8_t[Len]);
+  std::memcpy(E.Bytes.get(), Ptr, Len);
+  GuestBlobPoolBytes_ += Len;
+  TotalStorageBytes_ += Len;
+  return Idx;
+}
+
+void ColdProbeFallbackReuseSession::ReleaseGuestBlob(uint32_t& Idx) noexcept {
+  if (Idx == kInvalidSlotIdx || Idx >= GuestBlobPool_.size()) {
+    Idx = kInvalidSlotIdx;
+    return;
+  }
+  auto& E = GuestBlobPool_[Idx];
+  if (E.RefCount > 0U) {
+    --E.RefCount;
+    if (E.RefCount == 0U) {
+      const size_t Freed = static_cast<size_t>(E.Len);
+      E.Bytes.reset();
+      E.Hash = 0ULL;
+      E.Len = 0U;
+      GuestBlobPoolBytes_ = (GuestBlobPoolBytes_ >= Freed) ? (GuestBlobPoolBytes_ - Freed) : 0U;
+      TotalStorageBytes_ = (TotalStorageBytes_ >= Freed) ? (TotalStorageBytes_ - Freed) : 0U;
+      GuestBlobFree_.push_back(Idx);
+    }
+  }
+  Idx = kInvalidSlotIdx;
+}
+
+const uint8_t* ColdProbeFallbackReuseSession::SlotP1Ptr(const SlotNode& N) const noexcept {
+  if (N.P1PoolIdx != kInvalidSlotIdx && N.P1PoolIdx < GuestBlobPool_.size()) {
+    return GuestBlobPool_[N.P1PoolIdx].Bytes.get();
+  }
+  return N.Data.Snapshot.GuestBytesPtr();
+}
+
+const uint8_t* ColdProbeFallbackReuseSession::SlotP2Ptr(const SlotNode& N) const noexcept {
+  if (N.P2PoolIdx != kInvalidSlotIdx && N.P2PoolIdx < GuestBlobPool_.size()) {
+    return GuestBlobPool_[N.P2PoolIdx].Bytes.get();
+  }
+  return N.Data.Snapshot.Page2BytesPtr();
+}
+
 void ColdProbeFallbackReuseSession::GetStorageBreakdown(size_t& OutGuestBytes,
                                                         size_t& OutIRRawBytes,
                                                         size_t& OutIRStoredBytes,
                                                         size_t& OutLZCount) const noexcept {
-  OutGuestBytes = 0U;
+  OutGuestBytes = GuestBlobPoolBytes_;
   OutIRRawBytes = 0U;
   OutIRStoredBytes = 0U;
   OutLZCount = 0U;
   for (const auto& N : Slots_) {
     if (!N.Active) { continue; }
     const auto& S = N.Data.Snapshot;
-    const size_t G = S.GuestBytesSize + S.Page2BytesSize;
-    OutGuestBytes += G;
+    const size_t UnpooledG =
+        ((N.P1PoolIdx == kInvalidSlotIdx) ? S.GuestBytesSize : 0U) +
+        ((N.P2PoolIdx == kInvalidSlotIdx) ? S.Page2BytesSize : 0U);
+    OutGuestBytes += UnpooledG;
     OutIRRawBytes += S.DataSize + S.ListSize;
-    OutIRStoredBytes += (S.CompactUsedBytes >= G) ? (S.CompactUsedBytes - G) : 0U;
+    OutIRStoredBytes += (S.CompactUsedBytes >= UnpooledG) ? (S.CompactUsedBytes - UnpooledG) : 0U;
     if (N.InMemLZBytes > 0U) { ++OutLZCount; }
   }
 }
@@ -3859,7 +3930,7 @@ bool ColdProbeFallbackReuseSession::DecompressSlotIRToScratch(
       S.DataSize > std::numeric_limits<size_t>::max() - S.ListSize) {
     return false;
   }
-  const size_t CompOff = S.GuestBytesSize + S.Page2BytesSize;
+  const size_t CompOff = S.DataOffset;
   if (CompOff + Node.InMemLZBytes > S.CompactUsedBytes ||
       Node.InMemLZBytes < sizeof(uint64_t)) {
     return false;
@@ -4107,11 +4178,11 @@ bool ColdProbeFallbackReuseSession::ExportBatchCompressedSince(
       std::memcpy(RawBuf.get() + Off, &EH, sizeof(EH));
       Off += sizeof(EH);
       if (S.GuestBytesSize > 0U) {
-        std::memcpy(RawBuf.get() + Off, S.GuestBytesPtr(), S.GuestBytesSize);
+        std::memcpy(RawBuf.get() + Off, SlotP1Ptr(N), S.GuestBytesSize);
         Off += S.GuestBytesSize;
       }
       if (S.Page2BytesSize > 0U) {
-        std::memcpy(RawBuf.get() + Off, S.Page2BytesPtr(), S.Page2BytesSize);
+        std::memcpy(RawBuf.get() + Off, SlotP2Ptr(N), S.Page2BytesSize);
         Off += S.Page2BytesSize;
       }
       if (N.InMemLZBytes > 0U) {
@@ -4449,10 +4520,8 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
     bool UseLZSlot = false;
     if (EnableInMemoryLZ_ &&
         CompressRawIRIntoScratch(DataPtr, EH.DataSize, ListPtr, EH.ListSize, PreCompLen)) {
-      const size_t LZTotal = static_cast<size_t>(EH.Page1SpanBytes) +
-                             static_cast<size_t>(EH.Page2SpanBytes) + PreCompLen;
-      if (LZTotal < NeedBytes) {
-        NeedBytes = LZTotal;
+      if (PreCompLen < NeedBytes) {
+        NeedBytes = PreCompLen;
         UseLZSlot = true;
       }
     }
@@ -4568,15 +4637,20 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
       ClearAndRecycle(Target, OldEntryPC);
       return false;
     }
+    ReleaseGuestBlob(Slots_[Target].P1PoolIdx);
+    ReleaseGuestBlob(Slots_[Target].P2PoolIdx);
     uint8_t* Base = Dst.Snapshot.CompactStorage.get();
-    std::memcpy(Base, PE.P1Ptr, EH.Page1SpanBytes);
-    if (EH.Page2SpanBytes > 0U) {
-      std::memcpy(Base + EH.Page1SpanBytes, PE.P2Ptr, EH.Page2SpanBytes);
-    }
     if (UseLZSlot) {
-      std::memcpy(Base + TotalGuest, InMemLZCompScratch_.get(), PreCompLen);
+      Slots_[Target].P1PoolIdx = AcquireGuestBlob(PE.P1Ptr, EH.Page1SpanBytes, EH.BytesHash);
+      Slots_[Target].P2PoolIdx = (EH.Page2SpanBytes > 0U)
+          ? AcquireGuestBlob(PE.P2Ptr, EH.Page2SpanBytes, EH.Page2BytesHash) : kInvalidSlotIdx;
+      std::memcpy(Base, InMemLZCompScratch_.get(), PreCompLen);
       Slots_[Target].InMemLZBytes = static_cast<uint32_t>(PreCompLen);
     } else {
+      std::memcpy(Base, PE.P1Ptr, EH.Page1SpanBytes);
+      if (EH.Page2SpanBytes > 0U) {
+        std::memcpy(Base + EH.Page1SpanBytes, PE.P2Ptr, EH.Page2SpanBytes);
+      }
       std::memcpy(Base + DataOff, PE.DataPtr, EH.DataSize);
       std::memcpy(Base + ListOff, PE.ListPtr, EH.ListSize);
       Slots_[Target].InMemLZBytes = 0U;
@@ -4588,7 +4662,7 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
     S.GuestBytesSize = EH.Page1SpanBytes;
     S.Page2BytesSize = EH.Page2SpanBytes;
     S.CompactUsedBytes = PE.NeedBytes;
-    S.DataOffset = UseLZSlot ? TotalGuest : DataOff;
+    S.DataOffset = UseLZSlot ? 0U : DataOff;
     S.ListOffset = UseLZSlot ? 0U : ListOff;
     S.DataSize = EH.DataSize;
     S.ListSize = EH.ListSize;

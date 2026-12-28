@@ -600,6 +600,8 @@ private:
     uint64_t RawPrefixHash {0}; // Cached raw tier prefix hash (eliminates double-hash on Store/Rebuild, Z3 W444).
     uint32_t Prefix4Bytes {0};
     uint32_t InMemLZBytes {0}; // Nonzero iff IRData||IRList stored LZ77-compressed right after P1|P2 (Z3 W455).
+    uint32_t P1PoolIdx {kInvalidSlotIdx}; // Deduplicated shared P1 guest page index (Z3 W455).
+    uint32_t P2PoolIdx {kInvalidSlotIdx}; // Deduplicated shared P2 guest page index (Z3 W455).
     uint8_t EntryByteLen {0}; // min(PostBytes, 16) for tiered blind lookup.
     uint8_t PrefixTier {0};   // 0=1..3B, 1=4..7B, 2=8..15B, 3=>=16B
     uint8_t FirstByte {0};
@@ -654,6 +656,10 @@ private:
                                         uint64_t TargetEntryPC,
                                         const FrontendPCRebindPolicy& Policy,
                                         CapturedIRListSnapshot& OutRebound) const noexcept;
+  uint32_t AcquireGuestBlob(const uint8_t* Ptr, size_t Len, uint64_t Hash);
+  void ReleaseGuestBlob(uint32_t& Idx) noexcept;
+  [[nodiscard]] const uint8_t* SlotP1Ptr(const SlotNode& N) const noexcept;
+  [[nodiscard]] const uint8_t* SlotP2Ptr(const SlotNode& N) const noexcept;
 
   size_t MaxEntries_ {ColdFrontendReuseCache::kDefaultMaxEntries};
   size_t MaxTotalBytes_ {ColdFrontendReuseCache::kDefaultMaxTotalBytes};
@@ -715,6 +721,15 @@ private:
   mutable size_t InMemLZRawScratchCap_ {0};
   mutable std::unique_ptr<uint8_t[]> InMemLZCompScratch_ {};
   mutable size_t InMemLZCompScratchCap_ {0};
+  struct GuestBlobEntry {
+    uint64_t Hash {0};
+    uint32_t Len {0};
+    uint32_t RefCount {0};
+    std::unique_ptr<uint8_t[]> Bytes {};
+  };
+  std::vector<GuestBlobEntry> GuestBlobPool_ {};
+  std::vector<uint32_t> GuestBlobFree_ {};
+  size_t GuestBlobPoolBytes_ {0};
   size_t EvictsSinceBloomRefresh_ {0};
   uint64_t BloomRefreshCount_ {0};
   std::vector<SlotNode> Slots_ {};   // Flat intrusive LRU (zero per-entry node heap allocs).

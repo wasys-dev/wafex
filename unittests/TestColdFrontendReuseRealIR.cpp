@@ -10971,7 +10971,7 @@ int main() {
                     CountC, MemBefore, MemAfter, MemRatio, RebindUsPerFn,
                     Exec6OffMs, Exec6OnMs, SteadyAllocs55, MissAllocs55, Exact55, CountC);
         std::fflush(stdout);
-        CHECK(Tight6MiBOk);
+        CHECK(Tight6MiBOk && MemAfter <= (MemBefore * 45U) / 100U);
         CHECK(ProcDLZ.ImportBatch(C2LZ.data(), C2LZ.size(), &IT, 4554ULL));
         CHECK(ProcDLZ.Size() == StoredC);
         std::vector<uint8_t> BadLZ = C3LZ; BadLZ[BadLZ.size() / 2U] ^= 0x01U;
