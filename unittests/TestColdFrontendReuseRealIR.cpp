@@ -14152,7 +14152,16 @@ int main() {
                           auto TP0 = Clock54::now();
                           for (size_t PI = 0U; PI < PKeys.size(); ++PI) {
                             uint64_t HintP2 = 0ULL;
-                            CHECK(ProcB6K.PeekRequiredBranchPagePC(PKeys[PI], HintP2, &PiePol54) && HintP2 == PExp[PI]);
+                            const bool PH = ProcB6K.PeekRequiredBranchPagePC(PKeys[PI], HintP2, &PiePol54);
+                            if (!PH || HintP2 != PExp[PI]) {
+                              std::printf("[DIAG-W465-PEEK-FAIL] path=%s idx=%zu/%zu eoff=0x%llx maplen=0x%zx ph=%d hint=0x%llx exp=0x%llx\n",
+                                          Path.c_str(), PI, PKeys.size(),
+                                          static_cast<unsigned long long>(PKeys[PI].EntryPC - BE), MapLen,
+                                          PH ? 1 : 0, static_cast<unsigned long long>(HintP2),
+                                          static_cast<unsigned long long>(PExp[PI]));
+                              std::fflush(stdout);
+                            }
+                            CHECK(PH && HintP2 == PExp[PI]);
                           }
                           PeekTotalUs6K += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TP0).count() / 1e3;
                           PeekCnt6K += PKeys.size();
