@@ -8911,7 +8911,8 @@ int main() {
     }
     CHECK(Sess1024.Size() == 1024U);
 
-    // Warm Sc1024 to max template size before steady-state 1024-hit measurement.
+    // Restore T16 OriginalRIP after template-reuse loops and warm Sc1024.
+    T16.RestoreIRListView().GetHeader()->OriginalRIP = MainB[0] + 0x700U;
     CHECK(TryRebindFrontendIRToPCInto(T16, MainB[0] + 0x700U, MainB[0] + 0x700U, PiePolicy, Sc1024));
     void* SDP1024 = Sc1024.Data.get(); void* SLP1024 = Sc1024.ListData.get();
     const size_t SDC1024 = Sc1024.DataCapacity; const size_t SLC1024 = Sc1024.ListCapacity;
