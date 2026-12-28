@@ -11468,9 +11468,10 @@ int main() {
             // Mixed-format compatibility: raw (Flags==0) + ZeroSkip8 + LZ77 + BlobPool into ONE InMemLZ cache!
             bool MixedOk = false;
             {
-              ColdProbeFallbackReuseSession MixSrc(64U, 4ULL * 1024ULL * 1024ULL);
+              ColdProbeFallbackReuseSession MixSrc(kMaxE2000, kMaxB2000);
               size_t MI = 0U;
               CHECK(MixSrc.ImportBatch(Agg50.Bins54[0].CfirBlob.data(), Agg50.Bins54[0].CfirBlob.size(), &MI, 4572ULL));
+              CHECK(MixSrc.Size() == Agg50.Bins54[0].StoredCount);
               std::vector<uint8_t> RawZ, ZsZ;
               CHECK(MixSrc.ExportBatchSince(0ULL, RawZ));
               // Encode RawZ payload with canonical ZeroSkip8 (Flags = kPortableFlagZeroSkip = 1).
