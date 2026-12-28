@@ -343,6 +343,9 @@ bool CapturedIRListSnapshot::CaptureIRListViewInto(const FEXCore::IR::IRListView
   OutSnapshot.VerifiedMarkerCount = Meta.VerifiedMarkerCount;
   OutSnapshot.MultiblockClosed = Meta.MultiblockClosed;
   OutSnapshot.ProducerMaxInstructions = Meta.ProducerMaxInstructions;
+  OutSnapshot.CallSiteInsns = Meta.CallSiteInsns;
+  OutSnapshot.CallSiteBytes = Meta.CallSiteBytes;
+  OutSnapshot.CallSiteTarget = Meta.CallSiteTarget;
   OutSnapshot.SnapshotMarkerFlags = Meta.SnapshotMarkerFlags;
   return true;
 }
