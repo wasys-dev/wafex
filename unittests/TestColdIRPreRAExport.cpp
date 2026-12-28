@@ -1095,11 +1095,15 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   struct LocalSigDelegator final : public FEXCore::SignalDelegator {};
   struct LocalSysHandler final : public FEXCore::HLE::SyscallHandler {
     uint64_t Base {0};
+    uint64_t Base2 {0};
     void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
     FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
         FEXCore::Core::InternalThreadState*, uint64_t Address) override {
       if (Address >= Base && Address - Base < 4096ULL) {
         return {Base, 4096ULL, false};
+      }
+      if (Base2 != 0 && Address >= Base2 && Address - Base2 < 4096ULL) {
+        return {Base2, 4096ULL, false};
       }
       return {0, 0, false};
     }
@@ -1120,6 +1124,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
   LocalSigDelegator SigDel;
   LocalSysHandler SysH;
   SysH.Base = CodeBase;
+  SysH.Base2 = CodeBase2;
   FEXCore::HostFeatures HF = FEX::FetchHostFeatures();
   FEX::ApplyWasmHostFeatures(HF);
   HF.SupportsCodeByteValidation = false;
