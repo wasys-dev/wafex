@@ -2380,12 +2380,16 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
   if (EnableInMemoryLZ_ &&
       ValidateBufferGeometry(IRView.GetData(), IRView.GetDataSize(),
                              IRView.GetListData(), IRView.GetListSize()) &&
+      (IRView.GetDataSize() + IRView.GetListSize()) >= MinLZRawBytes_ &&
       CompressRawIRIntoScratch(
           reinterpret_cast<const uint8_t*>(IRView.GetData()), IRView.GetDataSize(),
           reinterpret_cast<const uint8_t*>(IRView.GetListData()), IRView.GetListSize(),
           PreCompLen)) {
+    const size_t RawIRBytes = IRView.GetDataSize() + IRView.GetListSize();
     const size_t LZTotal = PreCompLen;
-    if (LZTotal < NeedBytes) {
+    if (LZTotal < NeedBytes &&
+        static_cast<uint64_t>(PreCompLen) * 100ULL <=
+            static_cast<uint64_t>(RawIRBytes) * static_cast<uint64_t>(MaxLZCompPct_)) {
       NeedBytes = LZTotal;
       UseLZSlot = true;
     }
@@ -4245,6 +4249,11 @@ inline void CopyLZMatchFast16(uint8_t* OutPtr, size_t Dist, size_t MatchLen) noe
       std::memcpy(OutPtr, Src, 16U);
       return;
     }
+    if (MatchLen <= 32U) {
+      std::memcpy(OutPtr, Src, 16U);
+      std::memcpy(OutPtr + MatchLen - 16U, Src + MatchLen - 16U, 16U);
+      return;
+    }
     size_t K = 0U;
     do {
       std::memcpy(OutPtr + K, Src + K, 16U);
@@ -4417,6 +4426,9 @@ bool DecompressLZ77Raw(const uint8_t* In, size_t InSize, size_t RawLen, uint8_t*
         std::memcpy(OutPtr, InPtr, 8U);
       } else if (LitLen <= 16U) {
         std::memcpy(OutPtr, InPtr, 16U);
+      } else if (LitLen <= 32U) {
+        std::memcpy(OutPtr, InPtr, 16U);
+        std::memcpy(OutPtr + LitLen - 16U, InPtr + LitLen - 16U, 16U);
       } else {
         std::memcpy(OutPtr, InPtr, LitLen);
       }
@@ -4528,6 +4540,9 @@ bool DecompressLZ77ToSplitRaw(const uint8_t* In, size_t InSize,
           std::memcpy(OutPtr, InPtr, 8U);
         } else if (LitLen <= 16U) {
           std::memcpy(OutPtr, InPtr, 16U);
+        } else if (LitLen <= 32U) {
+          std::memcpy(OutPtr, InPtr, 16U);
+          std::memcpy(OutPtr + LitLen - 16U, InPtr + LitLen - 16U, 16U);
         } else {
           std::memcpy(OutPtr, InPtr, LitLen);
         }
@@ -6648,7 +6663,11 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
     const bool P1Sliced = (EH.Page1SpanOffset > 0U) || (EH.Page1SpanBytes < EH.RegionCodeSize);
     const bool P2Sliced = HasPage2 && (EH.Page2SpanBytes > 0U) &&
         ((EH.Page2SpanOffset > 0U) || (EH.Page2SpanBytes < EH.Page2Size));
-    const bool DirectLZ = EnableInMemoryLZ_ && (IRIsLZ == 1U);
+    const size_t RawIRBytes = static_cast<size_t>(EH.DataSize) + static_cast<size_t>(EH.ListSize);
+    const bool DirectLZ = EnableInMemoryLZ_ && (IRIsLZ == 1U) &&
+        RawIRBytes >= MinLZRawBytes_ &&
+        (static_cast<uint64_t>(IRWireLen) * 100ULL <=
+         static_cast<uint64_t>(RawIRBytes) * static_cast<uint64_t>(MaxLZCompPct_));
     const size_t TotalGuest = static_cast<size_t>(EH.Page1SpanBytes) + static_cast<size_t>(EH.Page2SpanBytes);
     const size_t DataOff = AlignUp16(TotalGuest);
     const size_t ListOff = DataOff + AlignUp16(static_cast<size_t>(EH.DataSize));

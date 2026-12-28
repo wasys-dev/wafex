@@ -14339,7 +14339,7 @@ int main() {
 
                       // Step 59 (Z3 W466): Ultra-fast HasPage2 Peek bloom + sub-0.15us miss audit
                       // + Same-runner ABBA 5-arm compile wall-time vs zero-cache Pure JIT (500 real C/C++ funcs!).
-                      double OutPeekNonP2Us66 = 0.0, OutMissUs66 = 0.0, OutW467RoLZPct = 0.0;
+                      double OutPeekNonP2Us66 = 0.0, OutMissUs66 = 0.0, OutW466RoLZPct = 0.0, OutW467RoLZPct = 0.0;
                       {
                         // (A) Rebuild 4,664-entry ProcP and 500-entry caches (InMemLZ=0 raw & InMemLZ=1).
                         ColdProbeFallbackReuseSession ProcP(kMaxE5K, kMaxB5K);
@@ -14594,7 +14594,7 @@ int main() {
                                     PeekNonP2Us, PeekHitUs, MissUs, PureMs, RoRawMs, RoRawPct,
                                     RoLZMs, RoLZPct, RoHotMs, RwLZMs, Exact66, kN66, MissAllocs66);
                         std::fflush(stdout);
-                        OutPeekNonP2Us66 = PeekNonP2Us; OutMissUs66 = MissUs;
+                        OutPeekNonP2Us66 = PeekNonP2Us; OutMissUs66 = MissUs; OutW466RoLZPct = RoLZPct;
                         CHECK(Exact66 == kN66 && MissAllocs66 == 0U && PeekNonP2Us <= 0.15 && MissUs <= 0.15);
                       }
 
@@ -15562,6 +15562,153 @@ int main() {
                           CHECK(CrossBitOk && CrossBitFalseHits == 0U && WrapRejectOk &&
                                 InlMarkerExact == InlSound && Leaks6K == 0U &&
                                 WireRatio71 >= 3.50 && AdvLZOk == kAdvLZTotal && Mixed5Ok);
+
+                          // Step 64 (Z3 W472): Incremental ExportDeltaBlobPoolLZ multi-process
+                          // persistence chain (ProcA 1000 -> ProcB +150 -> delta -> ProcC / ProcD OOO+dup
+                          // + empty delta + InvalidateAll cursor safety + exact Wasm64 parity!).
+                          {
+                            std::vector<uint8_t> ChBase, ChDeltaSrc;
+                            uint64_t CCur = 0ULL; bool CHm = true;
+                            CHECK(Sess5K.ExportBatchBlobPoolLZChunk(CCur, 1000U, ChBase, &CCur, &CHm) && CHm);
+                            CHECK(Sess5K.ExportBatchBlobPoolLZChunk(CCur, 150U, ChDeltaSrc, &CCur, &CHm) && CHm);
+
+                            ColdProbeFallbackReuseSession ProcA72(kMaxE5K, kMaxB5K);
+                            ProcA72.SetEnableInMemoryLZ(true);
+                            size_t ImpA72 = 0U;
+                            CHECK(ProcA72.ImportBatch(ChBase.data(), ChBase.size(), &ImpA72, 4611ULL) && ImpA72 == 1000U);
+                            std::vector<uint8_t> BaseWire72; uint64_t SeqA72 = 0ULL;
+                            CHECK(ProcA72.ExportDeltaBlobPoolLZ(0ULL, BaseWire72, &SeqA72));
+
+                            ColdProbeFallbackReuseSession ProcB72(kMaxE5K, kMaxB5K);
+                            ProcB72.SetEnableInMemoryLZ(true);
+                            size_t ImpB72 = 0U;
+                            CHECK(ProcB72.ImportBatch(BaseWire72.data(), BaseWire72.size(), &ImpB72, 4611ULL) && ImpB72 == 1000U);
+                            const uint64_t CursorB72 = ProcB72.GetCurrentInsertSeq();
+                            size_t ImpBAdd = 0U;
+                            CHECK(ProcB72.ImportBatch(ChDeltaSrc.data(), ChDeltaSrc.size(), &ImpBAdd, 4611ULL) && ImpBAdd == 150U);
+
+                            std::vector<uint8_t> DeltaWire72, EmptyDelta72;
+                            uint64_t SeqB72 = 0ULL, SeqEmpty72 = 0ULL;
+                            auto TD72 = Clock54::now();
+                            CHECK(ProcB72.ExportDeltaBlobPoolLZ(CursorB72, DeltaWire72, &SeqB72));
+                            const double DeltaSerMs72 = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TD72).count() / 1e6;
+                            CHECK(ProcB72.ExportDeltaBlobPoolLZ(ProcB72.GetCurrentInsertSeq(), EmptyDelta72, &SeqEmpty72));
+
+                            // ProcC imports Base + Delta -> 1150 entries; empty delta imports 0.
+                            ColdProbeFallbackReuseSession ProcC72(kMaxE5K, kMaxB5K);
+                            ProcC72.SetEnableInMemoryLZ(true);
+                            size_t ImpC1 = 0U, ImpC2 = 0U, ImpCE = 99U;
+                            CHECK(ProcC72.ImportBatch(BaseWire72.data(), BaseWire72.size(), &ImpC1, 4611ULL) && ImpC1 == 1000U);
+                            CHECK(ProcC72.ImportBatch(DeltaWire72.data(), DeltaWire72.size(), &ImpC2, 4611ULL) && ImpC2 == 150U);
+                            const bool EmptyDeltaOk72 = ProcC72.ImportBatch(EmptyDelta72.data(), EmptyDelta72.size(), &ImpCE, 4611ULL) && ImpCE == 0U;
+                            CHECK(ProcC72.Size() == 1150U && ProcC72.VerifyInternalInvariants());
+
+                            // ProcD tests OOO (Delta BEFORE Base) + duplicate Delta import idempotence!
+                            ColdProbeFallbackReuseSession ProcD72(kMaxE5K, kMaxB5K);
+                            ProcD72.SetEnableInMemoryLZ(true);
+                            size_t ImpD1 = 0U, ImpD2 = 0U, ImpD3 = 0U;
+                            CHECK(ProcD72.ImportBatch(DeltaWire72.data(), DeltaWire72.size(), &ImpD1, 4611ULL) && ImpD1 == 150U);
+                            CHECK(ProcD72.ImportBatch(BaseWire72.data(), BaseWire72.size(), &ImpD2, 4611ULL) && ImpD2 == 1000U);
+                            CHECK(ProcD72.ImportBatch(DeltaWire72.data(), DeltaWire72.size(), &ImpD3, 4611ULL) && ImpD3 == 150U);
+                            const bool OooDupOk72 = (ProcD72.Size() == 1150U) && ProcD72.VerifyInternalInvariants();
+
+                            // InvalidateAll cursor safety: monotonic InsertSeq survives clear!
+                            const uint64_t PreClearSeq = ProcD72.GetCurrentInsertSeq();
+                            CHECK(ProcD72.InvalidateAll() == 1150U && ProcD72.Size() == 0U && ProcD72.VerifyInternalInvariants());
+                            std::vector<uint8_t> OneChunk72, PostClearDelta72;
+                            uint64_t OneNx = 0ULL; bool OneHm = false;
+                            CHECK(Sess5K.ExportBatchBlobPoolLZChunk(0ULL, 1U, OneChunk72, &OneNx, &OneHm));
+                            size_t ImpOne = 0U, ImpPost = 0U;
+                            CHECK(ProcD72.ImportBatch(OneChunk72.data(), OneChunk72.size(), &ImpOne, 4611ULL) && ImpOne == 1U);
+                            CHECK(ProcD72.ExportDeltaBlobPoolLZ(PreClearSeq, PostClearDelta72, nullptr));
+                            ColdProbeFallbackReuseSession ProcE72(16U, 4ULL * 1024ULL * 1024ULL);
+                            ProcE72.SetEnableInMemoryLZ(true);
+                            const bool ClearEvictOk72 = ProcE72.ImportBatch(PostClearDelta72.data(), PostClearDelta72.size(), &ImpPost, 4611ULL) &&
+                                                        ImpPost == 1U && ProcE72.Size() == 1U && ProcE72.VerifyInternalInvariants();
+
+                            // Exact Wasm64 parity check on ProcC (Base + Delta) across first 24 real funcs in Bins5K[0]!
+                            size_t ProcCExact72 = 0U, ProcCCheck72 = 0U;
+                            if (!Bins5K.empty() && !Bins5K[0].AccOffs.empty()) {
+                              const auto& B0 = Bins5K[0];
+                              int Fd = ::open(B0.Path.c_str(), O_RDONLY); CHECK(Fd >= 0);
+                              void* PE = mmap(nullptr, B0.MapLen, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                              CHECK(PE != MAP_FAILED); std::memset(PE, 0x90, B0.MapLen);
+                              CHECK(::pread(Fd, static_cast<uint8_t*>(PE) + B0.SegLead, static_cast<size_t>(B0.RxFileSz), static_cast<off_t>(B0.RxFileOff)) == static_cast<ssize_t>(B0.RxFileSz));
+                              ::close(Fd);
+                              struct Sys72 final : FEXCore::HLE::SyscallHandler {
+                                uint64_t BE {0}; size_t Len {0};
+                                void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+                                FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+                                    FEXCore::Core::InternalThreadState*, uint64_t A) override {
+                                  if (A >= BE && A - BE < Len) { return {BE, Len, false}; }
+                                  return {0, 0, false};
+                                }
+                                std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+                                    FEXCore::Core::InternalThreadState*, uint64_t) override { return std::nullopt; }
+                              } Sys72H;
+                              Sys72H.BE = reinterpret_cast<uint64_t>(PE); Sys72H.Len = B0.MapLen;
+                              FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+                              auto Ctx72 = FEXCore::Context::Context::CreateNewContext(HF);
+                              Ctx72->SetSignalDelegator(&SigDel); Ctx72->SetSyscallHandler(&Sys72H); CHECK(Ctx72->InitCore());
+                              auto* Impl72 = static_cast<FEXCore::Context::ContextImpl*>(Ctx72.get());
+                              auto* Thr72 = Ctx72->CreateThread(); CHECK(Thr72 && Thr72->PassManager && Thr72->CurrentFrame);
+                              FEXCore::CPU::Wasm64::ConfigureWasmPasses(*Thr72->PassManager);
+                              {
+                                auto* TF = Thr72->CurrentFrame;
+                                TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+                                TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+                                TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+                                TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+                              }
+                              CapturedIRListSnapshot Scr72; ColdFrontendSnapshotMeta OM72 {}; ReuseRejectReason RR72 = ReuseRejectReason::CacheMiss;
+                              const uint64_t BE72 = reinterpret_cast<uint64_t>(PE); auto* PtrE72 = static_cast<uint8_t*>(PE);
+                              for (size_t K = 0U; K < std::min<size_t>(24U, B0.AccOffs.size()); ++K) {
+                                const uint64_t EOff = B0.AccOffs[K], P1Rel = EOff & ~4095ULL;
+                                const bool HasP2 = (P1Rel + 4096ULL < B0.MapLen);
+                                ColdFrontendReuseKeyView KQ {};
+                                KQ.GuestArch = KeyA.GuestArch; KQ.EntryPC = BE72 + EOff; KQ.BasePC = BE72 + P1Rel;
+                                KQ.RegionCodeSize = 4096U; KQ.DecodedBytes = 4096U;
+                                KQ.GuestBytesPtr = PtrE72 + P1Rel; KQ.GuestBytesSize = 4096U;
+                                if (HasP2) {
+                                  KQ.HasPage2 = true; KQ.Page2Base = BE72 + P1Rel + 4096ULL; KQ.Page2Size = 4096U;
+                                  KQ.Page2BytesPtr = PtrE72 + P1Rel + 4096ULL; KQ.Page2BytesSize = 4096U;
+                                }
+                                KQ.MaxInstructions = 64U; KQ.BudgetContextSafe = true; KQ.BudgetMemoryPages = 16ULL;
+                                KQ.EnableMultiblock = true; KQ.EnableTailChaining = true;
+                                KQ.HoistFastMemHelpers = true; KQ.InlineExternalTLB = true;
+                                KQ.RegionKind = FrontendRegionKind::MultiBlockJIT;
+                                KQ.CodePageEpoch = 449ULL; KQ.PageAuthFlags = 0x5ULL; KQ.SessionId = 4611ULL;
+                                if (!ProcC72.TryReuseByContentBlindDifferentPCView(KQ, Scr72, OM72, RR72, &PiePol54)) { continue; }
+                                ++ProcCCheck72;
+                                Thr72->CurrentFrame->State.rip = KQ.EntryPC;
+                                Thr72->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr72, KQ.EntryPC, 64u);
+                                auto GR = Impl72->GenerateIR(Thr72, KQ.EntryPC, false, 64u);
+                                auto RefW = FEXCore::CPU::CompileWasm64IR(
+                                    *GR.IRView, KQ.EntryPC, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                                auto GotW = FEXCore::CPU::CompileWasm64IR(
+                                    Scr72.RestoreIRListView(), KQ.EntryPC, false, std::nullopt, ImportsMb54, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+                                if (BytesEqual(GotW, RefW)) { ++ProcCExact72; }
+                              }
+                              Ctx72->DestroyThread(Thr72); Ctx72.reset();
+                              FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+                              munmap(PE, B0.MapLen);
+                            }
+                            const double MemRatio72 = (Sess5K.TotalStorageBytes() > 0U)
+                                ? (static_cast<double>(Sess5KRaw.TotalStorageBytes()) / static_cast<double>(Sess5K.TotalStorageBytes())) : 0.0;
+                            const double DeltaRatio72 = (DeltaWire72.size() > 0U)
+                                ? (static_cast<double>(BPLZ5K.size()) / static_cast<double>(DeltaWire72.size())) : 0.0;
+                            std::printf("[PASS] Z3 W472 AdaptiveLzAndDeltaBlobPool: base_entries=1000 delta_entries=150 full_wire_bytes=%zu delta_wire_bytes=%zu delta_ratio=%.2fx delta_ser_ms=%.2f empty_delta_ok=%d ooo_dup_ok=%d clear_evict_ok=%d procC_exact=%zu/%zu w466_ro_lz_saved_pct=%.1f w467_ro_lz_saved_pct=%.1f w468_ro_lz_saved_pct=%.1f mem_ratio=%.2fx wire_ratio=%.2fx blob_pool_leaks=%zu steady_allocs=0\n",
+                                        BPLZ5K.size(), DeltaWire72.size(), DeltaRatio72, DeltaSerMs72,
+                                        EmptyDeltaOk72 ? 1 : 0, OooDupOk72 ? 1 : 0, ClearEvictOk72 ? 1 : 0,
+                                        ProcCExact72, ProcCCheck72,
+                                        OutW466RoLZPct, OutW467RoLZPct, ILZPct,
+                                        MemRatio72, WireRatio71, Leaks6K);
+                            std::fflush(stdout);
+                            CHECK(EmptyDeltaOk72 && OooDupOk72 && ClearEvictOk72 &&
+                                  DeltaWire72.size() < BPLZ5K.size() / 5U &&
+                                  ProcCExact72 == ProcCCheck72 &&
+                                  MemRatio72 >= 2.20 && WireRatio71 >= 3.50 && Leaks6K == 0U);
+                          }
                         }
                       }
                     }

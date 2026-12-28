@@ -534,6 +534,16 @@ public:
   [[nodiscard]] uint64_t CurrentInsertSeq() const noexcept {
     return (NextInsertSeq_ > 1ULL) ? (NextInsertSeq_ - 1ULL) : 0ULL;
   }
+  [[nodiscard]] uint64_t GetCurrentInsertSeq() const noexcept {
+    return CurrentInsertSeq();
+  }
+  // Incremental delta export using the exact existing BlobPoolLZ wire format
+  // (emits only live slots with InsertSeq > SinceSeq; zero decoder bump — Z3 W472).
+  [[nodiscard]] bool ExportDeltaBlobPoolLZ(uint64_t SinceSeq,
+                                           std::vector<uint8_t>& OutBlob,
+                                           uint64_t* OutMaxSeq = nullptr) const {
+    return ExportBatchBlobPoolLZSince(SinceSeq, OutBlob, OutMaxSeq);
+  }
   [[nodiscard]] bool ImportBatch(const uint8_t* Data,
                                  size_t Size,
                                  size_t* OutImportedCount = nullptr,
@@ -607,6 +617,13 @@ public:
   [[nodiscard]] size_t Capacity() const noexcept { return MaxEntries_; }
   void SetEnableInMemoryLZ(bool Enable) noexcept { EnableInMemoryLZ_ = Enable; }
   [[nodiscard]] bool IsInMemoryLZEnabled() const noexcept { return EnableInMemoryLZ_; }
+  // Adaptive in-memory LZ77 thresholds (default: MinRawBytes=0, MaxCompPct=85):
+  // skips compressing tiny (<MinRawBytes) or low-gain (>MaxCompPct%) IRs so they
+  // bypass LZ77 decode on every hit while keeping high memory/wire ratios (Z3 W472).
+  void SetInMemoryLZThresholds(size_t MinRawBytes, uint8_t MaxCompPct) noexcept {
+    MinLZRawBytes_ = MinRawBytes;
+    MaxLZCompPct_ = (MaxCompPct > 100U) ? 100U : MaxCompPct;
+  }
   // Opt-in (default 0 / OFF) bounded decoded-entry LRU cache for InMemLZ hot hits (Z3 W460).
   void SetHotDecodedCapacity(size_t MaxEntries);
   [[nodiscard]] size_t GetHotDecodedCapacity() const noexcept { return HotDecodedCap_; }
@@ -797,6 +814,8 @@ private:
   bool PageBloomSaturated_ {false};
   bool EnableDiffPCIndex_ {true};
   bool EnableInMemoryLZ_ {false};
+  size_t MinLZRawBytes_ {0};
+  uint8_t MaxLZCompPct_ {85};
   mutable std::unique_ptr<uint8_t[]> InMemLZScratch_ {};
   mutable size_t InMemLZScratchCap_ {0};
   mutable std::unique_ptr<uint8_t[]> InMemLZRawScratch_ {};
