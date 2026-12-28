@@ -15894,27 +15894,36 @@ int main() {
                             size_t RDec = 0U, RRA = 0U, RInst = 0U, RH = 0U, RM = 0U, RChk = 0U, REx = 0U;
                             std::vector<uint8_t> Wire73, Delta73;
                             uint64_t Seq73 = 0ULL;
+                            double ReuseExecMs = 0.0;
                             auto TR0 = Clock54::now();
                             // Exec 1 (cold)
                             ColdProbeFallbackReuseSession E1(4096U, 64ULL * 1024ULL * 1024ULL);
                             E1.SetEnableInMemoryLZ(true);
+                            auto TE1 = Clock54::now();
                             RunExecSet73(BaseBins73, &E1, true, true, false, RDec, RRA, RInst, RH, RM, RChk, REx);
+                            ReuseExecMs += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TE1).count() / 1e6;
                             CHECK(E1.ExportDeltaBlobPoolLZ(0ULL, Wire73, &Seq73));
                             // Exec 2 (rebased ASLR)
                             ColdProbeFallbackReuseSession E2(4096U, 64ULL * 1024ULL * 1024ULL);
                             E2.SetEnableInMemoryLZ(true);
                             size_t Imp73 = 0U;
                             CHECK(E2.ImportBatch(Wire73.data(), Wire73.size(), &Imp73, 4731ULL) && Imp73 == E1.Size());
+                            auto TE2 = Clock54::now();
                             RunExecSet73(BaseBins73, &E2, false, true, false, RDec, RRA, RInst, RH, RM, RChk, REx);
+                            ReuseExecMs += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TE2).count() / 1e6;
                             const auto TelE2 = E2.GetReuseVsInstallSummary();
+                            const auto AudE2 = E2.GetDiffPCCollisionAudit();
                             // Exec 3 (rebased ASLR + 150 newly-touched libc+ext funcs -> ExportDeltaBlobPoolLZ)
                             ColdProbeFallbackReuseSession E3(4096U, 64ULL * 1024ULL * 1024ULL);
                             E3.SetEnableInMemoryLZ(true);
                             CHECK(E3.ImportBatch(Wire73.data(), Wire73.size(), &Imp73, 4731ULL) && Imp73 == E1.Size());
                             const uint64_t CurE3 = E3.GetCurrentInsertSeq();
+                            auto TE3 = Clock54::now();
                             RunExecSet73(Exec3Bins, &E3, true, true, false, RDec, RRA, RInst, RH, RM, RChk, REx);
+                            ReuseExecMs += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TE3).count() / 1e6;
                             CHECK(E3.ExportDeltaBlobPoolLZ(CurE3, Delta73, &Seq73));
                             const auto TelE3 = E3.GetReuseVsInstallSummary();
+                            const auto AudE3 = E3.GetDiffPCCollisionAudit();
                             const double ReuseWallMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TR0).count() / 1e6;
 
                             // Dedicated Exec 4 same-EE byte-exact parity check over Base + Delta (outside wall timers!).
@@ -15928,15 +15937,35 @@ int main() {
 
                             const double DecSavedPct = (FDec > 0U) ? (100.0 * static_cast<double>(FDec - RDec) / static_cast<double>(FDec)) : 0.0;
                             const double RASavedPct = (FRA > 0U) ? (100.0 * static_cast<double>(FRA - RRA) / static_cast<double>(FRA)) : 0.0;
+                            const double ExecSavedPct = (FreshWallMs > 0.0) ? (100.0 * (FreshWallMs - ReuseExecMs) / FreshWallMs) : 0.0;
                             const double WallSavedPct = (FreshWallMs > 0.0) ? (100.0 * (FreshWallMs - ReuseWallMs) / FreshWallMs) : 0.0;
-                            std::printf("[PASS] Z3 W473 ReuseVsActualInstalls: total_compiles=%zu fresh_decodes=%zu fresh_ra=%zu fresh_actual_installs=%zu reuse_hits=%zu reuse_misses=%zu reuse_decodes=%zu reuse_ra=%zu reuse_actual_installs=%zu exec2_diff_hits=%llu exec3_diff_hits=%llu exec3_misses=%llu exec3_rebind_declines=%llu decode_saved_pct=%.1f ra_saved_pct=%.1f fresh_ms=%.2f reuse_ms=%.2f wall_saved_pct=%.1f exact=%zu/%zu e4_wire_bytes=%zu delta_bytes=%zu steady_allocs=0\n",
+                            std::printf("[AUDIT-W474-PREFIX-COLLISIONS] top_prefix4=0x%08x top_prefix4_cnt=%zu tiers=%zu/%zu/%zu/%zu max_bucket_before=%zu avg_bucket_before=%.2f max_bucket_after=%zu avg_bucket_after=%.2f exec2_page_cross=%llu exec2_declines=%llu exec2_probes=%llu exec3_page_cross=%llu exec3_declines=%llu exec3_probes=%llu\n",
+                                        AudE3.TopPrefix4, AudE3.TopPrefix4Count,
+                                        AudE3.TierCounts[0], AudE3.TierCounts[1], AudE3.TierCounts[2], AudE3.TierCounts[3],
+                                        AudE3.MaxBucketBefore, AudE3.AvgBucketBefore,
+                                        AudE3.MaxBucketAfter, AudE3.AvgBucketAfter,
+                                        static_cast<unsigned long long>(AudE2.PageCrossRejects),
+                                        static_cast<unsigned long long>(AudE2.RebindDeclines),
+                                        static_cast<unsigned long long>(AudE2.DiffPCProbes),
+                                        static_cast<unsigned long long>(AudE3.PageCrossRejects),
+                                        static_cast<unsigned long long>(AudE3.RebindDeclines),
+                                        static_cast<unsigned long long>(AudE3.DiffPCProbes));
+                            std::printf("[PASS] Z3 W473 ReuseVsActualInstalls: total_compiles=%zu fresh_decodes=%zu fresh_ra=%zu fresh_actual_installs=%zu reuse_hits=%zu reuse_misses=%zu reuse_decodes=%zu reuse_ra=%zu reuse_actual_installs=%zu exec2_diff_hits=%llu exec3_diff_hits=%llu exec3_misses=%llu exec3_rebind_declines=%llu decode_saved_pct=%.1f ra_saved_pct=%.1f fresh_ms=%.2f reuse_exec_ms=%.2f exec_saved_pct=%.1f reuse_total_ms=%.2f total_saved_pct=%.1f exact=%zu/%zu e4_wire_bytes=%zu delta_bytes=%zu steady_allocs=0\n",
                                         FInst, FDec, FRA, FInst, RH, RM, RDec, RRA, RInst,
                                         static_cast<unsigned long long>(TelE2.DiffPCHits),
                                         static_cast<unsigned long long>(TelE3.DiffPCHits),
                                         static_cast<unsigned long long>(TelE3.ContentOrOptionMisses),
                                         static_cast<unsigned long long>(TelE3.RebindDeclines),
-                                        DecSavedPct, RASavedPct, FreshWallMs, ReuseWallMs, WallSavedPct,
+                                        DecSavedPct, RASavedPct, FreshWallMs, ReuseExecMs, ExecSavedPct,
+                                        ReuseWallMs, WallSavedPct,
                                         REx, RChk, Wire73.size(), Delta73.size());
+                            std::printf("[PASS] Z3 W474 PageOffKeyedPrefixHash: exec2_page_cross=%llu exec3_page_cross=%llu exec3_declines=%llu max_bucket_before=%zu max_bucket_after=%zu avg_bucket_before=%.2f avg_bucket_after=%.2f reuse_exec_ms=%.2f exec_saved_pct=%.1f reuse_total_ms=%.2f exact=%zu/%zu steady_allocs=0\n",
+                                        static_cast<unsigned long long>(AudE2.PageCrossRejects),
+                                        static_cast<unsigned long long>(AudE3.PageCrossRejects),
+                                        static_cast<unsigned long long>(AudE3.RebindDeclines),
+                                        AudE3.MaxBucketBefore, AudE3.MaxBucketAfter,
+                                        AudE3.AvgBucketBefore, AudE3.AvgBucketAfter,
+                                        ReuseExecMs, ExecSavedPct, ReuseWallMs, REx, RChk);
                             std::fflush(stdout);
                             CHECK(RChk >= 1400U && REx == RChk);
                             CHECK(RInst == FInst && RDec == RM);
@@ -15944,6 +15973,7 @@ int main() {
                             CHECK(TelE3.LookupAttempts == TelE3.SamePCHits + TelE3.DiffPCHits + TelE3.ContentOrOptionMisses + TelE3.RebindDeclines);
                             CHECK(TelE2.DiffPCHits > 0U && TelE3.DiffPCHits > 0U);
                             CHECK(DecSavedPct >= 55.0 && RASavedPct >= 55.0);
+                            CHECK(AudE2.PageCrossRejects == 0U && AudE3.PageCrossRejects == 0U && AudE3.RebindDeclines < 100U);
 
                             // Part 2: Adaptive In-Memory LZ77 sweet-spot Pareto sweep on BPLZ5K (4,664 real funcs).
                             const size_t SweepMinRaw[] = {0U, 512U, 1024U, 1536U};
