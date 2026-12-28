@@ -89,6 +89,16 @@ struct CapturedIRListSnapshot {
                                               ColdFrontendArtifact& OutArtifact);
   [[nodiscard]] static bool RestoreFromArtifact(const ColdFrontendArtifact& Artifact,
                                                 CapturedIRListSnapshot& OutSnapshot);
+
+  // Strictly fail-closed check authorizing cross-mode common-frontend reuse
+  // from a single-block cold probe into MultiBlockJIT. Returns true ONLY
+  // when !HasPage2, CodeSize > 0, BlockCount == 1, no OP_CONDJUMP/OP_JUMP,
+  // and the single exit is Return, Syscall, non-inlined Call, indirect jump,
+  // or a provably out-of-region direct target.
+  [[nodiscard]] static bool IsIRViewMultiblockClosed(const FEXCore::IR::IRListView& IRView,
+                                                     uint64_t BasePC,
+                                                     uint64_t CodeSize,
+                                                     bool HasPage2) noexcept;
 };
 
 struct ColdProbeFallbackStats {

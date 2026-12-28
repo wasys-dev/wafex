@@ -384,18 +384,39 @@ int main() {
     ImportsMbTail.ResolveTailTarget = 100U;
     ImportsMbTail.TailBlockType = 1U;
 
+    // Verify IsIRViewMultiblockClosed accepts closed BlockA (and fails closed on HasPage2).
+    CHECK(CapturedIRListSnapshot::IsIRViewMultiblockClosed(RestoredView, EntryA, sizeof(BlockACode), false));
+    CHECK(!CapturedIRListSnapshot::IsIRViewMultiblockClosed(RestoredView, EntryA, sizeof(BlockACode), true));
+
     // Fresh multiblock=true + tail_chaining=true baseline on closed BlockA.
-    const bool PrevMb = CtxImpl->Config.Multiblock();
-    CtxImpl->Config.Multiblock.Set(true);
-    Thread->CurrentFrame->State.rip = EntryA;
-    Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, EntryA, 64u);
-    auto GenAMb = CtxImpl->GenerateIR(Thread, EntryA, false, 64u);
-    CtxImpl->Config.Multiblock.Set(PrevMb);
+    // On host (!ARCHITECTURE_wasm64), CONFIG_MULTIBLOCK is read once per ContextImpl.
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    auto MbCtx = FEXCore::Context::Context::CreateNewContext(HF);
+    MbCtx->SetSignalDelegator(&SigDel);
+    MbCtx->SetSyscallHandler(&SysH);
+    CHECK(MbCtx->InitCore());
+    auto* MbCtxImpl = static_cast<FEXCore::Context::ContextImpl*>(MbCtx.get());
+    auto* MbThread = MbCtx->CreateThread();
+    CHECK(MbThread && MbThread->PassManager && MbThread->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*MbThread->PassManager);
+    {
+      auto* TF = MbThread->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+    MbThread->CurrentFrame->State.rip = EntryA;
+    MbThread->FrontendDecoder->SetupDecodeInstructionsAtEntry(MbThread, EntryA, 64u);
+    auto GenAMb = MbCtxImpl->GenerateIR(MbThread, EntryA, false, 64u);
     CHECK(GenAMb.IRView && GenAMb.IRView->PostRA());
     const auto FreshMbTailWasmA = FEXCore::CPU::CompileWasm64IR(
         *GenAMb.IRView, EntryA, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
     CHECK(!FreshMbTailWasmA.FunctionBody.empty());
     TailDiff = !BytesEqual(FreshMbTailWasmA.FunctionBody, FreshWasmA.FunctionBody);
+    MbCtx->DestroyThread(MbThread);
+    MbCtx.reset();
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
 
     // Positive: closed single-block cold probe (backend flags OFF) ->
     // MultiBlockJIT fallback (backend flags ON), lowered with query options.
@@ -447,6 +468,7 @@ int main() {
     Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, EntryC, 64u);
     auto GenCOpen = CtxImpl->GenerateIR(Thread, EntryC, false, 64u);
     CHECK(GenCOpen.IRView && GenCOpen.IRView->PostRA());
+    CHECK(!CapturedIRListSnapshot::IsIRViewMultiblockClosed(*GenCOpen.IRView, EntryC, sizeof(BlockCCode), false));
 
     ColdFrontendReuseKey KeyOpen {};
     KeyOpen.GuestArch = KeyA.GuestArch;
