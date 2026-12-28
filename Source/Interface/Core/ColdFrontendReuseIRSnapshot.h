@@ -266,6 +266,16 @@ struct ColdProbeFallbackStats {
   uint64_t DiffPCProbes {0};
 };
 
+// Zero-alloc summary separating frontend reuse hits (decode/RA skipped) from
+// actual backend Wasm module installs still required (ExternalMM MTrack scope — Z3 W473).
+struct ReuseVsInstallSummary {
+  uint64_t LookupAttempts {0};
+  uint64_t SamePCHits {0};
+  uint64_t DiffPCHits {0};
+  uint64_t ContentOrOptionMisses {0};
+  uint64_t RebindDeclines {0};
+};
+
 // Policy controlling which structurally proven PC-relative shapes are allowed
 // during different-PC frontend IR rebinding. Defaults preserve strict W436
 // conservatism; PIE exact-mode callers may opt into RIP-relative data refs
@@ -636,6 +646,18 @@ public:
   }
   void GetStorageBreakdown(size_t& OutGuestBytes, size_t& OutIRRawBytes,
                            size_t& OutIRStoredBytes, size_t& OutLZCount) const noexcept;
+  [[nodiscard]] ReuseVsInstallSummary GetReuseVsInstallSummary() const noexcept {
+    ReuseVsInstallSummary R {};
+    R.SamePCHits = SessionStats_.ConsumerHits;
+    R.DiffPCHits = SessionStats_.DiffPCHits;
+    R.ContentOrOptionMisses = SessionStats_.ConsumerMisses +
+                              SessionStats_.ConsumerRejects +
+                              SessionStats_.DiffPCMisses;
+    R.RebindDeclines = SessionStats_.DiffPCRejects;
+    R.LookupAttempts = R.SamePCHits + R.DiffPCHits + R.ContentOrOptionMisses +
+                       R.RebindDeclines;
+    return R;
+  }
   void GetGuestBlobPoolStats(size_t& OutLiveBlobs, size_t& OutLiveBytes,
                              size_t& OutSlotCount) const noexcept;
   // Strict internal invariant check for leak audits & stress fuzzing (Z3 W462).

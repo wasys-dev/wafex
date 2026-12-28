@@ -9921,11 +9921,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           HasExplicitLoopBackEdge = true;
         }
       }
-      const bool OpHasDest = (kTempGprMeta[static_cast<size_t>(IROp->Op)] & 0x10u) != 0u;
+      // Z2 W552: Single fused kTempGprMeta lookup replacing out-of-line IR::GetRAArgs()
+      // and L1-resident op filter skipping the 300-line tail switch on common ops.
+      const uint8_t TgpMeta = kTempGprMeta[static_cast<size_t>(IROp->Op)];
+      const bool OpHasDest = (TgpMeta & 0x10u) != 0u;
       if (OpHasDest) {
         MarkDirtyPhysicalRegister(IR::PhysicalRegister(CodeNode));
       }
-      const uint8_t NumArgs = IR::GetRAArgs(IROp->Op);
+      const uint8_t NumArgs = static_cast<uint8_t>(TgpMeta & 0x0Fu);
       for (uint8_t ArgIdx = 0; ArgIdx < NumArgs; ++ArgIdx) {
         const auto Arg = IROp->Args[ArgIdx];
         if (Arg.IsInvalid()) {
@@ -9940,6 +9943,42 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
         }
       }
+      static constexpr auto kAllOpsTailOp = []() constexpr {
+        std::array<uint8_t, 512> T {};
+        for (auto Op : {
+                 IR::IROps::OP_PUSHTWO, IR::IROps::OP_POP, IR::IROps::OP_POPTWO,
+                 IR::IROps::OP_CASPAIR, IR::IROps::OP_LOADMEMPAIR, IR::IROps::OP_DIV,
+                 IR::IROps::OP_UDIV, IR::IROps::OP_CPUID, IR::IROps::OP_XGETBV,
+                 IR::IROps::OP_F64SINCOS, IR::IROps::OP_F80SINCOS, IR::IROps::OP_LOADREGISTER,
+                 IR::IROps::OP_STOREREGISTER, IR::IROps::OP_LOADPF, IR::IROps::OP_STOREPF,
+                 IR::IROps::OP_LOADAF, IR::IROps::OP_STOREAF, IR::IROps::OP_LOADNZCV,
+                 IR::IROps::OP_CONDJUMP, IR::IROps::OP_SELECT, IR::IROps::OP_NZCVSELECT,
+                 IR::IROps::OP_NZCVSELECTINCREMENT, IR::IROps::OP_NZCVSELECTV,
+                 IR::IROps::OP_ADC, IR::IROps::OP_SBB, IR::IROps::OP_ADCZERO,
+                 IR::IROps::OP_STORENZCV, IR::IROps::OP_CONDADDNZCV, IR::IROps::OP_CONDSUBNZCV,
+                 IR::IROps::OP_ADDWITHFLAGS, IR::IROps::OP_SUBWITHFLAGS, IR::IROps::OP_ADDNZCV,
+                 IR::IROps::OP_SUBNZCV, IR::IROps::OP_ADCWITHFLAGS, IR::IROps::OP_SBBWITHFLAGS,
+                 IR::IROps::OP_ADCZEROWITHFLAGS, IR::IROps::OP_ADCNZCV, IR::IROps::OP_SBBNZCV,
+                 IR::IROps::OP_CARRYINVERT, IR::IROps::OP_RMIFNZCV, IR::IROps::OP_SETSMALLNZV,
+                 IR::IROps::OP_TESTNZ, IR::IROps::OP_TESTZ, IR::IROps::OP_CMPPAIRZ,
+                 IR::IROps::OP_ANDWITHFLAGS, IR::IROps::OP_SHIFTFLAGS, IR::IROps::OP_ROTATEFLAGS,
+                 IR::IROps::OP_FCMP, IR::IROps::OP_AXFLAG, IR::IROps::OP_PARITY,
+                 IR::IROps::OP_NEG, IR::IROps::OP_LSHL, IR::IROps::OP_LSHR,
+                 IR::IROps::OP_ASHR, IR::IROps::OP_RDRAND, IR::IROps::OP_MEMCPY,
+                 IR::IROps::OP_WASMREPMEMCPY32, IR::IROps::OP_MEMSET,
+                 IR::IROps::OP_WASMREPMEMSET32, IR::IROps::OP_LOADCONTEXT,
+                 IR::IROps::OP_STORECONTEXT, IR::IROps::OP_LOADCONTEXTPAIR,
+                 IR::IROps::OP_STORECONTEXTPAIR, IR::IROps::OP_LOADCONTEXTINDEXED,
+                 IR::IROps::OP_STORECONTEXTINDEXED, IR::IROps::OP_CONTEXTCLEAR,
+                 IR::IROps::OP_THUNK, IR::IROps::OP_CALLBACKRETURN, IR::IROps::OP_CYCLECOUNTER,
+                 IR::IROps::OP_PROCESSORID, IR::IROps::OP_WASMLOADSEGMENTDESCRIPTOR,
+                 IR::IROps::OP_TELEMETRYSETVALUE}) {
+          const size_t Idx = static_cast<size_t>(Op);
+          if (Idx < T.size()) T[Idx] = 1u;
+        }
+        return T;
+      }();
+      if (kAllOpsTailOp[static_cast<size_t>(IROp->Op)])
       switch (IROp->Op) {
       case IR::IROps::OP_PUSHTWO: {
         const auto* Op = IR.GetOp<IR::IROp_PushTwo>(CodeNode);

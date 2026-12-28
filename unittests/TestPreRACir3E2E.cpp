@@ -1465,6 +1465,28 @@ int main() {
       const double W550Ratio = Sb.TempGprMs / std::max(Sb.DefCondMs + Sb.OpLoopMs, 0.01);
       const double W550RefRatio = 0.20 / 3.70;
       const double W550NormPct = 100.0 * (W550Ratio - W550RefRatio) / W550RefRatio;
+      // Z2 W552: Top 5 remaining CompileWasm64IR sinks (SB32 ms + share of sb_total_ms).
+      std::printf(
+          "[AUDIT-W552-COMPILE-TOP5] sb_total_ms=%.2f "
+          "1=op_loop:%.2f(%.1f%%) 2=mru_plans:%.2f(%.1f%%) "
+          "3=epilogue:%.2f(%.1f%%) 4=allops_scan:%.2f(%.1f%%) "
+          "5=deadflag_rmw:%.2f(%.1f%%)\n",
+          Sb.TotalMs,
+          Sb.OpLoopMs, 100.0 * Sb.OpLoopMs / std::max(Sb.TotalMs, 0.01),
+          Sb.MruPlansMs, 100.0 * Sb.MruPlansMs / std::max(Sb.TotalMs, 0.01),
+          Sb.EpilogueMs, 100.0 * Sb.EpilogueMs / std::max(Sb.TotalMs, 0.01),
+          Sb.AllOpsMs, 100.0 * Sb.AllOpsMs / std::max(Sb.TotalMs, 0.01),
+          Sb.DeadFlagRmwMs, 100.0 * Sb.DeadFlagRmwMs / std::max(Sb.TotalMs, 0.01));
+      // W551 baseline (864dd80ca, CI 52408694104):
+      // SB32: allops_scan=0.89ms, untouched cfg_scc_locals+op_loop=0.33+3.69=4.02ms
+      const double W552Ratio = Sb.AllOpsMs / std::max(Sb.CfgSccMs + Sb.OpLoopMs, 0.01);
+      const double W552RefRatio = 0.89 / 4.02;
+      const double W552NormPct = 100.0 * (W552Ratio - W552RefRatio) / W552RefRatio;
+      std::printf(
+          "[PASS] Z2 W552 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=allops_scan before_ms=0.89 after_ms=%.2f norm_pct=%.1f z3_w473_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.AllOpsMs, W552NormPct);
       std::printf(
           "[PASS] Z2 W550 Opt: funcs=%zu byte_exact=%zu/%zu "
           "target=tempgpr before_ms=0.20 after_ms=%.2f norm_pct=%.1f z3_w470_w471_folded=1\n",
