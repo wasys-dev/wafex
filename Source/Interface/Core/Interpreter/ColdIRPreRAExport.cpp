@@ -6813,7 +6813,7 @@ template<bool AllowMultiBlock>
       return false;
     };
     uint8_t Dropped1[kCir3MaxRecords];
-    std::memset(Dropped1, 0, PassEndInit);
+    std::memset(Dropped1, 0, Records.Count);
     // 1a) Fuse standalone StorePF(t) onto earlier DiscardDst Add/Sub with matching producer.
     if (AnyStorePfOrAf) for (size_t i = 0u; i < PassEndInit; ++i) {
       if (Dropped1[i]) continue;

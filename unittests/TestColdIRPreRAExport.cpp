@@ -3484,21 +3484,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       // strictly verify 100% Pre-RA vs Post-RA parity + CF preservation.
       WafexColdIR2BResult PreEr{}, PostEr{};
       ExecState PreOut{}, PostOut{};
-      const int PreRc = RunCir3Raw(Both.Pre, Entry, InS, nullptr, PreOut, PreEr);
-      if (PreRc != 1) {
-        std::printf("[DIAG-LOOP] PreRc=%d magic=%.4s recs=%u bytes=%zu status=%u next=0x%llx n=%u\n",
-                    PreRc,
-                    Both.Pre.Cir3Bytes.size() >= 4u ? reinterpret_cast<const char*>(Both.Pre.Cir3Bytes.data()) : "?",
-                    Both.Pre.RecordCount, Both.Pre.Cir3Bytes.size(),
-                    PreEr.status, (unsigned long long)PreEr.next_rip, PreEr.completed_insns);
-        std::printf("[DIAG-LOOP-HEX]");
-        for (size_t k = 0; k < Both.Pre.Cir3Bytes.size() && k < 320u; ++k) {
-          std::printf(" %02x", Both.Pre.Cir3Bytes[k]);
-        }
-        std::printf("\n");
-        std::fflush(stdout);
-      }
-      CHECK(PreRc == 1);
+      CHECK(RunCir3Raw(Both.Pre, Entry, InS, nullptr, PreOut, PreEr) == 1);
       CHECK(RunCir3Raw(Both.Post, Entry, InS, nullptr, PostOut, PostEr) == 1);
       CHECK(PreEr.status == PostEr.status && PreEr.next_rip == PostEr.next_rip &&
             PreEr.completed_insns == PostEr.completed_insns);
