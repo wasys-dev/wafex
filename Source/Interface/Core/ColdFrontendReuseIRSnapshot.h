@@ -237,7 +237,60 @@ struct ColdProbeFallbackStats {
   uint64_t ExactRepeatableStores {0};
   uint64_t ExactRepeatableHits {0};
   uint64_t CommonFrontendRepeatableHits {0};
+  uint64_t DiffPCHits {0};
+  uint64_t DiffPCMisses {0};
+  uint64_t DiffPCRejects {0};
 };
+
+// Fail-closed structural PC-rebindability analysis & transform for
+// same-input-bytes / different-load-address cross-exec frontend IR reuse.
+// ZERO numeric value-guessing: OP_CONSTANT and OP_INLINECONSTANT are NEVER
+// rewritten; only IRHeader::OriginalRIP (and ExactExceptionBoundaryPC metadata)
+// are rebased when every op has proven relative/structural provenance.
+enum class FrontendPCRebindRejectReason : uint8_t {
+  None = 0,
+  InvalidIR,
+  NonPostRAOrNull,
+  OriginalRIPMismatch,
+  PatchableGuestOp,
+  PatchSiteNonZero,
+  BreakOrFaultPC,
+  SyscallOrThunk,
+  ValidateCodeBytes,
+  RipRelativeDataRef,
+  CallExitDisallowed,
+  ExitTargetUnproven,
+  OffsetOverflow,
+  DummyOrUnsupportedOp,
+  Compat32Mode,
+};
+
+struct FrontendPCRebindReport {
+  bool Rebindable {false};
+  FrontendPCRebindRejectReason RejectReason {FrontendPCRebindRejectReason::InvalidIR};
+  uint32_t NumEntrypointOffsets {0};
+  uint32_t NumInlineEntrypointOffsets {0};
+  uint32_t NumRipRelDataRefs {0};
+  uint32_t NumCallExits {0};
+  uint32_t NumReturnExits {0};
+  uint32_t NumIndirectExits {0};
+  uint32_t NumDirectExitTargets {0};
+  uint32_t NumConstantsKeptVerbatim {0};
+  uint64_t OriginalRIP {0};
+};
+
+[[nodiscard]] FrontendPCRebindReport AnalyzeFrontendPCRebindability(
+    const FEXCore::IR::IRListView& IRView,
+    uint64_t ExpectedEntryPC = 0ULL,
+    bool AllowRipRelativeData = false) noexcept;
+
+[[nodiscard]] bool TryRebindFrontendIRToPC(
+    const CapturedIRListSnapshot& Source,
+    uint64_t SourceEntryPC,
+    uint64_t TargetEntryPC,
+    CapturedIRListSnapshot& OutRebound,
+    FrontendPCRebindReport* OutReport = nullptr,
+    bool AllowRipRelativeData = false);
 
 // Producer/consumer helper coupling ColdFrontendReuseCache with deep-copied
 // CapturedIRListSnapshot for immediate cold-probe-decline -> JIT-fallback reuse.
@@ -313,6 +366,17 @@ public:
       std::optional<FEXCore::IR::IRListView>& OutView,
       ColdFrontendSnapshotMeta& OutMeta,
       ReuseRejectReason& OutReason);
+
+  // Content-addressed same-bytes / different-load-address cross-exec lookup:
+  // matches ONLY provably PC-rebindable entries (via structural analysis,
+  // zero value-guessing), verifies full guest bytes verbatim, and returns a
+  // fresh rebound snapshot for QueryKey.EntryPC without mutating the cache.
+  [[nodiscard]] bool TryReuseByContentDifferentPCView(
+      const ColdFrontendReuseKeyView& QueryKey,
+      CapturedIRListSnapshot& OutRebound,
+      ColdFrontendSnapshotMeta& OutMeta,
+      ReuseRejectReason& OutReason);
+  [[nodiscard]] size_t ContentIndexTableSize() const noexcept { return ContentIndex_.size(); }
 
   size_t InvalidateAll() noexcept;
   size_t InvalidateByPC(uint64_t PC) noexcept;
@@ -408,11 +472,13 @@ private:
     uint8_t ReuseToken {0}; // Saturating second-chance token (0 for one-shot stores).
     bool Page1SpanSliced {false};
     bool Page2SpanSliced {false};
+    bool PCRebindable {false};
     uint32_t Page1SpanOffset {0};
     uint32_t Page2SpanOffset {0};
     uint64_t InsertSeq {0};
     uint64_t BytesHash {0};
     uint64_t Page2BytesHash {0};
+    uint64_t ContentHash {0};
     DirectSlot Data {};
   };
   static constexpr uint32_t kMaxEvictScan = 4U;
@@ -428,6 +494,8 @@ private:
   void EnsureIndexCapacity();
   void IndexInsert(uint32_t SlotIdx) noexcept;
   void IndexErase(uint32_t SlotIdx, uint64_t OldEntryPC) noexcept;
+  void ContentIndexInsert(uint32_t SlotIdx) noexcept;
+  void ContentIndexErase(uint32_t SlotIdx, uint64_t OldContentHash) noexcept;
   void UnlinkActive(uint32_t Idx) noexcept;
   void PushFrontActive(uint32_t Idx) noexcept;
   void MoveToFront(uint32_t Idx) noexcept;
@@ -457,6 +525,7 @@ private:
   bool PageBloomSaturated_ {false};
   std::vector<SlotNode> Slots_ {};   // Flat intrusive LRU (zero per-entry node heap allocs).
   std::vector<uint32_t> PcIndex_ {}; // Flat power-of-2 open-addressed EntryPC index.
+  std::vector<uint32_t> ContentIndex_ {}; // Secondary (BytesHash+Span+Mode) index for PC-rebindable entries.
   uint32_t Head_ {kInvalidSlotIdx};  // MRU
   uint32_t Tail_ {kInvalidSlotIdx};  // LRU
   uint32_t FreeHead_ {kInvalidSlotIdx};

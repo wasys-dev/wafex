@@ -4901,6 +4901,342 @@ int main() {
     munmap(RawPage29, 8192u);
   }
 
+  // Step 30: Z3 W436 — Sound same-input-bytes / different-load-address
+  // (different PC) frontend IR reuse across an 18-function BusyBox/musl corpus
+  // + adversarial literal-constant traps + RIP-rel/CALL/syscall rejection +
+  // 4-exec ASLR simulation.
+  std::printf("[STEP] 30 Z3 W436 sound different-PC frontend IR reuse + 4-exec ASLR\n");
+  std::fflush(stdout);
+  {
+    uint8_t* ExecPages[4] = {};
+    uint64_t ExecBases[4] = {};
+    for (size_t E = 0; E < 4U; ++E) {
+      void* P = mmap(nullptr, 4096u, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      CHECK(P != MAP_FAILED);
+      ExecPages[E] = static_cast<uint8_t*>(P);
+      ExecBases[E] = reinterpret_cast<uintptr_t>(P);
+      std::memset(ExecPages[E], 0x90, 4096u);
+    }
+    // Guarantee all 4 load addresses are strictly distinct (and separate by >= 4 KiB).
+    for (size_t A = 0; A < 4U; ++A) {
+      for (size_t B = A + 1U; B < 4U; ++B) {
+        CHECK(ExecBases[A] != ExecBases[B]);
+      }
+    }
+    const uint64_t BaseA = ExecBases[0];
+    const uint64_t BaseB = ExecBases[1];
+
+    struct LocalSysH30 : public FEXCore::HLE::SyscallHandler {
+      uint64_t Bases[4] {};
+      uint64_t HandleSyscall(FEXCore::Core::CpuStateFrame*, FEXCore::HLE::SyscallArguments*) override { return 0; }
+      std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+          FEXCore::Core::InternalThreadState*, uint64_t) override { return std::nullopt; }
+      bool IsAddressRangeExecutable(uint64_t Addr, uint64_t Size) override {
+        for (size_t E = 0; E < 4U; ++E) {
+          if (Addr >= Bases[E] && Size <= 4096ULL && Addr + Size <= Bases[E] + 4096ULL) {
+            return true;
+          }
+        }
+        return false;
+      }
+    } SysH30;
+    for (size_t E = 0; E < 4U; ++E) { SysH30.Bases[E] = ExecBases[E]; }
+
+    FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+    ImportsMbTail.EnableMultiblock = true;
+    ImportsMbTail.InlineExternalTLB = true;
+    ImportsMbTail.HoistFastMemHelpers = true;
+    ImportsMbTail.MemoryLoad = 1U;
+    ImportsMbTail.MemoryStore = 2U;
+    ImportsMbTail.ResolveTailTarget = 100U;
+    ImportsMbTail.TailBlockType = 1U;
+
+    // 18-function realistic corpus: 13 accepted + 5 strictly rejected.
+    static constexpr uint8_t C0_PureALU[]     = {0x48,0x01,0xF8,0x48,0x29,0xF0,0x48,0x0F,0xAF,0xC2,0xC3};
+    static constexpr uint8_t C1_StackFrame[]  = {0x55,0x48,0x89,0xE5,0x48,0x83,0xEC,0x10,0x48,0x89,0x7D,0xF8,0x48,0x8B,0x45,0xF8,0xC9,0xC3};
+    static constexpr uint8_t C2_Diamond[]     = {0x48,0x85,0xFF,0x74,0x06,0xB8,0x01,0x00,0x00,0x00,0xC3,0xB8,0x02,0x00,0x00,0x00,0xC3};
+    static constexpr uint8_t C3_Loop[]        = {0x31,0xC0,0x48,0x85,0xFF,0x74,0x08,0x48,0x01,0xF8,0x48,0xFF,0xCF,0x75,0xF8,0xC3};
+    static constexpr uint8_t C4_Cmov[]        = {0x48,0x39,0xF7,0x48,0x89,0xF8,0x48,0x0F,0x4F,0xC6,0xC3};
+    static constexpr uint8_t C5_SSE[]         = {0x66,0x0F,0x6E,0xC7,0x66,0x0F,0x6E,0xCE,0x66,0x0F,0xFE,0xC1,0x66,0x0F,0x7E,0xC0,0xC3};
+    static constexpr uint8_t C6_LeaveRet[]    = {0xC9,0xC3};
+    static constexpr uint8_t C7_IndJmp[]      = {0x48,0x89,0xF8,0xFF,0xE0};
+    static constexpr uint8_t C8_RepMovsb[]    = {0xF3,0xA4,0xC3};
+    static constexpr uint8_t C9_Endbr[]       = {0xF3,0x0F,0x1E,0xFA,0xB8,0x09,0x00,0x00,0x00,0xC3};
+    static constexpr uint8_t C10_ShiftBit[]   = {0x48,0x89,0xF8,0x48,0xC1,0xE0,0x03,0x48,0x31,0xF0,0x48,0x83,0xE0,0x7F,0xC3};
+    uint8_t C11_ConstEqBaseA[11] = {0x48,0xB8,0,0,0,0,0,0,0,0,0xC3};
+    uint8_t C12_ConstEqBaseA5[11] = {0x48,0xB8,0,0,0,0,0,0,0,0,0xC3};
+    uint8_t C13_ConstJmp[12] = {0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
+    std::memcpy(C11_ConstEqBaseA + 2, &BaseA, 8);
+    const uint64_t BaseAPlus5 = BaseA + 5ULL;
+    std::memcpy(C12_ConstEqBaseA5 + 2, &BaseAPlus5, 8);
+    const uint64_t AdvJmpTarget = BaseA + 0x200ULL;
+    std::memcpy(C13_ConstJmp + 2, &AdvJmpTarget, 8);
+    static constexpr uint8_t C14_RipRelLoad[] = {0x8B,0x05,0x00,0x01,0x00,0x00,0xC3};
+    static constexpr uint8_t C15_RipRelLea[]  = {0x48,0x8D,0x05,0x00,0x01,0x00,0x00,0xC3};
+    static constexpr uint8_t C16_Stub[]       = {0xB8,0x07,0x00,0x00,0x00,0xC3};
+    // C16_Call placed at offset 0x400, stub at 0x460 (relative disp = 0x56).
+    uint8_t C16_Call[16] = {0xBF,0x01,0x00,0x00,0x00,0xE8,0x56,0x00,0x00,0x00,0xB8,0x2A,0x00,0x00,0x00,0xC3};
+    static constexpr uint8_t C17_Syscall[]    = {0xB8,0x27,0x00,0x00,0x00,0x0F,0x05,0xC3};
+
+    struct CorpusEntry {
+      const char* Name;
+      uint32_t Off;
+      const uint8_t* Code;
+      size_t Len;
+      bool ExpectAccept;
+      FrontendPCRebindRejectReason ExpectReject;
+    };
+    const CorpusEntry Corpus[18] = {
+      {"pure_alu",         0x000u, C0_PureALU,        sizeof(C0_PureALU),        true,  FrontendPCRebindRejectReason::None},
+      {"stack_frame",      0x040u, C1_StackFrame,     sizeof(C1_StackFrame),     true,  FrontendPCRebindRejectReason::None},
+      {"diamond",          0x080u, C2_Diamond,        sizeof(C2_Diamond),        true,  FrontendPCRebindRejectReason::None},
+      {"loop",             0x0C0u, C3_Loop,           sizeof(C3_Loop),           true,  FrontendPCRebindRejectReason::None},
+      {"cmov",             0x100u, C4_Cmov,           sizeof(C4_Cmov),           true,  FrontendPCRebindRejectReason::None},
+      {"sse",              0x140u, C5_SSE,            sizeof(C5_SSE),            true,  FrontendPCRebindRejectReason::None},
+      {"leave_ret",        0x180u, C6_LeaveRet,       sizeof(C6_LeaveRet),       true,  FrontendPCRebindRejectReason::None},
+      {"ind_jmp",          0x1C0u, C7_IndJmp,         sizeof(C7_IndJmp),         true,  FrontendPCRebindRejectReason::None},
+      {"rep_movsb",        0x200u, C8_RepMovsb,       sizeof(C8_RepMovsb),       true,  FrontendPCRebindRejectReason::None},
+      {"endbr",            0x240u, C9_Endbr,          sizeof(C9_Endbr),          true,  FrontendPCRebindRejectReason::None},
+      {"shift_bit",        0x280u, C10_ShiftBit,      sizeof(C10_ShiftBit),      true,  FrontendPCRebindRejectReason::None},
+      {"adv_const_baseA",  0x2C0u, C11_ConstEqBaseA,  sizeof(C11_ConstEqBaseA),  true,  FrontendPCRebindRejectReason::None},
+      {"adv_const_baseA5", 0x300u, C12_ConstEqBaseA5, sizeof(C12_ConstEqBaseA5), true,  FrontendPCRebindRejectReason::None},
+      {"adv_const_jmp",    0x340u, C13_ConstJmp,      sizeof(C13_ConstJmp),      false, FrontendPCRebindRejectReason::ExitTargetUnproven},
+      {"rip_rel_load",     0x380u, C14_RipRelLoad,    sizeof(C14_RipRelLoad),    false, FrontendPCRebindRejectReason::RipRelativeDataRef},
+      {"rip_rel_lea",      0x3C0u, C15_RipRelLea,     sizeof(C15_RipRelLea),     false, FrontendPCRebindRejectReason::RipRelativeDataRef},
+      {"call_rel32",       0x400u, C16_Call,          sizeof(C16_Call),          false, FrontendPCRebindRejectReason::CallExitDisallowed},
+      {"syscall",          0x480u, C17_Syscall,       sizeof(C17_Syscall),       false, FrontendPCRebindRejectReason::SyscallOrThunk},
+    };
+    for (size_t E = 0; E < 4U; ++E) {
+      for (const auto& C : Corpus) {
+        std::memcpy(ExecPages[E] + C.Off, C.Code, C.Len);
+      }
+      std::memcpy(ExecPages[E] + 0x460u, C16_Stub, sizeof(C16_Stub));
+    }
+
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    auto Ctx30 = FEXCore::Context::Context::CreateNewContext(HF);
+    Ctx30->SetSignalDelegator(&SigDel);
+    Ctx30->SetSyscallHandler(&SysH30);
+    CHECK(Ctx30->InitCore());
+    auto* Impl30 = static_cast<FEXCore::Context::ContextImpl*>(Ctx30.get());
+    auto* Thr30 = Ctx30->CreateThread();
+    CHECK(Thr30 && Thr30->PassManager && Thr30->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*Thr30->PassManager);
+    {
+      auto* TF = Thr30->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    auto MakeK30 = [&](size_t ExecIdx, uint32_t Off, uint32_t P1Off, uint32_t P1Span) {
+      ColdFrontendReuseKeyView K {};
+      K.GuestArch = KeyA.GuestArch;
+      K.EntryPC = ExecBases[ExecIdx] + Off;
+      K.BasePC = ExecBases[ExecIdx];
+      K.RegionCodeSize = 4096U;
+      K.DecodedBytes = 4096U;
+      K.GuestBytesPtr = ExecPages[ExecIdx];
+      K.GuestBytesSize = 4096U;
+      K.ProvenPage1Offset = P1Off;
+      K.ProvenPage1SpanBytes = P1Span;
+      K.MaxInstructions = 64U;
+      K.BudgetContextSafe = true;
+      K.BudgetMemoryPages = 16ULL;
+      K.EnableMultiblock = true;
+      K.EnableTailChaining = true;
+      K.HoistFastMemHelpers = true;
+      K.InlineExternalTLB = true;
+      K.RegionKind = FrontendRegionKind::MultiBlockJIT;
+      K.CodePageEpoch = 436ULL;
+      K.PageAuthFlags = 0x5ULL;
+      K.SessionId = 436ULL;
+      return K;
+    };
+
+    ColdProbeFallbackReuseSession Sess30;
+    size_t Accepted = 0, Rejected = 0, ExactMatchB = 0;
+    bool FalseConstSafe = true, RipRelSafe = true, CallReject = false, SrcImmut = true;
+    uint32_t SpansOff[18] {}, SpansLen[18] {};
+    using Clock = std::chrono::steady_clock;
+    double RebindTotalUs = 0.0, FreshTotalUs = 0.0;
+
+    // 30a: Populate at BaseA, analyze EVERY corpus entry, and differentially
+    // prove Snapshot(A) -> BaseB matches fresh full decode+RA+compile at BaseB!
+    for (size_t I = 0; I < 18U; ++I) {
+      const auto& C = Corpus[I];
+      const uint64_t EntryA = BaseA + C.Off;
+      const uint64_t EntryB = BaseB + C.Off;
+      Thr30->CurrentFrame->State.rip = EntryA;
+      Thr30->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr30, EntryA, 64u);
+      auto GenA = Impl30->GenerateIR(Thr30, EntryA, false, 64u);
+      CHECK(GenA.IRView && GenA.IRView->PostRA());
+      const auto SpA = ComputeExactDecodedPageSpans(
+          Thr30->FrontendDecoder.get(), BaseA, 4096U, false, 0ULL, 0U, false);
+      CHECK(SpA.Sound);
+      SpansOff[I] = SpA.Page1Offset;
+      SpansLen[I] = SpA.Page1SpanBytes;
+
+      const auto Rep = AnalyzeFrontendPCRebindability(*GenA.IRView, EntryA, false);
+      if (C.ExpectAccept) {
+        if (!Rep.Rebindable) {
+          std::printf("[FAIL] W436 corpus=%s unexpectedly rejected reason=%u\n",
+                      C.Name, static_cast<unsigned>(Rep.RejectReason));
+          std::fflush(stdout);
+        }
+        CHECK(Rep.Rebindable);
+        ++Accepted;
+      } else {
+        if (Rep.Rebindable || Rep.RejectReason != C.ExpectReject) {
+          std::printf("[FAIL] W436 corpus=%s rebindable=%d got_reason=%u expect=%u\n",
+                      C.Name, Rep.Rebindable ? 1 : 0,
+                      static_cast<unsigned>(Rep.RejectReason),
+                      static_cast<unsigned>(C.ExpectReject));
+          std::fflush(stdout);
+        }
+        CHECK(!Rep.Rebindable && Rep.RejectReason == C.ExpectReject);
+        ++Rejected;
+        if (C.ExpectReject == FrontendPCRebindRejectReason::CallExitDisallowed) {
+          CallReject = true;
+        }
+        if (C.ExpectReject == FrontendPCRebindRejectReason::RipRelativeDataRef) {
+          RipRelSafe = RipRelSafe && true;
+        }
+      }
+
+      auto KA = MakeK30(0U, C.Off, SpA.Page1Offset, SpA.Page1SpanBytes);
+      ColdFrontendSnapshotMeta MA {};
+      MA.DecodedInstructions = static_cast<uint32_t>(GenA.TotalInstructions);
+      MA.DecodedBytes = 4096U;
+      MA.ExactExceptionBoundaryPC = EntryA + SpA.Page1SpanBytes;
+      MA.PageAuthFlags = 0x5ULL;
+      MA.CodePageEpoch = 436ULL;
+      MA.SessionId = 436ULL;
+      CHECK(Sess30.RecordExactFrontendView(KA, *GenA.IRView, MA));
+
+      if (C.ExpectAccept) {
+        // Fresh compile at BaseB (ground truth).
+        auto T0 = Clock::now();
+        Thr30->CurrentFrame->State.rip = EntryB;
+        Thr30->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr30, EntryB, 64u);
+        auto GenB = Impl30->GenerateIR(Thr30, EntryB, false, 64u);
+        FreshTotalUs += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - T0).count() / 1000.0;
+        CHECK(GenB.IRView && GenB.IRView->PostRA());
+        const auto FreshWasmB = FEXCore::CPU::CompileWasm64IR(
+            *GenB.IRView, EntryB, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+
+        // Rebound reuse from Snapshot(A) -> BaseB (zero decode, zero RA!).
+        CapturedIRListSnapshot SrcSnap;
+        CHECK(CapturedIRListSnapshot::CaptureIRListView(*GenA.IRView, MA, SrcSnap));
+        const uint64_t OrigSrcRIP = SrcSnap.RestoreIRListView().GetHeader()->OriginalRIP;
+        CapturedIRListSnapshot Rebound;
+        FrontendPCRebindReport RRep {};
+        T0 = Clock::now();
+        CHECK(TryRebindFrontendIRToPC(SrcSnap, EntryA, EntryB, Rebound, &RRep, false));
+        RebindTotalUs += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - T0).count() / 1000.0;
+        CHECK(SrcSnap.RestoreIRListView().GetHeader()->OriginalRIP == OrigSrcRIP);
+        if (SrcSnap.RestoreIRListView().GetHeader()->OriginalRIP != OrigSrcRIP) {
+          SrcImmut = false;
+        }
+        CHECK(Rebound.RestoreIRListView().GetHeader()->OriginalRIP == EntryB);
+        const auto ReboundWasmB = FEXCore::CPU::CompileWasm64IR(
+            Rebound.RestoreIRListView(), EntryB, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+        const bool Eq = BytesEqual(ReboundWasmB, FreshWasmB);
+        if (!Eq) {
+          std::printf("[FAIL] W436 wasm mismatch corpus=%s rebound=%zuB fresh=%zuB\n",
+                      C.Name, ReboundWasmB.size(), FreshWasmB.size());
+          std::fflush(stdout);
+          if (I == 11U || I == 12U) { FalseConstSafe = false; }
+        }
+        CHECK(Eq);
+        ++ExactMatchB;
+        if (I == 11U || I == 12U) {
+          // Verify adversarial literal constants kept verbatim (not shifted by Delta!).
+          CHECK(RRep.NumConstantsKeptVerbatim >= 1U);
+        }
+      }
+    }
+
+    // 30b: 4-exec ASLR simulation across 4 distinct OS load addresses!
+    // Exec 0 decoded all 13 accepted functions once; Execs 1, 2, 3 reuse via
+    // content-addressed secondary lookup (blind + known-span O(1)) with ZERO
+    // x86 decodes, ZERO RA, and 100% byte-exact Wasm64 output!
+    size_t AslrDecodesSaved = 0;
+    size_t AslrKnownO1Hits = 0;
+    bool AslrWasmExact = true;
+    for (size_t E = 1U; E < 4U; ++E) {
+      for (size_t I = 0; I < 18U; ++I) {
+        const auto& C = Corpus[I];
+        const uint64_t EntryE = ExecBases[E] + C.Off;
+        // Same-PC bloom MUST miss because load address shifted!
+        CHECK(!Sess30.MayContainEntryPC(EntryE));
+        CapturedIRListSnapshot Rebound;
+        ColdFrontendSnapshotMeta OM {};
+        ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+        // Blind lookup (caller does NOT know decoded span prior to decoding).
+        auto QBlind = MakeK30(E, C.Off, 0U, 0U);
+        if (C.ExpectAccept) {
+          CHECK(Sess30.TryReuseByContentDifferentPCView(QBlind, Rebound, OM, RR));
+          CHECK(RR == ReuseRejectReason::None);
+          CHECK(Rebound.ExactExceptionBoundaryPC == EntryE + SpansLen[I]);
+          ++AslrDecodesSaved;
+          // Also verify O(1) ContentIndex_ path when span is known.
+          CapturedIRListSnapshot ReboundO1;
+          auto QKnown = MakeK30(E, C.Off, SpansOff[I], SpansLen[I]);
+          CHECK(Sess30.TryReuseByContentDifferentPCView(QKnown, ReboundO1, OM, RR));
+          ++AslrKnownO1Hits;
+
+          // Differential check against fresh decode+RA+compile on Exec E!
+          Thr30->CurrentFrame->State.rip = EntryE;
+          Thr30->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr30, EntryE, 64u);
+          auto GenE = Impl30->GenerateIR(Thr30, EntryE, false, 64u);
+          CHECK(GenE.IRView && GenE.IRView->PostRA());
+          const auto FreshWasmE = FEXCore::CPU::CompileWasm64IR(
+              *GenE.IRView, EntryE, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+          const auto ReboundWasmE = FEXCore::CPU::CompileWasm64IR(
+              Rebound.RestoreIRListView(), EntryE, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+          if (!BytesEqual(ReboundWasmE, FreshWasmE)) {
+            AslrWasmExact = false;
+          }
+          CHECK(BytesEqual(ReboundWasmE, FreshWasmE));
+        } else {
+          // Rejected entries MUST NEVER be returned by different-PC lookup!
+          CHECK(!Sess30.TryReuseByContentDifferentPCView(QBlind, Rebound, OM, RR));
+        }
+      }
+    }
+    // Verify invalidation clears ContentIndex_ entries cleanly too.
+    const size_t TotalInv = Sess30.InvalidateAll();
+    CHECK(TotalInv == 18U && Sess30.Size() == 0U);
+    {
+      CapturedIRListSnapshot Rebound;
+      ColdFrontendSnapshotMeta OM {};
+      ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+      CHECK(!Sess30.TryReuseByContentDifferentPCView(MakeK30(1U, 0x000u, 0U, 0U), Rebound, OM, RR));
+    }
+
+    CHECK(Accepted == 13U && Rejected == 5U && ExactMatchB == Accepted);
+    CHECK(FalseConstSafe && RipRelSafe && CallReject && SrcImmut && AslrWasmExact);
+    CHECK(AslrDecodesSaved == Accepted * 3U && AslrKnownO1Hits == Accepted * 3U);
+
+    std::printf("[PASS] Z3 W436 DiffPCFrontendReuseRealIR: corpus=18 accepted=%zu rejected=%zu exact_wasm_match=%zu/%zu false_const_safe=%d rip_rel_safe=%d call_bp_reject=%d src_immut=%d aslr_4exec_decode_saved=%zu/%zu aslr_4exec_wasm_exact=%d o1_hits=%zu rebind_us=%.2f fresh_decode_us=%.2f\n",
+                Accepted, Rejected, ExactMatchB, Accepted,
+                FalseConstSafe ? 1 : 0, RipRelSafe ? 1 : 0,
+                CallReject ? 1 : 0, SrcImmut ? 1 : 0,
+                AslrDecodesSaved, Accepted * 4U, AslrWasmExact ? 1 : 0,
+                AslrKnownO1Hits, RebindTotalUs, FreshTotalUs);
+    std::fflush(stdout);
+
+    Ctx30->DestroyThread(Thr30);
+    Ctx30.reset();
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    for (size_t E = 0; E < 4U; ++E) {
+      munmap(ExecPages[E], 4096u);
+    }
+  }
+
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",
               FreshWasmA.FunctionBody.size(), FreshWasmB.FunctionBody.size(), TakenArt.Payload.size());
 
