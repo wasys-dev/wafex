@@ -385,6 +385,7 @@ inline constexpr FEXCore::IR::IROps kPreRASupportedOps[] = {
   FEXCore::IR::IROps::OP_VFSUBSCALARINSERT,
   FEXCore::IR::IROps::OP_VFMULSCALARINSERT,
   FEXCore::IR::IROps::OP_VFDIVSCALARINSERT,
+  FEXCore::IR::IROps::OP_AXFLAG,
   FEXCore::IR::IROps::OP_JUMP,
   FEXCore::IR::IROps::OP_CONDJUMP,
   FEXCore::IR::IROps::OP_EXITFUNCTION,
@@ -658,7 +659,7 @@ struct SingleBlockPreScan {
 
 [[nodiscard]] bool IsPureFlagTailOp(const Cir3Record& R) noexcept {
   const auto OpK = static_cast<Cir3Op>(R.Op);
-  return OpK == Cir3Op::StoreDf || OpK == Cir3Op::CarryInvert ||
+  return OpK == Cir3Op::StoreDf || OpK == Cir3Op::CarryInvert || OpK == Cir3Op::AxFlag ||
          OpK == Cir3Op::LoadNzcv || OpK == Cir3Op::LoadPf || OpK == Cir3Op::LoadAf ||
          OpK == Cir3Op::StoreNzcv || OpK == Cir3Op::StorePf || OpK == Cir3Op::StoreAf ||
          (OpK == Cir3Op::Xor && (R.FlagsMode & kCir3FlagImmMode) != 0u && R.Imm == kCarryInvertMask);
@@ -777,7 +778,7 @@ static inline bool RecWritesGprSlotCir3(const Cir3Record& R, uint8_t Slot) noexc
       Op == Cir3Op::StorePf || Op == Cir3Op::StoreAf || Op == Cir3Op::StoreDf ||
       Op == Cir3Op::CarryInvert || Op == Cir3Op::RmifNzcv || Op == Cir3Op::RotateFlags ||
       Op == Cir3Op::CondSubNZCV || Op == Cir3Op::CondAddNZCV || Op == Cir3Op::CheckAlign ||
-      Op == Cir3Op::ScalarFCmp || Op == Cir3Op::ScalarFAluInsert) {
+      Op == Cir3Op::ScalarFCmp || Op == Cir3Op::ScalarFAluInsert || Op == Cir3Op::AxFlag) {
     return false;
   }
   if (Op == Cir3Op::CasPair) {
@@ -800,7 +801,7 @@ static inline bool RecReadsGprSlotCir3(const Cir3Record& R, uint8_t Slot) noexce
       Op == Cir3Op::VecSubI || Op == Cir3Op::VecShiftI || Op == Cir3Op::VecExtr ||
       Op == Cir3Op::VecBsl || Op == Cir3Op::VecElem || Op == Cir3Op::VecToGpr ||
       Op == Cir3Op::VecExtractElem || Op == Cir3Op::VecPmovmskb ||
-      Op == Cir3Op::ScalarFCmp || Op == Cir3Op::ScalarFAluInsert) {
+      Op == Cir3Op::ScalarFCmp || Op == Cir3Op::ScalarFAluInsert || Op == Cir3Op::AxFlag) {
     return false;
   }
   if (Op == Cir3Op::VecAluExt) {
@@ -1460,7 +1461,7 @@ template<bool AllowMultiBlock>
       if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_width";
     } else if (Op == Cir3Op::BitCount || Op == Cir3Op::Rev) {
       if (Width != 2u && Width != 4u && Width != 8u) return "invalid_width";
-    } else if (Op == Cir3Op::LoadNzcv || Op == Cir3Op::StoreNzcv || Op == Cir3Op::CarryInvert) {
+    } else if (Op == Cir3Op::LoadNzcv || Op == Cir3Op::StoreNzcv || Op == Cir3Op::CarryInvert || Op == Cir3Op::AxFlag) {
       if (Width != 4u) return "invalid_nzcv_width";
     } else if (Op == Cir3Op::LoadPf || Op == Cir3Op::LoadAf) {
       if (Width != 1u && Width != 4u && Width != 8u) return "invalid_flag_byte_width";
@@ -3998,6 +3999,13 @@ template<bool AllowMultiBlock>
       if (!S1 || !S2) return Reject(Input.EntryRIP, "undef_vec_operand", "FCmp");
       if (const char* E = Emit(Cir3Op::ScalarFCmp, EW, 0u, *S1, *S2, 0u, 0u); E) {
         return Reject(Input.EntryRIP, E, "FCmp");
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_AXFLAG: {
+      if (const char* E = Emit(Cir3Op::AxFlag, 4u, 0u, 0u, 0u, 0u, 0u); E) {
+        return Reject(Input.EntryRIP, E, "AXFlag");
       }
       break;
     }
@@ -7216,7 +7224,7 @@ template<bool AllowMultiBlock>
           Op == Cir3Op::SelectCc || Op == Cir3Op::AdcSbb || Op == Cir3Op::CondSubNZCV ||
           Op == Cir3Op::CondAddNZCV || Op == Cir3Op::RmifNzcv || Op == Cir3Op::ShiftFlags ||
           Op == Cir3Op::RotateFlags || Op == Cir3Op::CarryInvert || Op == Cir3Op::ShiftNzcv ||
-          Op == Cir3Op::BitTest || Op == Cir3Op::ScalarFCmp) {
+          Op == Cir3Op::BitTest || Op == Cir3Op::ScalarFCmp || Op == Cir3Op::AxFlag) {
         return true;
       }
       if (Op == Cir3Op::Add || Op == Cir3Op::Sub || Op == Cir3Op::And ||
@@ -7491,7 +7499,7 @@ template<bool AllowMultiBlock>
           }
         }
       } else if (Op == Cir3Op::Const || Op == Cir3Op::LoadNzcv || Op == Cir3Op::LoadPf ||
-                 Op == Cir3Op::LoadAf || Op == Cir3Op::LoadCtxField || Op == Cir3Op::CarryInvert ||
+                 Op == Cir3Op::LoadAf || Op == Cir3Op::LoadCtxField || Op == Cir3Op::CarryInvert || Op == Cir3Op::AxFlag ||
                  Op == Cir3Op::StoreDf || Op == Cir3Op::LoadTls) {
         // no slot reads
       } else {
@@ -7721,6 +7729,7 @@ template<bool AllowMultiBlock>
       if (Op == Cir3Op::VecAluExt && R.FlagsMode == 6u)  { MarkGprRead(R.Src); return; }
       if (Op == Cir3Op::VecAluExt && R.FlagsMode == 69u) { MarkGprRead(R.Src); MarkGprRead(R.Src2); return; }
       if (Op == Cir3Op::ScalarFCmp || Op == Cir3Op::ScalarFAluInsert) { MarkVecRead(R.Src); MarkVecRead(R.Src2); return; }
+      if (Op == Cir3Op::AxFlag) { return; }
       if (Op == Cir3Op::VecFromGpr) { MarkGprRead(R.Src); return; }
       if (Op == Cir3Op::VecInsertElem) { MarkVecRead(R.Src); MarkGprRead(R.Src2); return; }
       if (Op == Cir3Op::VecToGpr || Op == Cir3Op::VecExtractElem || Op == Cir3Op::VecPmovmskb) {
@@ -7808,6 +7817,7 @@ template<bool AllowMultiBlock>
       if (Op == Cir3Op::LoadAf) { LiveAf = true; UpdateLiveTempsForKept(R); continue; }
       if (Op == Cir3Op::ShiftFlags) { LiveNzcv = true; LivePf = true; UpdateLiveTempsForKept(R); continue; }
       if (Op == Cir3Op::ScalarFCmp) { LiveNzcv = false; UpdateLiveTempsForKept(R); continue; }
+      if (Op == Cir3Op::AxFlag) { LiveNzcv = true; UpdateLiveTempsForKept(R); continue; }
       if (Op == Cir3Op::CondSubNZCV || Op == Cir3Op::CondAddNZCV || Op == Cir3Op::RmifNzcv) {
         LiveNzcv = true; UpdateLiveTempsForKept(R); continue;
       }
@@ -7940,7 +7950,7 @@ template<bool AllowMultiBlock>
           Op == Cir3Op::LoadAf || Op == Cir3Op::LoadCtxField || Op == Cir3Op::LoadTls) {
         DefG(R.Dst); continue;
       }
-      if (Op == Cir3Op::CarryInvert || Op == Cir3Op::StoreDf) continue;
+      if (Op == Cir3Op::CarryInvert || Op == Cir3Op::StoreDf || Op == Cir3Op::AxFlag) continue;
       UseG(R.Src);
       if (Op == Cir3Op::Store) { UseG(R.Src2); continue; }
       if (Op == Cir3Op::StoreScaled) { UseG(R.Dst); UseG(R.Src2); continue; }
@@ -8211,7 +8221,7 @@ template<bool AllowMultiBlock>
           Op == Cir3Op::LoadAf || Op == Cir3Op::LoadCtxField || Op == Cir3Op::LoadTls) {
         DefG(R.Dst); return;
       }
-      if (Op == Cir3Op::CarryInvert || Op == Cir3Op::StoreDf) return;
+      if (Op == Cir3Op::CarryInvert || Op == Cir3Op::StoreDf || Op == Cir3Op::AxFlag) return;
       if (Op != Cir3Op::StoreNzcv && Op != Cir3Op::StorePf && Op != Cir3Op::StoreAf &&
           Op != Cir3Op::Store && Op != Cir3Op::StoreScaled &&
           Op != Cir3Op::RmifNzcv && Op != Cir3Op::CheckAlign &&

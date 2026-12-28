@@ -6479,6 +6479,306 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           TotalSidecarOk, TotalSidecarChecked,
                           FCmpAfter, VfSubAfter500,
                           gW493ExecFuncs, DiffExecRuns, (DiffMismatches + ValMismatches), SidecarNorm);
+
+              // H3 W501: Native x86-64 ucomiss/ucomisd + PUSHFQ oracle for ScalarFCmp+AXFlag
+              // + strict bounded multi-store (8-store ok, overlapping rollback, unreadable 0-write, 17-store & cyclic-loop reject).
+              uint32_t AxPass = 0u, AxTotal = 0u;
+              uint32_t MsAdvOk = 1u;
+              {
+                auto PushR501 = [](std::vector<uint8_t>& B, uint8_t Op, uint8_t W, uint8_t Dst,
+                                   uint8_t Src, uint8_t Src2, uint8_t Fm, uint64_t Imm = 0ULL) {
+                  const size_t P = B.size();
+                  B.resize(P + WAFEX_CIR3_RECORD_BYTES, 0u);
+                  B[P + 0] = Op; B[P + 1] = W; B[P + 2] = Dst; B[P + 3] = Src; B[P + 4] = Src2; B[P + 5] = Fm;
+                  std::memcpy(B.data() + P + 8, &Imm, 8u);
+                };
+                auto MakeC3 = [](uint64_t Rip, const std::vector<uint8_t>& Recs) {
+                  std::vector<uint8_t> B(WAFEX_CIR3_HEADER_BYTES + Recs.size(), 0u);
+                  std::memcpy(B.data(), "CIR3", 4u);
+                  Wr32(B.data() + 4u, static_cast<uint32_t>(B.size()));
+                  Wr64(B.data() + 8u, Rip);
+                  Wr64(B.data() + 16u, Rip + 4u);
+                  Wr16(B.data() + 34u, 1u);
+                  Wr32(B.data() + 36u, static_cast<uint32_t>(Recs.size() / WAFEX_CIR3_RECORD_BYTES));
+                  if (!Recs.empty()) std::memcpy(B.data() + WAFEX_CIR3_HEADER_BYTES, Recs.data(), Recs.size());
+                  return B;
+                };
+                constexpr uint64_t kRip501 = 0x403000ULL;
+                // Strict validator negative tests for AXFlag (80u).
+                {
+                  uint8_t Meta = 0u;
+                  uint32_t Vst = 0u;
+                  auto BadAx = [&](uint8_t W, uint8_t Dst, uint8_t Src, uint8_t Src2, uint8_t Fm) {
+                    std::vector<uint8_t> R;
+                    PushR501(R, WAFEX_CIR3_OP_AXFLAG, W, Dst, Src, Src2, Fm);
+                    const auto B = MakeC3(kRip501, R);
+                    CHECK(WafexColdIR2BValidateBlob(B.data(), B.size(), &Meta, &Vst) == 0);
+                  };
+                  BadAx(8u, 0u, 0u, 0u, 0u);
+                  BadAx(4u, 1u, 0u, 0u, 0u);
+                  BadAx(4u, 0u, 1u, 0u, 0u);
+                  BadAx(4u, 0u, 0u, 1u, 0u);
+                  BadAx(4u, 0u, 0u, 0u, 1u);
+                }
+
+#if defined(__x86_64__)
+                const uint32_t F32V[8] = {
+                    0x00000000u, 0x80000000u, 0x3fc00000u, 0xc0100000u,
+                    0x7f800000u, 0xff800000u, 0x7fc00000u, 0x00000001u,
+                };
+                const uint64_t F64V[8] = {
+                    0x0000000000000000ULL, 0x8000000000000000ULL, 0x3ff8000000000000ULL, 0xc002000000000000ULL,
+                    0x7ff0000000000000ULL, 0xfff0000000000000ULL, 0x7ff8000000000000ULL, 0x0000000000000001ULL,
+                };
+                // ARM NZCV byte 3 = (N<<7)|(Z<<6)|((!C)<<5)|(V<<4)|low
+                auto ExpectedAxNzcvHi = [](uint64_t Rf) -> uint8_t {
+                  const uint8_t Zf = static_cast<uint8_t>((Rf >> 6) & 1u);
+                  const uint8_t Cf = static_cast<uint8_t>(Rf & 1u);
+                  return static_cast<uint8_t>((Zf << 6) | (((Cf ^ 1u) & 1u) << 5));
+                };
+                std::vector<uint8_t> RAx32, RAx64;
+                PushR501(RAx32, WAFEX_CIR3_OP_SCALAR_FCMP, 4u, 0u, 0u, 1u, 0u);
+                PushR501(RAx32, WAFEX_CIR3_OP_AXFLAG, 4u, 0u, 0u, 0u, 0u);
+                PushR501(RAx64, WAFEX_CIR3_OP_SCALAR_FCMP, 8u, 0u, 0u, 1u, 0u);
+                PushR501(RAx64, WAFEX_CIR3_OP_AXFLAG, 4u, 0u, 0u, 0u, 0u);
+                const auto BAx32 = MakeC3(kRip501, RAx32);
+                const auto BAx64 = MakeC3(kRip501, RAx64);
+                uint8_t Fr[SnapshotFrameSize]{};
+                for (int i = 0; i < 8; ++i) {
+                  for (int j = 0; j < 8; ++j) {
+                    // f32
+                    {
+                      uint64_t Rf = 0u;
+                      const uint32_t A = F32V[i], B = F32V[j];
+                      __asm__ volatile(
+                          "movd %[a], %%xmm0\n\tmovd %[b], %%xmm1\n\tucomiss %%xmm1, %%xmm0\n\tpushfq\n\tpopq %[rf]\n\t"
+                          : [rf] "=r"(Rf) : [a] "r"(A), [b] "r"(B) : "xmm0", "xmm1", "cc");
+                      const uint8_t ExpHi = ExpectedAxNzcvHi(Rf);
+                      std::memset(Fr, 0, sizeof(Fr));
+                      Wr64(Fr + SnapshotRip, kRip501);
+                      Wr32(Fr + SnapshotXmm + 0u, A);
+                      Wr32(Fr + SnapshotXmm + 16u, B);
+                      Fr[SnapshotFlags + static_cast<size_t>(WAFEX_CIR3_NZCV_BYTE_OFFSET)] = 0x05u;
+                      Wr32(Fr + SnapshotParity, 0x33u);
+                      Wr32(Fr + SnapshotAux, 0x10u);
+                      WafexColdIR2BResult Res{};
+                      const int Ok = WafexColdIR2BExecute(Fr, sizeof(Fr), BAx32.data(), BAx32.size(), 8u, nullptr, &Res);
+                      const uint8_t Got = Fr[SnapshotFlags + static_cast<size_t>(WAFEX_CIR3_NZCV_BYTE_OFFSET)];
+                      const bool CfGot = ((Got >> 5) & 1u) == 0u;
+                      const bool ZfGot = ((Got >> 6) & 1u) != 0u;
+                      const bool CfNat = (Rf & 1u) != 0u;
+                      const bool ZfNat = ((Rf >> 6) & 1u) != 0u;
+                      const bool BranchesOk =
+                          ((!CfGot && !ZfGot) == (!CfNat && !ZfNat)) && // ja
+                          (!CfGot == !CfNat) &&                         // jae
+                          (CfGot == CfNat) &&                           // jb
+                          ((CfGot || ZfGot) == (CfNat || ZfNat)) &&     // jbe
+                          (ZfGot == ZfNat);                             // je / jne
+                      ++AxTotal;
+                      if (Ok == 1 && Res.status == WAFEX_CIR3_OK &&
+                          Got == static_cast<uint8_t>(ExpHi | 0x05u) &&
+                          BranchesOk &&
+                          Rd32(Fr + SnapshotParity) == 0x33u &&
+                          Rd32(Fr + SnapshotAux) == 0x10u) {
+                        ++AxPass;
+                      }
+                    }
+                    // f64
+                    {
+                      uint64_t Rf = 0u;
+                      const uint64_t A = F64V[i], B = F64V[j];
+                      __asm__ volatile(
+                          "movq %[a], %%xmm0\n\tmovq %[b], %%xmm1\n\tucomisd %%xmm1, %%xmm0\n\tpushfq\n\tpopq %[rf]\n\t"
+                          : [rf] "=r"(Rf) : [a] "r"(A), [b] "r"(B) : "xmm0", "xmm1", "cc");
+                      const uint8_t ExpHi = ExpectedAxNzcvHi(Rf);
+                      std::memset(Fr, 0, sizeof(Fr));
+                      Wr64(Fr + SnapshotRip, kRip501);
+                      Wr64(Fr + SnapshotXmm + 0u, A);
+                      Wr64(Fr + SnapshotXmm + 16u, B);
+                      Fr[SnapshotFlags + static_cast<size_t>(WAFEX_CIR3_NZCV_BYTE_OFFSET)] = 0x05u;
+                      Wr32(Fr + SnapshotParity, 0x33u);
+                      Wr32(Fr + SnapshotAux, 0x10u);
+                      WafexColdIR2BResult Res{};
+                      const int Ok = WafexColdIR2BExecute(Fr, sizeof(Fr), BAx64.data(), BAx64.size(), 8u, nullptr, &Res);
+                      const uint8_t Got = Fr[SnapshotFlags + static_cast<size_t>(WAFEX_CIR3_NZCV_BYTE_OFFSET)];
+                      const bool CfGot = ((Got >> 5) & 1u) == 0u;
+                      const bool ZfGot = ((Got >> 6) & 1u) != 0u;
+                      const bool CfNat = (Rf & 1u) != 0u;
+                      const bool ZfNat = ((Rf >> 6) & 1u) != 0u;
+                      const bool BranchesOk =
+                          ((!CfGot && !ZfGot) == (!CfNat && !ZfNat)) &&
+                          (!CfGot == !CfNat) &&
+                          (CfGot == CfNat) &&
+                          ((CfGot || ZfGot) == (CfNat || ZfNat)) &&
+                          (ZfGot == ZfNat);
+                      ++AxTotal;
+                      if (Ok == 1 && Res.status == WAFEX_CIR3_OK &&
+                          Got == static_cast<uint8_t>(ExpHi | 0x05u) &&
+                          BranchesOk &&
+                          Rd32(Fr + SnapshotParity) == 0x33u &&
+                          Rd32(Fr + SnapshotAux) == 0x10u) {
+                        ++AxPass;
+                      }
+                    }
+                  }
+                }
+#endif
+
+                // W501 adversarial bounded multi-store tests (a..d).
+                struct MsMem {
+                  uint8_t Bytes[128]{};
+                  uint64_t Base = 0x600000ULL;
+                  uint64_t FailWriteAddr = 0ULL;
+                  uint64_t FailReadAddr = 0ULL;
+                  uint32_t WriteCalls = 0u;
+                };
+                auto MRead = [](void* C, uint64_t A, uint8_t W, uint64_t* Out) -> int {
+                  auto* M = static_cast<MsMem*>(C);
+                  if (M->FailReadAddr && A == M->FailReadAddr) return -1;
+                  if (A < M->Base || A + W > M->Base + sizeof(M->Bytes)) return -1;
+                  uint64_t V = 0ULL; std::memcpy(&V, M->Bytes + (A - M->Base), W); *Out = V; return 0;
+                };
+                auto MProbe = [](void* C, uint64_t A, uint8_t W) -> int {
+                  auto* M = static_cast<MsMem*>(C);
+                  return (A >= M->Base && A + W <= M->Base + sizeof(M->Bytes)) ? 0 : -1;
+                };
+                auto MWrite = [](void* C, uint64_t A, uint8_t W, uint64_t Val) -> int {
+                  auto* M = static_cast<MsMem*>(C);
+                  ++M->WriteCalls;
+                  if (M->FailWriteAddr && A == M->FailWriteAddr) return -1;
+                  if (A < M->Base || A + W > M->Base + sizeof(M->Bytes)) return -1;
+                  std::memcpy(M->Bytes + (A - M->Base), &Val, W); return 0;
+                };
+                uint8_t MsFr[SnapshotFrameSize]{};
+                // (a) 8 distinct 8B stores succeed with exact bytes and committed_store == 8.
+                {
+                  std::vector<uint8_t> R;
+                  for (uint64_t k = 0u; k < 8u; ++k) {
+                    PushR501(R, WAFEX_CIR3_OP_STORE, 8u, 0u, 0u, static_cast<uint8_t>(1u + k), WAFEX_CIR3_FM_IMM_MODE, k * 8ULL);
+                  }
+                  const auto B = MakeC3(kRip501, R);
+                  MsMem M{};
+                  std::memset(MsFr, 0, sizeof(MsFr));
+                  Wr64(MsFr + SnapshotRip, kRip501);
+                  Wr64(MsFr + SnapshotGpr + 0u, M.Base);
+                  for (uint64_t k = 0u; k < 8u; ++k) Wr64(MsFr + SnapshotGpr + (1u + k) * 8u, 0x0101010101010101ULL * (k + 1u));
+                  WafexColdIRMemOps Ops{&M, MRead, MProbe, MWrite};
+                  WafexColdIR2BResult Res{};
+                  const int Ok = WafexColdIR2BExecute(MsFr, sizeof(MsFr), B.data(), B.size(), 8u, &Ops, &Res);
+                  bool Match = (Ok == 1 && Res.status == WAFEX_CIR3_OK && Res.committed_store == 8u);
+                  for (uint64_t k = 0u; k < 8u; ++k) {
+                    Match &= (Rd64(M.Bytes + k * 8u) == 0x0101010101010101ULL * (k + 1u));
+                  }
+                  MsAdvOk &= Match ? 1u : 0u;
+                }
+                // (b) Overlapping 8B@0 + 2B@2 + faulting store #3 -> exact reverse-order rollback.
+                {
+                  std::vector<uint8_t> R;
+                  PushR501(R, WAFEX_CIR3_OP_STORE, 8u, 0u, 0u, 1u, WAFEX_CIR3_FM_IMM_MODE, 0ULL);
+                  PushR501(R, WAFEX_CIR3_OP_STORE, 2u, 0u, 0u, 2u, WAFEX_CIR3_FM_IMM_MODE, 2ULL);
+                  PushR501(R, WAFEX_CIR3_OP_STORE, 4u, 0u, 0u, 3u, WAFEX_CIR3_FM_IMM_MODE, 16ULL);
+                  const auto B = MakeC3(kRip501, R);
+                  MsMem M{};
+                  for (size_t i = 0u; i < sizeof(M.Bytes); ++i) M.Bytes[i] = static_cast<uint8_t>(0x5a + i);
+                  uint8_t Orig[128]{}; std::memcpy(Orig, M.Bytes, sizeof(Orig));
+                  M.FailWriteAddr = M.Base + 16ULL;
+                  std::memset(MsFr, 0, sizeof(MsFr));
+                  Wr64(MsFr + SnapshotRip, kRip501);
+                  Wr64(MsFr + SnapshotGpr + 0u, M.Base);
+                  Wr64(MsFr + SnapshotGpr + 8u, 0xfedcba9876543210ULL);
+                  Wr64(MsFr + SnapshotGpr + 16u, 0xbeefULL);
+                  Wr64(MsFr + SnapshotGpr + 24u, 0x12345678ULL);
+                  WafexColdIRMemOps Ops{&M, MRead, MProbe, MWrite};
+                  WafexColdIR2BResult Res{};
+                  const int Ok = WafexColdIR2BExecute(MsFr, sizeof(MsFr), B.data(), B.size(), 8u, &Ops, &Res);
+                  MsAdvOk &= (Ok == 0 && Res.status == WAFEX_CIR3_ERR_MEM_WRITE_FAULT &&
+                              Res.committed_store == 0u && std::memcmp(M.Bytes, Orig, sizeof(Orig)) == 0);
+                }
+                // (c) Store #2 unreadable pre-read -> ZERO writes committed.
+                {
+                  std::vector<uint8_t> R;
+                  PushR501(R, WAFEX_CIR3_OP_STORE, 8u, 0u, 0u, 1u, WAFEX_CIR3_FM_IMM_MODE, 0ULL);
+                  PushR501(R, WAFEX_CIR3_OP_STORE, 8u, 0u, 0u, 2u, WAFEX_CIR3_FM_IMM_MODE, 8ULL);
+                  const auto B = MakeC3(kRip501, R);
+                  MsMem M{}; M.FailReadAddr = M.Base + 8ULL;
+                  std::memset(MsFr, 0, sizeof(MsFr));
+                  Wr64(MsFr + SnapshotRip, kRip501);
+                  Wr64(MsFr + SnapshotGpr + 0u, M.Base);
+                  WafexColdIRMemOps Ops{&M, MRead, MProbe, MWrite};
+                  WafexColdIR2BResult Res{};
+                  const int Ok = WafexColdIR2BExecute(MsFr, sizeof(MsFr), B.data(), B.size(), 8u, &Ops, &Res);
+                  MsAdvOk &= (Ok == 0 && Res.status == WAFEX_CIR3_ERR_MEM_READ_FAULT &&
+                              Res.committed_store == 0u && M.WriteCalls == 0u);
+                }
+                // (d1) 17 static stores (>16) strictly declined with 0 writes.
+                {
+                  std::vector<uint8_t> R;
+                  for (uint64_t k = 0u; k < 17u; ++k) PushR501(R, WAFEX_CIR3_OP_STORE, 1u, 0u, 0u, 1u, WAFEX_CIR3_FM_IMM_MODE, k);
+                  const auto B = MakeC3(kRip501, R);
+                  MsMem M{};
+                  std::memset(MsFr, 0, sizeof(MsFr));
+                  Wr64(MsFr + SnapshotRip, kRip501);
+                  Wr64(MsFr + SnapshotGpr + 0u, M.Base);
+                  WafexColdIRMemOps Ops{&M, MRead, MProbe, MWrite};
+                  WafexColdIR2BResult Res{};
+                  const int Ok = WafexColdIR2BExecute(MsFr, sizeof(MsFr), B.data(), B.size(), 8u, &Ops, &Res);
+                  MsAdvOk &= (Ok == 0 && Res.status == WAFEX_CIR3_ERR_MULTI_STORE &&
+                              Res.committed_store == 0u && M.WriteCalls == 0u);
+                }
+                // (d2) Cyclic CIR4 loop executing >16 dynamic stores strictly rejected with 0 writes.
+                {
+                  // Blk 0: store [r0+0], r2; r1 -= 1 (NZCV); jcc NE -> Blk 0, else exit kRip501+8.
+                  std::vector<uint8_t> R;
+                  PushR501(R, WAFEX_CIR3_OP_STORE, 1u, 0u, 0u, 2u, WAFEX_CIR3_FM_IMM_MODE, 0ULL);
+                  PushR501(R, WAFEX_CIR3_OP_SUB, 8u, 1u, 1u, 0u,
+                           static_cast<uint8_t>(WAFEX_CIR3_FM_IMM_MODE | WAFEX_CIR3_FM_WRITE_NZCV), 1ULL);
+                  std::vector<uint8_t> B4(WAFEX_CIR4_HEADER_BYTES + WAFEX_CIR4_BLOCK_BYTES + R.size(), 0u);
+                  std::memcpy(B4.data(), "CIR4", 4u);
+                  Wr32(B4.data() + 4u, static_cast<uint32_t>(B4.size()));
+                  Wr64(B4.data() + 8u, kRip501);
+                  B4[16] = 1u; // block_count
+                  B4[17] = 32u; // max_steps (> 16!)
+                  B4[18] = WAFEX_CIR4_HDR_FLAG_SAFE_PRED;
+                  Wr32(B4.data() + 20u, static_cast<uint32_t>(R.size() / WAFEX_CIR3_RECORD_BYTES));
+                  uint8_t* Bd = B4.data() + WAFEX_CIR4_HEADER_BYTES;
+                  Wr16(Bd + 0u, 0u);
+                  Wr16(Bd + 2u, 2u);
+                  Bd[4] = WAFEX_CIR3_TERM_DIRECT_JCC;
+                  Bd[5] = 5u; // NE (zf ^ 1)
+                  Bd[6] = WAFEX_CIR4_EDGE_TK_INTERNAL;
+                  Bd[7] = 2u; // guest_insns
+                  Wr64(Bd + 8u, kRip501 + 8u);
+                  Wr64(Bd + 16u, 0u); // self-loop to blk 0
+                  std::memcpy(B4.data() + WAFEX_CIR4_HEADER_BYTES + WAFEX_CIR4_BLOCK_BYTES, R.data(), R.size());
+                  MsMem M{};
+                  std::memset(MsFr, 0, sizeof(MsFr));
+                  Wr64(MsFr + SnapshotRip, kRip501);
+                  Wr64(MsFr + SnapshotGpr + 0u, M.Base);
+                  Wr64(MsFr + SnapshotGpr + 8u, 17ULL); // 17 iterations -> overflows 16-store journal!
+                  Wr64(MsFr + SnapshotGpr + 16u, 0x77ULL);
+                  WafexColdIRMemOps Ops{&M, MRead, MProbe, MWrite};
+                  WafexColdIR2BResult Res{};
+                  const int Ok = WafexColdIR2BExecute(MsFr, sizeof(MsFr), B4.data(), B4.size(), 64u, &Ops, &Res);
+                  MsAdvOk &= (Ok == 0 && Res.status == WAFEX_CIR3_ERR_MULTI_STORE &&
+                              Res.committed_store == 0u && M.WriteCalls == 0u);
+                }
+              }
+              CHECK(AxTotal > 0u && AxPass == AxTotal);
+              CHECK(MsAdvOk == 1u);
+              uint32_t AxFlagAfter = 0u, MsDeclAfter = 0u;
+              for (const auto& [K, V] : TotalDeclReasons) {
+                if (K == "unsupported_ir_op:AXFlag") AxFlagAfter += V;
+                else if (K.rfind("multiple_stores_unsupported", 0) == 0) MsDeclAfter += V;
+              }
+              const double SidecarNsPerCall = (gW493ExecFuncs > 0u)
+                  ? (SidecarUs * 1000.0 / (static_cast<double>(gW493ExecFuncs) * static_cast<double>(kExecIters)))
+                  : 0.0;
+              std::printf("[PASS] H3 W501 AxFlagAndBoundedMultiStore: axflag_cases=%u/%u multistore_adv_ok=%u liveness_opcodes_audited=80 total_funcs=%u pre_exported=%u pre_pct=%.1f axflag_after=%u multistore_decl_after=%u sidecar_accepted=%u/%u diff_exec_funcs=%u diff_exec_runs=%u mismatches=%u sidecar_ns_per_call=%.1f\n",
+                          AxPass, AxTotal, MsAdvOk,
+                          TotalFuncs, TotalPreOk, PrePct,
+                          AxFlagAfter, MsDeclAfter,
+                          TotalSidecarOk, TotalSidecarChecked,
+                          gW493ExecFuncs, DiffExecRuns, (DiffMismatches + ValMismatches), SidecarNsPerCall);
             }
             std::fflush(stdout);
           }

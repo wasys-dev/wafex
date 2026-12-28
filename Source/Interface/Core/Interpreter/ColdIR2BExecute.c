@@ -984,6 +984,14 @@ WAFEX_CIR_NOINLINE static uint32_t validate_cir3_record_cold(
       }
       return (uint32_t)WAFEX_CIR3_OK;
     }
+    case WAFEX_CIR3_OP_AXFLAG: {
+      if (width != 4u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
+      if (fm != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
+      if (dst != 0u || src != 0u || src2 != 0u || imm != 0u) {
+        return (uint32_t)WAFEX_CIR3_ERR_BAD_OPERAND;
+      }
+      return (uint32_t)WAFEX_CIR3_OK;
+    }
     case WAFEX_CIR3_OP_STORE_DF: {
       if (width != 1u) return (uint32_t)WAFEX_CIR3_ERR_BAD_WIDTH;
       if (fm != (uint8_t)WAFEX_CIR3_FM_IMM_MODE) return (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE;
@@ -3633,6 +3641,19 @@ WAFEX_CIR_NOINLINE static uint32_t exec_cir3_record_cold(
       const uint32_t dbit = 1u << dst;
       st->vec_loaded_mask |= dbit;
       st->vec_dirty_mask |= dbit;
+      return (uint32_t)WAFEX_CIR3_OK;
+    }
+    case WAFEX_CIR3_OP_AXFLAG: {
+      // Exact mirror of FloatConditionOps.cpp:EmitAXFlag (N'=0, Z'=Z|V, C_arm'=C_arm&~V, V'=0).
+      // Since st->cf stores x86 CF = !C_arm, C_arm' = !cf & !v => cf' = cf | v.
+      const uint32_t z = st->zf & 1u;
+      const uint32_t cf = st->cf & 1u;
+      const uint32_t v = st->of & 1u;
+      st->sf = 0u;
+      st->zf = z | v;
+      st->cf = cf | v;
+      st->of = 0u;
+      st->dirty_flags |= (uint8_t)WAFEX_CIR_DF_NZCV;
       return (uint32_t)WAFEX_CIR3_OK;
     }
     case WAFEX_CIR3_OP_STORE_NZCV: {
