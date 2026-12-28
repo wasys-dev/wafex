@@ -13994,7 +13994,7 @@ int main() {
                           auto GA = Impl6->GenerateIR(Thr6, EA, false, 64u);
                           if (!GA.IRView || !GA.IRView->PostRA()) { InProbe6 = 0; continue; }
                           const auto Sp = ComputeExactDecodedPageSpans(
-                              Thr6->FrontendDecoder.get(), BA, 4096U, HasP2,
+                              Thr6->FrontendDecoder.get(), BA + P1Rel, 4096U, HasP2,
                               HasP2 ? (BA + P1Rel + 4096ULL) : 0ULL, HasP2 ? 4096U : 0U, false);
                           InProbe6 = 0;
                           ++BEval;
@@ -14129,6 +14129,34 @@ int main() {
                           TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
                           TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
                         }
+                        // Tight-loop Peek benchmark (avoids per-call clock_gettime noise).
+                        std::vector<ColdFrontendReuseKeyView> PKeys;
+                        std::vector<uint64_t> PExp;
+                        PKeys.reserve(Offs.size()); PExp.reserve(Offs.size());
+                        for (uint64_t EOff : Offs) {
+                          const uint64_t P1Rel = EOff & ~4095ULL;
+                          if (P1Rel + 4096ULL >= MapLen) { continue; }
+                          ColdFrontendReuseKeyView PK {};
+                          PK.GuestArch = KeyA.GuestArch; PK.EntryPC = BE + EOff; PK.BasePC = BE + P1Rel;
+                          PK.RegionCodeSize = 4096U; PK.DecodedBytes = 4096U;
+                          PK.GuestBytesPtr = PtrE + P1Rel; PK.GuestBytesSize = 4096U;
+                          PK.MaxInstructions = 64U; PK.BudgetContextSafe = true; PK.BudgetMemoryPages = 16ULL;
+                          PK.EnableMultiblock = true; PK.EnableTailChaining = true;
+                          PK.HoistFastMemHelpers = true; PK.InlineExternalTLB = true;
+                          PK.RegionKind = FrontendRegionKind::MultiBlockJIT;
+                          PK.CodePageEpoch = 449ULL; PK.PageAuthFlags = 0x5ULL; PK.SessionId = 4611ULL;
+                          PKeys.push_back(PK);
+                          PExp.push_back(BE + P1Rel + 4096ULL);
+                        }
+                        if (!PKeys.empty()) {
+                          auto TP0 = Clock54::now();
+                          for (size_t PI = 0U; PI < PKeys.size(); ++PI) {
+                            uint64_t HintP2 = 0ULL;
+                            CHECK(ProcB6K.PeekRequiredBranchPagePC(PKeys[PI], HintP2, &PiePol54) && HintP2 == PExp[PI]);
+                          }
+                          PeekTotalUs6K += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TP0).count() / 1e3;
+                          PeekCnt6K += PKeys.size();
+                        }
                         for (uint64_t EOff : Offs) {
                           const uint64_t P1Rel = EOff & ~4095ULL;
                           const bool HasP2 = (P1Rel + 4096ULL < MapLen);
@@ -14144,11 +14172,7 @@ int main() {
                           ColdFrontendReuseKeyView KL = K1;
                           if (HasP2) {
                             uint64_t HintP2 = 0ULL;
-                            auto TP0 = Clock54::now();
-                            const bool PH = ProcB6K.PeekRequiredBranchPagePC(K1, HintP2, &PiePol54);
-                            PeekTotalUs6K += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TP0).count() / 1e3;
-                            ++PeekCnt6K;
-                            CHECK(PH && HintP2 == BE + P1Rel + 4096ULL);
+                            CHECK(ProcB6K.PeekRequiredBranchPagePC(K1, HintP2, &PiePol54) && HintP2 == BE + P1Rel + 4096ULL);
                             KL.HasPage2 = true; KL.Page2Base = HintP2; KL.Page2Size = 4096U;
                             KL.Page2BytesPtr = PtrE + (HintP2 - BE); KL.Page2BytesSize = 4096U;
                           }
