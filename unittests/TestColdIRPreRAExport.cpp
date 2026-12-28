@@ -4889,24 +4889,26 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             };
             auto SandRead = [](void* C, uint64_t Addr, uint8_t Width, uint64_t* Out) -> int {
               auto* M = static_cast<SandMem*>(C);
+              if (!M || !Out) return -1;
               uint8_t* P = M->MapPtr(Addr, Width);
-              if (!P) return 0;
+              if (!P) return -1;
               uint64_t V = 0ULL;
               std::memcpy(&V, P, Width);
               *Out = V;
-              return 1;
+              return 0;
             };
             auto SandProbe = [](void* C, uint64_t Addr, uint8_t Width) -> int {
               auto* M = static_cast<SandMem*>(C);
-              return M->MapPtr(Addr, Width) ? 1 : 0;
+              return (M && M->MapPtr(Addr, Width)) ? 0 : -1;
             };
             auto SandWrite = [](void* C, uint64_t Addr, uint8_t Width, uint64_t Val) -> int {
               auto* M = static_cast<SandMem*>(C);
+              if (!M) return -1;
               uint8_t* P = M->MapPtr(Addr, Width);
-              if (!P) return 0;
+              if (!P) return -1;
               std::memcpy(P, &Val, Width);
               M->Writes.push_back(SandMem::WriteRec{Addr, Val, Width});
-              return 1;
+              return 0;
             };
             auto MakeSandState = [](uint32_t Idx) -> ExecState {
               ExecState S{};
@@ -5408,7 +5410,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 : 0.0;
             CHECK(TotalFuncs >= 900u);
             CHECK(TotalSidecarChecked == TotalPreOk && TotalSidecarOk == TotalPreOk);
-            CHECK(DiffExecFuncs >= 100u);
+            CHECK(DiffExecFuncs >= 140u);
             CHECK(DiffMismatches == 0u);
             std::printf("[PASS] H3 W491 MultiElfColdIRAndDiffExec: total_funcs=%u pre_exported=%u post_exported=%u sidecar_accepted=%u/%u diff_exec_funcs=%u diff_exec_runs=%u mismatches=%u\n",
                         TotalFuncs, TotalPreOk, TotalPostOk,
