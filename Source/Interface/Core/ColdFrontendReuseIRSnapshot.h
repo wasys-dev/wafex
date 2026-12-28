@@ -57,6 +57,23 @@ struct CapturedIRListSnapshot {
   AlignedBuffer ListData {};
   size_t ListSize {0};
   size_t ListCapacity {0};
+  // Optional single contiguous 16-byte-aligned slot buffer holding
+  // [GuestBytes | pad16 | IRData | pad16 | IRList] (1 allocation instead of 3).
+  AlignedBuffer CompactStorage {};
+  size_t CompactCapacity {0};
+  size_t GuestBytesSize {0};
+  size_t DataOffset {0};
+  size_t ListOffset {0};
+
+  [[nodiscard]] const uint8_t* DataPtr() const noexcept {
+    return CompactStorage ? (CompactStorage.get() + DataOffset) : Data.get();
+  }
+  [[nodiscard]] const uint8_t* ListPtr() const noexcept {
+    return CompactStorage ? (CompactStorage.get() + ListOffset) : ListData.get();
+  }
+  [[nodiscard]] const uint8_t* GuestBytesPtr() const noexcept {
+    return CompactStorage ? CompactStorage.get() : nullptr;
+  }
 
   bool WasPostRA {false};
   uint32_t DecodedInstructions {0};
@@ -94,6 +111,14 @@ struct CapturedIRListSnapshot {
   [[nodiscard]] static bool CaptureIRListViewInto(const FEXCore::IR::IRListView& IRView,
                                                   const ColdFrontendSnapshotMeta& Meta,
                                                   CapturedIRListSnapshot& OutSnapshot);
+
+  // Single-allocation compact capture into OutSnapshot.CompactStorage:
+  // [GuestBytes | pad16 | IRData | pad16 | IRList] (reuses capacity on recycle).
+  [[nodiscard]] static bool CaptureIRListViewCompactInto(const FEXCore::IR::IRListView& IRView,
+                                                         const ColdFrontendSnapshotMeta& Meta,
+                                                         const uint8_t* GuestBytesPtr,
+                                                         size_t GuestBytesLen,
+                                                         CapturedIRListSnapshot& OutSnapshot);
 
   // Convenience helpers bridging directly to ColdFrontendArtifact.
   [[nodiscard]] static bool CaptureToArtifact(const FEXCore::IR::IRListView& IRView,

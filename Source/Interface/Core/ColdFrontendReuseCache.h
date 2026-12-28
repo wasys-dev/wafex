@@ -281,6 +281,17 @@ public:
                                                            const ColdFrontendReuseKeyView& Query,
                                                            bool AllowCommonFrontend = false,
                                                            const ColdFrontendArtifact* StoredArtifact = nullptr) noexcept;
+  // Variant accepting externally-stored GuestBytes (e.g. compact single-buffer DirectSlot)
+  // and optional precomputed hashes to reject tampered bytes before memcmp.
+  [[nodiscard]] static ReuseRejectReason ValidateMatchViewWithBytes(
+      const ColdFrontendReuseKey& Stored,
+      const uint8_t* StoredBytesPtr,
+      size_t StoredBytesSize,
+      const ColdFrontendReuseKeyView& Query,
+      bool AllowCommonFrontend = false,
+      const ColdFrontendArtifact* StoredArtifact = nullptr,
+      uint64_t StoredBytesHash = 0ULL,
+      uint64_t QueryBytesHash = 0ULL) noexcept;
   [[nodiscard]] static bool RangesOverlap(uint64_t ABase, uint64_t ASize,
                                           uint64_t BBase, uint64_t BSize) noexcept;
   [[nodiscard]] static bool PointInRange(uint64_t Point, uint64_t Base, uint64_t Size) noexcept;

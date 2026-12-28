@@ -21,6 +21,7 @@
 #include <Interface/Context/Context.h>
 #include <Interface/IR/IntrusiveIRList.h>
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1979,24 +1980,25 @@ int main() {
       CapturedIRListSnapshot Out1, Out2;
       ColdFrontendSnapshotMeta OM {};
       ReuseRejectReason RR = ReuseRejectReason::None;
-      // Store #1 allocates A -> consume into Out1 (Out1 owns A = DataPtr1; FreeSlots_ has empty slot).
+      // Store #1 allocates single compact buffer A -> consume into Out1 (Out1 owns A).
       CHECK(PoolSess.RecordDeclinedColdProbe(KP, *GenP.IRView, MP));
       CHECK(PoolSess.TryConsumeForJitFallback(KP, Out1, OM, RR));
-      const uint8_t* DataPtr1 = Out1.Data.get();
-      const uint8_t* ListPtr1 = Out1.ListData.get();
-      const size_t Cap1 = Out1.DataCapacity;
-      CHECK(DataPtr1 != nullptr && ListPtr1 != nullptr && Cap1 >= Out1.DataSize);
+      CHECK(Out1.CompactStorage.get() != nullptr && Out1.Data.get() == nullptr && Out1.ListData.get() == nullptr);
+      const uint8_t* DataPtr1 = Out1.DataPtr();
+      const uint8_t* ListPtr1 = Out1.ListPtr();
+      const size_t Cap1 = Out1.CompactCapacity;
+      CHECK(DataPtr1 != nullptr && ListPtr1 != nullptr && Cap1 >= Out1.DataSize + Out1.ListSize);
       // Store #2 allocates B -> consume into Out1 swaps A into FreeSlots_ and B into Out1.
       CHECK(PoolSess.RecordDeclinedColdProbe(KP, *GenP.IRView, MP));
       CHECK(PoolSess.TryConsumeForJitFallback(KP, Out1, OM, RR));
-      CHECK(Out1.Data.get() != DataPtr1);
+      CHECK(Out1.DataPtr() != DataPtr1);
       // Store #3 reuses A (zero alloc!) -> consume into Out1 returns exact DataPtr1/ListPtr1!
       CHECK(PoolSess.RecordDeclinedColdProbe(KP, *GenP.IRView, MP));
       CHECK(PoolSess.TryConsumeForJitFallback(KP, Out1, OM, RR));
-      CHECK(Out1.Data.get() == DataPtr1 && Out1.ListData.get() == ListPtr1);
+      CHECK(Out1.DataPtr() == DataPtr1 && Out1.ListPtr() == ListPtr1);
       (void)Out2;
-      std::printf("[PASS] Z3 W420 DirectSlotRecycle: zero_realloc=1 data_cap=%zu list_cap=%zu\n",
-                  Out1.DataCapacity, Out1.ListCapacity);
+      std::printf("[PASS] Z3 W424 CompactDirectSlotRecycle: single_buf=1 zero_realloc=1 compact_cap=%zu\n",
+                  Out1.CompactCapacity);
       std::fflush(stdout);
     }
 
@@ -2191,6 +2193,198 @@ int main() {
     CHECK(!ViewSess.MayContainEntryPC(EntryA));
     std::printf("[PASS] Z3 W423 KeyViewRealIR: skipped=1 stored=1 bloom_miss=0 hit=1 cleared=1\n");
     std::fflush(stdout);
+  }
+
+  // Step 18: Real-FEX timing (Decode+RA vs ineligible reject vs eligible save
+  // vs miss vs restore) + live-fallthrough non-CALL epilogue audit
+  // (leave; ret, pop rbp; ret, rex.w jmp *disp(%rip), notrack jmp *%rax).
+  std::printf("[STEP] 18 real-FEX save/restore vs decode+RA timing + non-CALL epilogue audit\n");
+  std::fflush(stdout);
+  {
+    void* RawPage18 = mmap(nullptr, 8192u, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(RawPage18 != MAP_FAILED);
+    auto* Page18 = static_cast<uint8_t*>(RawPage18);
+    const uint64_t Base18 = reinterpret_cast<uintptr_t>(Page18);
+    std::memset(Page18, 0x90, 8192u);
+    LocalSysH SysH18; SysH18.Base = Base18; SysH18.Size = 8192ULL;
+
+    auto S18Ctx = FEXCore::Context::Context::CreateNewContext(HF);
+    S18Ctx->SetSignalDelegator(&SigDel);
+    S18Ctx->SetSyscallHandler(&SysH18);
+    CHECK(S18Ctx->InitCore());
+    auto* S18Impl = static_cast<FEXCore::Context::ContextImpl*>(S18Ctx.get());
+    auto* S18Thr = S18Ctx->CreateThread();
+    CHECK(S18Thr && S18Thr->PassManager && S18Thr->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*S18Thr->PassManager);
+    {
+      auto* TF = S18Thr->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+    ImportsMbTail.EnableMultiblock = true;
+    ImportsMbTail.InlineExternalTLB = true;
+    ImportsMbTail.HoistFastMemHelpers = true;
+    ImportsMbTail.MemoryLoad = 1U;
+    ImportsMbTail.MemoryStore = 2U;
+    ImportsMbTail.ResolveTailTarget = 100U;
+    ImportsMbTail.TailBlockType = 1U;
+
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    auto M18Ctx = FEXCore::Context::Context::CreateNewContext(HF);
+    M18Ctx->SetSignalDelegator(&SigDel);
+    M18Ctx->SetSyscallHandler(&SysH18);
+    CHECK(M18Ctx->InitCore());
+    auto* M18Impl = static_cast<FEXCore::Context::ContextImpl*>(M18Ctx.get());
+    auto* M18Thr = M18Ctx->CreateThread();
+    CHECK(M18Thr && M18Thr->PassManager && M18Thr->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*M18Thr->PassManager);
+    {
+      auto* TF = M18Thr->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    static constexpr uint8_t Cont18[] = {0xB8, 0x2A, 0x00, 0x00, 0x00, 0x48, 0x83, 0xC0, 0x01, 0xC3};
+    static constexpr uint8_t E_LeaveRet[]     = {0xC9, 0xC3};
+    static constexpr uint8_t E_PopRbpRet[]    = {0x5D, 0xC3};
+    static constexpr uint8_t E_RexwJmpRip[]   = {0x48, 0xFF, 0x25, 0x34, 0x12, 0x00, 0x00};
+    static constexpr uint8_t E_NotrackJmp[]   = {0x3E, 0xFF, 0xE0};
+    static constexpr uint8_t T_RepMovsbRet[]  = {0xF3, 0xA4, 0xC3};
+    struct W424Case { const char* Name; const uint8_t* Code; size_t Size; size_t Off; };
+    const W424Case Cases[] = {
+      {"leave_ret_cont",      E_LeaveRet,    sizeof(E_LeaveRet),    0x040u},
+      {"pop_rbp_ret_cont",    E_PopRbpRet,   sizeof(E_PopRbpRet),   0x080u},
+      {"rexw_jmp_rip_cont",   E_RexwJmpRip,  sizeof(E_RexwJmpRip),  0x0C0u},
+      {"notrack_jmpreg_cont", E_NotrackJmp,  sizeof(E_NotrackJmp),  0x100u},
+    };
+    for (const auto& C : Cases) {
+      std::memcpy(Page18 + C.Off, C.Code, C.Size);
+      std::memcpy(Page18 + C.Off + C.Size, Cont18, sizeof(Cont18));
+      const uint64_t PC = Base18 + C.Off;
+      S18Thr->CurrentFrame->State.rip = PC;
+      S18Thr->FrontendDecoder->SetupDecodeInstructionsAtEntry(S18Thr, PC, 32u);
+      auto GenS = S18Impl->GenerateIR(S18Thr, PC, false, 32u);
+      CHECK(GenS.IRView && GenS.IRView->PostRA() && GenS.TotalInstructions > 0U);
+      const auto* SInfo = S18Thr->FrontendDecoder->GetDecodedBlockInfo();
+      const size_t SDBlks = SInfo ? SInfo->Blocks.size() : 0U;
+      const auto Cls = CapturedIRListSnapshot::ClassifyClosedBlockForReuse(*GenS.IRView, PC, C.Size, false);
+      const auto SD = GenS.IRView->GetDataSize();
+      const auto SL = GenS.IRView->GetListSize();
+      std::vector<uint8_t> SDC(SD), SLC(SL);
+      std::memcpy(SDC.data(), reinterpret_cast<const void*>(GenS.IRView->GetData()), SD);
+      std::memcpy(SLC.data(), reinterpret_cast<const void*>(GenS.IRView->GetListData()), SL);
+      const auto SW = FEXCore::CPU::CompileWasm64IR(
+          *GenS.IRView, PC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+
+      M18Thr->CurrentFrame->State.rip = PC;
+      M18Thr->FrontendDecoder->SetupDecodeInstructionsAtEntry(M18Thr, PC, 64u);
+      auto GenM = M18Impl->GenerateIR(M18Thr, PC, false, 64u);
+      CHECK(GenM.IRView && GenM.IRView->PostRA() && GenM.TotalInstructions > 0U);
+      const auto* MInfo = M18Thr->FrontendDecoder->GetDecodedBlockInfo();
+      const size_t MDBlks = MInfo ? MInfo->Blocks.size() : 0U;
+      const auto MD = GenM.IRView->GetDataSize();
+      const auto ML = GenM.IRView->GetListSize();
+      const bool DataEq = (SD == MD) && (std::memcmp(SDC.data(), reinterpret_cast<const void*>(GenM.IRView->GetData()), SD) == 0);
+      const bool ListEq = (SL == ML) && (std::memcmp(SLC.data(), reinterpret_cast<const void*>(GenM.IRView->GetListData()), SL) == 0);
+      const auto MW = FEXCore::CPU::CompileWasm64IR(
+          *GenM.IRView, PC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+      const bool WasmEq = BytesEqual(SW.FunctionBody, MW.FunctionBody);
+      std::printf("[AUDIT] Z3 W424 %s: ir_eq=%d/%d wasm_eq=%d sw=%zu mw=%zu s_ins=%zu m_ins=%zu s_dblk=%zu m_dblk=%zu term=%d closed=%d\n",
+                  C.Name, DataEq ? 1 : 0, ListEq ? 1 : 0, WasmEq ? 1 : 0,
+                  SW.FunctionBody.size(), MW.FunctionBody.size(),
+                  GenS.TotalInstructions, GenM.TotalInstructions,
+                  SDBlks, MDBlks, Cls.TerminalExitForBudgetProof ? 1 : 0, Cls.MultiblockClosed ? 1 : 0);
+      std::fflush(stdout);
+    }
+
+    // Real-FEX timing comparison (200 iterations on rep movsb; ret).
+    const uint64_t TPC = Base18 + 0x200u;
+    std::memcpy(Page18 + 0x200u, T_RepMovsbRet, sizeof(T_RepMovsbRet));
+    constexpr int kIters = 200;
+    using Clock = std::chrono::steady_clock;
+    auto T0 = Clock::now();
+    for (int I = 0; I < kIters; ++I) {
+      S18Thr->CurrentFrame->State.rip = TPC;
+      S18Thr->FrontendDecoder->SetupDecodeInstructionsAtEntry(S18Thr, TPC, 32u);
+      auto G = S18Impl->GenerateIR(S18Thr, TPC, false, 32u);
+      CHECK(G.IRView && G.IRView->PostRA());
+    }
+    const auto DecodeUs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - T0).count() / (1000.0 * kIters);
+
+    S18Thr->CurrentFrame->State.rip = TPC;
+    S18Thr->FrontendDecoder->SetupDecodeInstructionsAtEntry(S18Thr, TPC, 32u);
+    auto GBench = S18Impl->GenerateIR(S18Thr, TPC, false, 32u);
+    CHECK(GBench.IRView && GBench.IRView->PostRA());
+
+    ColdProbeFallbackReuseSession BSess(4U);
+    BSess.SetStoreOnlyBudgetProofEligible(true);
+    ColdFrontendReuseKeyView BK {};
+    BK.GuestArch = KeyA.GuestArch;
+    BK.EntryPC = TPC; BK.BasePC = TPC;
+    BK.RegionCodeSize = sizeof(T_RepMovsbRet);
+    BK.DecodedBytes = sizeof(T_RepMovsbRet);
+    BK.GuestBytesPtr = T_RepMovsbRet;
+    BK.GuestBytesSize = sizeof(T_RepMovsbRet);
+    BK.MaxInstructions = 32U; BK.BudgetContextSafe = true; BK.BudgetMemoryPages = 16ULL;
+    BK.MultiblockClosed = true; BK.ReadOnlyMemory = true;
+    BK.RegionKind = FrontendRegionKind::SingleBlockColdProbe;
+    BK.CodePageEpoch = 1ULL; BK.PageAuthFlags = 0x5ULL; BK.SessionId = 9ULL;
+    ColdFrontendSnapshotMeta BM {};
+    BM.DecodedInstructions = static_cast<uint32_t>(GBench.TotalInstructions);
+    BM.DecodedBytes = sizeof(T_RepMovsbRet);
+    BM.ExactExceptionBoundaryPC = TPC + sizeof(T_RepMovsbRet);
+    BM.PageAuthFlags = 0x5ULL; BM.CodePageEpoch = 1ULL; BM.SessionId = 9ULL;
+    BM.MultiblockClosed = true; BM.ProducerMaxInstructions = 32U;
+    auto BKInelig = BK; BKInelig.MultiblockClosed = false;
+    auto BMInelig = BM; BMInelig.MultiblockClosed = false; BMInelig.ProducerMaxInstructions = 0U;
+    auto QK = BK; QK.RegionKind = FrontendRegionKind::MultiBlockJIT; QK.EnableMultiblock = true; QK.MaxInstructions = 64U; QK.ReadOnlyMemory = false;
+    CapturedIRListSnapshot BSnap {};
+    ColdFrontendSnapshotMeta BOutM {};
+    ReuseRejectReason BR = ReuseRejectReason::None;
+
+    T0 = Clock::now();
+    for (int I = 0; I < kIters; ++I) {
+      volatile bool Ok = BSess.RecordDeclinedColdProbeView(BKInelig, *GBench.IRView, BMInelig);
+      (void)Ok;
+    }
+    const auto RejUs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - T0).count() / (1000.0 * kIters);
+
+    // Warm up slot then time save + miss + restore.
+    CHECK(BSess.RecordDeclinedColdProbeView(BK, *GBench.IRView, BM));
+    CHECK(BSess.TryConsumeCommonFrontendForJitFallbackView(QK, BSnap, BOutM, BR));
+    double SaveNs = 0.0, RestoreNs = 0.0;
+    for (int I = 0; I < kIters; ++I) {
+      auto A0 = Clock::now();
+      CHECK(BSess.RecordDeclinedColdProbeView(BK, *GBench.IRView, BM));
+      auto A1 = Clock::now();
+      CHECK(BSess.TryConsumeCommonFrontendForJitFallbackView(QK, BSnap, BOutM, BR));
+      auto A2 = Clock::now();
+      SaveNs += std::chrono::duration_cast<std::chrono::nanoseconds>(A1 - A0).count();
+      RestoreNs += std::chrono::duration_cast<std::chrono::nanoseconds>(A2 - A1).count();
+    }
+    T0 = Clock::now();
+    for (int I = 0; I < kIters; ++I) {
+      volatile bool Hit = BSess.MayContainEntryPC(TPC + 0x40ULL);
+      (void)Hit;
+    }
+    const auto MissNs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - T0).count() / double(kIters);
+    std::printf("[AUDIT] Z3 W424 Timing(rep_movsb_ret, n=%d): decode_ra_us=%.2f save_us=%.3f restore_us=%.3f reject_us=%.3f miss_ns=%.1f\n",
+                kIters, DecodeUs, SaveNs / (1000.0 * kIters), RestoreNs / (1000.0 * kIters), RejUs, MissNs);
+    std::fflush(stdout);
+
+    M18Ctx->DestroyThread(M18Thr);
+    M18Ctx.reset();
+    S18Ctx->DestroyThread(S18Thr);
+    S18Ctx.reset();
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    munmap(RawPage18, 8192u);
   }
 
   std::printf("[PASS] Z3 W404 ColdFrontendReuseRealIR: wasmA=%zuB wasmB=%zuB payload=%zuB exact_match=1 anti_masquerade=1 one_shot=1\n",

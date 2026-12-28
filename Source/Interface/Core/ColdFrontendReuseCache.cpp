@@ -57,10 +57,24 @@ bool ColdFrontendReuseCache::IsRegionKindCompatible(FrontendRegionKind StoredKin
   return false;
 }
 
-ReuseRejectReason ColdFrontendReuseCache::ValidateMatchView(const ColdFrontendReuseKey& Stored,
-                                                             const ColdFrontendReuseKeyView& Query,
-                                                             bool AllowCommonFrontend,
-                                                             const ColdFrontendArtifact* StoredArtifact) noexcept {
+ReuseRejectReason ColdFrontendReuseCache::ValidateMatchViewWithBytes(
+    const ColdFrontendReuseKey& Stored,
+    const uint8_t* StoredBytesPtr,
+    size_t StoredBytesSize,
+    const ColdFrontendReuseKeyView& Query,
+    bool AllowCommonFrontend,
+    const ColdFrontendArtifact* StoredArtifact,
+    uint64_t StoredBytesHash,
+    uint64_t QueryBytesHash) noexcept {
+  if (Stored.EntryPC != Query.EntryPC) {
+    return (Stored.SessionId != Query.SessionId) ? ReuseRejectReason::SessionMismatch
+           : (Stored.GuestArch != Query.GuestArch) ? ReuseRejectReason::ArchMismatch
+           : !IsRegionKindCompatible(Stored.RegionKind, Stored.EnableMultiblock,
+                                     Query.RegionKind, Query.EnableMultiblock,
+                                     AllowCommonFrontend && Stored.MultiblockClosed)
+                 ? ReuseRejectReason::MultiblockMismatch
+                 : ReuseRejectReason::BoundaryMismatch;
+  }
   if (Stored.SessionId != Query.SessionId) {
     return ReuseRejectReason::SessionMismatch;
   }
@@ -72,8 +86,7 @@ ReuseRejectReason ColdFrontendReuseCache::ValidateMatchView(const ColdFrontendRe
                               AllowCommonFrontend && Stored.MultiblockClosed)) {
     return ReuseRejectReason::MultiblockMismatch;
   }
-  if (Stored.EntryPC != Query.EntryPC ||
-      Stored.BasePC != Query.BasePC ||
+  if (Stored.BasePC != Query.BasePC ||
       Stored.RegionCodeSize != Query.RegionCodeSize ||
       Stored.DecodedBytes != Query.DecodedBytes ||
       Stored.HasPage2 != Query.HasPage2 ||
@@ -140,13 +153,27 @@ ReuseRejectReason ColdFrontendReuseCache::ValidateMatchView(const ColdFrontendRe
   if (Stored.CodePageEpoch != Query.CodePageEpoch) {
     return ReuseRejectReason::EpochMismatch;
   }
-  if (Stored.GuestBytes.size() != Query.GuestBytesSize ||
-      (Query.GuestBytesSize > 0U &&
-       (Query.GuestBytesPtr == nullptr ||
-        std::memcmp(Stored.GuestBytes.data(), Query.GuestBytesPtr, Query.GuestBytesSize) != 0))) {
+  if (StoredBytesSize != Query.GuestBytesSize) {
+    return ReuseRejectReason::BytesMismatch;
+  }
+  if (StoredBytesHash != 0ULL && QueryBytesHash != 0ULL && StoredBytesHash != QueryBytesHash) {
+    return ReuseRejectReason::BytesMismatch;
+  }
+  if (Query.GuestBytesSize > 0U &&
+      (StoredBytesPtr == nullptr || Query.GuestBytesPtr == nullptr ||
+       std::memcmp(StoredBytesPtr, Query.GuestBytesPtr, Query.GuestBytesSize) != 0)) {
     return ReuseRejectReason::BytesMismatch;
   }
   return ReuseRejectReason::None;
+}
+
+ReuseRejectReason ColdFrontendReuseCache::ValidateMatchView(const ColdFrontendReuseKey& Stored,
+                                                            const ColdFrontendReuseKeyView& Query,
+                                                            bool AllowCommonFrontend,
+                                                            const ColdFrontendArtifact* StoredArtifact) noexcept {
+  return ValidateMatchViewWithBytes(
+      Stored, Stored.GuestBytes.data(), Stored.GuestBytes.size(),
+      Query, AllowCommonFrontend, StoredArtifact);
 }
 
 ReuseRejectReason ColdFrontendReuseCache::ValidateMatch(const ColdFrontendReuseKey& Stored,
