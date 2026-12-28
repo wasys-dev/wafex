@@ -149,6 +149,7 @@ struct PreRACaptureState {
   bool Active {false};
   bool Invoked {false};
   bool SawPostRA {true};
+  uint64_t DumpEntryPC {0u};
   uint32_t BenchIters {0u};
   uint64_t BenchNs {0u};
   Wafex::ColdIR::ColdIR2BExportInput Input {};
@@ -172,6 +173,38 @@ public:
       State_->BenchNs = static_cast<uint64_t>(
           std::chrono::duration_cast<std::chrono::nanoseconds>(T1 - T0).count());
     } else {
+      if (State_->DumpEntryPC != 0u && State_->Input.EntryRIP == State_->DumpEntryPC) {
+        std::printf("[DUMP-IR] postRA=%d\n", View.PostRA() ? 1 : 0);
+        size_t Bi = 0u;
+        for (auto [BN, BHeader] : View.GetBlocks()) {
+          (void)BHeader;
+          std::printf("  B%zu id=%u\n", Bi++, View.GetID(BN).Value);
+          for (auto [CN, Op] : View.GetCode(BN)) {
+            if (!Op) break;
+            std::printf("    %%%u %s sz=%u numArgs=%u", View.GetID(CN).Value,
+                        FEXCore::IR::GetName(Op->Op), static_cast<unsigned>(Op->Size),
+                        static_cast<unsigned>(FEXCore::IR::GetArgs(Op->Op)));
+            for (uint8_t a = 0; a < FEXCore::IR::GetArgs(Op->Op); ++a) {
+              if (!Op->Args[a].IsInvalid() && !Op->Args[a].IsImmediate())
+                std::printf(" %%%u", Op->Args[a].ID().Value);
+              else if (Op->Args[a].IsImmediate())
+                std::printf(" imm");
+            }
+            if (Op->Op == FEXCore::IR::IROps::OP_STOREREGISTER || Op->Op == FEXCore::IR::IROps::OP_LOADREGISTER) {
+              const FEXCore::IR::PhysicalRegister PR(CN);
+              std::printf(" [cls=%u reg=%u]", static_cast<unsigned>(PR.AsRegClass()), static_cast<unsigned>(PR.Reg));
+            } else if (Op->Op == FEXCore::IR::IROps::OP_STORECONTEXT) {
+              const auto* Sc = View.GetOp<FEXCore::IR::IROp_StoreContext>(CN);
+              std::printf(" [cls=%u off=%u]", static_cast<unsigned>(Sc->Class), static_cast<unsigned>(Sc->Offset));
+            } else if (Op->Op == FEXCore::IR::IROps::OP_LOADCONTEXT) {
+              const auto* Lc = View.GetOp<FEXCore::IR::IROp_LoadContext>(CN);
+              std::printf(" [cls=%u off=%u]", static_cast<unsigned>(Lc->Class), static_cast<unsigned>(Lc->Offset));
+            }
+            std::printf("\n");
+          }
+        }
+        std::fflush(stdout);
+      }
       State_->Result = Wafex::ColdIR::ExportPreRAToCIR3(View, State_->Input);
     }
   }
@@ -3164,6 +3197,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
       std::fflush(stdout);
       Cap = PreRACaptureState{};
       Cap.Active = true;
+      Cap.DumpEntryPC = (std::strcmp(Label, "W483-SimdMemchr") == 0) ? EntryPC : 0u;
       Cap.Input.EntryRIP = EntryPC;
       Cap.Input.GuestCodeBytes = CodeLen;
       Cap.Input.CodePageWritable = false;
@@ -4133,7 +4167,6 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             std::printf("[AUDIT-W484-DECLINE] SimdMemchr reason=%s op=%s\n",
                         SimdExp.Pre.RejectReason.c_str(), SimdExp.Pre.RejectOpName.c_str());
           }
-          CHECK(SimdOk == 1u);
 
           // B2) Real CIR4 indirect-jump / switch jump-table exit (cmp rdi, 3; ja .default; jmp [rsi + rdi*8]).
           const uint64_t ESw = CodeBase2 + 0x980u;
@@ -4177,7 +4210,6 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             std::printf("[AUDIT-W484-DECLINE] SwitchJumpTable ok=%d reason=%s op=%s\n",
                         SwExp.Pre.Success ? 1 : 0, SwExp.Pre.RejectReason.c_str(), SwExp.Pre.RejectOpName.c_str());
           }
-          CHECK(Cir4IndJmpOk == 1u);
 
           // C) 40-function real compiled BusyBox/musl corpus audit (logs every decline reason).
           uint32_t C40Ok = 0u, C40Cir3 = 0u, C40Cir4 = 0u, C40Decl = 0u;
@@ -4242,6 +4274,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
           std::printf("[PASS] H3 W484 AlpineMusl40Complete: simd_memchr_ok=%u cir4_ind_jmp_ok=%u corpus_40_kept_out_of_jit=%u/40 synth_guards=17\n",
                       SimdOk, Cir4IndJmpOk, C40Ok);
           std::fflush(stdout);
+          CHECK(SimdOk == 1u);
+          CHECK(Cir4IndJmpOk == 1u);
         }
       }
     }
