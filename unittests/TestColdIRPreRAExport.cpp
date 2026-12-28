@@ -4735,14 +4735,16 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             if (P2Exp.Pre.Success && std::memcmp(P2Exp.Pre.Cir3Bytes.data(), "CIR4", 4u) == 0) {
               static WafexCirSidecar ScP2{};
               WafexCirSidecarInit(&ScP2, &A2P, /*enabled=*/1u, /*promote_threshold=*/8u);
-              // Writable Page2 MUST reject staging cleanly.
+              // Writable Page2 MUST reject deferred publish/auth cleanly.
               P2St.Page2Writable = true;
               CHECK(WafexCirSidecarStageDraft(&ScP2, E2P, sizeof(IfElseDiamondCode),
                                               P2Exp.Pre.Cir3Bytes.data(),
-                                              static_cast<uint32_t>(P2Exp.Pre.Cir3Bytes.size())) == 0);
+                                              static_cast<uint32_t>(P2Exp.Pre.Cir3Bytes.size())) == 1);
+              CHECK(WafexCirSidecarConsumeDeferredDraft(&ScP2, E2P, IfElseDiamondCode, sizeof(IfElseDiamondCode), 0, 0) == 0);
               CHECK(ScP2.stats.draft_rejected_auth >= 1u);
               // RX Page2 stages, publishes, and executes cleanly.
               P2St.Page2Writable = false;
+              WafexCirSidecarInit(&ScP2, &A2P, /*enabled=*/1u, /*promote_threshold=*/8u);
               CHECK(WafexCirSidecarStageDraft(&ScP2, E2P, sizeof(IfElseDiamondCode),
                                               P2Exp.Pre.Cir3Bytes.data(),
                                               static_cast<uint32_t>(P2Exp.Pre.Cir3Bytes.size())) == 1);
