@@ -2,6 +2,8 @@
 #include "Interface/Core/ColdFrontendReuseCache.h"
 #include "Interface/Core/ColdFrontendReuseIRSnapshot.h"
 #include "Interface/Core/JIT/IRCompiler.h"
+#include "Interface/IR/IREmitter.h"
+#include "Interface/IR/PassManager.h"
 #include "Interface/IR/WasmPasses.h"
 
 #include <Common/HostFeatures.h>
@@ -15,6 +17,7 @@
 #include <FEXCore/HLE/SyscallHandler.h>
 #include <FEXCore/IR/IR.h>
 #include <FEXCore/Utils/LogManager.h>
+#include <FEXCore/fextl/memory.h>
 #include <Interface/Context/Context.h>
 #include <Interface/IR/IntrusiveIRList.h>
 
@@ -1247,6 +1250,278 @@ int main() {
     }
     ACtx->DestroyThread(AThr);
     ACtx.reset();
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+  }
+
+  // Step 13: Real Pre-RA (!IR.PostRA()) audit via InsertPassBefore("RA") over:
+  //   (a) All 12 indirect/return shapes from W416/W417
+  //   (b) 6 multi-IR-block single-x86-block shapes (rep movsb/stosb/stosq, bsf/bsr, div)
+  //   (c) 7 negative controls (jcc+rep, jmp rel32, call rel32, syscall, ud2, int3, hlt)
+  // Informational ONLY — does NOT widen IsTerminalExitForBudgetProof yet!
+  std::printf("[STEP] 13 real Pre-RA (!PostRA) indirect/multi-IR-block/negative audit\n");
+  std::fflush(stdout);
+  {
+    struct PreRAAuditResult {
+      bool Captured {false};
+      bool WasPostRA {true};
+      bool TermOk {false};
+      bool ClosedOk {false};
+      bool InternalJumpsOnly {true};
+      bool HasCondOrJump {false};
+      bool HasSyscall {false};
+      size_t Blocks {0};
+      size_t Exits {0};
+      size_t Jumps {0};
+      size_t CondJumps {0};
+      std::string Hints {};
+      std::string Chain {};
+    };
+    auto DescribeRef = [](const FEXCore::IR::IRListView& V,
+                          FEXCore::IR::OrderedNodeWrapper Ref,
+                          int Depth,
+                          auto&& Self) -> std::string {
+      if (Ref.IsInvalid()) return "INV";
+      if (Ref.IsImmediate()) return "IMM";
+      const auto* H = V.GetOp<FEXCore::IR::IROp_Header>(Ref);
+      if (!H) return "NULL";
+      const std::string_view Nm = FEXCore::IR::GetName(H->Op);
+      std::string S(Nm.data(), Nm.size());
+      if (Depth <= 0) return S;
+      const uint8_t N = FEXCore::IR::GetRAArgs(H->Op);
+      if (N == 0) return S;
+      S += "(";
+      for (uint8_t I = 0; I < N && I < 3U; ++I) {
+        if (I > 0) S += ",";
+        S += Self(V, H->Args[I], Depth - 1, Self);
+      }
+      S += ")";
+      return S;
+    };
+    struct PreRAAuditPass final : public FEXCore::IR::Pass {
+      PreRAAuditResult* Out {nullptr};
+      uint64_t BasePC {0};
+      size_t CodeSize {0};
+      decltype(DescribeRef)* Desc {nullptr};
+      PreRAAuditPass(PreRAAuditResult* O, decltype(DescribeRef)* D) : Out(O), Desc(D) {}
+      void Run(FEXCore::IR::IREmitter* IREmit) override {
+        if (!Out || !IREmit) return;
+        const auto V = IREmit->ViewIR();
+        PreRAAuditResult R {};
+        R.Captured = true;
+        R.WasPostRA = V.PostRA();
+        R.TermOk = CapturedIRListSnapshot::IsTerminalExitForBudgetProof(V);
+        R.ClosedOk = CapturedIRListSnapshot::IsIRViewMultiblockClosed(V, BasePC, CodeSize, false);
+        std::vector<const FEXCore::IR::OrderedNode*> BlockPtrs;
+        for (auto [BN, BH] : V.GetBlocks()) {
+          (void)BH;
+          ++R.Blocks;
+          BlockPtrs.push_back(BN);
+        }
+        auto IsInternalBlock = [&](FEXCore::IR::OrderedNodeWrapper W) -> bool {
+          if (!W.IsPointer()) return false;
+          const auto* P = V.GetNode(W);
+          for (const auto* BP : BlockPtrs) {
+            if (BP == P) return true;
+          }
+          return false;
+        };
+        for (auto [BN, BH] : V.GetBlocks()) {
+          (void)BH;
+          for (auto [CN, CH] : V.GetCode(BN)) {
+            if (!CH) continue;
+            if (CH->Op == FEXCore::IR::IROps::OP_SYSCALL ||
+                CH->Op == FEXCore::IR::IROps::OP_WASMSYSCALL) {
+              R.HasSyscall = true;
+            } else if (CH->Op == FEXCore::IR::IROps::OP_JUMP) {
+              ++R.Jumps;
+              R.HasCondOrJump = true;
+              const auto* J = V.GetOp<FEXCore::IR::IROp_Jump>(CN);
+              if (!J || !IsInternalBlock(J->TargetBlock)) R.InternalJumpsOnly = false;
+            } else if (CH->Op == FEXCore::IR::IROps::OP_CONDJUMP) {
+              ++R.CondJumps;
+              R.HasCondOrJump = true;
+              const auto* CJ = V.GetOp<FEXCore::IR::IROp_CondJump>(CN);
+              if (!CJ || !IsInternalBlock(CJ->TrueBlock) || !IsInternalBlock(CJ->FalseBlock)) {
+                R.InternalJumpsOnly = false;
+              }
+            } else if (CH->Op == FEXCore::IR::IROps::OP_EXITFUNCTION) {
+              ++R.Exits;
+              const auto* EX = V.GetOp<FEXCore::IR::IROp_ExitFunction>(CN);
+              if (!R.Hints.empty()) R.Hints += ",";
+              if (EX) {
+                R.Hints += std::to_string(static_cast<unsigned>(EX->Hint));
+                if (!R.Chain.empty()) R.Chain += "|";
+                R.Chain += (*Desc)(V, EX->NewRIP, 3, *Desc);
+              } else {
+                R.Hints += "?";
+              }
+            }
+          }
+        }
+        if (R.Hints.empty()) R.Hints = "none";
+        if (R.Chain.empty()) R.Chain = "none";
+        *Out = std::move(R);
+      }
+    };
+
+    PreRAAuditResult PreRes {};
+    auto PreCtx = FEXCore::Context::Context::CreateNewContext(HF);
+    PreCtx->SetSignalDelegator(&SigDel);
+    PreCtx->SetSyscallHandler(&SysH);
+    CHECK(PreCtx->InitCore());
+    auto* PreImpl = static_cast<FEXCore::Context::ContextImpl*>(PreCtx.get());
+    auto* PreThr = PreCtx->CreateThread();
+    CHECK(PreThr && PreThr->PassManager && PreThr->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*PreThr->PassManager);
+    auto* RawAuditPass = PreThr->PassManager->InsertPassBefore(
+        fextl::make_unique<PreRAAuditPass>(&PreRes, &DescribeRef), "RA");
+    CHECK(RawAuditPass != nullptr);
+    auto* AuditPass = static_cast<PreRAAuditPass*>(RawAuditPass);
+    {
+      auto* TF = PreThr->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    FEXCore::CPU::WasmSystemImports ImportsMbTail = Imports;
+    ImportsMbTail.EnableMultiblock = true;
+    ImportsMbTail.InlineExternalTLB = true;
+    ImportsMbTail.HoistFastMemHelpers = true;
+    ImportsMbTail.MemoryLoad = 1U;
+    ImportsMbTail.MemoryStore = 2U;
+    ImportsMbTail.ResolveTailTarget = 100U;
+    ImportsMbTail.TailBlockType = 1U;
+
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    auto MbCtx13 = FEXCore::Context::Context::CreateNewContext(HF);
+    MbCtx13->SetSignalDelegator(&SigDel);
+    MbCtx13->SetSyscallHandler(&SysH);
+    CHECK(MbCtx13->InitCore());
+    auto* MbImpl13 = static_cast<FEXCore::Context::ContextImpl*>(MbCtx13.get());
+    auto* MbThr13 = MbCtx13->CreateThread();
+    CHECK(MbThr13 && MbThr13->PassManager && MbThr13->CurrentFrame);
+    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*MbThr13->PassManager);
+    {
+      auto* TF = MbThr13->CurrentFrame;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
+      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+    }
+
+    static constexpr uint8_t P_RetImm16[]   = {0xC2, 0x08, 0x00};
+    static constexpr uint8_t P_CallReg[]    = {0xFF, 0xD0};
+    static constexpr uint8_t P_CallMem[]    = {0xFF, 0x17};
+    static constexpr uint8_t P_CallRip[]    = {0xFF, 0x15, 0x34, 0x12, 0x00, 0x00};
+    static constexpr uint8_t P_JmpSib[]     = {0xFF, 0x24, 0xD0};
+    static constexpr uint8_t P_JmpRip[]     = {0xFF, 0x25, 0x34, 0x12, 0x00, 0x00};
+    static constexpr uint8_t P_CallSib[]    = {0xFF, 0x14, 0xD0};
+    static constexpr uint8_t P_CmovJmp[]    = {0x48, 0x85, 0xF6, 0x48, 0x0F, 0x45, 0xC2, 0xFF, 0xE0};
+    static constexpr uint8_t P_AddJmp[]     = {0x48, 0x01, 0xD0, 0xFF, 0xE0};
+    static constexpr uint8_t P_ShlAddJmp[]  = {0x48, 0xC1, 0xE2, 0x03, 0x48, 0x01, 0xD0, 0xFF, 0xE0};
+    static constexpr uint8_t P_ZextAddJmp[] = {0x89, 0xD2, 0x48, 0x01, 0xD0, 0xFF, 0xE0};
+    static constexpr uint8_t P_CmovCall[]   = {0x48, 0x85, 0xF6, 0x48, 0x0F, 0x45, 0xC2, 0xFF, 0xD0};
+    static constexpr uint8_t P_RepMovsb[]   = {0xF3, 0xA4, 0xC3};
+    static constexpr uint8_t P_RepStosb[]   = {0xF3, 0xAA, 0xC3};
+    static constexpr uint8_t P_RepStosq[]   = {0xF3, 0x48, 0xAB, 0xC3};
+    static constexpr uint8_t P_BsfRet[]     = {0x48, 0x0F, 0xBC, 0xC7, 0xC3};
+    static constexpr uint8_t P_BsrRet[]     = {0x48, 0x0F, 0xBD, 0xC7, 0xC3};
+    static constexpr uint8_t P_DivRet[]     = {0x31, 0xD2, 0x48, 0xF7, 0xF1, 0xC3};
+    static constexpr uint8_t N_JccRep[]     = {0x85, 0xFF, 0x74, 0x02, 0xF3, 0xAA, 0xC3};
+    static constexpr uint8_t N_JmpRel32[]   = {0xE9, 0xFB, 0x1F, 0x00, 0x00};
+    static constexpr uint8_t N_CallRel32[]  = {0xE8, 0xFB, 0x1F, 0x00, 0x00};
+    static constexpr uint8_t N_Syscall[]    = {0x0F, 0x05, 0xC3};
+    static constexpr uint8_t N_Ud2[]        = {0x0F, 0x0B};
+    static constexpr uint8_t N_Int3[]       = {0xCC};
+    static constexpr uint8_t N_Hlt[]        = {0xF4};
+
+    struct W418Case { const char* Name; const uint8_t* Code; size_t Size; bool IsNeg; bool SkipWasm; };
+    const W418Case Cases[] = {
+      {"ret_imm16",       P_RetImm16,   sizeof(P_RetImm16),   false, false},
+      {"call_reg",        P_CallReg,    sizeof(P_CallReg),    false, false},
+      {"call_mem",        P_CallMem,    sizeof(P_CallMem),    false, false},
+      {"call_rip",        P_CallRip,    sizeof(P_CallRip),    false, false},
+      {"jmp_sib_idx",     P_JmpSib,     sizeof(P_JmpSib),     false, false},
+      {"jmp_rip_ind",     P_JmpRip,     sizeof(P_JmpRip),     false, false},
+      {"call_sib_idx",    P_CallSib,    sizeof(P_CallSib),    false, false},
+      {"cmov_jmp_ind",    P_CmovJmp,    sizeof(P_CmovJmp),    false, false},
+      {"alu_add_jmp",     P_AddJmp,     sizeof(P_AddJmp),     false, false},
+      {"shl_add_jmp",     P_ShlAddJmp,  sizeof(P_ShlAddJmp),  false, false},
+      {"zext_add_jmp",    P_ZextAddJmp, sizeof(P_ZextAddJmp), false, false},
+      {"cmov_call_ind",   P_CmovCall,   sizeof(P_CmovCall),   false, false},
+      {"rep_movsb_ret",   P_RepMovsb,   sizeof(P_RepMovsb),   false, false},
+      {"rep_stosb_ret",   P_RepStosb,   sizeof(P_RepStosb),   false, false},
+      {"rep_stosq_ret",   P_RepStosq,   sizeof(P_RepStosq),   false, false},
+      {"bsf_ret",         P_BsfRet,     sizeof(P_BsfRet),     false, false},
+      {"bsr_ret",         P_BsrRet,     sizeof(P_BsrRet),     false, false},
+      {"div_ret",         P_DivRet,     sizeof(P_DivRet),     false, false},
+      {"neg_jcc_rep",     N_JccRep,     sizeof(N_JccRep),     true,  false},
+      {"neg_jmp_rel32",   N_JmpRel32,   sizeof(N_JmpRel32),   true,  false},
+      {"neg_call_rel32",  N_CallRel32,  sizeof(N_CallRel32),  true,  false},
+      {"neg_syscall",     N_Syscall,    sizeof(N_Syscall),    true,  false},
+      {"neg_ud2",         N_Ud2,        sizeof(N_Ud2),        true,  true},
+      {"neg_int3",        N_Int3,       sizeof(N_Int3),       true,  true},
+      {"neg_hlt",         N_Hlt,        sizeof(N_Hlt),        true,  true},
+    };
+    for (size_t I = 0; I < sizeof(Cases) / sizeof(Cases[0]); ++I) {
+      const auto& WC = Cases[I];
+      const uint64_t Off = 0xD80u + I * 0x10u;
+      CHECK(Off + WC.Size <= 4096u);
+      const uint64_t PC = CodeBase + Off;
+      std::memcpy(CodePage + Off, WC.Code, WC.Size);
+
+      PreRes = {};
+      AuditPass->BasePC = PC;
+      AuditPass->CodeSize = WC.Size;
+      PreThr->CurrentFrame->State.rip = PC;
+      PreThr->FrontendDecoder->SetupDecodeInstructionsAtEntry(PreThr, PC, 32u);
+      auto GenS = PreImpl->GenerateIR(PreThr, PC, false, 32u);
+      CHECK(PreRes.Captured && !PreRes.WasPostRA);
+      CHECK(GenS.IRView && GenS.IRView->PostRA());
+      const bool PostTermOk = CapturedIRListSnapshot::IsTerminalExitForBudgetProof(*GenS.IRView);
+      const auto SD = GenS.IRView->GetDataSize();
+      const auto SL = GenS.IRView->GetListSize();
+      std::vector<uint8_t> SDC(SD), SLC(SL);
+      std::memcpy(SDC.data(), reinterpret_cast<const void*>(GenS.IRView->GetData()), SD);
+      std::memcpy(SLC.data(), reinterpret_cast<const void*>(GenS.IRView->GetListData()), SL);
+
+      MbThr13->CurrentFrame->State.rip = PC;
+      MbThr13->FrontendDecoder->SetupDecodeInstructionsAtEntry(MbThr13, PC, 64u);
+      auto GenM = MbImpl13->GenerateIR(MbThr13, PC, false, 64u);
+      CHECK(GenM.IRView && GenM.IRView->PostRA());
+      const auto MD = GenM.IRView->GetDataSize();
+      const auto ML = GenM.IRView->GetListSize();
+      const bool DataEq = (SD == MD) && (std::memcmp(SDC.data(), reinterpret_cast<const void*>(GenM.IRView->GetData()), SD) == 0);
+      const bool ListEq = (SL == ML) && (std::memcmp(SLC.data(), reinterpret_cast<const void*>(GenM.IRView->GetListData()), SL) == 0);
+
+      int WasmEq = -1;
+      size_t SWasmSz = 0, MWasmSz = 0;
+      if (!WC.SkipWasm) {
+        const auto SW = FEXCore::CPU::CompileWasm64IR(
+            *GenS.IRView, PC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+        const auto MW = FEXCore::CPU::CompileWasm64IR(
+            *GenM.IRView, PC, false, std::nullopt, ImportsMbTail, FEXCore::IR::OpSize::i64Bit);
+        SWasmSz = SW.FunctionBody.size();
+        MWasmSz = MW.FunctionBody.size();
+        WasmEq = BytesEqual(SW.FunctionBody, MW.FunctionBody) ? 1 : 0;
+      }
+      if (WC.IsNeg) {
+        CHECK(!PreRes.TermOk && !PostTermOk);
+      }
+      std::printf("[AUDIT] Z3 W418 %s: pre_term=%d post_term=%d pre_blk=%zu pre_exits=%zu pre_j=%zu pre_cj=%zu int_j=%d sys=%d hints=%s ir_eq=%d/%d wasm_eq=%d sw=%zu mw=%zu pre_chain=%s\n",
+                  WC.Name, PreRes.TermOk ? 1 : 0, PostTermOk ? 1 : 0,
+                  PreRes.Blocks, PreRes.Exits, PreRes.Jumps, PreRes.CondJumps,
+                  PreRes.InternalJumpsOnly ? 1 : 0, PreRes.HasSyscall ? 1 : 0,
+                  PreRes.Hints.c_str(), DataEq ? 1 : 0, ListEq ? 1 : 0, WasmEq,
+                  SWasmSz, MWasmSz, PreRes.Chain.c_str());
+      std::fflush(stdout);
+    }
+    MbCtx13->DestroyThread(MbThr13);
+    MbCtx13.reset();
+    PreCtx->DestroyThread(PreThr);
+    PreCtx.reset();
     FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
   }
 
