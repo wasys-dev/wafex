@@ -236,10 +236,9 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       assert(!observeLinkedPC || (hasMemory && dispatch && !callCompat32 && !relocatablePC &&
         typeof e.WafexGetLinkedPCObservationV1 === 'function'),
         'observeLinkedPC requires the x86-64 linked compiler with V1 observation support');
-      assert(!relocatablePC || (hasMemory && dispatch && !tailChaining && !callMultiblock &&
-        !callCompat32 && !callBranchPage && !callHoist && !callInlineTlb && !callElideBudget &&
+      assert(!relocatablePC || (hasMemory && dispatch && !callCompat32 && !observeLinkedPC &&
         typeof e.WafexGetLinkedPCOffsetV1 === 'function'),
-        'relocatablePC requires the single-block linked compiler with V1 proof support');
+        'relocatablePC requires the linked compiler with V1 proof support');
       assert(!callBranchPage || (callMultiblock && hasMemory && typeof e.WafexBranchPageControl === 'function'),
         'branchPage (0x01000000) requires multiblock, external memoryProvider, and v1.9.40+ compiler');
       assert(!callInlineTlb || callHoist, 'inlineTlb (0x2000) requires hoistFastMem (0x0400)');
@@ -345,6 +344,8 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
           // A null proof means this is an ordinary, nonrelocatable module.
           output.relocatablePC = exitOffset === 0n ? null : Object.freeze({
             entryPC:address, exitOffset, memoryPages, mem32Table32:callMem32,
+            options:Object.freeze({tailChaining, multiblock:callMultiblock, hoistFastMem:callHoist,
+              elideStraightlineBudgetCheck:callElideBudget, inlineTlb:callInlineTlb, branchPage:callBranchPage}),
           });
         }
         if (observeLinkedPC) {

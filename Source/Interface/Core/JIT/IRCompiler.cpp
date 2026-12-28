@@ -20988,7 +20988,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     };
     const ScopedSharedConstMICTargets ScopeSharedConst(&SharedConstTargets);
     EmitTailExitSequence(Function, DirtyRegisters, &SystemImports, &ImportTracker, WritesCsIdx,
-                         GuestAddressSize == IR::OpSize::i64Bit, SharedConstExitRIP,
+                         GuestAddressSize == IR::OpSize::i64Bit,
+                         SystemImports.RelocatableGuestPC ? std::nullopt : SharedConstExitRIP,
                          GuestEntry, &SelfReturnCallRelocs, HasLocalBudget, HasDeferredSyscallR11, &FastMem, false,
                          &TailProbeRelocs, ActivePrivateGlobalMIC);
   }

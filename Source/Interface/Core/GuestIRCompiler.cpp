@@ -786,8 +786,8 @@ struct GuestIRCompiler::Impl {
 #endif
       std::optional<int64_t> RelocOffset;
       FEXCore::CPU::LinkedPCProofStatus ProofStatus = FEXCore::CPU::LinkedPCProofStatus::NotChecked;
-      const bool CanEmitRelocatable = Imports.RequestRelocatableGuestPC && !EnableMultiblock && !Compat32 &&
-          !Imports.ResolveTailTarget && !Imports.DirectFunctionBaseIndex &&
+      const bool CanEmitRelocatable = Imports.RequestRelocatableGuestPC && !Compat32 &&
+          !Imports.DirectFunctionBaseIndex &&
           Imports.DirectModuleTargets.empty() && Imports.DirectModuleReturnTargets.empty() &&
           Imports.DirectModuleIndirectTargets.empty();
       if ((CanEmitRelocatable || Imports.ObserveLinkedGuestPC) && OutDecodedBytes) {
@@ -1156,7 +1156,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
 #if defined(WAFEX_SNAPSHOT_COMPILER)
   Imports.RequestRelocatableGuestPC = RequestRelocatableGuestPC && memory_snapshot() &&
       dispatch_snapshot() && Arch == FEXCore::GuestArch::X86_64 &&
-      !EnableTailChaining && !EnableMultiblock && !Compat32 && LiveSpecGPRs.empty();
+      !Compat32 && LiveSpecGPRs.empty();
   // Observation never changes code generation or the existing dispatch options.
   Imports.ObserveLinkedGuestPC = ObserveLinkedGuestPC && memory_snapshot() &&
       dispatch_snapshot() && Arch == FEXCore::GuestArch::X86_64 && !Compat32;

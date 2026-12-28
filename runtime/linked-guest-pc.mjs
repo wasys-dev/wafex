@@ -5,7 +5,9 @@
 // new page and invalidate on code or execution-mode changes before dispatch.
 // A successful check does not grant access to any guest page.
 export function canReuseLinkedGuestPC(proof, sourceBytes, candidatePC, candidateBytes,
-                                      {memoryPages, mem32Table32} = {}) {
+                                      {memoryPages, mem32Table32, tailChaining = false, multiblock = false,
+                                       hoistFastMem = false, elideStraightlineBudgetCheck = false,
+                                       inlineTlb = false, branchPage = false} = {}) {
   const limit = 1n << 47n;
   const ownedBytes = b => b instanceof Uint8Array &&
     (typeof SharedArrayBuffer === 'undefined' || !(b.buffer instanceof SharedArrayBuffer));
@@ -13,6 +15,8 @@ export function canReuseLinkedGuestPC(proof, sourceBytes, candidatePC, candidate
       typeof candidatePC !== 'bigint' || !ownedBytes(sourceBytes) || !ownedBytes(candidateBytes) ||
       !Number.isSafeInteger(memoryPages) || memoryPages !== proof.memoryPages ||
       typeof mem32Table32 !== 'boolean' || mem32Table32 !== proof.mem32Table32 ||
+      !proof.options || Object.entries({tailChaining, multiblock, hoistFastMem, elideStraightlineBudgetCheck,
+        inlineTlb, branchPage}).some(([key, value]) => typeof value !== 'boolean' || proof.options[key] !== value) ||
       (proof.entryPC & 4095n) !== (candidatePC & 4095n) ||
       !sourceBytes.length || sourceBytes.length !== candidateBytes.length ||
       proof.exitOffset === 0n || proof.exitOffset < -4095n || proof.exitOffset > 4095n) return false;

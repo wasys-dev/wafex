@@ -384,9 +384,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   // Inline FastMem TLB (0x2000) requires HoistFastMem (0x0400).
   if (inline_tlb && !hoist_fastmem) return 2;
   if (observe_linked_pc && (want_relocatable_pc || mode != 2 || isa != WafexGuestIsaX86_64 || compat32)) return 2;
-  if (want_relocatable_pc && (mode != 2 || isa != WafexGuestIsaX86_64 || tail_chaining ||
-      multiblock || inline_tlb || hoist_fastmem || compat32 || want_branch_page ||
-      elide_straightline_budget)) return 2;
+  if (want_relocatable_pc && (mode != 2 || isa != WafexGuestIsaX86_64 || compat32)) return 2;
   // Opt-in compat32 guest decode (0x4000): x86 guest only.
   if (compat32 && isa != WafexGuestIsaX86_64) return 2;
   // Acyclic DAG prolog elision is sound only when an outer dispatcher enforces

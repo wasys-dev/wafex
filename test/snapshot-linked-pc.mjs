@@ -13,15 +13,28 @@ const compiler = createSnapshotCompiler(new WebAssembly.Module(readFileSync(proc
 const reference = createSnapshotCompiler(new WebAssembly.Module(readFileSync(process.argv[3])), compilerOptions);
 const a = 0x400100n, b = 0x123450100n;
 const opts = {memoryPages:1, mem32Table32:false};
-const execute = (block, pc, budget) => {
-  const memory = new WebAssembly.Memory({address:'i64', shared:true, initial:1n, maximum:1n});
+const execute = (block, pc, budget, options = {}) => {
+  const {tailChaining = false, mem32Table32 = false} = options;
+  const memory = mem32Table32
+    ? new WebAssembly.Memory({shared:true, initial:1, maximum:1})
+    : new WebAssembly.Memory({address:'i64', shared:true, initial:1n, maximum:1n});
   const frame = new DataView(memory.buffer, 0, 4160);
   frame.setBigUint64(24, pc, true); // State.rip is the entry base
   frame.setUint32(4112, budget, true); // CooperativeDispatchBudget
   for (let i = 0; i < 16; ++i) frame.setBigUint64(32 + i * 8, 0x1122334400000000n + BigInt(i), true);
-  const instance = instantiateMemoryBlock(new WebAssembly.Module(block), memory, {}, {general:true});
+  const calls = [];
+  const runtime = tailChaining ? {
+    __indirect_function_table:new WebAssembly.Table({element:'anyfunc', initial:1}),
+    WafexResolveTailTarget(frameArg) {
+      assert.equal(frameArg, 0n);
+      calls.push(frame.getBigUint64(24, true));
+      return 0n; // miss: return to the dispatcher
+    },
+  } : {};
+  const instance = instantiateMemoryBlock(new WebAssembly.Module(block), memory, runtime,
+    {general:true, tailChaining, mem32Table32});
   const reason = instance.exports.run(0n);
-  return {reason, frame:Buffer.from(new Uint8Array(memory.buffer, 0, 4160))};
+  return {reason, calls, frame:Buffer.from(new Uint8Array(memory.buffer, 0, 4160))};
 };
 try {
   // Two register moves plus a relative jump, and a straight fallthrough.
@@ -51,6 +64,25 @@ try {
     assert(!canReuseLinkedGuestPC(first.relocatablePC, bytes, b + 1n, bytes, opts));
     assert(!canReuseLinkedGuestPC(first.relocatablePC, bytes, b, bytes, {...opts, memoryPages:2}));
     assert(!canReuseLinkedGuestPC(first.relocatablePC, bytes, b, bytes, {...opts, mem32Table32:true}));
+  }
+  // Keep the production configuration intact. A relocated block must still
+  // use the tail resolver with the actual successor PC.
+  {
+    const flags = {mem32Table32:true, tailChaining:true, multiblock:true, hoistFastMem:true, branchPage:true};
+    const bytes = Buffer.from('4889d8', 'hex');
+    const first = compiler.compile(a, bytes, 1, 1, {...flags, relocatablePC:true});
+    const second = compiler.compile(b, bytes, 1, 1, {...flags, relocatablePC:true});
+    assert.equal(first.relocatablePC?.exitOffset, 3n);
+    assert.equal(second.relocatablePC?.exitOffset, 3n);
+    assert.deepEqual(first.block, second.block);
+    assert(canReuseLinkedGuestPC(first.relocatablePC, bytes, b, bytes, {memoryPages:1, ...flags}));
+    assert(!canReuseLinkedGuestPC(first.relocatablePC, bytes, b, bytes, opts));
+    const ordinary = reference.compile(b, bytes, 1, 1, flags);
+    for (const budget of [0, 1, 32]) {
+      const actual = execute(first.block, b, budget, flags);
+      assert.deepEqual(actual, execute(ordinary.block, b, budget, flags));
+      if (budget === 32) assert.deepEqual(actual.calls, [b + 3n]);
+    }
   }
   // Observation must preserve the exact ordinary output, including when the
   // production-style multiblock, fast-memory and tail options are enabled.
