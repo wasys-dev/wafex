@@ -58,6 +58,15 @@ enum {
   WAFEX_MTRACK_DISPATCH_ERROR = 4u,
 };
 
+/* Caller-owned diagnostic counters for one watched guest PC. A zero guest_pc
+ * disables the watch. The dispatcher checks it before the writable/cache
+ * filter and immediately before invoking the selected block function. */
+typedef struct WafexExternalMMWatchedPCCountsV1 {
+  uint64_t guest_pc;
+  uint64_t common_entry_dispatches;
+  uint64_t actual_block_invocations;
+} WafexExternalMMWatchedPCCountsV1;
+
 typedef uint32_t WafexExternalMMValidationPhaseV1;
 enum {
   WAFEX_MTRACK_VALIDATE_AFTER_FETCH = 1u,
@@ -115,6 +124,14 @@ static_assert(sizeof(WafexExternalMMBlockMetadataV1) == 144,
               "MTrack block metadata must remain 144 bytes");
 static_assert(offsetof(WafexExternalMMBlockMetadataV1, pages) == 48,
               "MTrack page array offset changed");
+static_assert(sizeof(WafexExternalMMWatchedPCCountsV1) == 24,
+              "watched-PC counter ABI must remain 24 bytes");
+static_assert(offsetof(WafexExternalMMWatchedPCCountsV1, guest_pc) == 0,
+              "watched PC offset changed");
+static_assert(offsetof(WafexExternalMMWatchedPCCountsV1, common_entry_dispatches) == 8,
+              "common-entry counter offset changed");
+static_assert(offsetof(WafexExternalMMWatchedPCCountsV1, actual_block_invocations) == 16,
+              "actual-invocation counter offset changed");
 #else
 _Static_assert(sizeof(WafexExternalMMPageDescV1) == 48,
                "MTrack page descriptor must remain 48 bytes");
@@ -129,6 +146,14 @@ _Static_assert(sizeof(WafexExternalMMBlockMetadataV1) == 144,
                "MTrack block metadata must remain 144 bytes");
 _Static_assert(offsetof(WafexExternalMMBlockMetadataV1, pages) == 48,
                "MTrack page array offset changed");
+_Static_assert(sizeof(WafexExternalMMWatchedPCCountsV1) == 24,
+               "watched-PC counter ABI must remain 24 bytes");
+_Static_assert(offsetof(WafexExternalMMWatchedPCCountsV1, guest_pc) == 0,
+               "watched PC offset changed");
+_Static_assert(offsetof(WafexExternalMMWatchedPCCountsV1, common_entry_dispatches) == 8,
+               "common-entry counter offset changed");
+_Static_assert(offsetof(WafexExternalMMWatchedPCCountsV1, actual_block_invocations) == 16,
+               "actual-invocation counter offset changed");
 #endif
 
 WAFEX_MTRACK_ABI_STATIC_ASSERT(WAFEX_MTRACK_GUARD_RETRY_ONCE == 0u, "wire retry value changed");

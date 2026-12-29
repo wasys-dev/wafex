@@ -517,6 +517,15 @@ WafexSnapshotDispatchHooks MakeMTrackHooks() {
   };
 }
 
+WafexSnapshotDispatchHooks MakeWatchedPCHooks(
+    WafexExternalMMWatchedPCCountsV1& Counts) {
+  return {
+    .hooks_size = WAFEX_SNAPSHOT_DISPATCH_WATCHED_PC_COUNTERS_SIZE,
+    .reserved = 0,
+    .watched_pc_counts = &Counts,
+  };
+}
+
 WafexRun MakeRun(Harness& H, uint64_t Budget, uint64_t GPR[16], uint64_t XMM[16][2],
                  WafexX87& X87, uint64_t RIP, uint64_t Flags) {
   return {
@@ -987,6 +996,92 @@ void TestMTrackGuardedPersistentReuse() {
   ActiveHarness = nullptr;
 }
 
+void TestWatchedPCCountsCommonEntryAndActualInvocation() {
+  constexpr uint64_t WatchedPC = 0x40bc00;
+  constexpr uint64_t N = 4;
+
+  // With MTrack off, the warmed writable page bypasses lookup and installs a
+  // transient single-shot block for each dispatch entry.
+  {
+    Harness H {};
+    ActiveHarness = &H;
+    H.Mode = BlockMode::RoundTrip;
+    H.CodeWritable = 1u;
+    auto Hooks = MakePersistentHooks(H);
+    WafexExternalMMWatchedPCCountsV1 Counts {.guest_pc = WatchedPC};
+    auto WatchHooks = MakeWatchedPCHooks(Counts);
+    uint64_t GPR[16] {};
+    uint64_t XMM[16][2] {};
+    uint64_t ST[8][2] {};
+    WafexX87 X87 {.st = ST};
+
+    for (uint64_t I = 0; I < N; ++I) {
+      WafexRun Run = MakeRun(H, 1, GPR, XMM, X87, WatchedPC, 0x202);
+      CHECK(WafexDispatchPersistentWithSnapshotHooks(
+                &Run, &Hooks, &WatchHooks) == WafexSlice);
+    }
+    CHECK(Counts.common_entry_dispatches == N);
+    CHECK(Counts.actual_block_invocations == N);
+    CHECK(H.CompileCalls == N && H.PersistentInstallAttempts == N);
+    CHECK(H.TransientInstalls == N && H.PersistentInstalls == 0);
+    CHECK(H.ActiveSlots == 0);
+  }
+
+  // With MTrack guarding enabled, the same PC compiles and installs once;
+  // later entries are persistent hits but still count actual invocations.
+  {
+    Harness H {};
+    ActiveHarness = &H;
+    H.Mode = BlockMode::RoundTrip;
+    auto Hooks = MakePersistentHooks(H);
+    WafexExternalMMWatchedPCCountsV1 Counts {.guest_pc = WatchedPC};
+    auto WatchHooks = MakeMTrackHooks();
+    WatchHooks.hooks_size = WAFEX_SNAPSHOT_DISPATCH_WATCHED_PC_COUNTERS_SIZE;
+    WatchHooks.watched_pc_counts = &Counts;
+    uint64_t GPR[16] {};
+    uint64_t XMM[16][2] {};
+    uint64_t ST[8][2] {};
+    WafexX87 X87 {.st = ST};
+
+    for (uint64_t I = 0; I < N; ++I) {
+      WafexRun Run = MakeRun(H, 1, GPR, XMM, X87, WatchedPC, 0x202);
+      CHECK(WafexDispatchPersistentWithSnapshotHooks(
+                &Run, &Hooks, &WatchHooks) == WafexSlice);
+    }
+    CHECK(Counts.common_entry_dispatches == N);
+    CHECK(Counts.actual_block_invocations == N);
+    CHECK(H.CompileCalls == 1 && H.PersistentInstallAttempts == 1);
+    CHECK(H.PersistentInstalls == 1 && H.PersistentLookups == N);
+    CHECK(H.ActiveSlots == 1);
+    CHECK(WafexPersistentDispatchReleaseAll(&Hooks) == 1);
+    CHECK(H.ActiveSlots == 0);
+  }
+
+  // A zero watch PC is the default-off fast-skip, even when the sidecar exists.
+  {
+    Harness H {};
+    ActiveHarness = &H;
+    H.Mode = BlockMode::RoundTrip;
+    H.CodeWritable = 1u;
+    auto Hooks = MakePersistentHooks(H);
+    WafexExternalMMWatchedPCCountsV1 Counts {};
+    auto WatchHooks = MakeWatchedPCHooks(Counts);
+    uint64_t GPR[16] {};
+    uint64_t XMM[16][2] {};
+    uint64_t ST[8][2] {};
+    WafexX87 X87 {.st = ST};
+    WafexRun Run = MakeRun(H, 1, GPR, XMM, X87, WatchedPC, 0x202);
+    CHECK(WafexDispatchPersistentWithSnapshotHooks(
+              &Run, &Hooks, &WatchHooks) == WafexSlice);
+    CHECK(Counts.common_entry_dispatches == 0);
+    CHECK(Counts.actual_block_invocations == 0);
+    CHECK(H.CompileCalls == 1 && H.TransientInstalls == 1);
+  }
+
+  std::puts("MTRACK_WATCHED_PC_COUNTS=PASS off_common=4 off_actual=4 off_compiles=4 guarded_common=4 guarded_actual=4 guarded_compiles=1 watch_zero=fast_skip");
+  ActiveHarness = nullptr;
+}
+
 void TestMTrackStage2GuardedMultiblockReuse() {
   Harness H {};
   ActiveHarness = &H;
@@ -1235,6 +1330,7 @@ int main() {
   TestOrderBDuringCompileUsesTransientRetry();
   TestPersistentExplicitShutdownReleaseAll();
   TestMTrackGuardedPersistentReuse();
+  TestWatchedPCCountsCommonEntryAndActualInvocation();
   TestMTrackStage2GuardedMultiblockReuse();
   TestMTrackStage2MixedSpanFallsBackTransient();
   TestMTrackStage2RequiresExplicitGuardsAndMultiblock();

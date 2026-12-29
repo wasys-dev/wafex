@@ -4067,6 +4067,16 @@ void WafexExtCacheReleaseBlock(void *opaque, uint64_t handle,
   flush_pending_releases(cache);
 }
 
+#ifndef WAFEX_EXT_CACHE_MAX_DRAIN_BATCHES
+#define WAFEX_EXT_CACHE_MAX_DRAIN_BATCHES 16u
+#endif
+
+// Strong object-file capability marker for consumers that can poll again
+// after receiving a full invalidation batch. It is absent for a one-batch cap.
+#if WAFEX_EXT_CACHE_MAX_DRAIN_BATCHES >= 2u
+const uint32_t WafexExtCacheSupportsMultiBatchDrainV1 = 1u;
+#endif
+
 int WafexExtCacheSyncInvalidation(void *opaque, uint64_t *out_epoch,
                                   uint32_t *out_flags) {
   struct WafexExtCache *cache = (struct WafexExtCache *)opaque;
@@ -4076,9 +4086,6 @@ int WafexExtCacheSyncInvalidation(void *opaque, uint64_t *out_epoch,
   if (cache == 0) {
     return 0;
   }
-#ifndef WAFEX_EXT_CACHE_MAX_DRAIN_BATCHES
-#define WAFEX_EXT_CACHE_MAX_DRAIN_BATCHES 16u
-#endif
   if (cache->glue.poll_invalidation != 0) {
     uint32_t drain_iter = 0u;
     for (;;) {

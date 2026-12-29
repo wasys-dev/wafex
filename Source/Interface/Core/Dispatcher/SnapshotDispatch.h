@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "SnapshotExecutor.h"
+#include <wafex/WafexExternalMMMTrack.h>
 
 // One vCPU, x86-64. Only a single instruction may span two grants.
 enum WafexStop { WafexSlice, WafexSyscall, WafexFetchFault, WafexUnsupported, WafexInterrupted,
@@ -223,6 +224,9 @@ struct WafexSnapshotDispatchHooks {
     // by WAFEX_PERSISTENT_MTRACK_STAGE2 in the persistent hook bitmask.
     WafexSnapshotMTrackBeginFn mtrack_begin;
     WafexSnapshotMTrackValidateFn mtrack_validate;
+    // Optional watched-PC diagnostic; caller-owned and disabled when guest_pc
+    // is zero. Appended and size-gated so older sidecars remain valid.
+    WafexExternalMMWatchedPCCountsV1 *watched_pc_counts;
 };
 
 #define WAFEX_SNAPSHOT_DISPATCH_LOOKUP_HOOKS_SIZE \
@@ -258,6 +262,9 @@ struct WafexSnapshotDispatchHooks {
 #define WAFEX_SNAPSHOT_DISPATCH_MTRACK_V1_SIZE \
     (offsetof(struct WafexSnapshotDispatchHooks, mtrack_validate) + \
      sizeof(WafexSnapshotMTrackValidateFn))
+#define WAFEX_SNAPSHOT_DISPATCH_WATCHED_PC_COUNTERS_SIZE \
+    (offsetof(struct WafexSnapshotDispatchHooks, watched_pc_counts) + \
+     sizeof(WafexExternalMMWatchedPCCountsV1 *))
 enum WafexTailMissReason {
     WafexTailMissBudgetZeroOrGate = 0u,
     WafexTailMissLookupLimitExceeded = 1u,

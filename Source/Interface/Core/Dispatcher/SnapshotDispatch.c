@@ -833,6 +833,14 @@ static enum WafexStop dispatch(
          snapshot_hooks->hooks_size >= WAFEX_SNAPSHOT_DISPATCH_XCR0_SIZE)
             ? snapshot_hooks->xcr0_ptr
             : 0;
+    WafexExternalMMWatchedPCCountsV1 *const watched_pc_counts =
+        (snapshot_hooks &&
+         snapshot_hooks->hooks_size >=
+             WAFEX_SNAPSHOT_DISPATCH_WATCHED_PC_COUNTERS_SIZE)
+            ? snapshot_hooks->watched_pc_counts
+            : 0;
+    const uint64_t watched_pc =
+        watched_pc_counts ? watched_pc_counts->guest_pc : 0u;
     const uint64_t retired_at_entry = run->retired;
     const int warm_state = hooks && inst->active_epoch != 0;
     enter(inst, run, warm_state);
@@ -937,6 +945,10 @@ static enum WafexStop dispatch(
             direct_bound = 1;
         }
         if (!run->budget) break;
+        // Count before writable pages bypass the persistent lookup path. The
+        // watched-PC zero case leaves this diagnostic fast-skip disabled.
+        if (watched_pc != 0u && run->pc == watched_pc)
+            ++watched_pc_counts->common_entry_dispatches;
         // A inst->snapshot block may contain several guest instructions. Never
         // compile a block that cannot fit in the remaining Linux slice: the
         // old count > budget exit made no progress and could repeat forever.
@@ -1569,6 +1581,8 @@ static enum WafexStop dispatch(
         struct WafexPersistentDispatchStats *stats = (struct WafexPersistentDispatchStats *)inst->active_tail_stats;
         if (stats) ++stats->dispatcher_entries;
         store32(inst, SnapshotCompleted, 0u);
+        if (watched_pc != 0u && run->pc == watched_pc)
+            ++watched_pc_counts->actual_block_invocations;
         uint64_t reason = block((uintptr_t)inst->state);
         // The Z1 source is cleared before release, fault handling, invalidation,
         // or the next IRQ/budget check. Tail calls have returned as one unit.
