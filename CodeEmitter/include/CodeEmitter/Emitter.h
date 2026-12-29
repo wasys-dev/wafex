@@ -164,6 +164,9 @@ private:
   }
 
   uint32_t LocalIndex(uint32_t Index) {
+    if (__builtin_expect(!IsFirstUseLayout, 1)) {
+      return Index;
+    }
     // Parameters are part of the ABI. Out-of-range indices must remain
     // invalid, even when the declared register file is compacted.
     if (Index < NumParams || Index - NumParams >= LocalMap.size()) {
@@ -240,14 +243,15 @@ public:
 
   // -- Operand stack helpers ------------------------------------------------
   void LocalGet(uint32_t Index) {
-    if (ActiveReadAliasMask != 0 && Index < MaxTrackedAliasLocal &&
+    if (__builtin_expect(ActiveReadAliasMask != 0, 0) && Index < MaxTrackedAliasLocal &&
         (ActiveReadAliasMask & (uint64_t {1} << Index)) != 0) {
       Index = LocalReadAlias[Index];
     }
     LastZeroConstKind = ZeroConstKind::None;
     LastZeroConstOffset = SIZE_MAX;
-    if (ConsumeDeadLocal == Index && LastLocalSetOffset != SIZE_MAX &&
-        Body.Size() == LastLocalSetEnd && LastLocalSetIndex == Index &&
+    const size_t GetOff = Body.Size();
+    if (__builtin_expect(ConsumeDeadLocal == Index, 0) && LastLocalSetOffset != SIZE_MAX &&
+        GetOff == LastLocalSetEnd && LastLocalSetIndex == Index &&
         (BranchHints.empty() || BranchHints.back().Offset < LastLocalSetOffset)) {
       Body.Truncate(LastLocalSetOffset);
       InvalidateLocalStateOnRetract(Index);
@@ -255,40 +259,42 @@ public:
       return;
     }
     ConsumeDeadLocal = UINT32_MAX;
-    if (LastLocalSetOffset != SIZE_MAX && Body.Size() == LastLocalSetEnd &&
+    if (LastLocalSetOffset != SIZE_MAX && GetOff == LastLocalSetEnd &&
         LastLocalSetIndex == Index) {
       Body.PatchByte(LastLocalSetOffset, Wasm::LocalTee);
       LastDeadTeeOffset = LastLocalSetOffset;
-      LastDeadTeeEnd = Body.Size();
+      LastDeadTeeEnd = GetOff;
       LastDeadTeeLocal = Index;
       LastLocalSetOffset = SIZE_MAX;
       if (Index < MaxTrackedAliasLocal && (ZExt32Locals & (uint64_t {1} << Index)) != 0) {
-        LastZExt32ProducerEnd = Body.Size();
+        LastZExt32ProducerEnd = GetOff;
       }
       return;
     }
     LastLocalSetOffset = SIZE_MAX;
-    const size_t GetOff = Body.Size();
     const bool PrevWasLocalGet = (LastPureLocalGetEnd == GetOff);
     const bool PrevZExt = PrevWasLocalGet && (LastZExt32ProducerEnd == GetOff);
     PrevSimpleValLocalGetOff = PrevWasLocalGet ? LastSimpleValOff : SIZE_MAX;
     Body.EmitOpcodeAndULEB128(Wasm::LocalGet, LocalIndex(Index));
+    const size_t EndOff = Body.Size();
     LastSimpleValPrevWasLocalGet = PrevWasLocalGet;
     LastSimpleValOff = GetOff;
-    LastSimpleValEnd = Body.Size();
-    LastPureLocalGetEnd = Body.Size();
+    LastSimpleValEnd = EndOff;
+    LastPureLocalGetEnd = EndOff;
     PrevOperandWasZExt32Local = PrevZExt;
-    PrevOperandZExt32End = PrevZExt ? Body.Size() : SIZE_MAX;
+    PrevOperandZExt32End = PrevZExt ? EndOff : SIZE_MAX;
     if (Index < MaxTrackedAliasLocal && (ZExt32Locals & (uint64_t {1} << Index)) != 0) {
-      LastZExt32ProducerEnd = Body.Size();
+      LastZExt32ProducerEnd = EndOff;
       LastZExtLocalGetOffset = GetOff;
     }
   }
   void LocalSet(uint32_t Index) {
+    const size_t BodySize = Body.Size();
+    const uint32_t PhysIndex = LocalIndex(Index);
     // Elide literal no-op `local.get X; local.set X` (e.g. left behind when ZExt32
     // strips wrap+extend on an i32Bit self-move). Zero new FunctionEmitter members.
-    if (LastPureLocalGetEnd == Body.Size() && LastSimpleValOff != SIZE_MAX &&
-        LastSimpleValEnd == Body.Size() &&
+    if (LastPureLocalGetEnd == BodySize && LastSimpleValOff != SIZE_MAX &&
+        LastSimpleValEnd == BodySize &&
         (BranchHints.empty() || BranchHints.back().Offset < LastSimpleValOff)) {
       const uint8_t* Data = Body.Ptr();
       if (Data[LastSimpleValOff] == Wasm::LocalGet) {
@@ -296,16 +302,16 @@ public:
         unsigned Shift = 0;
         size_t Pos = LastSimpleValOff + 1;
         bool Ok = false;
-        while (Pos < Body.Size() && Shift < 64) {
+        while (Pos < BodySize && Shift < 64) {
           const uint8_t B = Data[Pos++];
           GotIdx |= static_cast<uint64_t>(B & 0x7Fu) << Shift;
           Shift += 7;
           if ((B & 0x80u) == 0) {
-            Ok = (Pos == Body.Size());
+            Ok = (Pos == BodySize);
             break;
           }
         }
-        if (Ok && GotIdx == static_cast<uint64_t>(LocalIndex(Index))) {
+        if (Ok && GotIdx == static_cast<uint64_t>(PhysIndex)) {
           Body.Truncate(LastSimpleValOff);
           InvalidateAliasesTouching(Index);
           ResetPeepholeTrackers();
@@ -313,11 +319,11 @@ public:
         }
       }
     }
-    const bool IsZExt = (LastZExt32ProducerEnd != SIZE_MAX && Body.Size() == LastZExt32ProducerEnd);
+    const bool IsZExt = (LastZExt32ProducerEnd != SIZE_MAX && BodySize == LastZExt32ProducerEnd);
     // H1-w291: Rewrite masked self-copy `local.get X; local.tee Y; local.set X`
     // into `local.get X; local.set Y` (or elide all 3 ops when Y == X).
-    if (LastDeadTeeOffset != SIZE_MAX && LastDeadTeeEnd == Body.Size() &&
-        LastTeeFromLocal == LocalIndex(Index) &&
+    if (__builtin_expect(LastDeadTeeOffset != SIZE_MAX, 0) && LastDeadTeeEnd == BodySize &&
+        LastTeeFromLocal == PhysIndex &&
         (BranchHints.empty() || BranchHints.back().Offset < LastDeadTeeOffset) &&
         Body.Ptr()[LastDeadTeeOffset] == Wasm::LocalTee) {
       if (LastDeadTeeLocal == Index) {
@@ -341,7 +347,7 @@ public:
     }
     // H1-w291: Elide dominated duplicate `i64.const V; local.set X` when X
     // already holds V at an enclosing or equal control depth.
-    const bool FromI64Const = (LastI64ConstOff != SIZE_MAX && LastI64ConstEnd == Body.Size());
+    const bool FromI64Const = (LastI64ConstOff != SIZE_MAX && LastI64ConstEnd == BodySize);
     const uint64_t ConstVal = LastI64ConstVal;
     const size_t ConstOff = LastI64ConstOff;
     if (FromI64Const && LastConstI64Local == Index &&
@@ -379,7 +385,7 @@ public:
     ResetZExt32Peephole();
     LastLocalSetOffset = Body.Size();
     LastLocalSetIndex = Index;
-    Body.EmitOpcodeAndULEB128(Wasm::LocalSet, LocalIndex(Index));
+    Body.EmitOpcodeAndULEB128(Wasm::LocalSet, PhysIndex);
     LastLocalSetEnd = Body.Size();
   }
   void GlobalGet(uint32_t Index) {
@@ -459,42 +465,40 @@ public:
     const size_t ConstOff = Body.Size();
     const bool PrevWasLocalGet = (LastPureLocalGetEnd == ConstOff);
     PrevSimpleValLocalGetOff = PrevWasLocalGet ? LastSimpleValOff : SIZE_MAX;
-    const bool AfterZExtWrap = (LastWrapFromZExt32Offset != SIZE_MAX && Body.Size() == LastWrapFromZExt32End);
+    const bool AfterZExtWrap = (LastWrapFromZExt32Offset != SIZE_MAX && ConstOff == LastWrapFromZExt32End);
     const size_t SavedWrapOff = AfterZExtWrap ? LastWrapFromZExt32Offset : SIZE_MAX;
     if (V == 0) {
       LastZeroConstKind = ZeroConstKind::I32;
-      LastZeroConstOffset = Body.Size();
-      Body.Emit8(Wasm::I32Const);
-      Body.EmitSLEB128(0);
-      LastZeroConstEnd = Body.Size();
+      LastZeroConstOffset = ConstOff;
+      Body.EmitOpcodeAndSLEB128(Wasm::I32Const, 0);
+      const size_t EndOff = Body.Size();
+      LastZeroConstEnd = EndOff;
       LastI32ConstVal = 0;
-      LastI32ConstEnd = Body.Size();
+      LastI32ConstEnd = EndOff;
       LastI32ConstWrapOff = SavedWrapOff;
       LastI32ConstOff = ConstOff;
       LastSimpleValPrevWasLocalGet = PrevWasLocalGet;
       LastSimpleValOff = ConstOff;
-      LastSimpleValEnd = Body.Size();
+      LastSimpleValEnd = EndOff;
       return;
     }
     LastZeroConstKind = ZeroConstKind::None;
     LastZeroConstOffset = SIZE_MAX;
-    Body.Emit8(Wasm::I32Const);
-    Body.EmitSLEB128(V);
+    Body.EmitOpcodeAndSLEB128(Wasm::I32Const, V);
+    const size_t EndOff = Body.Size();
     LastI32ConstVal = static_cast<uint32_t>(V);
-    LastI32ConstEnd = Body.Size();
+    LastI32ConstEnd = EndOff;
     LastI32ConstWrapOff = SavedWrapOff;
     LastI32ConstOff = ConstOff;
     LastSimpleValPrevWasLocalGet = PrevWasLocalGet;
     LastSimpleValOff = ConstOff;
-    LastSimpleValEnd = Body.Size();
+    LastSimpleValEnd = EndOff;
   }
   void F32Const(float V) {
     static_assert(sizeof(float) == sizeof(uint32_t) && std::numeric_limits<float>::is_iec559);
     Body.Emit8(Wasm::F32Const);
     const uint32_t Bits = std::bit_cast<uint32_t>(V);
-    for (unsigned Shift = 0; Shift < 32; Shift += 8) {
-      Body.Emit8(static_cast<uint8_t>(Bits >> Shift));
-    }
+    Body.Emit32(Bits);
   }
   void V128Const(const std::array<uint8_t, 16>& Bytes) {
     Body.Emit8(Wasm::SIMD::Prefix);
@@ -514,55 +518,54 @@ public:
     if (V == 0) {
       LastZeroConstKind = ZeroConstKind::I64;
       LastZeroConstOffset = ConstOff;
-      Body.Emit8(Wasm::I64Const);
-      Body.EmitSLEB128(0);
-      LastZeroConstEnd = Body.Size();
-      LastZExt32ProducerEnd = Body.Size();
+      Body.EmitOpcodeAndSLEB128(Wasm::I64Const, 0);
+      const size_t EndOff = Body.Size();
+      LastZeroConstEnd = EndOff;
+      LastZExt32ProducerEnd = EndOff;
       LastI64ConstVal = 0;
       LastI64ConstOff = ConstOff;
-      LastI64ConstEnd = Body.Size();
+      LastI64ConstEnd = EndOff;
       LastSimpleValPrevWasLocalGet = PrevWasLocalGet;
       LastSimpleValOff = ConstOff;
-      LastSimpleValEnd = Body.Size();
-      PrevOperandZExt32End = PrevOperandWasZExt32Local ? Body.Size() : SIZE_MAX;
+      LastSimpleValEnd = EndOff;
+      PrevOperandZExt32End = PrevOperandWasZExt32Local ? EndOff : SIZE_MAX;
       return;
     }
     LastZeroConstKind = ZeroConstKind::None;
     LastZeroConstOffset = SIZE_MAX;
     if (const uint32_t CachedLocal = FindShorterConstI64CacheLocal(V); CachedLocal != UINT32_MAX) {
       Body.EmitOpcodeAndULEB128(Wasm::LocalGet, LocalIndex(CachedLocal));
+      const size_t EndOff = Body.Size();
       LastI64ConstOff = SIZE_MAX;
       LastI64ConstEnd = SIZE_MAX;
-      LastPureLocalGetEnd = Body.Size();
+      LastPureLocalGetEnd = EndOff;
       LastSimpleValPrevWasLocalGet = PrevWasLocalGet;
       LastSimpleValOff = ConstOff;
-      LastSimpleValEnd = Body.Size();
-      PrevOperandZExt32End = PrevOperandWasZExt32Local ? Body.Size() : SIZE_MAX;
+      LastSimpleValEnd = EndOff;
+      PrevOperandZExt32End = PrevOperandWasZExt32Local ? EndOff : SIZE_MAX;
       if (IsU32) {
-        LastZExt32ProducerEnd = Body.Size();
+        LastZExt32ProducerEnd = EndOff;
       }
       return;
     }
-    Body.Emit8(Wasm::I64Const);
-    Body.EmitSLEB128(V);
+    Body.EmitOpcodeAndSLEB128(Wasm::I64Const, V);
+    const size_t EndOff = Body.Size();
     LastI64ConstVal = UV;
     LastI64ConstOff = ConstOff;
-    LastI64ConstEnd = Body.Size();
+    LastI64ConstEnd = EndOff;
     LastSimpleValPrevWasLocalGet = PrevWasLocalGet;
     LastSimpleValOff = ConstOff;
-    LastSimpleValEnd = Body.Size();
-    PrevOperandZExt32End = PrevOperandWasZExt32Local ? Body.Size() : SIZE_MAX;
+    LastSimpleValEnd = EndOff;
+    PrevOperandZExt32End = PrevOperandWasZExt32Local ? EndOff : SIZE_MAX;
     if (IsU32) {
-      LastZExt32ProducerEnd = Body.Size();
+      LastZExt32ProducerEnd = EndOff;
     }
   }
   void F64Const(double V) {
     static_assert(sizeof(double) == sizeof(uint64_t) && std::numeric_limits<double>::is_iec559);
     Body.Emit8(Wasm::F64Const);
     const uint64_t Bits = std::bit_cast<uint64_t>(V);
-    for (unsigned Shift = 0; Shift < 64; Shift += 8) {
-      Body.Emit8(static_cast<uint8_t>(Bits >> Shift));
-    }
+    Body.Emit64(Bits);
   }
 
   // -- Arithmetic / comparison ----------------------------------------------
@@ -1529,9 +1532,12 @@ public:
       auto& E = Wrap32Aliases[Wrap32AliasNext++ % MaxWrap32AliasSlots];
       const uint32_t DstLogical = GetOrAddScratchLocal(ValType::I32, E.DstLogical);
       const uint32_t DstPhys = LocalIndex(DstLogical);
+      if (!E.Valid) {
+        ++ActiveWrap32AliasCount;
+        E.Valid = true;
+      }
       E.SrcPhys = WrapCandPhys;
       E.Depth = ControlDepth;
-      E.Valid = true;
       Body.EmitOpcodeAndULEB128(Wasm::LocalTee, DstPhys);
       ResetPeepholeTrackers();
     }
@@ -2610,6 +2616,9 @@ private:
     ConstI64CacheCount = Out;
   }
   uint32_t FindShorterConstI64CacheLocal(int64_t V) const noexcept {
+    if (__builtin_expect(ConstI64CacheCount == 0, 1)) {
+      return UINT32_MAX;
+    }
     const uint64_t UV = static_cast<uint64_t>(V);
     const size_t ConstLen = SignedLeb64Len(V);
     for (size_t I = ConstI64CacheCount; I > 0; --I) {
@@ -2821,21 +2830,33 @@ private:
     return false;
   }
   void ClearAllWrap32Aliases() noexcept {
+    if (__builtin_expect(ActiveWrap32AliasCount == 0, 1)) {
+      return;
+    }
     for (auto& E : Wrap32Aliases) E.Valid = false;
+    ActiveWrap32AliasCount = 0;
   }
   void PruneWrap32AliasesAboveDepth(uint32_t MaxDepth) noexcept {
+    if (__builtin_expect(ActiveWrap32AliasCount == 0, 1)) {
+      return;
+    }
     for (auto& E : Wrap32Aliases) {
       if (E.Valid && E.Depth > MaxDepth) {
         E.Valid = false;
+        --ActiveWrap32AliasCount;
       }
     }
   }
   void InvalidateWrap32AliasesTouching(uint32_t WrittenLocal) noexcept {
+    if (__builtin_expect(ActiveWrap32AliasCount == 0, 1)) {
+      return;
+    }
     const uint32_t WPhys = PeekLocalPhys(WrittenLocal);
     for (auto& E : Wrap32Aliases) {
       if (!E.Valid) continue;
       if (E.SrcPhys == WPhys || (E.DstLogical != UINT32_MAX && E.DstLogical == WrittenLocal)) {
         E.Valid = false;
+        --ActiveWrap32AliasCount;
       }
     }
   }
@@ -2848,6 +2869,7 @@ private:
   };
   std::array<Wrap32AliasEntry, MaxWrap32AliasSlots> Wrap32Aliases {};
   uint32_t Wrap32AliasNext = 0;
+  uint8_t ActiveWrap32AliasCount = 0;
   static constexpr uint32_t MaxTrackedAliasLocal = 64;
   std::array<uint32_t, MaxTrackedAliasLocal> LocalReadAlias {};
   uint64_t ActiveReadAliasMask = 0;
