@@ -330,6 +330,7 @@ static uint64_t pre_ra_export_hits = 0u;
 static uint64_t pre_ra_export_declines = 0u;
 static uint64_t pre_ra_total_ra_runs = 0u;
 static uint64_t pre_ra_total_frontend_decodes = 0u;
+static uint64_t pre_ra_total_lower_calls = 0u;
 static uint64_t pre_ra_session_id = 1u;
 static Wafex::GuestIR::ColdProbeFallbackReuseSession pre_ra_reuse_session;
 static Wafex::GuestIR::ColdProbeFallbackStats pre_ra_stats_base {};
@@ -519,6 +520,9 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   if (out.Telemetry.ShortCircuitedBeforeRA) {
     ++pre_ra_export_hits;
   }
+  if (!out.Telemetry.ShortCircuitedBeforeRA && !out.WasmModuleBytes.empty()) {
+    ++pre_ra_total_lower_calls;
+  }
   if (out.Telemetry.PreRAHookInvoked && !out.Telemetry.PreRAHookAccepted) {
     ++pre_ra_export_declines;
   }
@@ -557,7 +561,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
         ? (!t.PostRA && t.PreTotalOps > 0u)
         : (t.PostRA && t.PostTotalOps > 0u);
     if (!out.Success || !out.WasmModuleBytes.empty() || !valid_stage ||
-        !out.DecodedInstructions || markers != out.DecodedInstructions ||
+        !out.DecodedInstructions || (!multiblock && markers != out.DecodedInstructions) ||
         out.DecodedInstructions > r.count || !out.DecodedBytes || out.DecodedBytes > r.length || missing_reads) return 3;
     last_decoded_bytes = out.DecodedBytes;
     const uint32_t blk_cnt = t.ShortCircuitedBeforeRA ? t.PreBlockCount : t.PostBlockCount;
@@ -681,6 +685,7 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     pre_ra_export_declines = 0u;
     pre_ra_total_ra_runs = 0u;
     pre_ra_total_frontend_decodes = 0u;
+    pre_ra_total_lower_calls = 0u;
     (void)pre_ra_reuse_session.InvalidateAll();
     pre_ra_stats_base = pre_ra_reuse_session.SessionStats();
     return 0u;
@@ -703,6 +708,7 @@ uint64_t pre_ra_cold_stats(uint32_t metric) {
   case 6u: return cur.ConsumerRejects - pre_ra_stats_base.ConsumerRejects;
   case 7u: return cur.Invalidations - pre_ra_stats_base.Invalidations;
   case 8u: return cur.ProducerSkippedIneligible - pre_ra_stats_base.ProducerSkippedIneligible;
+  case 9u: return pre_ra_total_lower_calls;
   default: return 0u;
   }
 }
