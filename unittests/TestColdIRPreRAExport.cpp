@@ -9753,6 +9753,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   bool AppendRet = false; (void)AppendRet;
                   uint32_t RecStartOff = 0u, RecCnt = 0u;
                   bool AnyRet = false, AnyIntEdge = false;
+                  std::vector<uint64_t> C4ExtTargets;
                   if (IsC3) {
                     const uint8_t Term = P.PreBytes[32];
                     if (Term != WAFEX_CIR3_TERM_RET && Term != WAFEX_CIR3_TERM_STRAIGHTLINE &&
@@ -9777,14 +9778,22 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       const uint8_t* Bd = P.PreBytes.data() + WAFEX_CIR4_HEADER_BYTES + static_cast<size_t>(bi) * WAFEX_CIR4_BLOCK_BYTES;
                       const uint8_t Tk = Bd[4];
                       const uint8_t Ef = Bd[6];
-                      if ((Ef & (WAFEX_CIR4_EDGE_FT_INTERNAL | WAFEX_CIR4_EDGE_TK_INTERNAL)) != 0) AnyIntEdge = true;
+                      const bool FtInt = (Ef & WAFEX_CIR4_EDGE_FT_INTERNAL) != 0;
+                      const bool TkInt = (Ef & WAFEX_CIR4_EDGE_TK_INTERNAL) != 0;
+                      if (FtInt || TkInt) AnyIntEdge = true;
                       if (Tk == WAFEX_CIR3_TERM_RET) AnyRet = true;
                       else if (Tk == WAFEX_CIR3_TERM_STRAIGHTLINE ||
                                Tk == WAFEX_CIR3_TERM_DIRECT_JMP ||
                                Tk == WAFEX_CIR3_TERM_DIRECT_JCC ||
                                Tk == WAFEX_CIR3_TERM_CALL_REL) {
-                        if ((Tk == WAFEX_CIR3_TERM_STRAIGHTLINE && (Ef & WAFEX_CIR4_EDGE_FT_INTERNAL) == 0) ||
-                            (Tk == WAFEX_CIR3_TERM_DIRECT_JCC && (Ef & WAFEX_CIR4_EDGE_FT_INTERNAL) == 0)) {
+                        if (!FtInt && (Tk == WAFEX_CIR3_TERM_STRAIGHTLINE || Tk == WAFEX_CIR3_TERM_DIRECT_JCC || Tk == WAFEX_CIR3_TERM_CALL_REL)) {
+                          C4ExtTargets.push_back(Rd64(Bd + 8u));
+                        }
+                        if (!TkInt && (Tk == WAFEX_CIR3_TERM_DIRECT_JMP || Tk == WAFEX_CIR3_TERM_DIRECT_JCC || Tk == WAFEX_CIR3_TERM_CALL_REL)) {
+                          C4ExtTargets.push_back(Rd64(Bd + 16u));
+                        }
+                        if ((Tk == WAFEX_CIR3_TERM_STRAIGHTLINE && !FtInt) ||
+                            (Tk == WAFEX_CIR3_TERM_DIRECT_JCC && !FtInt)) {
                           AppendRet = true;
                         }
                       } else { BadTk = Tk; EdgesOk = false; break; }
@@ -9842,6 +9851,20 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       HasUndefAf = true;
                       break;
                     }
+                  }
+                  // Skip only if an ExtJmp leaves P.GuestCode to a split CIR4 block (not an external CIR4 exit).
+                  if (IsC4 && AnyIntEdge && !ExtJmp.empty()) {
+                    bool SplitOut = false;
+                    for (const auto& [DispOff, Width] : ExtJmp) {
+                      int64_t Rel = 0;
+                      if (Width == 1u) Rel = static_cast<int8_t>(P.GuestCode[DispOff]);
+                      else { int32_t R32 = 0; std::memcpy(&R32, P.GuestCode.data() + DispOff, 4u); Rel = R32; }
+                      const uint64_t OrigTgt = static_cast<uint64_t>(static_cast<int64_t>(P.EntryPC + DispOff + Width) + Rel);
+                      bool IsKnownExt = false;
+                      for (const uint64_t Ex : C4ExtTargets) if (Ex == OrigTgt) { IsKnownExt = true; break; }
+                      if (!IsKnownExt) { SplitOut = true; break; }
+                    }
+                    if (SplitOut) { ++Nat512SkipEdge; continue; }
                   }
                   uint8_t Meta = 0u; uint32_t Vst = 0u;
                   if (WafexColdIR2BValidateBlob(P.PreBytes.data(), P.PreBytes.size(), &Meta, &Vst) != 1) continue;
@@ -10191,7 +10214,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 std::printf("\n");
               }
               std::fflush(stdout);
-              CHECK(Nat512Mismatches == 0u && Nat512Funcs >= 40u);
+              CHECK(Nat512Mismatches == 0u && Nat512Funcs >= 300u);
               uint32_t MsAfter512 = 0u, AppMsAfter512 = 0u;
               for (const auto& [K, V] : TotalDeclReasons) {
                 if (K.find("multiple_stores_unsupported") != std::string::npos) MsAfter512 += V;
