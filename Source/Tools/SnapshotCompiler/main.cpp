@@ -330,6 +330,10 @@ static bool portable_jit = false;
 static bool portable_candidate = false;
 static bool portable_cold_jit = false;
 static bool capture_cold_reason = false;
+static bool early_cold_prefix = false;
+static uint64_t early_prefix_count = 0;
+bool snapshot_early_cold_prefix() { return early_cold_prefix; }
+void snapshot_count_early_prefix() { ++early_prefix_count; }
 static char post_ra_decline[96] {};
 bool snapshot_use_entry_binding(bool Multiblock) {
   // Normal and fallback JIT profiles must never share a template namespace.
@@ -734,6 +738,7 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     pre_ra_total_ra_runs = 0u;
     pre_ra_total_frontend_decodes = 0u;
     pre_ra_total_lower_calls = 0u;
+    early_prefix_count = 0u;
     cold_header_relocations = 0u;
     cold_expanded_header_relocations = 0u;
     cold_body_relocations = {};
@@ -755,6 +760,9 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
   case 7u:
     capture_cold_reason = arg == 1u;
     return capture_cold_reason;
+  case 9u:
+    early_cold_prefix = arg == 1u;
+    return early_cold_prefix;
   default:
     return 0u;
   }
@@ -777,6 +785,7 @@ uint64_t pre_ra_cold_stats(uint32_t metric) {
   // Separate expanded proof: mask, count, then (width << 32) | byte offset.
   case 11u: return cold_expanded_header_relocations;
   case 12u: return cold_body_relocations.Count;
+  case 140u: return early_prefix_count;
   default: {
     if (capture_cold_reason && metric >= 128u && metric < 140u) {
       uint64_t word = 0;

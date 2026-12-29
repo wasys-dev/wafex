@@ -8,6 +8,8 @@
 std::vector<uint8_t>* snapshot_cold_destination();
 bool snapshot_cold_probe_active();
 bool snapshot_cold_read_only();
+bool snapshot_early_cold_prefix();
+void snapshot_count_early_prefix();
 bool snapshot_use_entry_binding(bool Multiblock);
 void snapshot_certify_entry_binding();
 void snapshot_mark_cold_declined(const char* RejectReason, const char* RejectOpName);
@@ -797,6 +799,8 @@ struct GuestIRCompiler::Impl {
         bool Accepted {false};
         uint32_t DecodedBytes {0};
         std::vector<uint8_t> PayloadBytes;
+        bool AllowPrefix {false};
+        uint32_t RetryPrefix {0};
       };
       auto SpanThunk = +[](void* Ctx) -> uint32_t {
         return (*static_cast<decltype(ComputeDecodedSpanBytes)*>(Ctx))(false);
@@ -804,6 +808,11 @@ struct GuestIRCompiler::Impl {
       PreRAProbeCtx ProbeCtx {
         PreRAProbe, PreRAProbeUserData, Thread, &Region, SpanThunk, &ComputeDecodedSpanBytes
       };
+#if defined(WAFEX_SNAPSHOT_COMPILER) && defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+      ProbeCtx.AllowPrefix = OutPreRAPayload && !EnableMultiblock && !Compat32 &&
+          snapshot_cold_destination() && snapshot_early_cold_prefix() &&
+          !snapshot_cold_probe_active() && !snapshot_cold_read_only();
+#endif
       struct PreRAHookGuard {
         FEXCore::IR::PassManager* PM {nullptr};
         void Reset() {
@@ -865,9 +874,21 @@ struct GuestIRCompiler::Impl {
             BlockInsns += static_cast<uint32_t>(Block.NumInstructions);
           }
 #if defined(WAFEX_SNAPSHOT_COMPILER)
-          if (memory_snapshot() &&
-              (BlockInsns == 0u || SnapshotLimit(View, BlockInsns, false, /*DryRun=*/true) != BlockInsns)) {
-            return false;
+          if (memory_snapshot()) {
+            if (!BlockInsns) return false;
+            const uint32_t Limit = SnapshotLimit(View, BlockInsns, false, /*DryRun=*/true);
+            if (Limit != BlockInsns) {
+              // This IR cannot execute as one snapshot. Stop the pass pipeline
+              // before RA, discard the whole view and freshly decode the prefix.
+              // Never truncate IR, export partial markers or bypass a page retry.
+              if (Ctx->AllowPrefix && BlockInfo->Blocks.size() == 1 &&
+                  BlockInfo->Blocks[0].Entry == EntryPC && Limit && Limit < BlockInsns &&
+                  BlockInsns <= Ctx->Region->MaxInstructions) {
+                Ctx->RetryPrefix = Limit;
+                return true;
+              }
+              return false;
+            }
           }
 #endif
           (void)BlockInsns;
@@ -895,10 +916,7 @@ struct GuestIRCompiler::Impl {
 
       const uint64_t BeforeRARuns = Thread->PassManager ? Thread->PassManager->GetRARunCount() : 0u;
       auto Generated = CtxImpl->GenerateIR(Thread, Region.EntryPC, false, Region.MaxInstructions);
-      // The callback writes into this invocation's ProbeCtx. SnapshotLimit
-      // can retry a shorter prefix without a Pre-RA destination on the same
-      // pass manager. Do not let that retry short-circuit into the outer
-      // context and leave the inner invocation without a payload.
+      // Prefix retries must use their own probe context, never the parent's.
       HookGuard.Reset();
       const uint64_t AfterRARuns = Thread->PassManager ? Thread->PassManager->GetRARunCount() : 0u;
       if (OutTelemetry) {
@@ -935,6 +953,22 @@ struct GuestIRCompiler::Impl {
           }
         }
       }
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+      if (ProbeCtx.RetryPrefix) {
+        if (!Generated.ShortCircuitedBeforeRA || !Generated.IRView || Generated.IRView->PostRA() ||
+            ProbeCtx.Invoked || ProbeCtx.RetryPrefix >= Region.MaxInstructions ||
+            ProbeCtx.RetryPrefix >= Generated.TotalInstructions) {
+          OutError = "Invalid snapshot prefix retry";
+          return false;
+        }
+        auto Prefix = Region;
+        Prefix.MaxInstructions = ProbeCtx.RetryPrefix;
+        snapshot_count_early_prefix();
+        return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry,
+                                     OutCompilation, OutError, EnableMultiblock, OutDecodedBytes,
+                                     Compat32, CallSite, OutPreRAPayload);
+      }
+#endif
 #endif
       if (Generated.ShortCircuitedBeforeRA) {
         if (!ProbeCtx.Accepted || !Generated.IRView || Generated.IRView->PostRA()) {
@@ -998,7 +1032,11 @@ struct GuestIRCompiler::Impl {
         if (Limit < OutDecodedInsns) {
           auto Prefix = Region;
           Prefix.MaxInstructions = Limit;
-          return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes, Compat32, CallSite);
+          // Post-RA pairing can still force a shorter block. Give that block
+          // a fresh Pre-RA chance without carrying a full-region reuse key.
+          return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError,
+                                       EnableMultiblock, OutDecodedBytes, Compat32, CallSite,
+                                       ProbeCtx.AllowPrefix ? OutPreRAPayload : nullptr);
         }
       }
 #endif
