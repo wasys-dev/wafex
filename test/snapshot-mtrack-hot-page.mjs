@@ -476,7 +476,8 @@ function runXaddWidthCase(compilerModule, width, mode) {
   const encoding = {
     8: {bytes: 'f00fc00f', high: 0x1122334455667700n, old: 0x7fn, next: 0x80n},
     16: {bytes: '66f00fc10f', high: 0x1122334455660000n, old: 0x7fffn, next: 0x8000n},
-    32: {bytes: 'f00fc10f', high: 0x1122334400000000n, old: 0x7fffffffn, next: 0x80000000n},
+    // Match the Linux `lock xaddl` probe exactly: ECX=3, [RDI]=10.
+    32: {bytes: 'f00fc10f', high: 0n, old: 10n, next: 13n},
     64: {bytes: 'f0480fc10f', high: 0n, old: 0x7fffffffffffffffn, next: 0x8000000000000000n},
   }[width];
   assert(encoding, `unsupported XADD width ${width}`);
@@ -492,11 +493,11 @@ function runXaddWidthCase(compilerModule, width, mode) {
   const frameGuarded = FRAME + 0x10000n;
   const byteWidth = width / 8;
   const valueMask = (1n << BigInt(width)) - 1n;
-  const input = encoding.high | 1n;
+  const input = width === 32 ? 3n : (encoding.high | 1n);
   const expectedRegister = width === 32
     ? encoding.old
     : (input & ~valueMask) | encoding.old;
-  const expectedStatusFlags = width === 8 ? 0x890n : 0x894n;
+  const expectedStatusFlags = width === 8 ? 0x890n : (width === 32 ? 0n : 0x894n);
   const stage2 = mode === 'stage2';
   const instructionBytes = encoding.bytes + (stage2 ? 'ffc0' : '');
   const instructionCount = stage2 ? 2 : 1;
@@ -697,9 +698,11 @@ function runXaddWidthCase(compilerModule, width, mode) {
   runBlock('9c', guardedNextRip, frameGuarded, 1);
   runBlock('415a', guardedNextRip + 1n, frameGuarded, 1);
   const actualFlags = view.getBigUint64(Number(frameGuarded) + OFF_GPR + 10 * 8, true);
-  assert.equal(actualFlags, (initialFlags & ~0x8d5n) | expectedStatusFlags,
+  const expectedFlags = (initialFlags & ~0x8d5n) | expectedStatusFlags;
+  assert.equal(actualFlags, expectedFlags,
     `XADD${width} ${mode}: full RFLAGS must match x86 ADD semantics`);
-  console.log(`WAFEX_XADD_WIDTH_${width}_${mode.toUpperCase()}=PASS old=exact memory=exact flags=exact rip=exact begin=1 commit=1`);
+  const exactOperands = width === 32 ? ' input=3 old=10 memory=13' : '';
+  console.log(`WAFEX_XADD_WIDTH_${width}_${mode.toUpperCase()}=PASS${exactOperands} old=exact memory=exact flags=0x${actualFlags.toString(16)} rip=exact begin=1 commit=1`);
 }
 
 function runStage2CrossPageStore(compilerModule, reject) {

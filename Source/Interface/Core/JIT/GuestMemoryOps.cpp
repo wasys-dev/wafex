@@ -446,6 +446,27 @@ void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitPro
       Require(F.I64Store(SnapshotCompleted), "snapshot SMC completed+1");
       F.I64Const(static_cast<int64_t>(NextRIP));
       F.LocalSet(WasmActiveGuestRIPLocal);
+      if (Context.SystemImports != nullptr && Context.SystemImports->ExternalMMMTrackStage2) {
+        // This exit commits the current guest instruction. Its carry encoding
+        // therefore follows the post-instruction completed count, while the
+        // generic fault path above is intentionally normalized at the
+        // pre-instruction prefix.
+        if (snapshot_normalize_carry(Completed) !=
+            snapshot_normalize_carry(Completed + 1u)) {
+          F.LocalGet(WasmNZCVLocal);
+          F.I32Const(1 << 29);
+          F.I32Xor();
+          F.LocalSet(WasmNZCVLocal);
+        }
+        // The shared cold-exit mask is derived from the uninterrupted CFG.
+        // A Stage 2 write may exit at this guest boundary before a later flag
+        // writer, so publish the completed instruction's full flag state here.
+        GuestRegisterMask CommittedFlags {};
+        CommittedFlags.PF = true;
+        CommittedFlags.AF = true;
+        CommittedFlags.NZCV = true;
+        EmitMaterializeGuestRegisters(F, CommittedFlags);
+      }
       if (g_active_rmw_saved_flags_base != 0u) {
         F.Else();
         EmitRestorePreRmwFlags();
