@@ -10304,6 +10304,10 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 if (RwxSmc != MAP_FAILED && StkSmc != MAP_FAILED && MemSmc != MAP_FAILED) {
                   auto* SmcPg = static_cast<uint8_t*>(RwxSmc);
                   const uint64_t SmcPC = reinterpret_cast<uint64_t>(RwxSmc);
+                  const uint64_t PrevBaseElf516 = SysH.BaseElf;
+                  const uint64_t PrevSizeElf516 = SysH.SizeElf;
+                  SysH.BaseElf = SmcPC;
+                  SysH.SizeElf = 4096u;
                   const uint64_t kSmcStkBase = reinterpret_cast<uint64_t>(StkSmc);
                   const uint64_t kSmcMemBase = reinterpret_cast<uint64_t>(MemSmc);
                   const uint64_t kSmcRsp = kSmcStkBase + 3064u;
@@ -10584,6 +10588,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     const uint32_t M3 = 0xaabbccddu; std::memcpy(C + 2, &M3, 4u);
                     if (RunOneSmc("ms_ok_3", C, sizeof(C), BaseS, OkGpr, false, Rax, Xmm, Mem0, Rfl)) { ++SmcRounds; if (Mem0 != PrevMem0) ++SmcChanged; }
                   }
+                  SysH.BaseElf = PrevBaseElf516;
+                  SysH.SizeElf = PrevSizeElf516;
                   munmap(RwxSmc, 4096u);
                   munmap(StkSmc, 4096u);
                   munmap(MemSmc, 4096u);
