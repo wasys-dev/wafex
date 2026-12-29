@@ -141,6 +141,18 @@ void TestCompare() {
   RecordCompareDenormalIfOrdered(&Frame, 0x037F, false, Ext80CompareClass::Ordered, Ext80CompareClass::Denormal);
   assert(Frame.State.flags[X87FLAG_DE_LOC] == 1 && Frame.State.flags[X87FLAG_ES_LOC] == 0 &&
          Frame.State.flags[X87FLAG_B_LOC] == 0);
+
+  // CheckComparePreconditions clears stale C1=1 -> 0 on ordered, QNaN, SNaN, and Unsupported compares.
+  for (bool Quiet : {false, true}) {
+    for (auto Lhs : {Ext80CompareClass::Ordered, Ext80CompareClass::Denormal,
+                     Ext80CompareClass::QuietNaN, Ext80CompareClass::SignalingNaN,
+                     Ext80CompareClass::Unsupported}) {
+      ResetFlags(Frame);
+      Frame.State.flags[X87FLAG_C1_LOC] = 1;
+      (void)CheckComparePreconditions(&Frame, 0x037F, Quiet, Lhs, Ext80CompareClass::Ordered, Unordered);
+      assert(Frame.State.flags[X87FLAG_C1_LOC] == 0);
+    }
+  }
 }
 } // namespace
 

@@ -37,6 +37,7 @@ inline bool CheckComparePreconditions(FEXCore::Core::CpuStateFrame* Frame, uint1
                                       Ext80CompareClass LeftClass, Ext80CompareClass RightClass,
                                       bool& OutUnordered) noexcept {
   using namespace FEXCore::X86State;
+  Frame->State.flags[X87FLAG_C1_LOC] = 0;
   const bool Unsupported = LeftClass == Ext80CompareClass::Unsupported || RightClass == Ext80CompareClass::Unsupported;
   const bool Signaling = LeftClass == Ext80CompareClass::SignalingNaN || RightClass == Ext80CompareClass::SignalingNaN;
   const bool QuietNaN = LeftClass == Ext80CompareClass::QuietNaN || RightClass == Ext80CompareClass::QuietNaN;

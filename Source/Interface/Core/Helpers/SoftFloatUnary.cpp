@@ -433,7 +433,7 @@ namespace {
     }
 
     ScopedSoftFloatState SoftState {FCW, Frame};
-    const X80SoftFloat Result = X80SoftFloat::FSQRT(&SoftState.State, Source);
+    const X80SoftFloat Result = X80SoftFloat::FSQRT(&SoftState.State, NormalizePseudoDenormExt80(Source));
     X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, SoftState.State.exceptionFlags);
     const bool Invalid = (SoftState.State.exceptionFlags & softfloat_flag_invalid) != 0;
     const bool Inexact = (SoftState.State.exceptionFlags & softfloat_flag_inexact) != 0;
