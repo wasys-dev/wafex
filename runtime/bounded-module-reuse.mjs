@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-import {sameBytes} from './same-bytes.mjs';
 
 // The exact-byte cache is deliberately small. The byte budget limits retained
 // source snapshots as well as the number of V8 Module objects kept reachable.
@@ -9,20 +8,54 @@ const HARD_MAX_SINGLE_BYTES = 64 * 1024;
 
 // Keys never leave this cache. Native byte order is fine, and a bucket
 // match always requires an exact comparison, including the final 0–3 bytes.
+const SAMPLE_THRESHOLD = 256;
 function bucketKey(words, bytes, length) {
   let key = 0x811c9dc5 ^ length;
   const count = length >>> 2;
-  for (let i = 0; i < count; ++i)
-    key = Math.imul(key ^ words[i], 0x01000193);
+  if (length <= SAMPLE_THRESHOLD) {
+    for (let i = 0; i < count; ++i)
+      key = Math.imul(key ^ words[i], 0x01000193);
+  } else {
+    // Spread probes over the body as well as the common Wasm header and tail.
+    const stride = Math.floor((count - 1) / 31);
+    for (let i = 0; i < 31; ++i)
+      key = Math.imul(key ^ words[i * stride], 0x01000193);
+    key = Math.imul(key ^ words[count - 1], 0x01000193);
+  }
   for (let i = count * 4; i < length; ++i)
     key = Math.imul(key ^ bytes[i], 0x01000193);
   return key;
 }
 
+// Promote only colliding sampled keys to a full, four lane hash. Each
+// candidate still requires an exact comparison before it can be reused.
+function fullKey(words, bytes, length) {
+  let a = 0x811c9dc5 ^ length, b = 0x9e3779b9 ^ length;
+  let c = 0x85ebca6b ^ length, d = 0xc2b2ae35 ^ length;
+  const count = length >>> 2;
+  let i = 0;
+  for (; i + 3 < count; i += 4) {
+    a = Math.imul(a ^ words[i], 0x01000193);
+    b = Math.imul(b ^ words[i + 1], 0x01000193);
+    c = Math.imul(c ^ words[i + 2], 0x01000193);
+    d = Math.imul(d ^ words[i + 3], 0x01000193);
+  }
+  for (; i < count; ++i) a = Math.imul(a ^ words[i], 0x01000193);
+  for (let j = count * 4; j < length; ++j) d = Math.imul(d ^ bytes[j], 0x01000193);
+  let h = Math.imul(a ^ b, 0x85ebca6b) ^ Math.imul(c ^ d, 0xc2b2ae35);
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  return h ^ (h >>> 13);
+}
+
 function matches(entry, words, bytes, length) {
   if (entry.bytes.length !== length) return false;
   const stored = entry.words;
-  for (let i = 0; i < stored.length; ++i)
+  let i = 0;
+  for (; i + 3 < stored.length; i += 4)
+    if ((stored[i] ^ words[i]) | (stored[i + 1] ^ words[i + 1]) |
+        (stored[i + 2] ^ words[i + 2]) | (stored[i + 3] ^ words[i + 3])) return false;
+  for (; i < stored.length; ++i)
     if (stored[i] !== words[i]) return false;
   for (let i = stored.length * 4; i < length; ++i)
     if (entry.bytes[i] !== bytes[i]) return false;
@@ -102,6 +135,52 @@ export function createBoundedModuleReuse({
     append(entry);
   }
 
+  function addSecondary(group, entry) {
+    const hash = fullKey(entry.words, entry.bytes, entry.bytes.length);
+    let entries = group.byHash.get(hash);
+    if (!entries) group.byHash.set(hash, entries = new Set());
+    entries.add(entry);
+    entry.group = group;
+    entry.secondaryHash = hash;
+  }
+
+  function promote(hash) {
+    const group = {byHash: new Map()};
+    for (let entry = buckets[index(hash)]; entry; entry = entry.chain)
+      if (entry.hash === hash) addSecondary(group, entry);
+    return group;
+  }
+
+  function compareEntry(entry, words, bytes, length) {
+    ++stats.fullComparisons;
+    stats.comparisonBytes += length;
+    return matches(entry, words, bytes, length);
+  }
+
+  function find(hash, words, bytes, length) {
+    let group;
+    for (let entry = buckets[index(hash)]; entry; entry = entry.chain) {
+      if (entry.hash !== hash) continue;
+      if (entry.group) {
+        group = entry.group;
+        break;
+      }
+      if (compareEntry(entry, words, bytes, length)) return entry;
+      // Short keys already hash every word. Promote a sampled collision so
+      // many modules differing between probes do not form a linear scan.
+      if (length > SAMPLE_THRESHOLD || entry.bytes.length > SAMPLE_THRESHOLD) {
+        group = promote(hash);
+        break;
+      }
+    }
+    if (!group) return null;
+    const entries = group.byHash.get(fullKey(words, bytes, length));
+    if (entries)
+      for (const entry of entries)
+        if (compareEntry(entry, words, bytes, length)) return entry;
+    return null;
+  }
+
   function lookup(input) {
     ++stats.lookups;
     if (!(input instanceof Uint8Array)) throw new TypeError('module bytes must be a Uint8Array');
@@ -120,11 +199,8 @@ export function createBoundedModuleReuse({
       return {cacheable: false, bytes: null};
     }
     const hash = bucketKey(words, scratch, length);
-    for (let entry = buckets[index(hash)]; entry; entry = entry.chain) {
-      if (entry.hash !== hash) continue;
-      ++stats.fullComparisons;
-      stats.comparisonBytes += length;
-      if (!matches(entry, words, scratch, length)) continue;
+    const entry = find(hash, words, scratch, length);
+    if (entry) {
       ++stats.hits;
       touch(entry);
       return {module: entry.module, cacheable: false, bytes: null};
@@ -152,6 +228,11 @@ export function createBoundedModuleReuse({
     if (entry.prior) entry.prior.chain = entry.chain;
     else buckets[index(entry.hash)] = entry.chain;
     if (entry.chain) entry.chain.prior = entry.prior;
+    if (entry.group) {
+      const entries = entry.group.byHash.get(entry.secondaryHash);
+      entries.delete(entry);
+      if (!entries.size) entry.group.byHash.delete(entry.secondaryHash);
+    }
     --stats.entries;
     stats.bytes -= entry.bytes.byteLength;
     ++stats.evictions;
@@ -165,20 +246,24 @@ export function createBoundedModuleReuse({
       ++stats.oversized;
       return false;
     }
-    const i = index(hash);
-    for (let entry = buckets[i]; entry; entry = entry.chain) {
-      if (entry.hash !== hash) continue;
-      ++stats.fullComparisons;
-      stats.comparisonBytes += bytes.byteLength;
-      if (!sameBytes(entry.bytes, bytes)) continue;
-      touch(entry);
+    const byteWords = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.length >>> 2);
+    const existing = find(hash, byteWords, bytes, bytes.length);
+    if (existing) {
+      touch(existing);
       return false;
     }
+    const i = index(hash);
     while (stats.entries >= maxEntries || stats.bytes + bytes.byteLength > maxBytes)
       if (!evictOldest()) return false;
     // Eviction may have changed this bucket, including its head.
     const entry = {hash, bytes, module, chain: buckets[i], prior: null, prev: null, next: null,
-      words: new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.length >>> 2)};
+      words: byteWords, secondaryHash: null, group: null};
+    for (let peer = buckets[i]; peer; peer = peer.chain) {
+      if (peer.hash === hash) {
+        if (peer.group) addSecondary(peer.group, entry);
+        break;
+      }
+    }
     if (entry.chain) entry.chain.prior = entry;
     buckets[i] = entry;
     append(entry);
