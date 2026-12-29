@@ -1035,12 +1035,12 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
         case FEXCore::IR::IROps::OP_BREAK:
           return Reject(FrontendPCRebindRejectReason::BreakOrFaultPC);
         case FEXCore::IR::IROps::OP_WASMSYSCALL:
+        case FEXCore::IR::IROps::OP_SYSCALL:
           ++Rep.NumWasmSyscalls;
           if (!Policy.AllowSyscall) {
             return Reject(FrontendPCRebindRejectReason::SyscallOrThunk);
           }
           continue;
-        case FEXCore::IR::IROps::OP_SYSCALL:
         case FEXCore::IR::IROps::OP_THUNK:
         case FEXCore::IR::IROps::OP_CALLBACKRETURN:
         case FEXCore::IR::IROps::OP_THREADREMOVECODEENTRY:
@@ -1459,9 +1459,9 @@ uint8_t CapturedIRListSnapshot::ComputeRebindPolicyMaskFromView(
     bool HasPage2) noexcept {
   // Single IR walk using the widest allowed policy for this entry kind; exact
   // sub-tier eligibility is derived directly from provenance counts.
-  // AllowSyscall unlocks ONLY PC-independent OP_WASMSYSCALL (i1:$IsSyscallInst)
-  // under its dedicated kRebindMaskPieExact64Syscall bit (Z3 W499); OP_SYSCALL,
-  // OP_THUNK, and BudgetProof remain strictly fail-closed.
+  // AllowSyscall unlocks ONLY PC-independent OP_WASMSYSCALL/OP_SYSCALL
+  // under its dedicated kRebindMaskPieExact64Syscall bit (Z3 W499);
+  // OP_THUNK, OP_CALLBACKRETURN, OP_THREADREMOVECODEENTRY, and BudgetProof remain fail-closed.
   const FrontendPCRebindPolicy WidestPol{true, AllowExact64Call, AllowExact64Call};
   const auto Rep = AnalyzeFrontendPCRebindabilityWithPolicy(IRView, ExpectedEntryPC, WidestPol);
   if (!Rep.Rebindable) {
