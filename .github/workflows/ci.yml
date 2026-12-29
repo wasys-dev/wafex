@@ -569,6 +569,9 @@ jobs:
             ${{ runner.temp }}/checks/reuse-compiler.trap-disasm.txt
           retention-days: 7
           if-no-files-found: warn
+      - name: Verify per-installation entry PC binding on real generated code
+        if: needs.plan.outputs.snapshot == 'true'
+        run: node test/z3-entry-binding.mjs "$RUNNER_TEMP/reuse-compiler.wasm"
       - name: Save experimental compiler separately from runtime snapshots
         if: always() && needs.plan.outputs.snapshot == 'true'
         uses: actions/upload-artifact@v4

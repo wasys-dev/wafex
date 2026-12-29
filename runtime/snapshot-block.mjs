@@ -80,14 +80,29 @@ function getCachedFastMemHelpers(memory, mem32Table32, fallbackImports) {
   return helpers;
 }
 
-function memoryImports(compiled, {general = false, tailChaining = false, hoistFastMem = false} = {}) {
+// Only the installer that validated the compiler's binding section supplies
+// an unsigned entry PC. Wasm requires an immutable i64 import for a BigInt.
+function entryValue(pc) {
+  if (typeof pc !== 'bigint' || BigInt.asUintN(64, pc) !== pc)
+    throw new TypeError('invalid snapshot entry PC');
+  return pc;
+}
+
+function memoryImports(compiled, {general = false, tailChaining = false, hoistFastMem = false, entryPC} = {}) {
   const allowTail = Boolean(general && tailChaining);
   const allowed = general ? GENERAL_EXTERNAL_IMPORTS : STRICT_MEMORY_IMPORTS;
   const imports = WebAssembly.Module.imports(compiled);
   const memory = imports.pop();
+  if (entryPC !== undefined) {
+    const globals = imports.filter(i => i.kind === 'global');
+    if (globals.length !== 1 || globals[0].module !== 'env' ||
+        globals[0].name !== 'wafex_entry_pc')
+      throw Error('missing or ambiguous snapshot entry PC');
+  }
   if (memory?.module !== 'env' || memory.name !== 'memory' || memory.kind !== 'memory' ||
       imports.some(({module,kind,name})=>{
         if (module !== 'env') return true;
+        if (entryPC !== undefined && kind === 'global' && name === 'wafex_entry_pc') return false;
         if (allowTail && kind === 'table' && name === '__indirect_function_table') return false;
         if (allowTail && kind === 'function' && name === 'WafexResolveTailTarget') return false;
         if (hoistFastMem && kind === 'function' && FASTMEM_HELPER_SET.has(name)) return false;
@@ -120,12 +135,23 @@ export function createMemoryBlockInstantiator(memory, runtime, {general = false,
     for (const name of FASTMEM_HELPER_EXPORTS) env[name] = hoisted[name];
   }
   const importObject = { env };
-  return (compiled) => new WebAssembly.Instance(compiled, importObject);
+  // Keep legacy installs on the original import bag. The fast path only
+  // accepts trusted compiler modules. Do not carry an address to a later
+  // install if linking fails or a nested install occurs.
+  let bound;
+  return (compiled, entryPC) => {
+    if (entryPC === undefined) return new WebAssembly.Instance(compiled, importObject);
+    bound ??= { env: { ...env, wafex_entry_pc: undefined } };
+    const previous = bound.env.wafex_entry_pc;
+    bound.env.wafex_entry_pc = entryValue(entryPC);
+    try { return new WebAssembly.Instance(compiled, bound); }
+    finally { bound.env.wafex_entry_pc = previous; }
+  };
 }
 
 // Bind only the requested functions. In particular, v128 never crosses
 // a JS call boundary, even on a miss in the generated block.
-export function instantiateMemoryBlock(compiled, memory, runtime, {general = false, tailChaining = false, hoistFastMem = false, mem32Table32 = false, fast = false} = {}) {
+export function instantiateMemoryBlock(compiled, memory, runtime, {general = false, tailChaining = false, hoistFastMem = false, mem32Table32 = false, fast = false, entryPC} = {}) {
   if (fast) {
     let byRuntime = cachedImportsByMemory.get(memory);
     if (!byRuntime) { byRuntime = new WeakMap(); cachedImportsByMemory.set(memory, byRuntime); }
@@ -137,11 +163,12 @@ export function instantiateMemoryBlock(compiled, memory, runtime, {general = fal
       fn = createMemoryBlockInstantiator(memory, runtime, {general, tailChaining, hoistFastMem, mem32Table32});
       byMode.set(key, fn);
     }
-    return fn(compiled);
+    return fn(compiled, entryPC);
   }
   const env={memory};
   const hoisted = hoistFastMem ? getCachedFastMemHelpers(memory, mem32Table32, runtime) : null;
-  for (const {name} of memoryImports(compiled, {general, tailChaining, hoistFastMem})) {
+  for (const {name,kind} of memoryImports(compiled, {general, tailChaining, hoistFastMem, entryPC})) {
+    if (kind === 'global') { env[name] = entryValue(entryPC); continue; }
     env[name] = (hoisted && FASTMEM_HELPER_SET.has(name)) ? hoisted[name] : runtime[name];
   }
   return new WebAssembly.Instance(compiled,{env});
