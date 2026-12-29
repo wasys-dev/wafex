@@ -1186,6 +1186,7 @@ struct GuestIRCompiler::Impl {
           }
           SnapReuseVerifyBody = OutCompilation.FunctionBody;
           SnapReuseVerifyPending = true;
+          reset_snapshot_markers();
         } else {
           ++g_snap_reuse.Misses;
         }

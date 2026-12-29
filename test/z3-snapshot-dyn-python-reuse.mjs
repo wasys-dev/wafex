@@ -322,7 +322,16 @@ function runLaunch(label, { useReuse, flags = BASE_FLAGS, epoch = 1n, cap = 4096
   return { compiled, failed, p2Staged, wallMs, importMs, importedOk, wire: outWire, st };
 }
 
-const off = runLaunch('default_off', { useReuse: false });
+runLaunch('warmup', { useReuse: false });
+const off1 = runLaunch('off1', { useReuse: false });
+const off2 = runLaunch('off2', { useReuse: false });
+const off3 = runLaunch('off3', { useReuse: false });
+const off = {
+  compiled: off1.compiled,
+  wallMs: (off1.wallMs + off2.wallMs + off3.wallMs) / 3,
+  p2Staged: off1.p2Staged,
+  st: off1.st,
+};
 const coldNoSys = runLaunch('cold_no_syscall', { useReuse: true, write: true, allowSyscall: false });
 const cold = runLaunch('cold', { useReuse: true, write: true, allowSyscall: true });
 const on1 = runLaunch('on1', { useReuse: true, wire: cold.wire, allowSyscall: true });
