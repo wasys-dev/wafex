@@ -219,8 +219,12 @@ bool EnsureAlignedCapacity(CapturedIRListSnapshot::AlignedBuffer& Buf,
   if (Buf && Cap >= Needed) {
     return true;
   }
+#if defined(__STDCPP_DEFAULT_NEW_ALIGNMENT__) && __STDCPP_DEFAULT_NEW_ALIGNMENT__ >= 16
+  uint8_t* Raw = static_cast<uint8_t*>(::operator new[](Needed, std::nothrow));
+#else
   uint8_t* Raw = static_cast<uint8_t*>(
       ::operator new[](Needed, std::align_val_t{CapturedIRListSnapshot::kBufferAlignment}, std::nothrow));
+#endif
   if (!Raw) {
     return false;
   }
@@ -1455,7 +1459,10 @@ bool TryRebindFrontendIRToPCInto(const CapturedIRListSnapshot& Source,
       !EnsureAlignedCapacity(OutRebound.ListData, OutRebound.ListCapacity, Source.ListSize)) {
     return false;
   }
-  OutRebound.CompactStorage.reset();
+  if (OutRebound.CompactStorage) {
+    OutRebound.CompactStorage.reset();
+  }
+  OutRebound.SlabBase = nullptr;
   OutRebound.CompactCapacity = 0U;
   OutRebound.CompactUsedBytes = 0U;
   OutRebound.GuestBytesSize = 0U;
@@ -1486,8 +1493,6 @@ bool TryRebindFrontendIRToPCInto(const CapturedIRListSnapshot& Source,
   OutRebound.ProvenRebindSourcePC =
       (Source.ProvenRebindPolicyMask != 0U) ? TargetEntryPC : 0ULL;
 
-  // Update ONLY IRHeader::OriginalRIP — ZERO modifications to any OP_CONSTANT
-  // or OP_INLINECONSTANT (strict structural provenance, zero value-guessing).
   auto NewView = OutRebound.RestoreIRListView();
   auto* NewHdr = NewView.GetHeader();
   if (!NewHdr) {

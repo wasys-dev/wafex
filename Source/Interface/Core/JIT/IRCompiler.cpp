@@ -15036,11 +15036,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     auto& DeadFlagSkip = Scratch.DeadFlagSkip;
     thread_local std::vector<std::optional<Wasm64::LoweringContext::ColdLoadFlagReplayState>> ColdLoadFlagReplays;
     thread_local std::vector<uint8_t> ColdEdgeReplayMasks;
-    ColdLoadFlagReplays.clear();
-    ColdEdgeReplayMasks.clear();
+    // Z2 W570: Guard clear() on empty scratch vectors (avoids redundant calls on every block).
+    if (!ColdLoadFlagReplays.empty()) ColdLoadFlagReplays.clear();
+    if (!ColdEdgeReplayMasks.empty()) ColdEdgeReplayMasks.clear();
     auto& DeadFlagDowngrade = Scratch.DeadFlagDowngrade;
-    DeadFlagSkip.clear();
-    DeadFlagDowngrade.clear();
+    if (!DeadFlagSkip.empty()) DeadFlagSkip.clear();
+    if (!DeadFlagDowngrade.empty()) DeadFlagDowngrade.clear();
     auto& IsRmwPairedLoad = Scratch.IsRmwPairedLoad;
     thread_local fextl::vector<uint8_t> IsRmwPairedStore;
     if (!IsRmwPairedLoad.empty()) IsRmwPairedLoad.clear();
@@ -15347,7 +15348,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 #endif
     std::optional<uint32_t> PendingMaskedLoadDstLocal;
     auto& FusedNZCVSelects = Scratch.FusedNZCVSelects;
-    FusedNZCVSelects.clear();
+    if (!FusedNZCVSelects.empty()) FusedNZCVSelects.clear();
     if (!CheckTF) {
       const auto BlockOps = BlockTermOps(BlockIndex);
       if (HasHoistedFastSyscall && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit &&
@@ -15371,7 +15372,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
       }
       if (BlockHasNZCVSelect[BlockIndex]) {
-        FusedNZCVSelects.assign(BlockOps.size(), std::nullopt);
+        // Z2 W570: Lazy-allocate FusedNZCVSelects only when a select actually fuses.
         auto IsFusableSubSelectCond = [](IR::CondClass C) noexcept {
           switch (C) {
           case IR::CondClass::EQ:
@@ -15487,6 +15488,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                                           : IsFusableTestSelectCond(Cond))
                                      : IsFusableSubSelectCond(Cond);
               if (Fusable) {
+                if (FusedNZCVSelects.empty()) {
+                  FusedNZCVSelects.assign(BlockOps.size(), std::nullopt);
+                }
                 FusedNZCVSelects[OpIdx] = *ActiveCmp;
               }
               if ((Cmp1Reg && OverwritesReg(Node, Header, *Cmp1Reg)) ||
@@ -15635,7 +15639,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
       }
 #endif
-      ColdLoadFlagReplays.clear();
+      // Z2 W570: ColdLoadFlagReplays already cleared above; lazy-allocate DeadFlagDowngrade on write.
       bool HasColdEdgeReplay = false;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
       HasColdEdgeReplay = memory_snapshot() && BlockIndex < BlockColdEdgeFlagReplays.size() &&
@@ -15652,7 +15656,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         );
       if (!SkipDeadFlagLoop) {
       DeadFlagSkip.assign(BlockOps.size(), 0);
-      DeadFlagDowngrade.assign(BlockOps.size(), 0);
 #if defined(WAFEX_SNAPSHOT_COMPILER)
       if (HasColdEdgeReplay) {
         ColdEdgeReplayMasks.assign(BlockOps.size(), 0);
@@ -16413,6 +16416,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             if (CanSkip && (Rev >= IsColdReplayProducer.size() || !IsColdReplayProducer[Rev])) {
               DeadFlagSkip[Rev] = 1;
             } else {
+              if (DeadFlagDowngrade.empty()) {
+                DeadFlagDowngrade.assign(BlockOps.size(), 0);
+              }
               DeadFlagDowngrade[Rev] = 1;
             }
           }
@@ -16502,7 +16508,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         case IR::IROps::OP_SELECT:
         case IR::IROps::OP_NZCVSELECT:
         case IR::IROps::OP_NZCVSELECTINCREMENT:
-          if (!FusedNZCVSelects[Rev].has_value()) {
+          if (Rev >= FusedNZCVSelects.size() || !FusedNZCVSelects[Rev].has_value()) {
             Live = static_cast<uint8_t>(Live | FlagBit_NZCV);
           }
           break;
