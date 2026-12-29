@@ -16,7 +16,17 @@ const fex = path.resolve(fexArg);
 const output = path.resolve(outputArg);
 const runner = path.join(path.dirname(fileURLToPath(import.meta.url)), 'run-elf.mjs');
 const revision = 'd53d985827bc07ebd995d61b30ab57377ffb419c';
-const cases = ['Primary/SHL.asm', 'Primary/SHR.asm', 'Primary/ROL_Flags.asm', 'Primary/ROR_Flags.asm'];
+const cases = [
+  'Primary/SHL.asm', 'Primary/SHR.asm', 'Primary/ROL_Flags.asm', 'Primary/ROR_Flags.asm',
+  // Carry rotates: byte/word immediate, then word/dword/qword CL and
+  // dword masked counts (including a zero count that must preserve CF).
+  'PrimaryGroup/2_D0_02.asm', 'PrimaryGroup/2_D0_03.asm',
+  'PrimaryGroup/2_D1_02.asm', 'PrimaryGroup/2_D1_03.asm',
+  'PrimaryGroup/2_D3_02.asm', 'PrimaryGroup/2_D3_02_2.asm', 'PrimaryGroup/2_D3_02_3.asm',
+  'PrimaryGroup/2_D3_02_4.asm', 'PrimaryGroup/2_D3_02_5.asm',
+  'PrimaryGroup/2_D3_03.asm', 'PrimaryGroup/2_D3_03_2.asm', 'PrimaryGroup/2_D3_03_3.asm',
+  'PrimaryGroup/2_D3_03_7.asm', 'PrimaryGroup/2_D3_03_8.asm',
+];
 const registers = ['RAX', 'RBX', 'RCX', 'RDX', 'RSI', 'RDI', 'RBP', 'RSP',
   'R8', 'R9', 'R10', 'R11', 'R12', 'R13', 'R14', 'R15'];
 
