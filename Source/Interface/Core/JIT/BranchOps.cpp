@@ -692,7 +692,11 @@ bool EmitIndirectEntryTableDispatch(LoweringContext& Context,
     Function.Block();
   }
 
-  fextl::vector<uint32_t> TableDepths(ChosenTableSize, static_cast<uint32_t>(K));
+  thread_local fextl::vector<uint32_t> TableDepths;
+  if (TableDepths.capacity() > 65536u) {
+    fextl::vector<uint32_t>().swap(TableDepths);
+  }
+  TableDepths.assign(ChosenTableSize, static_cast<uint32_t>(K));
   for (size_t b = 0; b < ChosenTableSize; ++b) {
     if (BucketToTarget[b] >= 0) {
       TableDepths[b] = static_cast<uint32_t>(BucketToTarget[b]);
