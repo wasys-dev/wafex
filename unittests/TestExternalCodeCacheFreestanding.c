@@ -342,6 +342,70 @@ int main(void) {
   assert(WafexExtCacheInvalidatePhysRange(cache, 7100u, 7101u) == 1u);
   assert(cache->active == 0u && st.live_count == 0u);
   fprintf(stderr, "MTRACK_WRITE_INVALIDATE_RELEASE=PASS active=0 released=balanced\n");
+
+#if WAFEX_EXT_CACHE_CHAIN_CAP > 0u
+  // The Stage-2 dispatcher gate remains off, but exercise the cache's exact
+  // retirement primitive with a registered edge so a future opt-in cannot
+  // leave either a direct target or a tail-cache slot pointing at a retired
+  // guarded block.
+  memset(&mtrack, 0, sizeof(mtrack));
+  mtrack.struct_size = sizeof(mtrack);
+  mtrack.abi_version = WAFEX_EXTERNALMM_MTRACK_ABI_V1;
+  mtrack.page_count = 1u;
+  mtrack.effective_writable = 1u;
+  mtrack.asid = 1u;
+  mtrack.mode = 3u;
+  mtrack.global_code_gen = 2u;
+  mtrack.pages[0].asid = 1u;
+  mtrack.pages[0].phys_pfn = 7200u;
+  mtrack.pages[0].mapping_gen = 30u;
+  mtrack.pages[0].content_gen = 7u;
+  mtrack.pages[0].flags = WAFEX_MTRACK_PAGE_CODE_GUARD;
+  mtrack.pages[0].va_page = 0x630000ull;
+  assert(WafexExtCachePrepareBlockMTrackV1(cache, &mtrack, 0x630000ull,
+                                           1u) == 1);
+  uint64_t from_handle = 0u, from_slot = 0u;
+  assert(hooks.install_block(hooks.opaque, 0x630000ull, bytes, sizeof(bytes),
+                             1u, 0u, &from_handle, &from_slot, &fn, &cnt,
+                             &pers) == WafexPersistentBlockReady);
+  assert(pers == 1u);
+  mtrack.pages[0].va_page = 0x631000ull;
+  mtrack.pages[0].phys_pfn = 7201u;
+  mtrack.pages[0].mapping_gen = 31u;
+  assert(WafexExtCachePrepareBlockMTrackV1(cache, &mtrack, 0x631000ull,
+                                           1u) == 1);
+  uint64_t target_handle = 0u, target_slot = 0u;
+  assert(hooks.install_block(hooks.opaque, 0x631000ull, bytes, sizeof(bytes),
+                             1u, 0u, &target_handle, &target_slot, &fn, &cnt,
+                             &pers) == WafexPersistentBlockReady);
+  assert(pers == 1u && cache->active == 2u && st.live_count == 2u);
+  assert(WafexExtCacheChainSetEnabled(cache, 1u) == 1);
+  uint32_t tail_slot = 0u;
+  assert(WafexExtCacheChainRegister(cache, from_handle, from_slot, 0u,
+                                    target_handle, target_slot,
+                                    &tail_slot) == 1);
+  assert(tail_slot == (uint32_t)target_slot);
+  uint32_t reverse_tail_slot = 0u;
+  assert(WafexExtCacheChainRegister(cache, target_handle, target_slot, 1u,
+                                    from_handle, from_slot,
+                                    &reverse_tail_slot) == 1);
+  assert(reverse_tail_slot == (uint32_t)from_slot);
+  assert(WafexExtCacheChainGetActive(cache) == 2u);
+  assert(WafexExtCacheInvalidatePhysRange(cache, 7201u, 7202u) == 1u);
+  assert(tail_slot == 0u && reverse_tail_slot == 0u &&
+         WafexExtCacheChainGetActive(cache) == 0u);
+  uint64_t stale_target = 0u;
+  uint32_t stale_slot = 0u;
+  assert(WafexExtCacheChainResolve(cache, from_handle, from_slot, 0u,
+                                   &stale_target, &stale_slot, 0) == 0);
+  assert(cache->active == 1u && st.live_count == 1u);
+  assert(WafexExtCacheReleaseAll(cache) == 1);
+  assert(cache->active == 0u && st.live_count == 0u);
+  assert(WafexExtCacheChainSetEnabled(cache, 0u) == 1);
+  fprintf(stderr,
+          "MTRACK_DIRECT_LINK_INVALIDATION=PASS incoming=cleared outgoing=cleared tail_slots=0 active_links=0 active=0\n");
+#endif
+
   WafexExtCacheSetMTrackEnabled(cache, 0u);
 
   // 3. Duplicate (as_id, pc) stale-retire.

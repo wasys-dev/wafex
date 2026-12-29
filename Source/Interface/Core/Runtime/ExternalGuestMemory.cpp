@@ -784,6 +784,26 @@ uint64_t WafexMemoryBulkSet(uint64_t DstAddr, uint64_t Value, uint64_t Count,
   ElemWidth &= 0x7fffffffu;
   if (ElemWidth != 1 && ElemWidth != 2 && ElemWidth != 4 && ElemWidth != 8) __builtin_trap();
   if (Count == 0) return 0;
+  // A single REP element is one architectural store and can use the normal
+  // begin/write/commit token. Larger bulk runs stay on the full-span
+  // preflight path below because they cannot be represented by one token.
+  if (ExternalMMMTrackEnabled != 0u && Count == 1u) {
+    MTrackWriteTransaction Transaction {};
+    if (BeginMTrackWrite(F, DstAddr, ElemWidth, WAFEX_MTRACK_ACCESS_MEMOP,
+                         &Transaction) < 0) {
+      RejectMTrackWrite(F, DstAddr);
+      return Count;
+    }
+    auto Bytes = Translate<true>(F, DstAddr, ElemWidth);
+    if (!Bytes.First) {
+      FinishMTrackWrite(F, &Transaction, 0u);
+      return Count;
+    }
+    for (uint32_t i = 0u; i < ElemWidth; ++i)
+      Bytes[i] = static_cast<uint8_t>(Value >> (8u * i));
+    FinishMTrackWrite(F, &Transaction, ElemWidth);
+    return 0;
+  }
   if (Count > UINT64_MAX / ElemWidth ||
       PrepareMTrackBulkWrite(F, DstAddr, Count * ElemWidth) < 0) {
     RejectMTrackWrite(F, DstAddr);
@@ -959,6 +979,29 @@ uint64_t WafexMemoryBulkCopy(uint64_t DstAddr, uint64_t SrcAddr, uint64_t Count,
   const uint32_t Shift = (ElemWidth == 1) ? 0u : (ElemWidth == 2) ? 1u : (ElemWidth == 4) ? 2u : 3u;
   const bool HasTotalBytes = Count <= (MaxU64 >> Shift);
   const uint64_t TotalBytes = HasTotalBytes ? (Count << Shift) : 0;
+  // Keep the one-element MOVS case on the exact token path. Capture the source
+  // before beginning the destination transaction so overlap and source faults
+  // cannot leave a partially committed destination.
+  if (ExternalMMMTrackEnabled != 0u && Count == 1u && HasTotalBytes) {
+    auto Source = Translate<false>(F, SrcAddr, ElemWidth);
+    if (!Source.First) return Count;
+    uint8_t SourceBytes[8] {};
+    for (uint32_t i = 0u; i < ElemWidth; ++i) SourceBytes[i] = Source[i];
+    MTrackWriteTransaction Transaction {};
+    if (BeginMTrackWrite(F, DstAddr, ElemWidth, WAFEX_MTRACK_ACCESS_MEMOP,
+                         &Transaction) < 0) {
+      RejectMTrackWrite(F, DstAddr);
+      return Count;
+    }
+    auto Destination = Translate<true>(F, DstAddr, ElemWidth);
+    if (!Destination.First) {
+      FinishMTrackWrite(F, &Transaction, 0u);
+      return Count;
+    }
+    for (uint32_t i = 0u; i < ElemWidth; ++i) Destination[i] = SourceBytes[i];
+    FinishMTrackWrite(F, &Transaction, ElemWidth);
+    return 0;
+  }
   if (!HasTotalBytes || PrepareMTrackBulkWrite(F, DstAddr, TotalBytes) < 0) {
     RejectMTrackWrite(F, DstAddr);
     return Count;
