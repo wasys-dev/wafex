@@ -619,7 +619,9 @@ namespace Wasm64 {
     uint32_t EntryColdReloadGPRMask = 0;
     uint32_t SharedSmcColdExitDepth = 0;
     uint32_t SharedInvalidateExitDepth = 0;
+    uint32_t SharedTailDispatchDepth = 0;
     uint32_t SharedTailExitDepth = 0;
+    GuestRegisterMask CommonTailDirtyRegisters {};
     uint32_t DispatchLoopDepth = 0;
     uint32_t BlockBodyDepth = 0;
     // H2-w293/w295: Zero-call inner MRU loop (break out to cold miss tail).
