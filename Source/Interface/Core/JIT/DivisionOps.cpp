@@ -168,6 +168,63 @@ namespace {
     EmitValue(Function, Context.IR, Lower, Context.GuestEntry);
     Function.LocalSet(WasmScratchLocal2);
 
+    // Divide by zero is x86 #DE for both the narrow and true 128-bit cases.
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Eqz();
+    EmitGuestFaultIf(Context);
+
+    // The common 64-bit x86 forms have a redundant high half: DIV starts with
+    // RDX=0, while IDIV starts with RDX=signextend(RAX). Once that relation is
+    // proven at runtime, the dividend is exactly one signed/unsigned i64 and
+    // native Wasm div/rem are sufficient. Keep the general restoring divide
+    // below for every genuine 128-bit dividend.
+    if (Signed) {
+      Function.LocalGet(WasmScratchLocal2);
+      Function.I64Const(63);
+      Function.I64ShrS();
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Eq();
+    } else {
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Eqz();
+    }
+    Function.If();
+    if (Signed) {
+      // Wasm i64.div_s traps on INT64_MIN / -1. x86 reports #DE instead,
+      // including when the quotient or remainder is dead in the IR.
+      Function.LocalGet(WasmScratchLocal2);
+      Function.I64Const(INT64_MIN);
+      Function.I64Eq();
+      Function.LocalGet(WasmScratchLocal1);
+      Function.I64Const(-1);
+      Function.I64Eq();
+      Function.I32And();
+      EmitGuestFaultIf(Context);
+    }
+    if (QuotientDestination) {
+      Function.LocalGet(WasmScratchLocal2);
+      Function.LocalGet(WasmScratchLocal1);
+      if (Signed) {
+        Function.I64DivS();
+      } else {
+        Function.I64DivU();
+      }
+      Function.LocalSet(WasmArithmeticResultLocal);
+    }
+    if (RemainderDestination) {
+      Function.LocalGet(WasmScratchLocal2);
+      Function.LocalGet(WasmScratchLocal1);
+      if (Signed) {
+        Function.I64RemS();
+      } else {
+        Function.I64RemU();
+      }
+      Function.LocalSet(WasmScratchLocal0);
+    }
+    EmitCommitDivisionOutput(Function, WasmArithmeticResultLocal, QuotientDestination, 64);
+    EmitCommitDivisionOutput(Function, WasmScratchLocal0, RemainderDestination, 64);
+    Function.Else();
+
     if (Signed) {
       Function.LocalGet(WasmScratchLocal0);
       Function.I64Const(63);
@@ -179,15 +236,7 @@ namespace {
       Function.I64Shl();
       Function.I64Or();
       Function.LocalSet(WasmArithmeticResultLocal);
-    }
 
-    // Divide by zero and a 128-bit quotient wider than 64 bits are x86 #DE.
-    // Transfer these faults to the synchronous guest-signal path.
-    Function.LocalGet(WasmScratchLocal1);
-    Function.I64Eqz();
-    EmitGuestFaultIf(Context);
-
-    if (Signed) {
       // Convert the 128-bit dividend to its unsigned magnitude. For a
       // two-word two's-complement value, lowAbs = 0 - low and
       // highAbs = ~high + (lowAbs == 0).
@@ -298,6 +347,7 @@ namespace {
     // Both signed-adjusted results are ready before committing either output.
     EmitCommitDivisionOutput(Function, WasmScratchLocal2, QuotientDestination, 64);
     EmitCommitDivisionOutput(Function, WasmScratchLocal0, RemainderDestination, 64);
+    Function.End();
   }
 
   template<typename OpType>
@@ -359,20 +409,23 @@ namespace {
       }
     }
 
-    // Strictly scope byte-quotient #DE narrowing to x86 decode origin so
-    // non-x86 frontends (e.g. RISC-V signed 64-bit div / ARM64 udiv with no
-    // Upper operand) are NEVER narrowed to 8-bit.
-    // On x86, 8-bit DIV/IDIV r/m8 passes the 16-bit AX dividend with no Upper
-    // operand (OP_UDIV i16Bit for DIV r/m8; OP_DIV i64Bit for IDIV r/m8), while
-    // 16/32/64-bit x86 DIV/IDIV always supply Upper (DX:AX/EDX:EAX/RDX:RAX).
-    // Validate the quotient against signed/unsigned 8-bit bounds before
-    // committing AL/AH so quotient overflow raises #DE with RAX/RDX untouched.
+    // The frontend retains the AL/AH result width even for widened operands.
+    // An absent Upper alone is ambiguous after CQO + IDIV register allocation.
     const bool IsX86ByteDiv =
       Context.SystemImports != nullptr && Context.SystemImports->IsX86Guest &&
-      !HasUpper && ((!Signed && Width == 16) || (Signed && Width == 64));
+      IROp->ElementSize == IR::OpSize::i8Bit;
     const uint32_t QuotientCheckWidth = IsX86ByteDiv ? 8u : Width;
+    // An unsigned Width-bit dividend with no Upper half cannot produce a
+    // quotient wider than Width bits once the zero-divisor case above is
+    // handled. FEX's constrained RA can expose this form for x86 DIV r/m32
+    // after it proves EDX is zero. Keep the separate AX/byte check above:
+    // DIV r/m8 has a 16-bit dividend but only an 8-bit quotient.
+    const bool NarrowQuotientCheckIsRedundant =
+      !Signed && !HasUpper && QuotientCheckWidth == Width;
+    const bool NeedsNarrowQuotientCheck = QuotientCheckWidth < 64 &&
+      !(IsArm64SignedNoUpper && Width == 32) && !NarrowQuotientCheckIsRedundant;
 
-    if (QuotientDestination || QuotientCheckWidth < 64) {
+    if (QuotientDestination || NeedsNarrowQuotientCheck) {
       Function.LocalGet(WasmScratchLocal0);
       Function.LocalGet(WasmScratchLocal1);
       if (Signed) {
@@ -382,7 +435,7 @@ namespace {
       }
       Function.LocalSet(WasmScratchLocal2);
 
-      if (QuotientCheckWidth < 64 && !(IsArm64SignedNoUpper && Width == 32)) {
+      if (NeedsNarrowQuotientCheck) {
         EmitRequireNarrowQuotientFits(Context, WasmScratchLocal2, QuotientCheckWidth, Signed);
       }
     }

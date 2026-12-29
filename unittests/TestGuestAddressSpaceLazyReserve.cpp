@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/AnonymousMapping.h"
 #include "Interface/Core/Runtime/GuestAddressSpace.h"
+#include "Interface/Core/Runtime/GuestBacking.h"
 #include "Interface/Core/Runtime/GuestMemoryCache.h"
 
 #include <cstdint>
@@ -10,6 +11,7 @@
 #include <limits>
 #include <utility>
 #include <vector>
+#include <unistd.h>
 
 #define CHECK(cond)                                                                  \
   do {                                                                               \
@@ -593,7 +595,7 @@ int main() {
     CHECK(GlobalGuestMemorySeq.load(std::memory_order_acquire) == SeqAfterFirstMark);
 
     {
-      WasmGuestMemoryReadGuard ReadGuard;
+      FEXCore::CPU::WasmGuestMemoryReadGuard ReadGuard;
       const auto Info = AddressSpace.TryGetFastPathPageLocked(RwxLowPage, ReadGuard);
       CHECK(Info.has_value());
       CHECK((Info->Perms & WasmGuestAddressSpace::Read) != 0);
@@ -641,7 +643,7 @@ int main() {
     CHECK(AddressSpace.MarkCodePagesAndCheckGeneration(RwxHighPages, Gen1));
     CHECK(AddressSpace.GetTrackedCodePageCountFast() == 1);
     {
-      WasmGuestMemoryReadGuard ReadGuard;
+      FEXCore::CPU::WasmGuestMemoryReadGuard ReadGuard;
       const auto Info = AddressSpace.TryGetFastPathPageLocked(RwxHighPage, ReadGuard);
       CHECK(Info.has_value());
       CHECK((Info->Perms & WasmGuestAddressSpace::Write) == 0);
@@ -665,7 +667,7 @@ int main() {
     CHECK(AddressSpace.MarkCodePagesAndCheckGeneration(SharedExecPages, Gen2));
     CHECK(AddressSpace.GetTrackedCodePageCountFast() == 1);
     {
-      WasmGuestMemoryReadGuard ReadGuard;
+      FEXCore::CPU::WasmGuestMemoryReadGuard ReadGuard;
       CHECK(AddressSpace.IsTrackedCodePageLocked(SharedWriteAlias));
       CHECK(!AddressSpace.IsTrackedCodePageLocked(SharedExecAlias));
       const auto Info = AddressSpace.TryGetFastPathPageLocked(SharedWriteAlias, ReadGuard);
@@ -684,6 +686,141 @@ int main() {
       CHECK(HasWrite && HasExec);
       CHECK(AddressSpace.GetTrackedCodePageCountFast() == 0);
     }
+  }
+
+  // 7. NeedsCacheInvalidation must invalidate FlatWritePages and bump GlobalGuestMemoryEpoch
+  //    when write-tracking metadata (e.g. PrivateFileState) changes at the same HostBase.
+  {
+    using FEXCore::CPU::WasmGuestBacking;
+    std::FILE* TempFile = std::tmpfile();
+    CHECK(TempFile != nullptr);
+    const int TempFD = ::fileno(TempFile);
+    CHECK(TempFD >= 0);
+    CHECK(::ftruncate(TempFD, 4096) == 0);
+    auto FileMap = WasmGuestBacking::MapFile(TempFD, 0, 4096, /*Shared=*/false, /*WritableShared=*/false);
+    std::fclose(TempFile);
+    CHECK(FileMap.has_value());
+    CHECK(FileMap->Backing != nullptr);
+    CHECK(FileMap->FileSource != nullptr);
+    CHECK(FileMap->PrivateFileState != nullptr);
+
+    constexpr uint64_t TrackedPage = 0x20000ULL;
+    const uint64_t SameHostBase = FileMap->Backing->HostBase() + FileMap->DataOffset;
+    WasmGuestAddressSpace TrackingAS;
+
+    WasmGuestAddressSpace::Mapping Untracked {};
+    Untracked.Base = TrackedPage;
+    Untracked.Length = 4096ULL;
+    Untracked.Protection = WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write;
+    Untracked.BackingBase = SameHostBase;
+    Untracked.BackingOwner = FileMap->Backing;
+    CHECK(TrackingAS.ReplaceMappings({&Untracked, 1}) == 0);
+
+    auto* FlatWP = TrackingAS.GetOrCreateFlatWritePages();
+    CHECK(FlatWP != nullptr);
+    FlatWP[TrackedPage >> 12].store(0x2002'0000ULL, std::memory_order_release);
+    const uint64_t EpochBefore = FEXCore::CPU::GlobalGuestMemoryEpoch.load(std::memory_order_acquire);
+
+    WasmGuestAddressSpace::Mapping Tracked = Untracked;
+    Tracked.FileSource = FileMap->FileSource;
+    Tracked.FileOffset = FileMap->FileOffset;
+    Tracked.PrivateFileState = FileMap->PrivateFileState;
+    Tracked.PrivateFileImageOffset = 0;
+
+    WasmGuestAddressSpace::PreparedMappings Prepared;
+    CHECK(TrackingAS.PrepareCurrentOverlays({&Tracked, 1}, /*EnablePermissions=*/true, Prepared) == 0);
+    CHECK(TrackingAS.PublishMappings(std::move(Prepared)) == 0);
+
+    CHECK(FlatWP[TrackedPage >> 12].load(std::memory_order_acquire) == 0);
+    CHECK(FEXCore::CPU::GlobalGuestMemoryEpoch.load(std::memory_order_acquire) > EpochBefore);
+    {
+      FEXCore::CPU::WasmGuestMemoryReadGuard ReadGuard;
+      const auto TrWrite = TrackingAS.TranslateWriteLocked(TrackedPage + 16, 4, ReadGuard);
+      CHECK(TrWrite.Kind == WasmGuestAddressSpace::CheckKind::None);
+      CHECK(TrWrite.RequiresWriteTracking);
+    }
+  }
+
+  // Regression: TranslateLockedInternal(UINT64_MAX, 1) must not wrap End=Addr+1
+  // to 0 and falsely hit a cached lower region in g_LastMappingCache.
+  {
+    WasmGuestAddressSpace WrapAS;
+    auto Backing = FEXCore::CPU::WasmGuestBacking::Allocate(4096);
+    CHECK(static_cast<bool>(Backing));
+    WasmGuestAddressSpace::Mapping M {};
+    M.Base = 0x10000;
+    M.Length = 4096;
+    M.Protection = WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write;
+    M.MaximumProtection = M.Protection;
+    M.BackingBase = Backing->HostBase();
+    M.BackingOwner = Backing;
+    CHECK(WrapAS.ReplaceMappings({&M, 1}) == 0);
+    FEXCore::CPU::WasmGuestMemoryReadGuard ReadGuard;
+    const auto Warm = WrapAS.TranslateReadLocked(0x10010, 4, ReadGuard);
+    CHECK(Warm.Kind == WasmGuestAddressSpace::CheckKind::None);
+    const uint64_t MaxAddr = std::numeric_limits<uint64_t>::max();
+    const auto WrapRead = WrapAS.TranslateReadLocked(MaxAddr, 1, ReadGuard);
+    CHECK(WrapRead.Kind == WasmGuestAddressSpace::CheckKind::Unmapped);
+    CHECK(WrapRead.HostAddress == 0);
+    const auto WrapWrite = WrapAS.TranslateWriteLocked(MaxAddr, 1, ReadGuard);
+    CHECK(WrapWrite.Kind == WasmGuestAddressSpace::CheckKind::Unmapped);
+    CHECK(WrapWrite.HostAddress == 0);
+  }
+
+  // Regression: PrepareOverlayMappings must not merge a LazyUnbacked base region
+  // with an adjacent backed region whose HostBase equals PreviousHostEnd, must
+  // merge two adjacent compatible LazyUnbacked regions, and must reject invalid
+  // LazyUnbacked base entries matching MapSnapshot's invariants.
+  {
+    WasmGuestAddressSpace MergeAS;
+    WasmGuestAddressSpace::Mapping Lazy {};
+    Lazy.Base = 0x10000;
+    Lazy.Length = 0x1000;
+    Lazy.Protection = 0;
+    Lazy.MaximumProtection = WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write;
+    Lazy.LazyUnbacked = true;
+
+    WasmGuestAddressSpace::Mapping Backed {};
+    Backed.Base = 0x11000;
+    Backed.Length = 0x1000;
+    Backed.Protection = 0;
+    Backed.MaximumProtection = WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write;
+    Backed.BackingBase = 0x1000;
+    Backed.LazyUnbacked = false;
+
+    const WasmGuestAddressSpace::Mapping Mixed[2] {Lazy, Backed};
+    WasmGuestAddressSpace::PreparedMappings PrepMixed;
+    CHECK(MergeAS.PrepareOverlayMappings(Mixed, {}, PrepMixed) == 0);
+    CHECK(MergeAS.PublishMappings(std::move(PrepMixed)) == 0);
+    std::vector<WasmGuestAddressSpace::Mapping> Out;
+    CHECK(MergeAS.CaptureMappings(Out) == 0);
+    CHECK(Out.size() == 2);
+    CHECK(Out[0].Base == 0x10000 && Out[0].Length == 0x1000 && Out[0].LazyUnbacked && !Out[0].BackingBase.has_value());
+    CHECK(Out[1].Base == 0x11000 && Out[1].Length == 0x1000 && !Out[1].LazyUnbacked && Out[1].BackingBase == 0x1000);
+
+    WasmGuestAddressSpace::Mapping Lazy2 = Lazy;
+    Lazy2.Base = 0x11000;
+    const WasmGuestAddressSpace::Mapping PairLazy[2] {Lazy, Lazy2};
+    WasmGuestAddressSpace::PreparedMappings PrepLazy;
+    CHECK(MergeAS.PrepareOverlayMappings(PairLazy, {}, PrepLazy) == 0);
+    CHECK(MergeAS.PublishMappings(std::move(PrepLazy)) == 0);
+    CHECK(MergeAS.CaptureMappings(Out) == 0);
+    CHECK(Out.size() == 1 && Out[0].Base == 0x10000 && Out[0].Length == 0x2000 && Out[0].LazyUnbacked);
+
+    WasmGuestAddressSpace::Mapping SharedLazy = Lazy;
+    SharedLazy.Shared = true;
+    WasmGuestAddressSpace::PreparedMappings PrepBad;
+    CHECK(MergeAS.PrepareOverlayMappings({&SharedLazy, 1}, {}, PrepBad) == -EINVAL);
+
+    WasmGuestAddressSpace::Mapping BadBase = Lazy;
+    BadBase.BackingBase = 0x1000;
+    CHECK(MergeAS.PrepareOverlayMappings({&BadBase, 1}, {}, PrepBad) == -EINVAL);
+
+    // Pre-existing PrepareMappings contract (e.g. borrowed fork snapshots) allows
+    // unbacked LazyUnbacked base entries carrying recorded protection bits.
+    WasmGuestAddressSpace::Mapping ProtLazy = Lazy;
+    ProtLazy.Protection = WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write;
+    CHECK(MergeAS.PrepareOverlayMappings({&ProtLazy, 1}, {}, PrepBad) == 0);
   }
 
   return 0;

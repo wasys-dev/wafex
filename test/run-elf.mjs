@@ -365,6 +365,7 @@ try {
     frameBase,
     fcwOffset: frame.fcw_offset,
     invalidOffset: frame.x87_invalid_offset,
+    x87FlagsBaseOffset: frame.x87_flags_base_offset,
   }));
   for (let lane = 0; lane < cpuidLaneNames.length; ++lane) {
     const field = cpuidLaneFields[lane];

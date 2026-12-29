@@ -308,19 +308,17 @@ namespace {
   void EmitVectorTableLookupExtend1(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     Require128BitVector(IROp->Size, "VTBX1");
     const auto* Op = Context.IR.GetOp<IR::IROp_VTBX1>(CodeNode);
-    std::array<uint8_t, 16> HighNibble {};
-    HighNibble.fill(0xF0);
+    std::array<uint8_t, 16> Sixteen {};
+    Sixteen.fill(16);
 
     EmitVectorValue(Context.Function, Context.IR, Op->VectorTable, Context.GuestEntry);
     EmitVectorValue(Context.Function, Context.IR, Op->VectorIndices, Context.GuestEntry);
     Context.Function.I8x16Swizzle();
 
     EmitVectorValue(Context.Function, Context.IR, Op->VectorSrcDst, Context.GuestEntry);
+    Context.Function.V128Const(Sixteen);
     EmitVectorValue(Context.Function, Context.IR, Op->VectorIndices, Context.GuestEntry);
-    Context.Function.V128Const(HighNibble);
-    Context.Function.V128And();
-    Context.Function.V128Const(ZeroVector);
-    Context.Function.I8x16Eq();
+    Context.Function.I8x16GtU();
     Context.Function.V128Bitselect();
     Context.Function.LocalSet(VectorShuffleDestinationLocal(CodeNode));
   }

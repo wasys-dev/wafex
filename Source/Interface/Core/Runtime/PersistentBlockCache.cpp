@@ -299,6 +299,12 @@ void PersistentBlockCache::AppendIndexLocked(uint64_t KeyHi, uint64_t KeyLo, uin
       ::close(Fd);
       return;
     }
+    if (IdxSt.st_size == 0 && PayloadOffset != sizeof(RecordHeader)) {
+      // .wfxpack already has earlier unindexed records; creating a partial
+      // .wfxidx starting here would cause EnsurePackLoaded() to skip them.
+      ::close(Fd);
+      return;
+    }
     IndexFd = Fd;
     if (IdxSt.st_size == 0) {
       const IndexHeader IdxHdr {
@@ -307,6 +313,9 @@ void PersistentBlockCache::AppendIndexLocked(uint64_t KeyHi, uint64_t KeyLo, uin
         .Reserved = 0,
       };
       if (!WriteAll(IndexFd, reinterpret_cast<const uint8_t*>(&IdxHdr), sizeof(IdxHdr))) {
+        (void)::ftruncate(IndexFd, 0);
+        ::close(IndexFd);
+        IndexFd = -1;
         return;
       }
     }
@@ -356,25 +365,32 @@ bool PersistentBlockCache::Lookup(uint64_t KeyHi, uint64_t KeyLo, uint32_t Guest
     if (auto DiskIt = DiskIndex.find(Key); DiskIt != DiskIndex.end()) {
       const DiskEntry Entry = DiskIt->second;
       if (PackLoadedInMemory) {
-        if (Entry.PayloadOffset > PackBytes.size() || Entry.PayloadSize > PackBytes.size() - Entry.PayloadOffset) {
+        const bool InPreload =
+          Entry.PayloadOffset <= PackBytes.size() &&
+          Entry.PayloadSize <= PackBytes.size() - Entry.PayloadOffset;
+        if (InPreload) {
+          const std::span<const uint8_t> View {PackBytes.data() + Entry.PayloadOffset, Entry.PayloadSize};
+          if (HashBytes64(View) != Entry.PayloadHash) {
+            DiskIndex.erase(DiskIt);
+            ++Counters.CorruptRejections;
+            ++Counters.Misses;
+            return false;
+          }
+          OutBytes.assign(View.begin(), View.end());
+          if (Cfg.MaxEntries != 0 && OutBytes.size() <= Cfg.MaxMemoryBytes) {
+            InsertMemoryLocked(Key, OutBytes);
+          }
+          ++Counters.DiskHits;
+          return true;
+        }
+        // Entries appended via Store() after EnsurePackLoaded() live past PackBytes;
+        // fall through to PackReadFd instead of falsely rejecting them as corrupt.
+        if (PackReadFd < 0) {
           DiskIndex.erase(DiskIt);
           ++Counters.CorruptRejections;
           ++Counters.Misses;
           return false;
         }
-        const std::span<const uint8_t> View {PackBytes.data() + Entry.PayloadOffset, Entry.PayloadSize};
-        if (HashBytes64(View) != Entry.PayloadHash) {
-          DiskIndex.erase(DiskIt);
-          ++Counters.CorruptRejections;
-          ++Counters.Misses;
-          return false;
-        }
-        OutBytes.assign(View.begin(), View.end());
-        if (Cfg.MaxEntries != 0 && OutBytes.size() <= Cfg.MaxMemoryBytes) {
-          InsertMemoryLocked(Key, OutBytes);
-        }
-        ++Counters.DiskHits;
-        return true;
       }
       if (Entry.PayloadSize <= ReadAheadCapacity) {
         if (ReadAheadBuf.empty()) {
@@ -436,7 +452,9 @@ bool PersistentBlockCache::Lookup(uint64_t KeyHi, uint64_t KeyLo, uint32_t Guest
 
 bool PersistentBlockCache::Store(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestArch,
                                  std::span<const uint8_t> Bytes) noexcept {
-  if (Bytes.empty() || Bytes.size() > Cfg.MaxEntryBytes) {
+  if (Bytes.empty() || Bytes.size() > Cfg.MaxEntryBytes ||
+      Bytes.size() > static_cast<size_t>(UINT32_MAX) ||
+      Bytes.size() > SIZE_MAX - sizeof(RecordHeader)) {
     return false;
   }
   if (Enabled()) {
@@ -453,7 +471,7 @@ bool PersistentBlockCache::Store(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestA
   }
 
   const size_t RecordSize = sizeof(RecordHeader) + Bytes.size();
-  if (PackFileBytes + RecordSize > Cfg.MaxPackBytes) {
+  if (RecordSize > Cfg.MaxPackBytes || PackFileBytes > Cfg.MaxPackBytes - RecordSize) {
     return false;
   }
   if (PackFd < 0) {
@@ -465,6 +483,9 @@ bool PersistentBlockCache::Store(uint64_t KeyHi, uint64_t KeyLo, uint32_t GuestA
     struct stat St {};
     if (::fstat(PackFd, &St) == 0 && St.st_size > 0) {
       PackFileBytes = static_cast<size_t>(St.st_size);
+    }
+    if (PackFileBytes > Cfg.MaxPackBytes - RecordSize) {
+      return false;
     }
     if (PackReadFd < 0) {
       const int RdFd = ::open(Path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);

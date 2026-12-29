@@ -56,7 +56,11 @@ inline void BeginZygoteInProcessExitScope() noexcept {
   auto& State = GetZygoteInProcExitState();
   State.Active = true;
   State.Requested = false;
+  State.SuppressMapInvalidate = false;
   State.ExitCode = 0;
+  for (int& Fd : State.ProtectedFds) {
+    Fd = -1;
+  }
 }
 
 inline void EndZygoteInProcessExitScope() noexcept {
@@ -114,7 +118,7 @@ inline bool IsZygoteInProcessExitRequested() noexcept {
 
 inline bool ConsumeZygoteInProcessExit(int& OutExitCode) noexcept {
   auto& State = GetZygoteInProcExitState();
-  if (!State.Requested) {
+  if (!State.Active || !State.Requested) {
     return false;
   }
   OutExitCode = State.ExitCode & 0xFF;

@@ -75,7 +75,7 @@ struct DualStreamBurstResult {
   if (P.SrcBaseLocal == UINT32_MAX || P.DstBaseLocal == UINT32_MAX || P.CountLocal == UINT32_MAX) {
     return false;
   }
-  if (P.SrcBaseLocal == P.CountLocal || P.DstBaseLocal == P.CountLocal) {
+  if (P.SrcBaseLocal == P.CountLocal || P.DstBaseLocal == P.CountLocal || P.SrcBaseLocal == P.DstBaseLocal) {
     return false;
   }
   // Verify contiguous relative offsets [0, 16, ..., 16*(N-1)], distinct load target XMMs,
@@ -134,6 +134,16 @@ struct DualStreamBurstResult {
   }
   const uint64_t EffSrc = SrcVA + static_cast<uint64_t>(SrcBaseOffset);
   const uint64_t EffDst = DstVA + static_cast<uint64_t>(DstBaseOffset);
+  // Reject 64-bit wraparound/underflow and page-0 effective addresses before
+  // alignment or MRU page-range checks (matches VectorFillBurst.h:98-99).
+  if ((SrcBaseOffset > 0 && EffSrc < SrcVA) || (SrcBaseOffset < 0 && EffSrc > SrcVA) ||
+      EffSrc < kDualStreamPageSize) {
+    return {};
+  }
+  if ((DstBaseOffset > 0 && EffDst < DstVA) || (DstBaseOffset < 0 && EffDst > DstVA) ||
+      EffDst < kDualStreamPageSize) {
+    return {};
+  }
   // Invariant 2: 16B alignment check BEFORE any memory access (#GP before #PF).
   if (RequireSrcAlign16 && (EffSrc & 15ULL) != 0ULL) {
     return {};

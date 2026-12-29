@@ -527,3 +527,66 @@ void _start(void) {
     assert.equal(aotRes.exitCode, jitRes.exitCode, `${arch} offline AOT exitCode mismatch`);
   }
 });
+
+test('x86_64 CVTPD2PS/CVTSD2SS and 128-bit VCVTPS2PH preserve PE and cross-lane MXCSR flags on unmasked OE/UE', {
+  skip: (!clangOk || !hasTool('nm')) && 'clang/ld.lld/nm not installed',
+}, () => {
+  const wasmIrProbe = process.env.WAFEX_WASM_IR_PROBE || path.join(repoRoot, 'build-fex-ir', 'Bin', 'WasmIRProbe');
+  const runElf = path.join(repoRoot, 'test', 'run-elf.mjs');
+  assert.ok(fs.existsSync(wasmIrProbe), `WasmIRProbe missing at ${wasmIrProbe}`);
+
+  const cases = [
+    // Bug 2: EmitF64ToF32Lane must keep PE on unmasked OE/UE iff the unscaled f64 significand exceeds 24 bits.
+    { name: 'cvtpd2ps_oe_inexact', insn: 'cvtpd2ps %xmm0, %xmm0', data: '.quad 0x7e37e43c8800759c, 0x3ff0000000000000', mxcsr: 0x1b80, code: 4, expectMxcsr: 0x1ba8 },
+    { name: 'cvtpd2ps_oe_exact', insn: 'cvtpd2ps %xmm0, %xmm0', data: '.quad 0x47f0000000000000, 0x3ff0000000000000', mxcsr: 0x1b80, code: 4, expectMxcsr: 0x1b88 },
+    { name: 'cvtpd2ps_ue_subnorm_inexact', insn: 'cvtpd2ps %xmm0, %xmm0', data: '.quad 0x0000000001000001, 0x3ff0000000000000', mxcsr: 0x1780, code: 5, expectMxcsr: 0x17b2 },
+    { name: 'cvtpd2ps_ue_subnorm_exact', insn: 'cvtpd2ps %xmm0, %xmm0', data: '.quad 0x0000000000ffffff, 0x3ff0000000000000', mxcsr: 0x1780, code: 5, expectMxcsr: 0x1792 },
+    { name: 'cvtsd2ss_ue_norm_inexact', insn: 'cvtsd2ss %xmm0, %xmm0', data: '.quad 0x3800000010000000, 0x3ff0000000000000', mxcsr: 0x1780, code: 5, expectMxcsr: 0x17b0 },
+    { name: 'cvtsd2ss_ue_norm_exact', insn: 'cvtsd2ss %xmm0, %xmm0', data: '.quad 0x3800000020000000, 0x3ff0000000000000', mxcsr: 0x1780, code: 5, expectMxcsr: 0x1790 },
+    // Bug 1: EmitFilterHalfConversionFlags must only suppress lower flags on unmasked IE/DE, not OE/UE.
+    { name: 'vcvtps2ph_oe_inexact', insn: 'vcvtps2ph $4, %xmm0, %xmm1', data: '.long 0x47c35000, 0x3f800000, 0x3f800000, 0x3f800000', mxcsr: 0x1b80, code: 4, expectMxcsr: 0x1ba8 },
+    { name: 'vcvtps2ph_oe_exact', insn: 'vcvtps2ph $4, %xmm0, %xmm1', data: '.long 0x47800000, 0x3f800000, 0x3f800000, 0x3f800000', mxcsr: 0x1b80, code: 4, expectMxcsr: 0x1b88 },
+    { name: 'vcvtps2ph_ue_subnorm_inexact', insn: 'vcvtps2ph $4, %xmm0, %xmm1', data: '.long 0x00000001, 0x3f800000, 0x3f800000, 0x3f800000', mxcsr: 0x1780, code: 5, expectMxcsr: 0x17b2 },
+    { name: 'vcvtps2ph_cross_oe_subnorm', insn: 'vcvtps2ph $4, %xmm0, %xmm1', data: '.long 0x47c35000, 0x00000001, 0x3f800000, 0x3f800000', mxcsr: 0x1b80, code: 4, expectMxcsr: 0x1bba },
+    { name: 'vcvtps2ph_cross_ue_overflow', insn: 'vcvtps2ph $4, %xmm0, %xmm1', data: '.long 0x00000001, 0x47c35000, 0x3f800000, 0x3f800000', mxcsr: 0x1780, code: 5, expectMxcsr: 0x17ba },
+    { name: 'vcvtps2ph_unmasked_ie', insn: 'vcvtps2ph $4, %xmm0, %xmm1', data: '.long 0x7f812345, 0x47c35000, 0x3f800000, 0x3f800000', mxcsr: 0x1f00, code: 7, expectMxcsr: 0x1f01 },
+    { name: 'vcvtps2ph_unmasked_de', insn: 'vcvtps2ph $4, %xmm0, %xmm1', data: '.long 0x00000001, 0x47c35000, 0x3f800000, 0x3f800000', mxcsr: 0x1e80, code: 5, expectMxcsr: 0x1e82 },
+  ];
+
+  for (const tc of cases) {
+    const asmPath = path.join(tmpDir, `${tc.name}.S`);
+    const elfPath = path.join(tmpDir, tc.name);
+    fs.writeFileSync(asmPath, `.section .rodata
+.balign 16
+mxcsr_in: .long 0x${tc.mxcsr.toString(16)}
+.balign 16
+src_vec: ${tc.data}
+.section .text
+.global _start
+.type _start,@function
+_start:
+  ldmxcsr mxcsr_in(%rip)
+  movdqa src_vec(%rip), %xmm0
+.global fault_insn
+fault_insn:
+  ${tc.insn}
+  mov $1, %edi
+  mov $60, %eax
+  syscall
+.section .note.GNU-stack,"",@progbits
+`);
+    execFileSync('clang', [
+      '--target=x86_64-unknown-linux-gnu', '-msse2', '-mavx', '-mf16c',
+      '-nostdlib', '-static', '-Wl,--build-id=none', asmPath, '-o', elfPath,
+    ]);
+    const nmOut = execFileSync('nm', [elfPath], { encoding: 'utf8' });
+    const match = nmOut.match(/^([0-9a-fA-F]+)\s+\S+\s+fault_insn$/m);
+    assert.ok(match, `${tc.name}: fault_insn symbol missing`);
+    const rip = `0x${match[1]}`;
+    execFileSync(process.execPath, [
+      runElf, wasmIrProbe, elfPath,
+      `--expect-fault=8,19,${tc.code},${rip}`,
+      `--expect-fault-mxcsr=0x${tc.expectMxcsr.toString(16)}`,
+    ], { stdio: 'pipe' });
+  }
+});

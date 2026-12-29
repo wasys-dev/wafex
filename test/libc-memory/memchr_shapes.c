@@ -202,6 +202,37 @@ static unsigned verify_page_guards(void) {
     return checks;
 }
 
+static unsigned verify_needle_conversions(void) {
+    static const int needles[] = { -25, 0x1e7, 0x00, 0xff, -1 };
+    static const size_t lens[] = { 0, 1, 15, 16, 17, 63, 64, 65 };
+    unsigned checks = 0;
+    for (size_t ni = 0; ni < sizeof(needles) / sizeof(needles[0]); ++ni) {
+        int raw_c = needles[ni];
+        uint8_t byte = (uint8_t)(unsigned char)raw_c;
+        uint8_t fill = (uint8_t)(byte == FILL_BYTE ? 0x5au : FILL_BYTE);
+        for (size_t li = 0; li < sizeof(lens) / sizeof(lens[0]); ++li) {
+            size_t n = lens[li];
+            uint8_t *buf = offset_buf + PAGE_BYTES + (ni & 15u);
+            if (n != 0) memset(buf, fill, n);
+            if (fn_memchr(buf, raw_c, n) != NULL) {
+                fprintf(stderr, "MEMCHR_VERIFY_FAIL where=needle-miss c=%d len=%zu\n", raw_c, n);
+                exit(36);
+            }
+            ++checks;
+            if (n != 0) {
+                buf[n - 1u] = byte;
+                void *got = fn_memchr(buf, raw_c, n);
+                if (got != (void *)(buf + n - 1u)) {
+                    fprintf(stderr, "MEMCHR_VERIFY_FAIL where=needle-last c=%d len=%zu\n", raw_c, n);
+                    exit(37);
+                }
+                ++checks;
+            }
+        }
+    }
+    return checks;
+}
+
 static void verify_timed_result(const struct timed_case *c, const uint8_t *input,
                                 void *got, unsigned round) {
     void *want = c->result_off == SIZE_MAX ? NULL : (void *)(input + c->result_off);
@@ -252,6 +283,8 @@ int main(void) {
     resolve_ifunc();
     unsigned offset_checks = verify_offset_matrix();
     unsigned guard_checks = verify_page_guards();
+    unsigned needle_checks = verify_needle_conversions();
+    offset_checks += needle_checks;
 
     for (size_t i = 0; i < sizeof(timed_cases) / sizeof(timed_cases[0]); ++i) {
         if (timed_cases[i].calls == 0)

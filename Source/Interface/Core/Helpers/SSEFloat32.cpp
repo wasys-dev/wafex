@@ -13,7 +13,9 @@
 namespace FEXCore::CPU {
 namespace {
   constexpr uint32_t MXCSRDE = 1U << 1;
+  constexpr uint32_t MXCSROE = 1U << 3;
   constexpr uint32_t MXCSRDAZ = 1U << 6;
+  constexpr uint32_t MXCSROverflowMask = 1U << 10;
   constexpr uint32_t MXCSRUnderflowMask = 1U << 11;
   constexpr uint32_t MXCSRFTZ = 1U << 15;
   constexpr uint32_t MXCSRUE = 1U << 4;
@@ -22,6 +24,8 @@ namespace {
   constexpr uint32_t F32Exponent = 0x7f800000U;
   constexpr uint32_t F32Fraction = 0x007fffffU;
   constexpr uint32_t F32QuietNaN = 0x00400000U;
+  constexpr uint64_t F128SignMask = UINT64_C(0x8000000000000000);
+  constexpr uint64_t F128F32MinimumNormalHigh = UINT64_C(0x3f81000000000000);
 
   bool IsSubnormal(uint32_t Bits) {
     return (Bits & F32Exponent) == 0 && (Bits & F32Fraction) != 0;
@@ -36,14 +40,23 @@ namespace {
   }
 
   uint32_t ApplyUnmaskedExceptionPriority(uint32_t MXCSR, uint32_t Flags) {
-    constexpr uint32_t StatusFlags[] = {1U << 0, 1U << 1, 1U << 2, 1U << 3, 1U << 4, 1U << 5};
-    for (uint32_t Index = 0; Index < 6; ++Index) {
+    // Only unmasked IE/DE/ZE discard lower-priority flags.
+    // Unmasked OE/UE preserve exact/inexact PE (matching Intel x86-64 SSE).
+    constexpr uint32_t StatusFlags[] = {1U << 0, 1U << 1, 1U << 2};
+    for (uint32_t Index = 0; Index < 3; ++Index) {
       if ((Flags & StatusFlags[Index]) != 0 && (MXCSR & (1U << (Index + 7))) == 0) {
         const uint32_t LowerPriorityFlags = 0x3fU & ~((1U << (Index + 1)) - 1);
         return Flags & ~LowerPriorityFlags;
       }
     }
     return Flags;
+  }
+
+  bool IsExactF32Significand(float128_t Value) {
+    // All finite f32 overflow/underflow intermediates are normal in f128
+    // (48 high fraction bits in v[1], 64 low bits in v[0]). Exact in 24-bit
+    // significand iff the lower 25 bits of v[1] and all of v[0] are zero.
+    return Value.v[0] == 0 && (Value.v[1] & UINT64_C(0x0000000001ffffff)) == 0;
   }
 
   uint32_t ApplyDAZ(uint32_t Bits, bool DAZ) {
@@ -55,7 +68,13 @@ namespace {
   }
 
   bool IsZero(float128_t Value) {
-    return (Value.v[1] & ~(uint64_t {1} << 63)) == 0 && Value.v[0] == 0;
+    return (Value.v[1] & ~F128SignMask) == 0 && Value.v[0] == 0;
+  }
+
+  bool IsNonzeroTinyF32Value(float128_t Value) {
+    const uint64_t MagnitudeHigh = Value.v[1] & ~F128SignMask;
+    const bool Nonzero = MagnitudeHigh != 0 || Value.v[0] != 0;
+    return Nonzero && MagnitudeHigh < F128F32MinimumNormalHigh;
   }
 
   void FixExactZeroSign(float128_t& Value, uint32_t Operation, uint32_t LeftBits, uint32_t RightBits, uint8_t RoundingMode) {
@@ -120,9 +139,12 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult WafexSSEFloat32(FEXCore::Core::C
   }
 
   // Unlike conversions, SSE arithmetic reports a denormal-operand exception
-  // when DAZ is clear. A NaN operand suppresses this check above, as hardware
-  // does for scalar arithmetic.
-  if (!DAZ && (IsSubnormal(OriginalLeft) || (!Unary && IsSubnormal(OriginalRight)))) {
+  // when DAZ is clear. A NaN operand suppresses this check above, and DIV by
+  // zero or SQRT of a negative nonzero value take ZE/IE precedence without DE.
+  const bool SkipDenormalOperand =
+    (Operation == static_cast<uint32_t>(WasmSSEOperation::Divide) && (Right & ~F32Sign) == 0) ||
+    (Operation == static_cast<uint32_t>(WasmSSEOperation::SquareRoot) && (Left & F32Sign) != 0 && (Left & ~F32Sign) != 0);
+  if (!SkipDenormalOperand && !DAZ && (IsSubnormal(OriginalLeft) || (!Unary && IsSubnormal(OriginalRight)))) {
     NewFlags |= MXCSRDE;
   }
 
@@ -142,21 +164,35 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult WafexSSEFloat32(FEXCore::Core::C
   FixExactZeroSign(Intermediate, Operation, Left, Right, FinalState.roundingMode);
   State.roundingMode = FinalState.roundingMode;
   const uint32_t ResultBits = static_cast<uint32_t>(f128_to_f32(&State, Intermediate).v);
+  const bool TinyBeforeRounding = IsNonzeroTinyF32Value(Intermediate);
   NewFlags |= SSEFloatDetail::MXCSRFlags(State.exceptionFlags);
 
   uint32_t FinalBits = ResultBits;
-  const bool UnderflowDetected = (NewFlags & MXCSRUE) != 0 || IsSubnormal(ResultBits);
+  const bool UnderflowDetected = (NewFlags & MXCSRUE) != 0 || TinyBeforeRounding;
   if ((MXCSR & MXCSRUnderflowMask) == 0 && UnderflowDetected) {
     // With UE unmasked, x86 raises the underflow fault before committing the
-    // result. Its fault state records UE without PE, even for an exact tiny
-    // result. Leave the candidate unflushed; the caller checks these flags
-    // before committing it to guest state.
+    // result and preserves exact/inexact PE against the 24-bit unbounded-
+    // exponent intermediate. Leave the candidate unflushed.
     NewFlags |= MXCSRUE;
-  } else if ((MXCSR & MXCSRFTZ) != 0 && IsSubnormal(ResultBits)) {
-    // FTZ applies when underflow is masked. It flushes even exact subnormals
-    // and reports UE|PE.
+  } else if ((MXCSR & MXCSRFTZ) != 0 && TinyBeforeRounding) {
+    // FTZ tests tininess before f32 rounding (matching SSEFloat64.cpp). A value
+    // just below FLT_MIN can round up to FLT_MIN normally yet still flush to
+    // signed zero with UE|PE.
     FinalBits &= F32Sign;
     NewFlags |= MXCSRUE | MXCSRPE;
+  }
+
+  // On unmasked OE/UE, x86-64 rounds the intermediate to 24-bit precision with
+  // unbounded exponent; clear PE on exact overflow/underflow and keep it on
+  // inexact overflow/underflow.
+  const bool UnmaskedOverflow = (NewFlags & MXCSROE) != 0 && (MXCSR & MXCSROverflowMask) == 0;
+  const bool UnmaskedUnderflow = (NewFlags & MXCSRUE) != 0 && (MXCSR & MXCSRUnderflowMask) == 0;
+  if (UnmaskedOverflow || UnmaskedUnderflow) {
+    if (IsExactF32Significand(Intermediate)) {
+      NewFlags &= ~MXCSRPE;
+    } else {
+      NewFlags |= MXCSRPE;
+    }
   }
 
   NewFlags = ApplyUnmaskedExceptionPriority(MXCSR, NewFlags);

@@ -3,6 +3,7 @@
 #include "Interface/Core/Runtime/GuestMemoryCache.h"
 
 #include <algorithm>
+#include <limits>
 
 namespace FEXCore::CPU::Wasm64 {
 // A Flat32 span can cover an input stream and an independently based output
@@ -16,17 +17,20 @@ namespace {
     unsigned Count {};
 
     bool Extend(unsigned Reg, int32_t Offset, int32_t Width) {
-      if (Count && Base != Reg) {
+      if ((Count && Base != Reg) || Width <= 0) {
         return false;
       }
-      const int32_t Begin = Count ? std::min(Low, Offset) : Offset;
-      const int32_t End = Count ? std::max(High, Offset + Width) : Offset + Width;
-      if (End - Begin > static_cast<int32_t>(WasmMemoryPageSize)) {
+      const int64_t Off64 = Offset;
+      const int64_t End64 = Off64 + static_cast<int64_t>(Width);
+      const int64_t Begin = Count ? std::min<int64_t>(Low, Off64) : Off64;
+      const int64_t End = Count ? std::max<int64_t>(High, End64) : End64;
+      if (Begin < std::numeric_limits<int32_t>::min() || End > std::numeric_limits<int32_t>::max() ||
+          (End - Begin) > static_cast<int64_t>(WasmMemoryPageSize)) {
         return false;
       }
       Base = Reg;
-      Low = Begin;
-      High = End;
+      Low = static_cast<int32_t>(Begin);
+      High = static_cast<int32_t>(End);
       ++Count;
       return true;
     }
@@ -111,7 +115,11 @@ void BeginFlatSpan(LoweringContext& Context, IR::Ref First) {
     const auto* Base = Add->Src1.IsImmediate() ? Binding(IR::PhysicalRegister {Add->Src1}) : nullptr;
     if (Base && Base->Base >= 0) {
       if (const auto Delta = ReadSpanDisplacement(IR, Add->Src2)) {
-        Dest = {Base->Base, Base->Offset + *Delta, true};
+        const int64_t Sum = static_cast<int64_t>(Base->Offset) + static_cast<int64_t>(*Delta);
+        if (Sum < std::numeric_limits<int32_t>::min() || Sum > std::numeric_limits<int32_t>::max()) {
+          return false;
+        }
+        Dest = {Base->Base, static_cast<int32_t>(Sum), true};
         return true;
       }
     }
@@ -158,7 +166,11 @@ void BeginFlatSpan(LoweringContext& Context, IR::Ref First) {
       if (!Delta) {
         return false;
       }
-      Offset += *Delta;
+      const int64_t Sum = static_cast<int64_t>(Offset) + static_cast<int64_t>(*Delta);
+      if (Sum < std::numeric_limits<int32_t>::min() || Sum > std::numeric_limits<int32_t>::max()) {
+        return false;
+      }
+      Offset = static_cast<int32_t>(Sum);
     }
     if (!(Write ? Writes : Reads).Extend(A->Base, Offset, static_cast<int32_t>(ScalarSize(Size)))) {
       return false;

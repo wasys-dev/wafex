@@ -164,6 +164,60 @@ namespace {
     Require(Function.I32x4ReplaceLane(Lane), "Wasm64 {} could not replace 32-bit lane {}", Operation, Lane);
   }
 
+  void EmitSaturatingDwordVector128(LoweringContext& Context, IR::OrderedNodeWrapper Vector1, IR::OrderedNodeWrapper Vector2,
+                                    SaturatingKind Kind, const char* Operation) {
+    auto& Function = Context.Function;
+    const bool Add = Kind == SaturatingKind::AddSigned || Kind == SaturatingKind::AddUnsigned;
+    auto A = [&] { EmitSaturatingOperand(Context, Vector1, IR::OpSize::i128Bit, Operation); };
+    auto B = [&] { EmitSaturatingOperand(Context, Vector2, IR::OpSize::i128Bit, Operation); };
+    auto Result = [&] {
+      A();
+      B();
+      if (Add) {
+        Function.I32x4Add();
+      } else {
+        Function.I32x4Sub();
+      }
+    };
+
+    if (Kind == SaturatingKind::AddUnsigned) {
+      Result();
+      A();
+      Result();
+      Function.I32x4GtU(); // Carry if a > sum.
+      Function.V128Or();
+    } else if (Kind == SaturatingKind::SubUnsigned) {
+      Result();
+      B();
+      A();
+      Function.I32x4GtU(); // Clear any lane where b > a.
+      Function.V128Not();
+      Function.V128And();
+    } else {
+      // The saturation endpoint is INT_MAX for positive a, INT_MIN otherwise.
+      A();
+      Function.I32Const(31);
+      Function.I32x4ShrS();
+      Function.I32Const(0x7fffffff);
+      Function.I32x4Splat();
+      Function.V128Xor();
+      Result();
+      // Overflow requires a sign change from a to the result and either
+      // equal operand signs for addition or opposite signs for subtraction.
+      A();
+      B();
+      Function.V128Xor();
+      if (Add) Function.V128Not();
+      A();
+      Result();
+      Function.V128Xor();
+      Function.V128And();
+      Function.I32Const(31);
+      Function.I32x4ShrS();
+      Function.V128Bitselect();
+    }
+  }
+
   void EmitSaturatingDwordVector(LoweringContext& Context, const IR::IROp_Header* IROp, IR::OrderedNodeWrapper Vector1,
                                  IR::OrderedNodeWrapper Vector2, SaturatingKind Kind, const char* Operation) {
     const uint32_t LaneCount = IR::OpSizeAsBits(IROp->Size) / 32;
@@ -275,7 +329,12 @@ namespace {
 
     // Read both operands before writing the destination, since post-RA FPRs may alias either source.
     if (ElementBytes == 4) {
-      EmitSaturatingDwordVector(Context, IROp, Op->Vector1, Op->Vector2, Kind, Operation);
+      if (IROp->Size == IR::OpSize::i128Bit) {
+        EmitSaturatingDwordVector128(Context, Op->Vector1, Op->Vector2, Kind, Operation);
+      } else {
+        // Preserve the MMX upper-qword-zeroing behavior of the original path.
+        EmitSaturatingDwordVector(Context, IROp, Op->Vector1, Op->Vector2, Kind, Operation);
+      }
     } else if (ElementBytes == 8) {
       EmitSaturatingQwordVector(Context, IROp, Op->Vector1, Op->Vector2, Kind, Operation);
     } else {

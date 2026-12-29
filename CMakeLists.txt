@@ -995,6 +995,11 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME GuestSyscallUserDispatch COMMAND TestGuestSyscallUserDispatch)
 
+  add_executable(TestBranchOpsSudGate unittests/TestBranchOpsSudGate.cpp)
+  target_include_directories(TestBranchOpsSudGate PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+  add_test(NAME BranchOpsSudGate COMMAND TestBranchOpsSudGate)
+
   add_executable(TestSharedFileIpcSync
     unittests/TestSharedFileIpcSync.cpp
     Source/Tools/LinuxEmulation/AnonymousMapping.cpp
@@ -1021,6 +1026,11 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME BorrowedPrivateFork COMMAND TestBorrowedPrivateFork)
 
+  add_executable(TestBranchFoldingAndZero unittests/TestBranchFoldingAndZero.cpp)
+  target_include_directories(TestBranchFoldingAndZero PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+  add_test(NAME BranchFoldingAndZero COMMAND TestBranchFoldingAndZero)
+
   add_executable(TestGuestAddressSpaceLazyReserve
     unittests/TestGuestAddressSpaceLazyReserve.cpp
     Source/Tools/LinuxEmulation/AnonymousMapping.cpp
@@ -1033,6 +1043,11 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME GuestAddressSpaceLazyReserve COMMAND TestGuestAddressSpaceLazyReserve)
+
+  add_executable(TestGuestELFProbeBounds unittests/TestGuestELFProbeBounds.cpp)
+  target_include_directories(TestGuestELFProbeBounds PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+  add_test(NAME GuestELFProbeBounds COMMAND TestGuestELFProbeBounds)
 
   if(_WAFEX_FEX_DIR AND EXISTS "${_WAFEX_FEX_DIR}/FEXCore/include/FEXCore/Utils/TypeDefines.h")
     set(_FEX_ELF_TEST_CORE_INC "${_WAFEX_FEX_DIR}/FEXCore/include")
@@ -1098,6 +1113,9 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME GuestIOBounce COMMAND TestGuestIOBounce)
 
+  add_executable(TestFusedPackedSignZero unittests/TestFusedPackedSignZero.cpp)
+  add_test(NAME FusedPackedSignZero COMMAND TestFusedPackedSignZero)
+
   add_executable(TestGuestSleep
     unittests/TestGuestSleep.cpp
     Source/Tools/LinuxEmulation/GuestSleep.cpp)
@@ -1106,6 +1124,19 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
   add_test(NAME GuestSleep COMMAND TestGuestSleep)
+
+  add_executable(TestGuestReadOnlyRange
+    unittests/TestGuestReadOnlyRange.cpp
+    Source/Tools/LinuxEmulation/AnonymousMapping.cpp
+    Source/Interface/Core/Runtime/GuestAddressSpace.cpp
+    Source/Interface/Core/Runtime/GuestBacking.cpp
+    Source/Interface/Core/Runtime/SharedAnonymousBacking.cpp
+    Source/Interface/Core/Runtime/SharedFileBacking.cpp)
+  target_include_directories(TestGuestReadOnlyRange PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
+  add_test(NAME GuestReadOnlyRange COMMAND TestGuestReadOnlyRange)
 
   add_executable(TestDisplayBridgeABI unittests/TestDisplayBridgeABI.cpp)
   target_include_directories(TestDisplayBridgeABI PRIVATE
@@ -1117,6 +1148,11 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/Source)
   add_test(NAME SignalQueueDefer COMMAND TestSignalQueueDefer)
 
+  add_executable(TestThunkHelpers unittests/TestThunkHelpers.cpp)
+  target_include_directories(TestThunkHelpers PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+  add_test(NAME ThunkHelpers COMMAND TestThunkHelpers)
+
   add_executable(TestWasmThreadPool
     unittests/TestWasmThreadPool.cpp
     Source/Tools/LinuxEmulation/WasmThreadPool.cpp)
@@ -1124,6 +1160,26 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/Source)
   target_link_libraries(TestWasmThreadPool PRIVATE pthread)
   add_test(NAME WasmThreadPool COMMAND TestWasmThreadPool)
+
+  add_executable(TestGuestAtomicAndZygoteExit unittests/TestGuestAtomicAndZygoteExit.cpp)
+  target_include_directories(TestGuestAtomicAndZygoteExit PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+    ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
+  add_test(NAME GuestAtomicAndZygoteExit COMMAND TestGuestAtomicAndZygoteExit)
+
+  if(NOT ARCHITECTURE_wasm64 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    add_executable(TestGeneratedCodeEviction
+      unittests/TestGeneratedCodeEviction.cpp
+      Source/Interface/Utils/GeneratedCodeTransport.cpp)
+    target_include_directories(TestGeneratedCodeEviction PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/Source
+      ${CMAKE_CURRENT_SOURCE_DIR}/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/CodeEmitter/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/unittests/Shims)
+    target_compile_definitions(TestGeneratedCodeEviction PRIVATE __wasm64__)
+    target_compile_options(TestGeneratedCodeEviction PRIVATE -fexceptions -Wno-attributes)
+    add_test(NAME GeneratedCodeEviction COMMAND TestGeneratedCodeEviction)
+  endif()
 
   set(_WAFEX_DIR "${_WAFEX_FEX_DIR}")
 
@@ -1435,6 +1491,12 @@ if(_wafex_top_fex)
     target_include_directories(TestGuestIR PRIVATE
       "${_WAFEX_FEX_DIR}/Source/Tools/LinuxEmulation")
     target_link_libraries(TestGuestIR PRIVATE WafexGuestIR)
+
+    option(WAFEX_BUILD_OPTIN_SCALAR_FP_TEST "Build opt-in TestScalarFpHelpersProd against production SSE/x87 helpers" OFF)
+    if(WAFEX_BUILD_OPTIN_SCALAR_FP_TEST)
+      add_executable(TestScalarFpHelpersProd unittests/TestScalarFpHelpersProd.cpp)
+      target_link_libraries(TestScalarFpHelpersProd PRIVATE WafexGuestIR)
+    endif()
 
     add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/Source/Tools/GuestELFProbe")
   endif()

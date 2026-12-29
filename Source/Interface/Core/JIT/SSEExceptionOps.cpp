@@ -72,20 +72,26 @@ namespace {
       Function.LocalGet(WasmStateParameter);
       Function.I32Const(static_cast<int32_t>(Context.CurrentBlockCompletedInsns));
       Require(Function.I32Store(SnapshotCompleted, 2), "Wasm64 could not store #XM SnapshotCompleted");
-      if (Context.PendingCarryInvert) {
-        Function.LocalGet(WasmNZCVLocal);
-        Function.I32Const(1 << 29);
-        Function.I32Xor();
-        Function.LocalSet(WasmNZCVLocal);
-      }
       if (Context.PendingGuestRIP) {
         Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
         Function.LocalSet(WasmActiveGuestRIPLocal);
       }
     }
 #endif
+    if (Context.PendingCarryInvert) {
+      // Normalize lazy CF on EVERY returning #XM exit (snapshot or non-snapshot,
+      // ExactInsnBudgetMode or not) without mutating the continuing hot path.
+      // SharedColdExit landing pad (IRCompiler.cpp:19769) does not XOR PendingCarryInvert.
+      Function.LocalGet(WasmNZCVLocal);
+      Function.I32Const(1 << 29);
+      Function.I32Xor();
+      Function.LocalSet(WasmNZCVLocal);
+    }
     if (TryEmitSharedColdExit(Context, WasmExitReason::GuestFault)) {
       return;
+    }
+    if (Context.HasDeferredSyscallR11) {
+      EmitFlushDeferredSyscallR11(Function, Context.FastMem);
     }
     if (Context.HasLocalBudget) {
       EmitFlushLocalBudget(Function);

@@ -202,23 +202,6 @@ namespace {
     return ElementBytes;
   }
 
-  void EmitCheckDefaultMXCSR(LoweringContext& Context) {
-    auto& Function = Context.Function;
-    if (Context.HasHoistedDefaultMxcsr) {
-      Function.LocalGet(WasmDefaultMxcsrLocal);
-      Function.I32WrapI64();
-      Function.I32Const(1);
-      Function.I32Eq();
-      return;
-    }
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR for FCmp fast-path");
-    Function.I64Const(0xFFC0);
-    Function.I64And();
-    Function.I64Const(0x1F80);
-    Function.I64Eq();
-  }
-
   void EmitFCmp(LoweringContext& Context, IR::Ref CodeNode) {
     const auto* Op = Context.IR.GetOp<IR::IROp_FCmp>(CodeNode);
     const uint32_t ElementBytes = ValidateFCmpElementSize(Op->ElementSize);
@@ -288,19 +271,8 @@ namespace {
       EmitScalarBits(Context, Op->Scalar2, ElementBytes, WasmScratchLocal1);
     }
     if (Op->SSECompare && !(Context.SystemImports && Context.SystemImports->NativeFloatMath)) {
-      EmitCheckDefaultMXCSR(Context);
-      Function.IfLikely();
-      Function.Else();
-      // x86 comiss/ucomiss/comisd/ucomisd under MXCSR=0x9FC0 mask all exceptions and apply DAZ to inputs only.
-      EmitCheckFtzDazMXCSR(Context);
-      Function.IfLikely();
-      Function.I64Const(1);
-      Function.LocalSet(WasmForeignGenerationLocal);
-      EmitApplyDAZ(Function, WasmScratchLocal0, WasmForeignGenerationLocal, ElementBytes);
-      if (!SameOperand) {
-        EmitApplyDAZ(Function, WasmScratchLocal1, WasmForeignGenerationLocal, ElementBytes);
-      }
-      Function.Else();
+      // Z3-w330: Do not bypass sticky MXCSR IE/DE updates on 0x1F80/0x9FC0;
+      // comiss/ucomiss/comisd/ucomisd still record IE (and DE when DAZ=0) with traps masked.
       Function.LocalGet(WasmStateParameter);
       Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not load MXCSR for FCmp DAZ");
       Function.I64Const(MXCSRDAZBit);
@@ -314,8 +286,6 @@ namespace {
       if (!SameOperand) {
         EmitApplyDAZ(Function, WasmScratchLocal1, WasmForeignGenerationLocal, ElementBytes);
       }
-      Function.End();
-      Function.End();
     }
 
     // Arm FCMP-compatible packed word: N=less, Z=equal, C=not-less, V=unordered.

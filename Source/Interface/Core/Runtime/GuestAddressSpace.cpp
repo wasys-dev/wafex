@@ -1389,9 +1389,12 @@ int WasmGuestAddressSpace::PrepareOverlayMappings(std::span<const Mapping> BaseM
 
     for (const Mapping& Mapping : BaseMappings) {
       uint64_t End {};
-      const uint64_t HostBase = Mapping.BackingBase.value_or(Mapping.Base);
+      const uint64_t HostBase = Mapping.LazyUnbacked ? 0 : Mapping.BackingBase.value_or(Mapping.Base);
       if (!IsValidPageRange(Mapping.Base, Mapping.Length, End) || !IsValidBackingRange(HostBase, Mapping.Length) ||
           !IsValidProtection(Mapping.Protection) || !IsValidProtection(Mapping.MaximumProtection) ||
+          (Mapping.LazyUnbacked &&
+           (Mapping.Shared || Mapping.BusError || Mapping.FileSource || Mapping.BackingOwner ||
+            Mapping.AuxiliaryReadBacking || Mapping.BackingBase.value_or(0) != 0)) ||
           !IsValidFileRange(Mapping.FileSource, Mapping.FileOffset, Mapping.Length) ||
           !IsValidPrivateFileImage(Mapping.FileSource, Mapping.Shared, Mapping.PrivateFileState, Mapping.PrivateFileImageOffset, Mapping.Length) ||
           !IsValidSharedFileChunk(Mapping.SharedFileChunk, Mapping.BackingOwner, Mapping.Shared, Mapping.BusError, Mapping.FileSource) ||
@@ -1463,11 +1466,13 @@ int WasmGuestAddressSpace::PrepareOverlayMappings(std::span<const Mapping> BaseM
           Previous->second.WipeOnFork == Mapping.WipeOnFork &&
           Previous->second.DontFork == Mapping.DontFork &&
           Previous->second.Shared == Mapping.Shared && Previous->second.GrowDown == Mapping.GrowDown &&
+          Previous->second.LazyUnbacked == Mapping.LazyUnbacked &&
           CanMergeSharedAnonymousRanges(Previous->second, Updated->Regions.rbegin()->first, Mapping) &&
           CanMergeFileRanges(Previous->second, Updated->Regions.rbegin()->first, Mapping) &&
           CanMergePrivateFileState(Previous->second, Previous->second.End - Updated->Regions.rbegin()->first, Mapping) &&
           SameAuxiliaryReadBacking(Previous->second.AuxiliaryReadBacking, Mapping.AuxiliaryReadBacking) &&
-          SameSharedFileChunk(Previous->second.SharedFileChunk, Mapping.SharedFileChunk) && PreviousHostEnd == HostBase &&
+          SameSharedFileChunk(Previous->second.SharedFileChunk, Mapping.SharedFileChunk) &&
+          (Previous->second.LazyUnbacked || PreviousHostEnd == HostBase) &&
           SameOwner(Previous->second.BackingOwner, Mapping.BackingOwner)) {
         Updated->Regions.rbegin()->second.End = End;
       } else {
@@ -2104,7 +2109,13 @@ int WasmGuestAddressSpace::PublishMappingsLocked(PreparedMappings&& Prepared, st
           return true;
         }
         const auto& NR = NewIt->second;
+        // Write-tracking state transitions (e.g. attaching COW PrivateFileState,
+        // SharedFileChunk, or AuxiliaryReadBacking at the same HostBase) must
+        // invalidate cached unrestricted FlatWritePages/TLB entries.
         if (NR.BusError || NR.LazyUnbacked || NR.Shared != OldIt->second.Shared ||
+            NR.PrivateFileState.get() != OldIt->second.PrivateFileState.get() ||
+            NR.SharedFileChunk.get() != OldIt->second.SharedFileChunk.get() ||
+            NR.AuxiliaryReadBacking.get() != OldIt->second.AuxiliaryReadBacking.get() ||
             (OldIt->second.Protection & NR.Protection) != OldIt->second.Protection) {
           return true;
         }
@@ -2291,6 +2302,9 @@ inline thread_local uint64_t g_LastMappingCacheHits {0};
 
 const LastMappingCacheEntry* FindCachedMapping(uint64_t Identity, uint64_t Seq, uint64_t Addr, uint64_t End,
                                                bool RequireNoAux = false) noexcept {
+  if (__builtin_expect(Addr >= End, 0)) {
+    return nullptr;
+  }
   auto& C0 = g_LastMappingCache[0];
   if (__builtin_expect(C0.OwnerIdentity == Identity && C0.Seq == Seq &&
                        (!RequireNoAux || !C0.HasAuxiliary) &&

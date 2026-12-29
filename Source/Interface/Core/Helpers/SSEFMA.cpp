@@ -18,6 +18,7 @@ namespace {
   constexpr uint32_t MXCSRUnderflow = 1U << 4;
   constexpr uint32_t MXCSRPrecision = 1U << 5;
   constexpr uint32_t MXCSRDAZ = 1U << 6;
+  constexpr uint32_t MXCSROverflowMask = 1U << 10;
   constexpr uint32_t MXCSRUnderflowMask = 1U << 11;
   constexpr uint32_t MXCSRFTZ = 1U << 15;
 
@@ -31,6 +32,7 @@ namespace {
   constexpr uint64_t F64FractionMask = UINT64_C(0x000fffffffffffff);
   constexpr uint64_t F64QuietNaNMask = UINT64_C(0x0008000000000000);
   constexpr uint64_t F128SignMask = UINT64_C(0x8000000000000000);
+  constexpr uint64_t F128F32MinimumNormalHigh = UINT64_C(0x3f81000000000000);
   constexpr uint64_t F128F64MinimumNormalHigh = UINT64_C(0x3c01000000000000);
 
   struct OperationSigns {
@@ -53,14 +55,29 @@ namespace {
   }
 
   uint32_t ApplyUnmaskedExceptionPriority(uint32_t MXCSR, uint32_t Flags) {
-    constexpr uint32_t StatusFlags[] = {MXCSRInvalid, MXCSRDenormal, 1U << 2, MXCSROverflow, MXCSRUnderflow, MXCSRPrecision};
-    for (uint32_t Index = 0; Index < 6; ++Index) {
+    // Only unmasked operand exceptions (IE, DE) discard lower-priority flags.
+    // Unmasked OE/UE preserve exact/inexact PE (matching Intel x86-64 FMA3).
+    constexpr uint32_t StatusFlags[] = {MXCSRInvalid, MXCSRDenormal};
+    for (uint32_t Index = 0; Index < 2; ++Index) {
       if ((Flags & StatusFlags[Index]) != 0 && (MXCSR & (1U << (Index + 7))) == 0) {
         const uint32_t LowerPriorityFlags = 0x3fU & ~((1U << (Index + 1)) - 1);
         return Flags & ~LowerPriorityFlags;
       }
     }
     return Flags;
+  }
+
+  bool IsExactF32Significand(float128_t Value) {
+    // All finite f32 overflow/underflow FMA intermediates are normal in f128
+    // (48 high fraction bits in v[1], 64 low bits in v[0]). Exact in 24-bit
+    // significand iff the lower 25 bits of v[1] and all of v[0] are zero.
+    return Value.v[0] == 0 && (Value.v[1] & UINT64_C(0x0000000001ffffff)) == 0;
+  }
+
+  bool IsExactF64Significand(float128_t Value) {
+    // All finite f64 overflow/underflow FMA intermediates are normal in f128.
+    // f64 keeps all 48 fraction bits of v[1] plus the top 4 bits of v[0].
+    return (Value.v[0] & UINT64_C(0x0fffffffffffffff)) == 0;
   }
 
   WasmSSEResult MakeResult(uint64_t ResultBits, uint32_t NewFlags) {
@@ -109,6 +126,12 @@ namespace {
 
   bool IsF128Zero(float128_t Value) {
     return (Value.v[1] & ~F128SignMask) == 0 && Value.v[0] == 0;
+  }
+
+  bool IsNonzeroTinyF32Value(float128_t Value) {
+    const uint64_t MagnitudeHigh = Value.v[1] & ~F128SignMask;
+    const bool Nonzero = MagnitudeHigh != 0 || Value.v[0] != 0;
+    return Nonzero && MagnitudeHigh < F128F32MinimumNormalHigh;
   }
 
   bool IsNonzeroTinyF64Value(float128_t Value) {
@@ -225,15 +248,29 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult WafexSSEFMA32(FEXCore::Core::Cpu
   FixExactZeroSign(Intermediate, Left, Right, Addend, GuestRoundingMode);
   State.roundingMode = GuestRoundingMode;
   const uint32_t ResultBits = static_cast<uint32_t>(f128_to_f32(&State, Intermediate).v);
+  const bool TinyBeforeRounding = IsNonzeroTinyF32Value(Intermediate);
 
   uint32_t NewFlags = SSEFloatDetail::MXCSRFlags(State.exceptionFlags) | ExtraFlags;
   uint32_t FinalBits = ResultBits;
-  const bool UnderflowDetected = (NewFlags & MXCSRUnderflow) != 0 || IsSubnormal(ResultBits);
+  const bool UnderflowDetected = (NewFlags & MXCSRUnderflow) != 0 || TinyBeforeRounding;
   if ((MXCSR & MXCSRUnderflowMask) == 0 && UnderflowDetected) {
     NewFlags |= MXCSRUnderflow;
-  } else if ((MXCSR & MXCSRFTZ) != 0 && IsSubnormal(ResultBits)) {
+  } else if ((MXCSR & MXCSRFTZ) != 0 && TinyBeforeRounding) {
     FinalBits &= F32SignMask;
     NewFlags |= MXCSRUnderflow | MXCSRPrecision;
+  }
+
+  // On unmasked OE/UE, x86-64 rounds the intermediate to 24-bit precision with
+  // unbounded exponent; clear PE on exact overflow/underflow and keep it on
+  // inexact overflow/underflow.
+  const bool UnmaskedOverflow = (NewFlags & MXCSROverflow) != 0 && (MXCSR & MXCSROverflowMask) == 0;
+  const bool UnmaskedUnderflow = (NewFlags & MXCSRUnderflow) != 0 && (MXCSR & MXCSRUnderflowMask) == 0;
+  if (UnmaskedOverflow || UnmaskedUnderflow) {
+    if (IsExactF32Significand(Intermediate)) {
+      NewFlags &= ~MXCSRPrecision;
+    } else {
+      NewFlags |= MXCSRPrecision;
+    }
   }
 
   NewFlags = ApplyUnmaskedExceptionPriority(MXCSR, NewFlags);
@@ -300,6 +337,19 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult WafexSSEFMA64(FEXCore::Core::Cpu
   } else if ((MXCSR & MXCSRFTZ) != 0 && TinyBeforeRounding) {
     Result.v &= F64SignMask;
     NewFlags |= MXCSRUnderflow | MXCSRPrecision;
+  }
+
+  // On unmasked OE/UE, x86-64 rounds the intermediate to 53-bit precision with
+  // unbounded exponent; clear PE on exact overflow/underflow and keep it on
+  // inexact overflow/underflow.
+  const bool UnmaskedOverflow = (NewFlags & MXCSROverflow) != 0 && (MXCSR & MXCSROverflowMask) == 0;
+  const bool UnmaskedUnderflow = (NewFlags & MXCSRUnderflow) != 0 && (MXCSR & MXCSRUnderflowMask) == 0;
+  if (UnmaskedOverflow || UnmaskedUnderflow) {
+    if (IsExactF64Significand(Intermediate)) {
+      NewFlags &= ~MXCSRPrecision;
+    } else {
+      NewFlags |= MXCSRPrecision;
+    }
   }
 
   NewFlags = ApplyUnmaskedExceptionPriority(MXCSR, NewFlags);

@@ -4,6 +4,9 @@ import { createFastMemHelpers, FASTMEM_HELPER_EXPORTS } from './fastmem-helpers-
 // memory64 import. This experiment targets unkernel's single-CPU memory64.
 // Match the complete ABI prefix and leave every byte of the code section alone.
 function uleb(value) {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError("expected a non-negative safe integer ULEB128 value");
+  }
   const bytes = [];
   do {
     const rest = Math.floor(value / 128);
@@ -50,10 +53,15 @@ const FASTMEM_HELPER_SET = new Set(FASTMEM_HELPER_EXPORTS);
 const fastMemHelperCache = new WeakMap();
 
 function getCachedFastMemHelpers(memory, mem32Table32, fallbackImports) {
-  let byMode = fastMemHelperCache.get(memory);
+  let byRuntime = fastMemHelperCache.get(memory);
+  if (!byRuntime) {
+    byRuntime = new WeakMap();
+    fastMemHelperCache.set(memory, byRuntime);
+  }
+  let byMode = byRuntime.get(fallbackImports);
   if (!byMode) {
     byMode = new Map();
-    fastMemHelperCache.set(memory, byMode);
+    byRuntime.set(fallbackImports, byMode);
   }
   const key = mem32Table32 ? 'mem32' : 'mem64';
   let helpers = byMode.get(key);
@@ -119,8 +127,10 @@ export function createMemoryBlockInstantiator(memory, runtime, {general = false,
 // a JS call boundary, even on a miss in the generated block.
 export function instantiateMemoryBlock(compiled, memory, runtime, {general = false, tailChaining = false, hoistFastMem = false, mem32Table32 = false, fast = false} = {}) {
   if (fast) {
-    let byMode = cachedImportsByMemory.get(memory);
-    if (!byMode) { byMode = new Map(); cachedImportsByMemory.set(memory, byMode); }
+    let byRuntime = cachedImportsByMemory.get(memory);
+    if (!byRuntime) { byRuntime = new WeakMap(); cachedImportsByMemory.set(memory, byRuntime); }
+    let byMode = byRuntime.get(runtime);
+    if (!byMode) { byMode = new Map(); byRuntime.set(runtime, byMode); }
     const key = `${general ? 1 : 0}:${tailChaining ? 1 : 0}:${hoistFastMem ? 1 : 0}:${mem32Table32 ? 1 : 0}`;
     let fn = byMode.get(key);
     if (!fn) {
@@ -146,6 +156,9 @@ export function instantiateMemoryBlock(compiled, memory, runtime, {general = fal
 export function adaptMemoryBlock(bytes, pages, shared, {general = false, tailChaining = false, mem32Table32 = false} = {}) {
   void general;
   void tailChaining;
+  if (!Number.isSafeInteger(pages) || pages < 0) {
+    throw new RangeError('expected a non-negative safe integer page count');
+  }
   if (!(bytes instanceof Uint8Array) || bytes.length < 8 ||
       bytes[0] !== 0x00 || bytes[1] !== 0x61 || bytes[2] !== 0x73 || bytes[3] !== 0x6d ||
       bytes[4] !== 0x01 || bytes[5] !== 0x00 || bytes[6] !== 0x00 || bytes[7] !== 0x00) {
@@ -158,6 +171,7 @@ export function adaptMemoryBlock(bytes, pages, shared, {general = false, tailCha
     for (let shift = 0; shift < 35; shift += 7) {
       if (pos >= bytes.length) throw Error('invalid section length');
       const b = bytes[pos++];
+      if (shift === 28 && (b & 0xf0) !== 0) throw Error('invalid section length');
       length += (b & 127) * 2 ** shift;
       if (!(b & 128)) {
         const end = pos + length;
@@ -176,7 +190,10 @@ export function adaptMemoryBlock(bytes, pages, shared, {general = false, tailCha
   const start = end - desc.length;
   if (start < pos || !desc.every((b, i) => bytes[start + i] === b)) throw Error('incorrect snapshot memory limits');
   if (shared) return bytes;
-  const result = bytes.slice();
+  // Buffer.slice() aliases its backing storage, so Uint8Array#slice() is not
+  // safe here for Buffer inputs from snapshot-compiler.mjs. Copy the bytes
+  // before clearing the shared-memory flag to preserve the caller's block.
+  const result = Uint8Array.from(bytes);
   result[start + 12] = mem32Table32 ? 1 : 5;
   return result;
 }

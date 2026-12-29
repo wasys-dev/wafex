@@ -24,4 +24,5 @@ bool snapshot_is_call_at(uint64_t rip);
 // (F2/F3 + optional legacy/segment/REX prefixes + A6/A7/AE/AF; never LOCK).
 bool snapshot_is_rep_cmps_scas_at(uint64_t rip);
 bool snapshot_normalize_carry(unsigned prefix);
+bool report_snapshot_operations();
 void record_snapshot_op(const char* name, size_t length);

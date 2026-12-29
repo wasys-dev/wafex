@@ -4756,7 +4756,8 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
                           uint64_t GuestEntry, fextl::vector<size_t>* SelfReturnCallRelocs,
                           bool HasLocalBudget, bool HasDeferredSyscallR11, WasmFastMemTracker* FastMem,
                           bool IsReturnExit, fextl::vector<size_t>* TailProbeRelocs,
-                          WasmPrivateGlobalMICTracker* PrivateGlobalMIC) {
+                          WasmPrivateGlobalMICTracker* PrivateGlobalMIC,
+                          bool IsIndirectCallExit) {
   if (HasDeferredSyscallR11) {
     EmitFlushDeferredSyscallR11(Function, FastMem);
   }
@@ -5247,7 +5248,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
       const std::optional<uint32_t> MicBase =
         PrivateGlobalMIC != nullptr ? PrivateGlobalMIC->Allocate(3u) : std::nullopt;
       const std::optional<uint32_t> MicWay1Base =
-        (IsReturnExit && MicBase.has_value() && PrivateGlobalMIC != nullptr)
+        ((IsReturnExit || IsIndirectCallExit) && MicBase.has_value() && PrivateGlobalMIC != nullptr)
           ? PrivateGlobalMIC->Allocate(3u)
           : std::nullopt;
       const bool Want4WayA =
@@ -5544,7 +5545,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         }
         MicBase = PrivateGlobalMIC != nullptr ? PrivateGlobalMIC->Allocate(3u) : std::nullopt;
         MicWay1Base =
-          (IsReturnExit && MicBase.has_value() && PrivateGlobalMIC != nullptr)
+          ((IsReturnExit || IsIndirectCallExit) && MicBase.has_value() && PrivateGlobalMIC != nullptr)
             ? PrivateGlobalMIC->Allocate(3u)
             : std::nullopt;
         if (ActiveSingleReturnExitModule && IsReturnExit && MicWay1Base.has_value() &&
@@ -14829,6 +14830,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         };
 
         std::optional<LoweringContext::FusedNZCVSelectInfo> ActiveCmp;
+        bool ActiveIsTestZ = false;
         std::optional<IR::PhysicalRegister> Cmp1Reg;
         std::optional<IR::PhysicalRegister> Cmp2Reg;
         for (size_t OpIdx = 0; OpIdx < BlockOps.size(); ++OpIdx) {
@@ -14836,6 +14838,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           switch (Header->Op) {
           case IR::IROps::OP_SUBNZCV: {
             ActiveCmp.reset();
+            ActiveIsTestZ = false;
             if (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit) {
               const auto* Op = IR.GetOp<IR::IROp_SubNZCV>(Node);
               ActiveCmp = LoweringContext::FusedNZCVSelectInfo {Op->Src1, Op->Src2, Header->Size, false};
@@ -14846,6 +14849,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
           case IR::IROps::OP_SUBWITHFLAGS: {
             ActiveCmp.reset();
+            ActiveIsTestZ = false;
             if (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit) {
               const auto* Op = IR.GetOp<IR::IROp_SubWithFlags>(Node);
               const auto R1 = PhysicalRegForValue(IR, Op->Src1);
@@ -14861,6 +14865,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           case IR::IROps::OP_TESTNZ:
           case IR::IROps::OP_TESTZ: {
             ActiveCmp.reset();
+            ActiveIsTestZ = false;
             if (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit) {
               IR::OrderedNodeWrapper S1 {};
               IR::OrderedNodeWrapper S2 {};
@@ -14872,6 +14877,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                 const auto* Op = IR.GetOp<IR::IROp_TestZ>(Node);
                 S1 = Op->Src1;
                 S2 = Op->Src2;
+                ActiveIsTestZ = true;
               }
               ActiveCmp = LoweringContext::FusedNZCVSelectInfo {S1, S2, Header->Size, true};
               Cmp1Reg = PhysicalRegForValue(IR, S1);
@@ -14885,7 +14891,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                                          ? IR.GetOp<IR::IROp_NZCVSelect>(Node)->Cond
                                          : IR.GetOp<IR::IROp_NZCVSelectIncrement>(Node)->Cond;
             if (ActiveCmp.has_value()) {
-              const bool Fusable = ActiveCmp->IsTest ? IsFusableTestSelectCond(Cond) : IsFusableSubSelectCond(Cond);
+              // OP_TESTZ clears N=V=0 (FlagOps.cpp), so it must only fuse for EQ/NEQ/AL
+              // (matching DeferredCondJumpTail); MI/PL/SLT/SGE would inspect (S1 & S2) <s 0.
+              const bool Fusable = ActiveCmp->IsTest
+                                     ? (ActiveIsTestZ
+                                          ? (Cond == IR::CondClass::EQ || Cond == IR::CondClass::NEQ || Cond == IR::CondClass::AL)
+                                          : IsFusableTestSelectCond(Cond))
+                                     : IsFusableSubSelectCond(Cond);
               if (Fusable) {
                 FusedNZCVSelects[OpIdx] = *ActiveCmp;
               }
@@ -15061,6 +15073,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           case IR::IROps::OP_VLOADVECTORELEMENT:
           case IR::IROps::OP_VSTOREVECTORELEMENT:
           case IR::IROps::OP_VLOADNONTEMPORAL:
+          case IR::IROps::OP_WASMVLOADNONTEMPORAL:
           case IR::IROps::OP_VSTORENONTEMPORAL:
           case IR::IROps::OP_VSTORENONTEMPORALPAIR:
           case IR::IROps::OP_WASMCHECKALIGNMENT:
@@ -15488,6 +15501,22 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         return 0;
       };
       uint8_t Live = FlagBit_All;
+      auto IsFusedSelectOperand = [&](size_t FromIdx, IR::Ref Target) noexcept -> bool {
+        if (!BlockHasNZCVSelect[BlockIndex]) {
+          return false;
+        }
+        for (size_t K = FromIdx + 1; K < FusedNZCVSelects.size(); ++K) {
+          if (!FusedNZCVSelects[K].has_value()) {
+            continue;
+          }
+          const auto& F = *FusedNZCVSelects[K];
+          if ((!F.Cmp1.IsInvalid() && !F.Cmp1.IsImmediate() && IR.GetNode(F.Cmp1) == Target) ||
+              (!F.Cmp2.IsInvalid() && !F.Cmp2.IsImmediate() && IR.GetNode(F.Cmp2) == Target)) {
+            return true;
+          }
+        }
+        return false;
+      };
       for (size_t Rev = BlockOps.size(); Rev-- > 0;) {
         const auto [Node, Header] = BlockOps[Rev];
         const bool IsDeferred = (DeferredTail && DeferredTail->ShouldSkip(Rev)) ||
@@ -15672,7 +15701,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                 return;
               }
               const IR::Ref ValNode = IR.GetNode(Arg);
-              if (ValNode->GetUses() != 1) {
+              if (ValNode->GetUses() != 1 || IsFusedSelectOperand(Rev, ValNode)) {
                 return;
               }
               const size_t Limit = Rev > 32 ? Rev - 32 : 0;
@@ -15758,7 +15787,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                     for (uint8_t A = 0; A < NumArgs; ++A) {
                       if (!ScanH->Args[A].IsInvalid() && !ScanH->Args[A].IsImmediate() &&
                           IR.GetNode(ScanH->Args[A]) == Node) {
-                        CanSkip = true;
+                        // A fused OP_NZCVSELECT* still emits the skipped compare's operand node.
+                        if (!IsFusedSelectOperand(Rev, Node)) {
+                          CanSkip = true;
+                        }
                         break;
                       }
                     }
@@ -16238,7 +16270,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
         Context.Op_StoreFlag(FlagNode, FlagOp);
       };
-      auto EmitReplayMask = [&](const fextl::vector<std::pair<IR::Ref, const IR::IROp_Header*>>& Nodes, uint8_t Mask) {
+      auto EmitReplayMask = [&](const fextl::vector<std::pair<IR::Ref, const IR::IROp_Header*>>& Nodes, uint8_t Mask,
+                                bool* TrackCarryInvert = nullptr) {
         if (Mask == 0) {
           return;
         }
@@ -16257,21 +16290,37 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           case IR::IROps::OP_ADDWITHFLAGS:
             if ((Mask & FlagBit_NZCV) != 0) {
               Context.Op_AddSubFlags(ReplayNode, ReplayOp);
+              if (TrackCarryInvert != nullptr) {
+                *TrackCarryInvert = (ReplayOp->Op == IR::IROps::OP_ADDWITHFLAGS);
+              }
             } else if ((Mask & FlagBit_PF) != 0) {
               Context.Op_AddSubNoFlags(ReplayNode, ReplayOp);
             }
             break;
           case IR::IROps::OP_SUBNZCV:
           case IR::IROps::OP_ADDNZCV:
-            if ((Mask & FlagBit_NZCV) != 0) Context.Op_AddSubFlags(ReplayNode, ReplayOp);
+            if ((Mask & FlagBit_NZCV) != 0) {
+              Context.Op_AddSubFlags(ReplayNode, ReplayOp);
+              if (TrackCarryInvert != nullptr) {
+                *TrackCarryInvert = (ReplayOp->Op == IR::IROps::OP_ADDNZCV);
+              }
+            }
             break;
           case IR::IROps::OP_TESTNZ:
           case IR::IROps::OP_TESTZ:
-            if ((Mask & FlagBit_NZCV) != 0) Context.Op_TestFlags(ReplayNode, ReplayOp);
+            if ((Mask & FlagBit_NZCV) != 0) {
+              Context.Op_TestFlags(ReplayNode, ReplayOp);
+              if (TrackCarryInvert != nullptr && ReplayOp->Op == IR::IROps::OP_TESTNZ) {
+                *TrackCarryInvert = true;
+              }
+            }
             break;
           case IR::IROps::OP_ANDWITHFLAGS:
             if ((Mask & FlagBit_NZCV) != 0) {
               Context.Op_AndWithFlags(ReplayNode, ReplayOp);
+              if (TrackCarryInvert != nullptr) {
+                *TrackCarryInvert = true;
+              }
             } else if ((Mask & FlagBit_PF) != 0) {
               Context.Op_AndNoFlags(ReplayNode, ReplayOp);
             }
@@ -16283,7 +16332,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             if ((Mask & FlagBit_PF) != 0) Context.Op_Sub(ReplayNode, ReplayOp);
             break;
           case IR::IROps::OP_CARRYINVERT:
-            if ((Mask & FlagBit_NZCV) != 0) Context.Op_CarryArithmetic(ReplayNode, ReplayOp);
+            if ((Mask & FlagBit_NZCV) != 0) {
+              Context.Op_CarryArithmetic(ReplayNode, ReplayOp);
+              if (TrackCarryInvert != nullptr) {
+                *TrackCarryInvert = !*TrackCarryInvert;
+              }
+            }
             break;
           case IR::IROps::OP_CONDSUBNZCV:
             if ((Mask & FlagBit_NZCV) != 0) EmitConditionalFlags(Context, ReplayNode, ReplayOp);
@@ -17030,6 +17084,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
            IR::PhysicalRegister(CodeNode).Raw != Context.VerifiedAlign16BaseKey);
         if (!PreserveAlign) {
           Context.VerifiedAlign16BaseKey = 0;
+          Context.VerifiedAlign16BaseID = 0;
         }
       }
 
@@ -17107,7 +17162,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Context.FlushedF32XmmMask = 0;
           break;
         default:
-          if (IR::GetHasDest(Op)) {
+          if (IR::GetHasDest(Op) || Op == IR::IROps::OP_STOREREGISTER) {
             if (const auto Bit = LoweringContext::FlushedF32XmmBit(IR::PhysicalRegister {CodeNode})) {
               Context.FlushedF32XmmMask &= ~(UINT64_C(1) << *Bit);
             }
@@ -17135,7 +17190,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         // Z2 W234: When SharedSubAssignReplay is active, ALL #PF exits share the
         // single replay block in SharedColdExit (0 bytes per load/store edge!).
         // Only #GP alignment checks (direct EmitGuestFaultExit) replay inline.
-        if (!SharedSubAssignReplay.Active || IROp->Op == IR::IROps::OP_WASMCHECKALIGNMENT) {
+        if (!SharedSubAssignReplay.Active || IROp->Op == IR::IROps::OP_WASMCHECKALIGNMENT ||
+            IROp->Op == IR::IROps::OP_VLOADNONTEMPORAL || IROp->Op == IR::IROps::OP_WASMVLOADNONTEMPORAL) {
           Context.EmitColdEdgeFlagReplay = [&]() {
             Function.LocalGet(WasmDeferredRetKindLocal);
             Function.I64Eqz();
@@ -17159,7 +17215,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
           const bool SavedCarry = Context.PendingCarryInvert;
           Context.PendingCarryInvert = false;
-          EmitReplayMask(Plan.ReplayNodes, EdgeReplayMask);
+          EmitReplayMask(Plan.ReplayNodes, EdgeReplayMask, &Context.PendingCarryInvert);
           if (Context.PendingCarryInvert) {
             Function.LocalGet(WasmNZCVLocal);
             Function.I32Const(1 << 29);
@@ -17852,7 +17908,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_VFRECPSCALARINSERT:
       case IR::IROps::OP_VFRSQRTSCALARINSERT: EmitScalarFloatReciprocal(Context, CodeNode, IROp); break;
       case IR::IROps::OP_FCMP:
-      case IR::IROps::OP_AXFLAG: EmitFloatCondition(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_AXFLAG:
+        EmitFloatCondition(Context, CodeNode, IROp);
+        Context.PendingCarryInvert = false;
+        break;
       case IR::IROps::OP_FORMCONTEXTADDRESS: Context.Op_FormContextAddress(CodeNode, IROp); break;
       case IR::IROps::OP_LOADCONTEXTINDEXED:
       case IR::IROps::OP_STORECONTEXTINDEXED: EmitContextIndexed(Context, CodeNode, IROp); break;
@@ -18067,7 +18126,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_TELEMETRYSETVALUE: EmitTelemetrySetValue(Context, CodeNode, IROp); break;
       case IR::IROps::OP_RDRAND: EmitRandom(Context, CodeNode, IROp); break;
       case IR::IROps::OP_LOADNZCV: Context.Op_LoadConditionFlags(CodeNode, IROp); break;
-      case IR::IROps::OP_STORENZCV: Context.Op_StoreConditionFlags(CodeNode, IROp); break;
+      case IR::IROps::OP_STORENZCV:
+        Context.Op_StoreConditionFlags(CodeNode, IROp);
+        Context.PendingCarryInvert = false;
+        break;
       case IR::IROps::OP_LOADDF: Context.Op_LoadDirectionFlag(CodeNode, IROp); break;
       case IR::IROps::OP_THUNK: Context.Op_Thunk(CodeNode, IROp); break;
       case IR::IROps::OP_JUMP: Context.Op_Jump(CodeNode, IROp); break;
@@ -18747,11 +18809,19 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_ADC:
       case IR::IROps::OP_SBB:
       case IR::IROps::OP_ADCZERO:
+        Context.Op_CarryArithmetic(CodeNode, IROp);
+        break;
       case IR::IROps::OP_ADCWITHFLAGS:
-      case IR::IROps::OP_SBBWITHFLAGS:
       case IR::IROps::OP_ADCZEROWITHFLAGS:
       case IR::IROps::OP_ADCNZCV:
+        Context.Op_CarryArithmetic(CodeNode, IROp);
+        Context.PendingCarryInvert = !SystemImports.IsArm64Guest;
+        break;
+      case IR::IROps::OP_SBBWITHFLAGS:
       case IR::IROps::OP_SBBNZCV:
+        Context.Op_CarryArithmetic(CodeNode, IROp);
+        Context.PendingCarryInvert = false;
+        break;
       case IR::IROps::OP_CARRYINVERT:
         Context.Op_CarryArithmetic(CodeNode, IROp);
         Context.PendingCarryInvert = !Context.PendingCarryInvert;
@@ -18765,7 +18835,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_SETSMALLNZV: Context.Op_SetSmallNZV(CodeNode, IROp); break;
       case IR::IROps::OP_TESTNZ:
         Context.Op_TestFlags(CodeNode, IROp);
-        Context.PendingCarryInvert = true;
+        Context.PendingCarryInvert = !SystemImports.IsArm64Guest;
         break;
       case IR::IROps::OP_TESTZ: Context.Op_TestFlags(CodeNode, IROp); break;
       case IR::IROps::OP_CMPPAIRZ: EmitCmpPairZ(Context, CodeNode, IROp); break;
@@ -18774,7 +18844,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Context.Op_AndNoFlags(CodeNode, IROp);
         } else {
           Context.Op_AndWithFlags(CodeNode, IROp);
-          Context.PendingCarryInvert = true;
+          Context.PendingCarryInvert = !SystemImports.IsArm64Guest;
         }
         break;
       case IR::IROps::OP_ADDWITHFLAGS:
@@ -18782,7 +18852,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Context.Op_AddSubNoFlags(CodeNode, IROp);
         } else {
           Context.Op_AddSubFlags(CodeNode, IROp);
-          Context.PendingCarryInvert = true;
+          Context.PendingCarryInvert = !SystemImports.IsArm64Guest;
         }
         break;
       case IR::IROps::OP_SUBWITHFLAGS:
@@ -18795,7 +18865,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         break;
       case IR::IROps::OP_ADDNZCV:
         Context.Op_AddSubFlags(CodeNode, IROp);
-        Context.PendingCarryInvert = true;
+        Context.PendingCarryInvert = !SystemImports.IsArm64Guest;
         break;
       case IR::IROps::OP_SUBNZCV: {
         // H1-w279: When a 32/64-bit SubNZCV feeds directly into a carry
@@ -19359,6 +19429,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           case IR::IROps::OP_ROTATEFLAGS:
           case IR::IROps::OP_NEG:
           case IR::IROps::OP_FCMP:
+          case IR::IROps::OP_CMPPAIRZ:
           case IR::IROps::OP_RDRAND:
             WroteNZCV = true;
             break;
@@ -19686,7 +19757,17 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                 KH->Op == IR::IROps::OP_CALLBACKRETURN || KH->Op == IR::IROps::OP_CONTEXTCLEAR) {
               break;
             }
-            if (IR::GetHasDest(KH->Op) && IR::PhysicalRegister(KN).Raw == CurRaw) {
+            if (((IR::GetHasDest(KH->Op) || KH->Op == IR::IROps::OP_STOREREGISTER) &&
+                 IR::PhysicalRegister(KN).Raw == CurRaw) ||
+                KH->Op == IR::IROps::OP_POP || KH->Op == IR::IROps::OP_POPTWO ||
+                KH->Op == IR::IROps::OP_PUSHTWO || KH->Op == IR::IROps::OP_LOADMEMPAIR ||
+                KH->Op == IR::IROps::OP_LOADCONTEXTPAIR || KH->Op == IR::IROps::OP_CASPAIR ||
+                KH->Op == IR::IROps::OP_DIV || KH->Op == IR::IROps::OP_UDIV ||
+                KH->Op == IR::IROps::OP_XGETBV || KH->Op == IR::IROps::OP_CPUID ||
+                KH->Op == IR::IROps::OP_MEMCPY || KH->Op == IR::IROps::OP_MEMSET ||
+                KH->Op == IR::IROps::OP_WASMREPMEMCPY32 || KH->Op == IR::IROps::OP_WASMREPMEMSET32 ||
+                KH->Op == IR::IROps::OP_STORECONTEXT || KH->Op == IR::IROps::OP_STORECONTEXTPAIR ||
+                KH->Op == IR::IROps::OP_STORECONTEXTINDEXED) {
               break;
             }
             uint32_t KRaw = 0, KLocal = 0;
@@ -19803,6 +19884,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               const auto SavedKnownFixedGPRConstants = Context.KnownFixedGPRConstants;
               const auto SavedKnownReadOnlyBasePage = Context.KnownReadOnlyBasePage;
               const auto SavedKnownFixedReadOnlyBasePage = Context.KnownFixedReadOnlyBasePage;
+              const uint32_t SavedKnownZeroExt32GPRMask = Context.KnownZeroExt32GPRMask;
+              const uint32_t SavedKnownFixedZeroExt32GPRMask = Context.KnownFixedZeroExt32GPRMask;
+              const uint64_t SavedFlushedF32XmmMask = Context.FlushedF32XmmMask;
+              const bool SavedPendingCarryInvert = Context.PendingCarryInvert;
               const auto SavedRegBaseLocals = Context.RegBaseLocals;
               const auto SavedReadAliases = Function.SaveLocalReadAliases();
 
@@ -20122,6 +20207,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               Context.KnownFixedGPRConstants = SavedKnownFixedGPRConstants;
               Context.KnownReadOnlyBasePage = SavedKnownReadOnlyBasePage;
               Context.KnownFixedReadOnlyBasePage = SavedKnownFixedReadOnlyBasePage;
+              Context.KnownZeroExt32GPRMask = SavedKnownZeroExt32GPRMask;
+              Context.KnownFixedZeroExt32GPRMask = SavedKnownFixedZeroExt32GPRMask;
+              Context.FlushedF32XmmMask = SavedFlushedF32XmmMask;
+              Context.PendingCarryInvert = SavedPendingCarryInvert;
               Context.RegBaseLocals = SavedRegBaseLocals;
               Function.RestoreLocalReadAliases(SavedReadAliases);
               DeadFlagSkip.swap(Scratch.SpanSkipSnapshot);
@@ -20270,7 +20359,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             const bool SavedPendingRIP = Context.PendingGuestRIP;
             const uint32_t SavedCompleted = Context.CurrentBlockCompletedInsns;
             const bool SavedSeenMarker = Context.CurrentBlockSeenMarker;
+            uint64_t PostMode1Mask = EntryFlushedMask;
             uint64_t Post9FC0Mask = EntryFlushedMask;
+            uint64_t PostMode3Mask = EntryFlushedMask;
             auto RestoreRunMeta = [&]() {
               Context.FlushedF32XmmMask = EntryFlushedMask;
               Context.CurrentGuestRIP = SavedRIP;
@@ -20294,6 +20385,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             Function.IfLikely();
             RestoreRunMeta();
             EmitRunBody(1);
+            PostMode1Mask = Context.FlushedF32XmmMask;
             Function.Else();
             Wasm64::EmitCheckFtzDazMXCSR(Context);
             Function.IfLikely();
@@ -20303,9 +20395,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             Function.Else();
             RestoreRunMeta();
             EmitRunBody(3);
+            PostMode3Mask = Context.FlushedF32XmmMask;
             Function.End();
             Function.End();
-            Context.FlushedF32XmmMask = Post9FC0Mask;
+            Context.FlushedF32XmmMask = PostMode1Mask & Post9FC0Mask & PostMode3Mask;
             Idx = EndIdx;
             continue;
           }
@@ -20313,33 +20406,148 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
       const bool KeepGoing = EmitBlockOp(Idx, CodeNode, IROp);
       ClearPendingColdReload(CodeNode, IROp);
-      if (Context.VerifiedSpanValid || Context.VerifiedSpan2Valid) {
-        const bool IsBarrier =
-          IROp->Op == IR::IROps::OP_THUNK || IROp->Op == IR::IROps::OP_SYSCALL ||
-          IROp->Op == IR::IROps::OP_WASMSYSCALL || IROp->Op == IR::IROps::OP_CALLBACKRETURN ||
-          IROp->Op == IR::IROps::OP_CONTEXTCLEAR || IROp->Op == IR::IROps::OP_JUMP ||
-          IROp->Op == IR::IROps::OP_CONDJUMP || IROp->Op == IR::IROps::OP_EXITFUNCTION;
-        const bool HasDst = IR::GetHasDest(IROp->Op);
-        const uint32_t DstRaw = HasDst ? IR::PhysicalRegister(CodeNode).Raw : 0u;
-        if (Context.VerifiedSpanValid && (IsBarrier || (HasDst && DstRaw == Context.VerifiedSpanBaseRaw))) {
+      if (Context.VerifiedSpanValid || Context.VerifiedSpan2Valid || Context.CachedPageBaseValid) {
+        bool InvalidateAll = false;
+        uint32_t DefRaw[3] {};
+        uint32_t DefCount = 0;
+        auto AddDefWrapper = [&](IR::OrderedNodeWrapper W) noexcept {
+          if (W.IsInvalid()) {
+            return;
+          }
+          if (!W.IsImmediate()) {
+            const auto* H = IR.GetOp<IR::IROp_Header>(W);
+            if (H->Op == IR::IROps::OP_INLINECONSTANT || H->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+              return;
+            }
+          }
+          const IR::PhysicalRegister R = W.IsImmediate() ? IR::PhysicalRegister(W) : IR::PhysicalRegister(IR.GetNode(W));
+          if (!R.IsInvalid() && R.Raw != 0u) {
+            if (DefCount < 3u) {
+              DefRaw[DefCount++] = R.Raw;
+            } else {
+              InvalidateAll = true;
+            }
+          }
+        };
+        switch (IROp->Op) {
+        case IR::IROps::OP_THUNK:
+        case IR::IROps::OP_SYSCALL:
+        case IR::IROps::OP_WASMSYSCALL:
+        case IR::IROps::OP_CALLBACKRETURN:
+        case IR::IROps::OP_CONTEXTCLEAR:
+        case IR::IROps::OP_JUMP:
+        case IR::IROps::OP_CONDJUMP:
+        case IR::IROps::OP_EXITFUNCTION:
+        case IR::IROps::OP_STORECONTEXTPAIR:
+        case IR::IROps::OP_STORECONTEXTINDEXED:
+        case IR::IROps::OP_CPUID:
+        case IR::IROps::OP_MEMCPY:
+        case IR::IROps::OP_MEMSET:
+        case IR::IROps::OP_WASMREPMEMCPY32:
+        case IR::IROps::OP_WASMREPMEMSET32:
+        case IR::IROps::OP_THREADREMOVECODEENTRY:
+          InvalidateAll = true;
+          break;
+        case IR::IROps::OP_STORECONTEXT: {
+          const auto* Store = IR.GetOp<IR::IROp_StoreContext>(CodeNode);
+          const uint64_t Bytes = ContextAccessBytes(IROp->Size);
+          constexpr uint64_t GPRBegin = offsetof(FEXCore::Core::CPUState, gregs[0]);
+          constexpr uint64_t GPREnd = offsetof(FEXCore::Core::CPUState, gregs[16]);
+          if (Store->Offset < GPREnd && static_cast<uint64_t>(Store->Offset) + Bytes > GPRBegin) {
+            InvalidateAll = true;
+          }
+          break;
+        }
+        case IR::IROps::OP_PUSHTWO:
+          AddDefWrapper(IR.GetOp<IR::IROp_PushTwo>(CodeNode)->Addr);
+          break;
+        case IR::IROps::OP_POP: {
+          const auto* Pop = IR.GetOp<IR::IROp_Pop>(CodeNode);
+          AddDefWrapper(Pop->InoutAddr);
+          AddDefWrapper(Pop->OutValue);
+          break;
+        }
+        case IR::IROps::OP_POPTWO: {
+          const auto* Pop = IR.GetOp<IR::IROp_PopTwo>(CodeNode);
+          AddDefWrapper(Pop->InoutAddr);
+          AddDefWrapper(Pop->OutValue1);
+          AddDefWrapper(Pop->OutValue2);
+          break;
+        }
+        case IR::IROps::OP_CASPAIR: {
+          const auto* Cas = IR.GetOp<IR::IROp_CASPair>(CodeNode);
+          AddDefWrapper(Cas->OutLo);
+          AddDefWrapper(Cas->OutHi);
+          break;
+        }
+        case IR::IROps::OP_LOADMEMPAIR: {
+          const auto* Pair = IR.GetOp<IR::IROp_LoadMemPair>(CodeNode);
+          AddDefWrapper(Pair->OutValue1);
+          AddDefWrapper(Pair->OutValue2);
+          break;
+        }
+        case IR::IROps::OP_LOADCONTEXTPAIR: {
+          const auto* Pair = IR.GetOp<IR::IROp_LoadContextPair>(CodeNode);
+          AddDefWrapper(Pair->OutValue1);
+          AddDefWrapper(Pair->OutValue2);
+          break;
+        }
+        case IR::IROps::OP_DIV: {
+          const auto* Div = IR.GetOp<IR::IROp_Div>(CodeNode);
+          AddDefWrapper(Div->OutQuotient);
+          AddDefWrapper(Div->OutRemainder);
+          break;
+        }
+        case IR::IROps::OP_UDIV: {
+          const auto* Div = IR.GetOp<IR::IROp_UDiv>(CodeNode);
+          AddDefWrapper(Div->OutQuotient);
+          AddDefWrapper(Div->OutRemainder);
+          break;
+        }
+        case IR::IROps::OP_XGETBV: {
+          const auto* Xgb = IR.GetOp<IR::IROp_XGetBV>(CodeNode);
+          AddDefWrapper(Xgb->OutEAX);
+          AddDefWrapper(Xgb->OutEDX);
+          break;
+        }
+        default:
+          break;
+        }
+        if (IR::GetHasDest(IROp->Op) || IROp->Op == IR::IROps::OP_STOREREGISTER) {
+          const uint32_t DstRaw = IR::PhysicalRegister(CodeNode).Raw;
+          if (DstRaw != 0u) {
+            if (DefCount < 3u) {
+              DefRaw[DefCount++] = DstRaw;
+            } else {
+              InvalidateAll = true;
+            }
+          }
+        }
+        auto MatchesDef = [&](uint32_t BaseRaw) noexcept {
+          if (InvalidateAll) {
+            return true;
+          }
+          for (uint32_t I = 0; I < DefCount; ++I) {
+            if (DefRaw[I] == BaseRaw) {
+              return true;
+            }
+          }
+          return false;
+        };
+        if (Context.VerifiedSpanValid && MatchesDef(Context.VerifiedSpanBaseRaw)) {
           Context.VerifiedSpanValid = false;
           Context.VerifiedSpanBaseRaw = 0;
           Context.VerifiedSpanDeltaLocal = UINT32_MAX;
         }
-        if (Context.VerifiedSpan2Valid && (IsBarrier || (HasDst && DstRaw == Context.VerifiedSpan2BaseRaw))) {
+        if (Context.VerifiedSpan2Valid && MatchesDef(Context.VerifiedSpan2BaseRaw)) {
           Context.VerifiedSpan2Valid = false;
           Context.VerifiedSpan2BaseRaw = 0;
           Context.VerifiedSpan2DeltaLocal = UINT32_MAX;
         }
-      }
-      if (Context.CachedPageBaseValid &&
-          ((IR::GetHasDest(IROp->Op) && IR::PhysicalRegister(CodeNode).Raw == Context.CachedPageBaseRaw) ||
-           IROp->Op == IR::IROps::OP_THUNK || IROp->Op == IR::IROps::OP_SYSCALL ||
-           IROp->Op == IR::IROps::OP_WASMSYSCALL || IROp->Op == IR::IROps::OP_CALLBACKRETURN ||
-           IROp->Op == IR::IROps::OP_CONTEXTCLEAR || IROp->Op == IR::IROps::OP_JUMP ||
-           IROp->Op == IR::IROps::OP_CONDJUMP || IROp->Op == IR::IROps::OP_EXITFUNCTION)) {
-        Context.CachedPageBaseRaw = 0;
-        Context.CachedPageBaseValid = false;
+        if (Context.CachedPageBaseValid && MatchesDef(Context.CachedPageBaseRaw)) {
+          Context.CachedPageBaseRaw = 0;
+          Context.CachedPageBaseValid = false;
+        }
       }
       if (!KeepGoing) {
         break;
@@ -20397,6 +20605,15 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Function.ClearConsumeDeadLocal();
           Context.CurrentStoreValueDeadAfterOp = false;
           Context.ClearKnownGPRConstants();
+          Context.FlushedF32XmmMask = 0;
+          Context.CachedPageBaseRaw = 0;
+          Context.CachedPageBaseValid = false;
+          Context.VerifiedSpanValid = false;
+          Context.VerifiedSpanBaseRaw = 0;
+          Context.VerifiedSpanDeltaLocal = UINT32_MAX;
+          Context.VerifiedSpan2Valid = false;
+          Context.VerifiedSpan2BaseRaw = 0;
+          Context.VerifiedSpan2DeltaLocal = UINT32_MAX;
           const auto SavedCurOps = BlockOps;
           const auto SavedCurDeadFlagSkip = DeadFlagSkip;
           const auto SavedCurCoalescedNTCount = CoalescedNTCount;
@@ -20562,6 +20779,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Context.FlushedF32XmmMask = 0;
           Context.CachedPageBaseRaw = 0;
           Context.CachedPageBaseValid = false;
+          Context.VerifiedSpanValid = false;
+          Context.VerifiedSpanBaseRaw = 0;
+          Context.VerifiedSpanDeltaLocal = UINT32_MAX;
+          Context.VerifiedSpan2Valid = false;
+          Context.VerifiedSpan2BaseRaw = 0;
+          Context.VerifiedSpan2DeltaLocal = UINT32_MAX;
           for (size_t K = Plan.B1LoadIdx; K < BlockOps.size(); ++K) {
             if (!EmitBlockOp(K, BlockOps[K].first, BlockOps[K].second)) {
               break;

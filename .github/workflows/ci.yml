@@ -33,6 +33,8 @@ jobs:
       required: ${{ steps.plan.outputs.required }}
       suites: ${{ steps.plan.outputs.suites }}
       snapshot: ${{ steps.plan.outputs.snapshot }}
+      base: ${{ steps.plan.outputs.base }}
+      fallback: ${{ steps.plan.outputs.fallback }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,9 +42,13 @@ jobs:
           persist-credentials: false
       - id: plan
         env:
+          EVENT_NAME: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
           LANE: ${{ inputs.lane || (github.event_name == 'push' && 'all') || '' }}
         run: python3 scripts/ci-plan.py
+      - name: Verify merge planning with shallow checkouts
+        run: python3 test/test_ci_plan.py
 
   units:
     needs: plan
@@ -175,9 +181,9 @@ jobs:
         id: host-cache
         with:
           path: .ccache-host
-          key: host-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          key: host-avx2-v3-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
           restore-keys: |
-            host-v1-${{ runner.os }}-${{ runner.arch }}-
+            host-avx2-v3-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Build and run host tests
         run: |
@@ -191,53 +197,105 @@ jobs:
       - name: Build FEX-IR & V8 probes (build-fex-ir)
         run: |
           set -euo pipefail
+          # Hosted x64 CPUs differ across jobs. FEX defaults to -march=native,
+          # which can leave AVX-512 instructions in objects reused on AVX2 hosts.
+          # VectorRegType.h requires AVX. Both runner families support v3.
           cmake -S . -B build-fex-ir -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
+            -DTUNE_CPU=none -DTUNE_ARCH=x86-64-v3 \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             -DBUILD_FEXCONFIG=OFF \
             -DBUILD_TESTING=OFF \
             -DENABLE_LTO=OFF \
             -DENABLE_X86_HOST_DEBUG=ON \
             -DFEX_BUILD_WASM_IR_PROBE=ON \
+            -DWAFEX_BUILD_OPTIN_SCALAR_FP_TEST=ON \
             -DWAFEX_STANDALONE=OFF
-          cmake --build build-fex-ir -j"$(nproc)" --target TestGuestIR WasmIRProbe WafexGuestELFProbe
+          python3 - <<'PY'
+          import json, shlex, pathlib
+          commands = json.loads(pathlib.Path('build-fex-ir/compile_commands.json').read_text())
+          cpuid = [c for c in commands if c['file'].endswith('/Interface/Core/CPUID.cpp')]
+          if not cpuid:
+              raise SystemExit('Missing FEX CPUID translation unit')
+          for unit in cpuid:
+              flags = shlex.split(unit['command'])
+              arches = [arg for arg in flags if arg.startswith('-march=')]
+              if arches != ['-march=x86-64-v3'] or '-mcpu=native' in flags:
+                  raise SystemExit(f'Unexpected FEX host target: {arches}')
+          print('FEX host CPUID uses the fixed x86-64-v3 baseline')
+          PY
+          cmake --build build-fex-ir -j"$(nproc)" --target TestGuestIR WasmIRProbe WafexGuestELFProbe TestScalarFpHelpersProd
+
+      - name: Run production scalar FP helper test
+        run: |
+          set -euo pipefail
+          test_log="$RUNNER_TEMP/TestScalarFpHelpersProd.log"
+          build-fex-ir/TestScalarFpHelpersProd | tee "$test_log"
+          grep -Eq '^PASS \[Z3_W321_SCALAR_FP_HELPERS_PROD\] checks=[1-9][0-9]*$' "$test_log"
 
       - name: Run TestGuestIR, V8 multi-arch IR/ELF E2E & ELF reference check
         run: |
           set -euo pipefail
           mkdir -p /tmp/wafex-guest-ir-test
+          ulimit -c 0
           test_log="$RUNNER_TEMP/TestGuestIR.log"
           set +e
           stdbuf -oL -eL build-fex-ir/TestGuestIR /tmp/wafex-guest-ir-test 2>&1 | tee "$test_log"
           test_status=${PIPESTATUS[0]}
           set -e
-          if ((test_status != 0)); then
-            if ((test_status == 132)); then
-              echo "TestGuestIR exited on SIGILL; collecting a symbolized stack."
-              if ! command -v gdb >/dev/null 2>&1; then
-                sudo apt-get update -qq
-                sudo apt-get install -y --no-install-recommends gdb
-              fi
+          if ((test_status == 132)); then
+            echo "TestGuestIR exited on SIGILL (status 132); collecting minimal diagnostics."
+            selected_flags=$(awk -F: '/^flags[[:space:]]*:/ { print $2; exit }' /proc/cpuinfo)
+            printf 'Selected CPU features:'
+            for feature in sse2 ssse3 sse4_1 sse4_2 avx avx2 avx512f avx512bw avx512vl fma bmi1 bmi2 xsave; do
+              case " $selected_flags " in *" $feature "*) printf ' %s' "$feature" ;; esac
+            done
+            printf '\n'
+            last_phase=$(grep -E '^\[PASS\]' "$test_log" | tail -n 1 || true)
+            if test -n "$last_phase"; then
+              printf 'Last completed TestGuestIR phase: %s\n' "$last_phase"
+            else
+              echo 'Last completed TestGuestIR phase: no PASS marker was emitted.'
+            fi
+
+            if ! command -v gdb >/dev/null 2>&1; then
+              sudo apt-get install -y --no-install-recommends gdb >/dev/null || true
+            fi
+            if command -v gdb >/dev/null 2>&1; then
               gdb_log="$RUNNER_TEMP/TestGuestIR-gdb.log"
-              gdb --batch --quiet \
+              gdb --batch --quiet --return-child-result \
                 -ex 'set pagination off' \
                 -ex 'set confirm off' \
+                -ex 'set print frame-arguments none' \
                 -ex 'handle SIGILL stop print nopass' \
                 -ex 'run' \
                 -ex 'info registers pc' \
                 -ex 'info symbol $pc' \
-                -ex 'bt 40' \
+                -ex 'x/8i $pc' \
+                -ex 'bt 32' \
                 --args build-fex-ir/TestGuestIR /tmp/wafex-guest-ir-test \
                 >"$gdb_log" 2>&1 || true
-              cat "$gdb_log"
+              if grep -q 'Program received signal SIGILL' "$gdb_log"; then
+                echo 'Symbolized SIGILL location and stack:'
+                grep -E 'Program received signal SIGILL|^rip[[:space:]]|^#([0-9]+)|^=>|^   0x| in section |No stack' "$gdb_log" | head -n 80 || true
+              else
+                echo 'Batch debugger rerun did not reproduce SIGILL.'
+              fi
+            else
+              echo 'gdb was unavailable; no debugger stack was collected.'
             fi
+            exit "$test_status"
+          fi
+          if ((test_status != 0)); then
             exit "$test_status"
           fi
           WAFEX_GUEST_IR_TEST_DIR=/tmp/wafex-guest-ir-test \
             WAFEX_GUEST_IR_BIN=build-fex-ir/TestGuestIR \
             node --test test/guest-ir-v8.test.mjs test/guest-elf-v8.test.mjs
           scripts/check-elf-reference.sh build-fex-ir/Bin/WasmIRProbe
+          node test/vector-shift-vpmulhrsw.mjs build-fex-ir/Bin/WasmIRProbe "$RUNNER_TEMP/vpmulhrsw"
 
       - uses: actions/cache/save@v4
         if: always() && !cancelled() && steps.host-cache.outputs.cache-hit != 'true' && steps.host-cache.outputs.cache-primary-key != ''
@@ -425,10 +483,22 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '25.9.0'
+      - name: Install the matching wasm64 compiler and linker for freestanding runtime objects
+        if: needs.plan.outputs.snapshot == 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key -o "$RUNNER_TEMP/llvm.asc"
+          gpg --show-keys --with-colons "$RUNNER_TEMP/llvm.asc" | grep '^fpr:::::::::6084F3CF814B57C1CF12EFD515CF4D18AF4F7421:'
+          sudo install -m644 "$RUNNER_TEMP/llvm.asc" /etc/apt/keyrings/llvm.asc
+          echo 'deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main' |
+            sudo tee /etc/apt/sources.list.d/llvm22.list
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-22 lld-22
+          clang-22 --version
       - name: Build the snapshot compiler and both execution profiles
         if: needs.plan.outputs.snapshot == 'true'
         env:
-          WAFEX_FREESTANDING_CC: clang
+          WAFEX_FREESTANDING_CC: /usr/bin/clang-22
           WAFEX_SNAPSHOT_JOBS: '3'
           WAFEX_SNAPSHOT_CCACHE: '1'
         run: |
@@ -443,11 +513,20 @@ jobs:
         run: |
           set -euo pipefail
           pkg="$RUNNER_TEMP/snapshot"
+          # Check actual indirect calls before any memory32/table32 lowering.
+          # Old wasm64 objects can contain i32 selectors even in a table64 link.
+          /usr/lib/llvm-22/bin/wasm-ld -mwasm64 --no-entry --no-gc-sections --allow-undefined \
+            "$pkg"/{dispatch,executor,codecache,codecache_adapter}.o -o "$RUNNER_TEMP/indirect.wasm"
+          node -e 'new WebAssembly.Module(require("node:fs").readFileSync(process.argv[1]))' "$RUNNER_TEMP/indirect.wasm"
           mkdir -p "$RUNNER_TEMP/checks"
           node test/snapshot-span-permissions.mjs --pkg "$pkg" --out "$RUNNER_TEMP/checks/permissions.json"
           node test/snapshot-span-aliases.mjs --pkg "$pkg" --out "$RUNNER_TEMP/checks/aliases.json"
           node test/mem32-snapshot-smoke.mjs --pkg "$pkg"
-          node test/snapshot-call-budget.mjs "$pkg/compiler.wasm"
+          node test/snapshot-call-boundaries.mjs "$pkg/compiler.wasm"
+          node test/snapshot-addr32-rep-wrap.mjs "$pkg/compiler.wasm" | tee "$RUNNER_TEMP/checks/addr32-rep.json"
+          node test/snapshot-indirect-call.mjs "$pkg/compiler.wasm" --require-two-way
+          node test/snapshot-compiler-marker-count.mjs "$pkg/compiler.wasm" --require-compact
+          node test/benchmark-snapshot-markers.mjs "$pkg/compiler.wasm" | tee "$RUNNER_TEMP/checks/markers.json"
           node test/snapshot-shift-constant.mjs "$pkg/compiler.wasm"
           git rev-parse HEAD > "$pkg/revisions.txt"
           git -C External/FEX rev-parse HEAD >> "$pkg/revisions.txt"
@@ -801,7 +880,9 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
           SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PLAN_BASE: ${{ needs.plan.outputs.base }}
+          PLAN_FALLBACK: ${{ needs.plan.outputs.fallback }}
         run: |
           python3 - <<'PY'
           import json, os
@@ -809,7 +890,7 @@ jobs:
           enabled = set(json.loads(results['plan']['outputs'].get('required') or '[]')) | {'plan'}
           failed = enabled - set(results)
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
-              for key in ('SOURCE', 'BASE', 'GITHUB_SHA'):
+              for key in ('SOURCE', 'EVENT_BASE', 'PLAN_BASE', 'PLAN_FALLBACK', 'GITHUB_SHA'):
                   print(f"- {key} `{os.getenv(key)}`", file=out)
               for name, job in results.items():
                   expected = 'success' if name in enabled else 'skipped'

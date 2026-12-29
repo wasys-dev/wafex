@@ -204,23 +204,6 @@ namespace {
     EmitSSEArithmeticExceptionIf(Context, WasmScratchLocal1);
   }
 
-  void EmitCheckDefaultMXCSR(LoweringContext& Context) {
-    auto& Function = Context.Function;
-    if (Context.HasHoistedDefaultMxcsr) {
-      Function.LocalGet(WasmDefaultMxcsrLocal);
-      Function.I32WrapI64();
-      Function.I32Const(1);
-      Function.I32Eq();
-      return;
-    }
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR for vector float reduction fast-path");
-    Function.I64Const(0xFFC0);
-    Function.I64And();
-    Function.I64Const(0x1F80);
-    Function.I64Eq();
-  }
-
   void EmitVectorFloatAddPSSE(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, const IR::IROp_VFAddP* Op) {
     const bool IsF32 = IROp->ElementSize == IR::OpSize::i32Bit;
     const uint32_t Import = RequireSSEFloatImport(Context, IsF32, "VFAddP");
@@ -260,10 +243,9 @@ namespace {
       return;
     }
 
-    EmitCheckDefaultMXCSR(Context);
-    Function.IfLikely();
-    EmitFastBody();
-    Function.Else();
+    // Non-NativeFloatMath SSE HADDPS/HADDPD must preserve sticky MXCSR flags
+    // (IE/DE/OE/UE/PE), NaN payloads, and tiny-before-rounding underflow under
+    // 0x1F80 and 0x9FC0, so always execute through the exact scalar helpers.
     if (Context.FastMem != nullptr) {
       EmitVectorValue(Function, Context.IR, Op->VectorLower, Context.GuestEntry);
       Function.LocalSet(WasmSystemVectorLocal);
@@ -290,47 +272,8 @@ namespace {
         Function.LocalGet(WasmSystemVectorLocal);
         Function.LocalSet(VectorFloatReductionDestinationLocal(CodeNode));
       }
-      Function.End();
       return;
     }
-    // x86 haddps/haddpd under MXCSR=0x9FC0 apply DAZ to inputs and FTZ to outputs.
-    EmitCheckFtzDazMXCSR(Context);
-    Function.IfLikely();
-    if (!DeadResult) {
-      EmitVectorValue(Function, Context.IR, Op->VectorLower, Context.GuestEntry);
-      Function.LocalSet(WasmSystemVectorLocal);
-      EmitVectorValue(Function, Context.IR, Op->VectorUpper, Context.GuestEntry);
-      Function.LocalSet(WasmSecondaryVectorLocal);
-      EmitFlushSubnormals(Context, WasmSystemVectorLocal, IsF32);
-      Function.LocalSet(WasmSystemVectorLocal);
-      EmitFlushSubnormals(Context, WasmSecondaryVectorLocal, IsF32);
-      Function.LocalSet(WasmSecondaryVectorLocal);
-      if (IsF32) {
-        static constexpr std::array<uint8_t, 16> EvenF32 {0, 1, 2, 3, 8, 9, 10, 11, 16, 17, 18, 19, 24, 25, 26, 27};
-        static constexpr std::array<uint8_t, 16> OddF32 {4, 5, 6, 7, 12, 13, 14, 15, 20, 21, 22, 23, 28, 29, 30, 31};
-        Function.LocalGet(WasmSystemVectorLocal);
-        Function.LocalGet(WasmSecondaryVectorLocal);
-        Function.I8x16Shuffle(EvenF32);
-        Function.LocalGet(WasmSystemVectorLocal);
-        Function.LocalGet(WasmSecondaryVectorLocal);
-        Function.I8x16Shuffle(OddF32);
-        Function.F32x4Add();
-      } else {
-        static constexpr std::array<uint8_t, 16> EvenF64 {0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23};
-        static constexpr std::array<uint8_t, 16> OddF64 {8, 9, 10, 11, 12, 13, 14, 15, 24, 25, 26, 27, 28, 29, 30, 31};
-        Function.LocalGet(WasmSystemVectorLocal);
-        Function.LocalGet(WasmSecondaryVectorLocal);
-        Function.I8x16Shuffle(EvenF64);
-        Function.LocalGet(WasmSystemVectorLocal);
-        Function.LocalGet(WasmSecondaryVectorLocal);
-        Function.I8x16Shuffle(OddF64);
-        Function.F64x2Add();
-      }
-      Function.LocalSet(WasmSystemVectorLocal);
-      EmitFlushSubnormals(Context, WasmSystemVectorLocal, IsF32);
-      Function.LocalSet(VectorFloatReductionDestinationLocal(CodeNode));
-    }
-    Function.Else();
 
     if (!DeadResult) {
       Function.V128Const(ZeroVector);
@@ -375,8 +318,6 @@ namespace {
       Function.LocalGet(WasmSystemVectorLocal);
       Function.LocalSet(VectorFloatReductionDestinationLocal(CodeNode));
     }
-    Function.End();
-    Function.End();
   }
 
   void EmitVectorFloatAddVSSE(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, const IR::IROp_VFAddV* Op) {
@@ -424,10 +365,9 @@ namespace {
       return;
     }
 
-    EmitCheckDefaultMXCSR(Context);
-    Function.IfLikely();
-    EmitFastBody();
-    Function.Else();
+    // Non-NativeFloatMath SSE VFAddV must preserve sticky MXCSR flags
+    // (IE/DE/OE/UE/PE), NaN payloads, and tiny-before-rounding underflow under
+    // 0x1F80 and 0x9FC0, so always execute through the exact scalar helpers.
     if (Context.FastMem != nullptr) {
       EmitVectorValue(Function, Context.IR, Op->Vector, Context.GuestEntry);
       Function.LocalSet(WasmSystemVectorLocal);
@@ -451,7 +391,6 @@ namespace {
         Function.LocalGet(WasmSystemVectorLocal);
         Function.LocalSet(VectorFloatReductionDestinationLocal(CodeNode));
       }
-      Function.End();
       return;
     }
 
@@ -493,7 +432,6 @@ namespace {
       Function.LocalGet(WasmSystemVectorLocal);
       Function.LocalSet(VectorFloatReductionDestinationLocal(CodeNode));
     }
-    Function.End();
   }
 
   void EmitVectorFloatAddP(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -652,33 +590,7 @@ __attribute__((minsize)) WasmCompiledInternalHelper BuildVectorFloatAddPSlowHelp
 
   Fn.LocalGet(State);
   Require(Fn.I64Load32U(MXCSROffset, 2), "Wasm64 VFAddP helper load MXCSR");
-  Fn.LocalTee(OrigMx);
-  Fn.I64Const(0xFFC0);
-  Fn.I64And();
-  Fn.I64Const(0x9FC0);
-  Fn.I64Eq();
-  Fn.IfLikely();
-  EmitFlushSubnormalsToZero(Fn, VecL, IsF32);
-  Fn.LocalSet(VecL);
-  EmitFlushSubnormalsToZero(Fn, VecU, IsF32);
-  Fn.LocalSet(VecU);
-  if (IsF32) {
-    static constexpr std::array<uint8_t, 16> EvenF32 {0, 1, 2, 3, 8, 9, 10, 11, 16, 17, 18, 19, 24, 25, 26, 27};
-    static constexpr std::array<uint8_t, 16> OddF32 {4, 5, 6, 7, 12, 13, 14, 15, 20, 21, 22, 23, 28, 29, 30, 31};
-    Fn.LocalGet(VecL); Fn.LocalGet(VecU); Fn.I8x16Shuffle(EvenF32);
-    Fn.LocalGet(VecL); Fn.LocalGet(VecU); Fn.I8x16Shuffle(OddF32);
-    Fn.F32x4Add();
-  } else {
-    static constexpr std::array<uint8_t, 16> EvenF64 {0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23};
-    static constexpr std::array<uint8_t, 16> OddF64 {8, 9, 10, 11, 12, 13, 14, 15, 24, 25, 26, 27, 28, 29, 30, 31};
-    Fn.LocalGet(VecL); Fn.LocalGet(VecU); Fn.I8x16Shuffle(EvenF64);
-    Fn.LocalGet(VecL); Fn.LocalGet(VecU); Fn.I8x16Shuffle(OddF64);
-    Fn.F64x2Add();
-  }
-  Fn.LocalSet(Res);
-  EmitFlushSubnormalsToZero(Fn, Res, IsF32);
-  Fn.Return();
-  Fn.End();
+  Fn.LocalSet(OrigMx);
 
   Fn.LocalGet(State);
   Require(Fn.I64Load(SignalRestoreGenOffset), "Wasm64 VFAddP helper snapshot signal gen");

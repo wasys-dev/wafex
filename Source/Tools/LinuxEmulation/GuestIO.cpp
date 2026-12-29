@@ -443,9 +443,14 @@ uint64_t GuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Ad
     if (!IsValidIdentityRange(Address, static_cast<std::size_t>(Count))) {
       return ErrorResult(EFAULT);
     }
+    errno = 0;
     const ssize_t Result =
       HostReadOperation(HostFD(FD), reinterpret_cast<void*>(static_cast<uintptr_t>(Address)), static_cast<std::size_t>(Count));
-    return Result < 0 ? ErrorResult(errno) : static_cast<uint64_t>(Result);
+    if (Result < 0) {
+      const int HostError = errno;
+      return ErrorResult(HostError != 0 ? HostError : EIO);
+    }
+    return static_cast<uint64_t>(Result);
   }
 
   std::size_t Amount {};
@@ -576,9 +581,11 @@ uint64_t GuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
   if (!Buffer) {
     return ErrorResult(ENOMEM);
   }
+  errno = 0;
   const ssize_t Result = HostReadOperation(ReadFD, Buffer, Amount);
   if (Result < 0) {
-    return ErrorResult(errno);
+    const int HostError = errno;
+    return ErrorResult(HostError != 0 ? HostError : EIO);
   }
   if (static_cast<uint64_t>(Result) > Amount) {
     return ErrorResult(EIO);
@@ -596,7 +603,7 @@ uint64_t GuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
       return Copied == 0 ? ErrorResult(EFAULT) : static_cast<uint64_t>(Copied);
     }
     const uint64_t GuestAddress = Address + Copied;
-    if (GuestAddress > UINTPTR_MAX) {
+    if (GuestAddress == 0 || GuestAddress > UINTPTR_MAX) {
       return Copied == 0 ? ErrorResult(EFAULT) : static_cast<uint64_t>(Copied);
     }
 
@@ -627,9 +634,14 @@ uint64_t GuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
     if (!IsValidIdentityRange(Address, static_cast<std::size_t>(Count))) {
       return ErrorResult(EFAULT);
     }
+    errno = 0;
     const ssize_t Result =
       HostWriteOperation(HostFD(FD), reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), static_cast<std::size_t>(Count));
-    return Result < 0 ? ErrorResult(errno) : static_cast<uint64_t>(Result);
+    if (Result < 0) {
+      const int HostError = errno;
+      return ErrorResult(HostError != 0 ? HostError : EIO);
+    }
+    return static_cast<uint64_t>(Result);
   }
 
   std::size_t Amount {};
@@ -783,9 +795,11 @@ uint64_t GuestPwrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t 
   }
   if (Amount == 0) {
     std::byte DummyBuffer {};
+    errno = 0;
     const ssize_t Result = HostWriteOperation(HostFD(FD), &DummyBuffer, 0);
     if (Result < 0) {
-      return ErrorResult(errno);
+      const int HostError = errno;
+      return ErrorResult(HostError != 0 ? HostError : EIO);
     }
     return Result == 0 ? 0 : ErrorResult(EIO);
   }

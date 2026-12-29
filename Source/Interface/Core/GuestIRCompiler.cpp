@@ -316,6 +316,9 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
   uint32_t WasmMaskALU = 0;
   uint32_t TotalOps = 0;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
+  const bool PostDispatchSnapshot = IsPost && dispatch_snapshot();
+  const bool EmitPostSnapshotMarkers = EmitSnapshotMarkers && PostDispatchSnapshot && memory_snapshot();
+  const bool RecordPostSnapshotOperations = PostDispatchSnapshot && report_snapshot_operations();
   // Track only the flag writers admitted by the straight-line memory
   // profile. FEX normalizes carry at ordinary exits, after a possible miss.
   bool NormalizeCarry = false;
@@ -328,30 +331,30 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
       (void)CodeNode;
       ++TotalOps;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
-      if (IsPost && dispatch_snapshot()) {
-        if (EmitSnapshotMarkers && memory_snapshot()) {
-          switch (Op->Op) {
-          case FEXCore::IR::OP_ANDWITHFLAGS:
-          case FEXCore::IR::OP_TESTNZ:
-          case FEXCore::IR::OP_ADDWITHFLAGS: NormalizeCarry = true; break;
-          case FEXCore::IR::OP_SUBWITHFLAGS: NormalizeCarry = false; break;
-          case FEXCore::IR::OP_CARRYINVERT: NormalizeCarry = !NormalizeCarry; break;
-          case FEXCore::IR::OP_RMIFNZCV:
-            if ((IR.GetOp<FEXCore::IR::IROp_RmifNZCV>(CodeNode)->Mask & 0x2u) != 0) {
-              NormalizeCarry = false;
-            }
-            break;
-          case FEXCore::IR::OP_GUESTOPCODE:
-            if (ExpectedDecoded != 0 && EmittedMarkers == ExpectedDecoded &&
-                IsDanglingExitMarker(IR, BlockNode, CodeNode)) {
-              break;
-            }
-            record_snapshot_marker(IR.GetOp<FEXCore::IR::IROp_GuestOpcode>(CodeNode)->GuestEntryOffset, NormalizeCarry);
-            ++EmittedMarkers;
-            break;
-          default: break;
+      if (EmitPostSnapshotMarkers) {
+        switch (Op->Op) {
+        case FEXCore::IR::OP_ANDWITHFLAGS:
+        case FEXCore::IR::OP_TESTNZ:
+        case FEXCore::IR::OP_ADDWITHFLAGS: NormalizeCarry = true; break;
+        case FEXCore::IR::OP_SUBWITHFLAGS: NormalizeCarry = false; break;
+        case FEXCore::IR::OP_CARRYINVERT: NormalizeCarry = !NormalizeCarry; break;
+        case FEXCore::IR::OP_RMIFNZCV:
+          if ((IR.GetOp<FEXCore::IR::IROp_RmifNZCV>(CodeNode)->Mask & 0x2u) != 0) {
+            NormalizeCarry = false;
           }
+          break;
+        case FEXCore::IR::OP_GUESTOPCODE:
+          if (ExpectedDecoded != 0 && EmittedMarkers == ExpectedDecoded &&
+              IsDanglingExitMarker(IR, BlockNode, CodeNode)) {
+            break;
+          }
+          record_snapshot_marker(IR.GetOp<FEXCore::IR::IROp_GuestOpcode>(CodeNode)->GuestEntryOffset, NormalizeCarry);
+          ++EmittedMarkers;
+          break;
+        default: break;
         }
+      }
+      if (RecordPostSnapshotOperations) {
         const auto Name = FEXCore::IR::GetName(Op->Op);
         record_snapshot_op(Name.data(), Name.size());
       }
@@ -413,6 +416,7 @@ struct GuestIRCompiler::Impl {
   FEXCore::Context::ContextImpl* CtxImpl {nullptr};
   FEXCore::Core::InternalThreadState* Thread {nullptr};
   std::vector<HostMapping> HostMappings;
+  FEXCore::Core::CPUState::gdt_segment GDT[32] {};
   bool X86GdtInitialized {false};
 
   bool EnsureMappedX86Region(uint64_t BasePC, const uint8_t* Code, size_t CodeSize, std::string& OutError) {
@@ -431,17 +435,37 @@ struct GuestIRCompiler::Impl {
     Thread->FrontendDecoder->ResetExecutableRangeCache();
     return true;
 #else
-    for (const auto& M : HostMappings) {
-      if (M.BasePC == BasePC && M.CodeSize >= CodeSize) {
-        return true;
+    // Reuse the allocation, not the preceding region's instruction bytes.
+    // HostMappings and the decoder's executable ranges are appended together.
+    for (size_t I = 0; I < HostMappings.size(); ++I) {
+      auto& M = HostMappings[I];
+      if (M.BasePC != BasePC) continue;
+      const size_t Offset = static_cast<size_t>(BasePC & 4095ULL);
+      if (Offset > M.MapLen || CodeSize > M.MapLen - Offset) {
+        OutError = "Replacement x86 region exceeds its host mapping";
+        return false;
       }
+      auto* Dest = static_cast<uint8_t*>(M.MapAddr) + Offset;
+      std::memmove(Dest, Code, CodeSize);
+      if (CodeSize < M.CodeSize) {
+        std::memset(Dest + CodeSize, 0, M.CodeSize - CodeSize);
+      }
+      M.CodeSize = CodeSize;
+      SyscallHandler.Ranges[I].Size = CodeSize;
+      Thread->FrontendDecoder->ResetExecutableRangeCache();
+      return true;
+    }
+    if (CodeSize > UINT64_MAX - BasePC || BasePC + CodeSize > UINT64_MAX - 4095ULL) {
+      OutError = "Invalid x86 region extent";
+      return false;
     }
     const uint64_t PageBase = BasePC & ~4095ULL;
     const uint64_t PageEnd = (BasePC + CodeSize + 4095ULL) & ~4095ULL;
     const size_t MapLen = static_cast<size_t>(PageEnd - PageBase);
     void* Mapped = mmap(reinterpret_cast<void*>(PageBase), MapLen, PROT_READ | PROT_WRITE,
                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-    if (Mapped == MAP_FAILED) {
+    if (Mapped == MAP_FAILED || reinterpret_cast<uintptr_t>(Mapped) != PageBase) {
+      if (Mapped != MAP_FAILED) munmap(Mapped, MapLen);
       OutError = "mmap(MAP_FIXED_NOREPLACE) failed for x86_64 guest region";
       return false;
     }
@@ -454,7 +478,6 @@ struct GuestIRCompiler::Impl {
 
   void EnsureX86Gdt() {
     if (X86GdtInitialized || !Thread || !Thread->CurrentFrame) return;
-    static FEXCore::Core::CPUState::gdt_segment GDT[32] {};
     auto* Frame = Thread->CurrentFrame;
     Frame->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = GDT;
     Frame->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = GDT;
@@ -516,6 +539,42 @@ struct GuestIRCompiler::Impl {
     FEXCore::Config::Shutdown();
   }
 
+  struct DirectCallSite {
+    uint32_t Instructions {};
+    uint32_t Bytes {};
+    uint64_t Target {};
+  };
+
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  // A trailing E8 byte alone is ambiguous: it can be part of a displacement
+  // or immediate. Require a post-RA instruction boundary at exactly end - 5.
+  void FindDirectCall(const GuestRegionSpec& Region, const FEXCore::IR::IRListView& View,
+                      DirectCallSite& Site) {
+    const auto& Blocks = Thread->FrontendDecoder->GetDecodedBlockInfo()->Blocks;
+    if (Blocks.empty()) return;
+    const auto& B = Blocks.front();
+    if (B.Entry != Region.EntryPC || B.NumInstructions == 0 || B.NumInstructions >= 50 ||
+        B.Size < 5 || B.Size > Region.CodeSize || B.Entry < Region.BasePC ||
+        B.Entry - Region.BasePC > Region.CodeSize - B.Size) return;
+    const auto Offset = B.Size - 5;
+    const auto* Call = Region.Code + (B.Entry - Region.BasePC) + Offset;
+    if (*Call != 0xe8) return;
+    for (auto [Block, Header] : View.GetBlocks()) {
+      (void)Header;
+      for (auto [Node, Op] : View.GetCode(Block)) {
+        if (Op->Op != FEXCore::IR::OP_GUESTOPCODE ||
+            View.GetOp<FEXCore::IR::IROp_GuestOpcode>(Node)->GuestEntryOffset != Offset) continue;
+        int32_t Disp {};
+        std::memcpy(&Disp, Call + 1, sizeof(Disp));
+        const auto Target = B.Entry + B.Size + static_cast<uint64_t>(static_cast<int64_t>(Disp));
+        if (Target >= (1ULL << 47)) return;
+        Site = {static_cast<uint32_t>(B.NumInstructions), static_cast<uint32_t>(B.Size), Target};
+        return;
+      }
+    }
+  }
+#endif
+
   bool CompileSingleRegionIR(
       FEXCore::GuestArch Arch,
       const GuestRegionSpec& Region,
@@ -526,7 +585,8 @@ struct GuestIRCompiler::Impl {
       std::string& OutError,
       bool EnableMultiblock = false,
       uint32_t* OutDecodedBytes = nullptr,
-      bool Compat32 = false) {
+      bool Compat32 = false,
+      [[maybe_unused]] DirectCallSite* CallSite = nullptr) {
     if (OutDecodedBytes) {
       *OutDecodedBytes = 0u;
     }
@@ -568,30 +628,32 @@ struct GuestIRCompiler::Impl {
 #endif
         }
       } MBGuard(CtxImpl, EnableMultiblock);
-      struct Compat32Guard {
-        FEXCore::Context::ContextImpl* Ctx {nullptr};
-        bool Prev {true};
-        Compat32Guard(FEXCore::Context::ContextImpl* C, bool Enable) : Ctx(C) {
+      // FEX decodes from CS.L, then checks the decoded mode against the
+      // context in BeginFunction. Keep both in sync, including prefix retries.
+      struct DecodeModeGuard {
+        FEXCore::Context::ContextImpl* Ctx;
+        FEXCore::Core::CPUState::gdt_segment& Code;
+        bool PreviousMode;
+        FEXCore::Core::CPUState::gdt_segment PreviousCode;
+
+        DecodeModeGuard(FEXCore::Context::ContextImpl* C, FEXCore::Core::CPUState::gdt_segment& Segment, bool Compat)
+          : Ctx(C), Code(Segment), PreviousMode(C->Config.Is64BitMode()), PreviousCode(Segment) {
 #if defined(ARCHITECTURE_wasm64)
-          if (Ctx && Enable) {
-            Prev = Ctx->Config.Is64BitMode();
-            Ctx->Config.Is64BitMode.Set(false);
-          } else {
-            Ctx = nullptr;
-          }
+          Ctx->Config.Is64BitMode.Set(!Compat);
+          Code.L = !Compat;
+          Code.D = Compat;
 #else
-          (void)Enable;
-          Ctx = nullptr;
+          (void)Compat;
 #endif
         }
-        ~Compat32Guard() {
+
+        ~DecodeModeGuard() {
 #if defined(ARCHITECTURE_wasm64)
-          if (Ctx) {
-            Ctx->Config.Is64BitMode.Set(Prev);
-          }
+          Code = PreviousCode;
+          Ctx->Config.Is64BitMode.Set(PreviousMode);
 #endif
         }
-      } C32Guard(CtxImpl, Compat32);
+      } ModeGuard(CtxImpl, GDT[FEXCore::Core::CPUState::DEFAULT_USER_CS], Compat32);
       Thread->CurrentFrame->State.rip = Region.EntryPC;
       Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, Region.EntryPC, Region.MaxInstructions);
       auto Generated = CtxImpl->GenerateIR(Thread, Region.EntryPC, false, Region.MaxInstructions);
@@ -610,7 +672,7 @@ struct GuestIRCompiler::Impl {
           if (Count > 1 && Count <= Region.MaxInstructions) {
             auto Prefix = Region;
             Prefix.MaxInstructions = Count - 1;
-            return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes);
+            return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes, Compat32, CallSite);
           }
           if (Count == 1 && Region.CodeSize < 15 && Region.CodeSize == 4096 - (Region.EntryPC & 4095)) {
             request_snapshot_page();
@@ -698,7 +760,7 @@ struct GuestIRCompiler::Impl {
         if (Limit < OutDecodedInsns) {
           auto Prefix = Region;
           Prefix.MaxInstructions = Limit;
-          return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes);
+          return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes, Compat32, CallSite);
         }
       }
 #endif
@@ -710,6 +772,16 @@ struct GuestIRCompiler::Impl {
 #if defined(WAFEX_SNAPSHOT_COMPILER)
       if (memory_snapshot() && Thread && Thread->CurrentFrame) {
         BlockImports.NamedVectorConstants = Thread->CurrentFrame->Pointers.NamedVectorConstants;
+      }
+#endif
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+      if (CallSite && !Compat32 && EnableMultiblock && memory_snapshot() && snapshot_branch_page_allowed()) {
+        FindDirectCall(Region, *Generated.IRView, *CallSite);
+        if (CallSite->Instructions) {
+          // An unstaged cross-page target needs Linux permission. Avoid
+          // lowering a caller module that would be discarded on status 5.
+          if (snapshot_try_request_branch_page(CallSite->Target)) return false;
+        }
       }
 #endif
       OutCompilation = FEXCore::CPU::CompileWasm64IR(
@@ -1211,10 +1283,12 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   GuestRegionSpec Spec {Code, CodeSize, BasePC, EntryPC, MaxInstructions, IsThumb};
   Spec.LiveSpecGPRs.assign(LiveSpecGPRs.begin(), LiveSpecGPRs.end());
   FEXCore::CPU::Wasm64IRCompileResult Compilation;
+  Impl::DirectCallSite CallSite {};
   if (!Impl_->CompileSingleRegionIR(
           Arch, Spec, Imports,
           Result.DecodedInstructions, &Result.Telemetry, Compilation, Result.Error,
-          EnableMultiblock && Arch == FEXCore::GuestArch::X86_64, &Result.DecodedBytes)) {
+          EnableMultiblock && Arch == FEXCore::GuestArch::X86_64, &Result.DecodedBytes, Compat32,
+          EnableTailChaining ? &CallSite : nullptr)) {
     return Result;
   }
 
@@ -1223,36 +1297,16 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   // Reuses CompileBatchRegionsExternalMM([Caller, Leaf, Cont]) with direct intra-module
   // return_call $Leaf and return_call $Cont while preserving literal `push fallthroughPC`
   // so any #PF inside the leaf sees exact RSP = RSP0 - 8 and [RSP] == fallthroughPC.
-  if (memory_snapshot() && EnableMultiblock && EnableTailChaining &&
+  if (memory_snapshot() && !Compat32 && EnableMultiblock && EnableTailChaining &&
       Arch == FEXCore::GuestArch::X86_64 && snapshot_branch_page_allowed() &&
       !snapshot_has_branch_page_request() &&
       Impl_->Thread && Impl_->Thread->FrontendDecoder) {
-    const auto& DecBlocks = Impl_->Thread->FrontendDecoder->GetDecodedBlockInfo()->Blocks;
-    uint32_t CallerInsns = 0;
-    uint32_t CallerBytes = 0;
-    size_t CallOff = 0;
-    bool FoundDirectCall = false;
-    if (!DecBlocks.empty()) {
-      const auto& B0 = DecBlocks[0];
-      if (B0.Entry == EntryPC && B0.NumInstructions >= 1u && B0.NumInstructions < 50u &&
-          B0.Size >= 5u && B0.Size <= CodeSize && EntryPC >= BasePC &&
-          EntryPC - BasePC <= CodeSize - B0.Size) {
-        const size_t Off = static_cast<size_t>((EntryPC - BasePC) + B0.Size - 5u);
-        if (Code[Off] == 0xE8u) {
-          CallerInsns = B0.NumInstructions;
-          CallerBytes = static_cast<uint32_t>(B0.Size);
-          CallOff = Off;
-          FoundDirectCall = true;
-        }
-      }
-    }
-    if (FoundDirectCall) {
-      int32_t RelDisp = 0;
-      std::memcpy(&RelDisp, Code + CallOff + 1u, 4);
+    if (CallSite.Instructions) {
+      const uint32_t CallerInsns = CallSite.Instructions;
+      const uint32_t CallerBytes = CallSite.Bytes;
       const uint64_t FallthroughPC = EntryPC + CallerBytes;
-      const int64_t TargetSigned = static_cast<int64_t>(FallthroughPC) + static_cast<int64_t>(RelDisp);
-      if (TargetSigned >= 0 && static_cast<uint64_t>(TargetSigned) < (1ULL << 47)) {
-        const uint64_t TargetPC = static_cast<uint64_t>(TargetSigned);
+      const uint64_t TargetPC = CallSite.Target;
+      {
         const uint64_t P1Base = EntryPC & ~4095ULL;
         const uint64_t TargetPage = TargetPC & ~4095ULL;
         const int64_t DeltaPages =
@@ -1264,12 +1318,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
           size_t P2Size = 0;
           const bool HasP2 = snapshot_get_page2(&P2Base, &P2Size);
           const uint8_t* P2Ptr = HasP2 ? snapshot_get_page2_ptr() : nullptr;
-          if (!SamePage && !HasP2) {
-            if (snapshot_try_request_branch_page(TargetPC)) {
-              Result.Success = false;
-              return Result;
-            }
-          } else {
+          if (SamePage || HasP2) {
             const uint8_t* LeafBuf = SamePage ? Code : P2Ptr;
             const uint64_t LeafBufBase = SamePage ? BasePC : P2Base;
             const size_t LeafBufSize = SamePage ? CodeSize : P2Size;

@@ -57,16 +57,31 @@ int main() {
 
   // 7. SoftFloat-3e bit mapping: inexact=1->PM(32), underflow=2->UM(16), overflow=4->OM(8), infinite=8->ZM(4), invalid=16->IM(1).
   ResetFlags(Frame);
-  assert(!SignalSoftFloatUnmasked(&Frame, 0x037F, 0x1F)); // All masked
-  assert(Frame.State.flags[X87FLAG_ES_LOC] == 0);
+  assert(!SignalSoftFloatUnmasked(&Frame, 0x037F, 0x1F)); // All masked: sticky flags still recorded
+  assert(Frame.State.flags[X87FLAG_IE_LOC] == 1 && Frame.State.flags[X87FLAG_DE_LOC] == 0 &&
+         Frame.State.flags[X87FLAG_ZE_LOC] == 1 && Frame.State.flags[X87FLAG_OE_LOC] == 1 &&
+         Frame.State.flags[X87FLAG_UE_LOC] == 1 && Frame.State.flags[X87FLAG_PE_LOC] == 1 &&
+         Frame.State.flags[X87FLAG_ES_LOC] == 0 && Frame.State.flags[X87FLAG_B_LOC] == 0);
+
+  ResetFlags(Frame);
+  assert(!SignalSoftFloatUnmasked(&Frame, 0x0340, 0)); // Zero flags with all exceptions unmasked
+  assert(Frame.State.flags[X87FLAG_IE_LOC] == 0 && Frame.State.flags[X87FLAG_ZE_LOC] == 0 &&
+         Frame.State.flags[X87FLAG_OE_LOC] == 0 && Frame.State.flags[X87FLAG_UE_LOC] == 0 &&
+         Frame.State.flags[X87FLAG_PE_LOC] == 0 && Frame.State.flags[X87FLAG_ES_LOC] == 0 &&
+         Frame.State.flags[X87FLAG_B_LOC] == 0);
 
   ResetFlags(Frame);
   assert(SignalSoftFloatUnmasked(&Frame, 0x037B, 8)); // infinite=8 vs ZM=4
-  assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+  assert(Frame.State.flags[X87FLAG_ZE_LOC] == 1 && Frame.State.flags[X87FLAG_IE_LOC] == 0 &&
+         Frame.State.flags[X87FLAG_OE_LOC] == 0 && Frame.State.flags[X87FLAG_UE_LOC] == 0 &&
+         Frame.State.flags[X87FLAG_PE_LOC] == 0 &&
+         Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
 
   ResetFlags(Frame);
-  assert(SignalSoftFloatUnmasked(&Frame, 0x0377, 4)); // overflow=4 vs OM=8
-  assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+  assert(SignalSoftFloatUnmasked(&Frame, 0x0377, 4 | 1)); // overflow=4|inexact=1 vs OM=8, PM=32
+  assert(Frame.State.flags[X87FLAG_OE_LOC] == 1 && Frame.State.flags[X87FLAG_PE_LOC] == 1 &&
+         Frame.State.flags[X87FLAG_ZE_LOC] == 0 && Frame.State.flags[X87FLAG_UE_LOC] == 0 &&
+         Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
 
   // 8. UnsupportedA with unmasked IM -> IE=1, ES=1, B=1, ReturnIndefinite=false;
   //    Ordered DenormalB with masked vs unmasked DM; underflow=2 (UM) / invalid=16 (IM) / inexact=1 (PM).
@@ -85,16 +100,23 @@ int main() {
          Frame.State.flags[X87FLAG_B_LOC] == 1);
 
   ResetFlags(Frame);
-  assert(SignalSoftFloatUnmasked(&Frame, 0x036F, 2)); // underflow=2 vs UM=16
-  assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+  assert(SignalSoftFloatUnmasked(&Frame, 0x036F, 2 | 1)); // underflow=2|inexact=1 vs UM=16, PM=32
+  assert(Frame.State.flags[X87FLAG_UE_LOC] == 1 && Frame.State.flags[X87FLAG_PE_LOC] == 1 &&
+         Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
 
   ResetFlags(Frame);
   assert(SignalSoftFloatUnmasked(&Frame, 0x035F, 1)); // inexact=1 vs PM=32
-  assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+  assert(Frame.State.flags[X87FLAG_PE_LOC] == 1 && Frame.State.flags[X87FLAG_UE_LOC] == 0 &&
+         Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
 
   ResetFlags(Frame);
   assert(SignalSoftFloatUnmasked(&Frame, 0x037E, 16)); // invalid=16 vs IM=1
-  assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+  assert(Frame.State.flags[X87FLAG_IE_LOC] == 1 && Frame.State.flags[X87FLAG_ES_LOC] == 1 &&
+         Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+  // Sticky preservation: a subsequent call with 0 flags must keep prior sticky bits set.
+  assert(!SignalSoftFloatUnmasked(&Frame, 0x037F, 0));
+  assert(Frame.State.flags[X87FLAG_IE_LOC] == 1);
 
   // 9. Verify JIT SoftFloatOps, SoftFloatCompareOps, SoftFloatIntegerOps, SoftFloatUnaryOps, and SSEExceptionOps guards.
   {

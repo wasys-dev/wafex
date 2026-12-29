@@ -389,6 +389,7 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
       auto Victims = Runtime->Transport.SelectEvictionSlots();
       if (!Victims.empty()) {
         std::sort(Victims.begin(), Victims.end());
+        Victims.erase(std::unique(Victims.begin(), Victims.end()), Victims.end());
         auto& Lookup = *Thread->LookupCache;
         // The transport selected whole generations at a quiescent point.
         // Remove their current aliases before surrendering any table slots.

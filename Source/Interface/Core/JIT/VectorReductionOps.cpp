@@ -116,6 +116,25 @@ namespace {
     const uint32_t DestinationLocal = VectorDestinationLocal(CodeNode, Operation);
     const uint32_t LaneCount = 128 / Width;
 
+    if (Kind == ReductionKind::Add && Width == 16) {
+      // PSADBW uses this shape for eight unsigned byte differences.
+      // All four widened pair sums fit in i32 even for arbitrary u16 input.
+      // Store only after consuming the source, which may alias the destination.
+      Context.Function.V128Const(ZeroVector);
+      EmitVectorValue(Context.Function, Context.IR, Op->Vector, Context.GuestEntry);
+      Context.Function.I32x4ExtaddPairwiseI16x8U();
+      Context.Function.LocalSet(DestinationLocal);
+      for (uint8_t Lane = 0; Lane < 4; ++Lane) {
+        Context.Function.LocalGet(DestinationLocal);
+        Require(Context.Function.I32x4ExtractLane(Lane), "Wasm64 {} could not extract pair sum", Operation);
+        if (Lane) Context.Function.I32Add();
+      }
+      // replace_lane truncates to the low 16 bits and leaves the other lanes zero.
+      Require(Context.Function.I16x8ReplaceLane(0), "Wasm64 {} could not insert reduced i16 result", Operation);
+      Context.Function.LocalSet(DestinationLocal);
+      return;
+    }
+
     if (Kind == ReductionKind::Add) {
       // Accumulate directly on the Wasm operand stack with a single trailing
       // mask (modular addition commutes with low-bit masking).
@@ -131,6 +150,36 @@ namespace {
         Context.Function.I32WrapI64();
       }
       EmitReplaceLane(Context.Function, Width, 0);
+      Context.Function.LocalSet(DestinationLocal);
+      return;
+    }
+
+    if (Kind == ReductionKind::UnsignedMin && Width == 32) {
+      constexpr std::array<uint8_t, 16> SwapAdjacentDwords {
+        4, 5, 6, 7, 0, 1, 2, 3, 12, 13, 14, 15, 8, 9, 10, 11,
+      };
+      constexpr std::array<uint8_t, 16> SwapDwordPairs {
+        8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7,
+      };
+      constexpr std::array<uint8_t, 16> KeepLowDword {
+        0, 1, 2, 3, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
+      };
+
+      // Reduce four unsigned dwords as two min pairs, then one final pair.
+      // Saving only after the input read keeps in-place VUMinV valid.
+      EmitVectorValue(Context.Function, Context.IR, Op->Vector, Context.GuestEntry);
+      Context.Function.LocalTee(DestinationLocal);
+      Context.Function.LocalGet(DestinationLocal);
+      Context.Function.LocalGet(DestinationLocal);
+      Require(Context.Function.I8x16Shuffle(SwapAdjacentDwords), "Wasm64 {} could not swap adjacent dwords", Operation);
+      Context.Function.I32x4MinU();
+      Context.Function.LocalTee(DestinationLocal);
+      Context.Function.LocalGet(DestinationLocal);
+      Context.Function.LocalGet(DestinationLocal);
+      Require(Context.Function.I8x16Shuffle(SwapDwordPairs), "Wasm64 {} could not swap dword pairs", Operation);
+      Context.Function.I32x4MinU();
+      Context.Function.V128Const(ZeroVector);
+      Require(Context.Function.I8x16Shuffle(KeepLowDword), "Wasm64 {} could not clear upper result lanes", Operation);
       Context.Function.LocalSet(DestinationLocal);
       return;
     }
