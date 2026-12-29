@@ -556,6 +556,54 @@ public:
       LastZExt32ProducerEnd = Body.Size();
     }
   }
+  struct WasmPcReloc {
+    uint32_t ImmOffset = 0;
+    int64_t DeltaFromEntry = 0;
+  };
+  void EnablePcRelocCapture(fextl::vector<WasmPcReloc>* Out) noexcept {
+    PcRelocs = Out;
+    PcRelocDecline = 0;
+  }
+  bool IsPcRelActive() const noexcept {
+    return PcRelocs != nullptr;
+  }
+  void NotePcRelDecline(uint32_t Reason) noexcept {
+    if (PcRelocs != nullptr && PcRelocDecline == 0 && Reason != 0) {
+      PcRelocDecline = Reason;
+    }
+  }
+  uint32_t GetPcRelDecline() const noexcept {
+    return PcRelocDecline;
+  }
+  void I64ConstPcRel(uint64_t TargetPC, uint64_t BaseEntry) {
+    if (__builtin_expect(PcRelocs == nullptr, 1)) {
+      I64Const(std::bit_cast<int64_t>(TargetPC));
+      return;
+    }
+    ResetPeepholeTrackers();
+    LastLocalSetOffset = SIZE_MAX;
+    LastSimpleValOff = SIZE_MAX;
+    LastSimpleValEnd = SIZE_MAX;
+    LastSimpleValPrevWasLocalGet = false;
+    PrevSimpleValLocalGetOff = SIZE_MAX;
+    LastPureLocalGetEnd = SIZE_MAX;
+    LastI64ConstOff = SIZE_MAX;
+    LastI64ConstEnd = SIZE_MAX;
+    LastZeroConstKind = ZeroConstKind::None;
+    LastZeroConstOffset = SIZE_MAX;
+    ResetZExt32Peephole();
+    ResetDeadTeeTracker();
+    Body.Emit8(Wasm::I64Const);
+    const size_t ImmOff = Body.Size();
+    Body.EmitSLEB128Fixed10(std::bit_cast<int64_t>(TargetPC));
+    if (ImmOff <= UINT32_MAX) {
+      PcRelocs->push_back(WasmPcReloc {
+          static_cast<uint32_t>(ImmOff),
+          static_cast<int64_t>(TargetPC - BaseEntry)});
+    } else {
+      NotePcRelDecline(10u);
+    }
+  }
   void F64Const(double V) {
     static_assert(sizeof(double) == sizeof(uint64_t) && std::numeric_limits<double>::is_iec559);
     Body.Emit8(Wasm::F64Const);
@@ -2915,6 +2963,8 @@ private:
   static constexpr size_t kConstI64CacheSize = 4u;
   ConstI64CacheEntry ConstI64Cache[kConstI64CacheSize] {};
   size_t ConstI64CacheCount = 0;
+  fextl::vector<WasmPcReloc>* PcRelocs = nullptr;
+  uint32_t PcRelocDecline = 0;
 };
 
 /**
@@ -3250,7 +3300,11 @@ public:
     return FinalizeWithGlobals({});
   }
 
-  fextl::vector<uint8_t> FinalizeWithGlobals(std::span<const GlobalDef> ExtraGlobals) {
+  fextl::vector<uint8_t> FinalizeWithGlobals(std::span<const GlobalDef> ExtraGlobals,
+                                             size_t* Func0BodyOffsetOut = nullptr) {
+    if (Func0BodyOffsetOut) {
+      *Func0BodyOffsetOut = 0;
+    }
     size_t CodeSecSize = 0;
     size_t FunctionSecSize = 0;
     if (!FunctionTypeIndices.empty()) {
@@ -3467,6 +3521,9 @@ public:
       for (uint32_t i = 0; i < FunctionTypeIndices.size(); ++i) {
         if (HasCodeBody[i]) {
           Out.EmitULEB128(CodeBodies[i].Size());
+          if (i == 0 && Func0BodyOffsetOut) {
+            *Func0BodyOffsetOut = Out.Size();
+          }
           Out.Append(CodeBodies[i]);
         } else {
           Out.EmitULEB128(sizeof(EmptyBody));

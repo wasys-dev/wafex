@@ -303,18 +303,24 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
             raise ValueError("Frontend reuse compiler output must be outside the snapshot package")
         with tempfile.TemporaryDirectory(dir=rdest.parent) as rscratch:
             r_objects = list(objects)
-            for src in (core / "GuestIRCompiler.cpp", tool / "main.cpp",
-                        core / "JIT/IRCompiler.cpp",
-                        core / "ColdFrontendReuseCache.cpp",
-                        core / "ColdFrontendReuseIRSnapshot.cpp"):
+            r_sources = [core / "GuestIRCompiler.cpp", tool / "main.cpp", *jit_sources,
+                         core / "CodeManager.cpp",
+                         source / "Interface/Context/ContextRuntime.cpp",
+                         source / "Interface/Thunk/CallbackTrampoline.cpp",
+                         core / "ColdFrontendReuseCache.cpp",
+                         core / "ColdFrontendReuseIRSnapshot.cpp"]
+            def _compile_reuse(src):
                 obj = str(Path(rscratch) / src.with_suffix(".o").name)
                 subprocess.run([*compile_jobs[0][:-4], "-DWAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE=1",
                                 "-c", str(src), "-o", obj],
                                cwd=root, check=True)
-                if src.name in ("ColdFrontendReuseCache.cpp", "ColdFrontendReuseIRSnapshot.cpp"):
-                    r_objects.append(obj)
-                else:
-                    r_objects[r_objects.index(str(output / Path(obj).name))] = obj
+                return src, obj
+            with concurrent.futures.ThreadPoolExecutor(max_workers=int(os.environ.get("WAFEX_SNAPSHOT_JOBS", "8"))) as rpool:
+                for src, obj in rpool.map(_compile_reuse, r_sources):
+                    if src.name in ("ColdFrontendReuseCache.cpp", "ColdFrontendReuseIRSnapshot.cpp"):
+                        r_objects.append(obj)
+                    else:
+                        r_objects[r_objects.index(str(output / Path(obj).name))] = obj
             # Keep function names in the isolated reuse trial for trap attribution.
             rlink = [opt.replace("--strip-all", "--strip-debug") for opt in link]
             rlink.append("-Wl,--export-if-defined=WafexFrontendReuseControl")

@@ -53,7 +53,12 @@ void LoweringContext::Op_EntrypointOffset(IR::Ref CodeNode, const IR::IROp_Heade
   const IR::PhysicalRegister DestReg(CodeNode);
   const auto* Offset = IR.GetOp<IR::IROp_EntrypointOffset>(CodeNode);
   const uint64_t Normalized = (GuestEntry + static_cast<uint64_t>(Offset->Offset)) & LowBitsMask(BitWidth);
-  Function.I64Const(std::bit_cast<int64_t>(Normalized));
+  if (BitWidth == 64u) {
+    Function.I64ConstPcRel(Normalized, GuestEntry);
+  } else {
+    Function.NotePcRelDecline(static_cast<uint32_t>(WasmPcRelocDecline::PcRelTrunc32));
+    Function.I64Const(std::bit_cast<int64_t>(Normalized));
+  }
   Function.LocalSet(LocalForRegister(DestReg));
   return;
 }
@@ -136,7 +141,12 @@ void LoweringContext::Op_Copy(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     if (SrcHeader->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
       const uint64_t Normalized =
         (GuestEntry + static_cast<uint64_t>(IR.GetOp<IR::IROp_InlineEntrypointOffset>(Copy->Source)->Offset)) & LowBitsMask(BitWidth);
-      Function.I64Const(std::bit_cast<int64_t>(Normalized));
+      if (BitWidth == 64u) {
+        Function.I64ConstPcRel(Normalized, GuestEntry);
+      } else {
+        Function.NotePcRelDecline(static_cast<uint32_t>(WasmPcRelocDecline::PcRelTrunc32));
+        Function.I64Const(std::bit_cast<int64_t>(Normalized));
+      }
       Function.LocalSet(DestLocal);
       return;
     }

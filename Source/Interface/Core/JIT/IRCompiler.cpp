@@ -333,10 +333,12 @@ void EmitValue(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR,
       uint64_t Target = GuestEntry + static_cast<uint64_t>(Offset->Offset);
       if (Header->Size == IR::OpSize::i32Bit) {
         Target &= 0xffff'ffffULL;
+        Function.NotePcRelDecline(static_cast<uint32_t>(WasmPcRelocDecline::PcRelTrunc32));
+        Function.I64Const(std::bit_cast<int64_t>(Target));
       } else {
         Require(Header->Size == IR::OpSize::i64Bit, "Wasm64 only lowers 64-bit entrypoint offsets");
+        Function.I64ConstPcRel(Target, GuestEntry);
       }
-      Function.I64Const(std::bit_cast<int64_t>(Target));
       return;
     }
   }
@@ -5018,7 +5020,8 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         uint64_t DispatchBaseRIP = 0;
         bool UseDispatchBaseDelta = false;
         // C3-w235: Pick optimal DispatchBaseRIP across all ConstMicSlots (matches refill cost model).
-        if (ConstMicSlots.size() >= 4u) {
+        // Z3 W502: disable SLEB-length-dependent delta-base choice when capturing PC relocs.
+        if (ConstMicSlots.size() >= 4u && !Function.IsPcRelActive()) {
           size_t BestNetSaved = 0;
           for (const auto& Cand : ConstMicSlots) {
             const uint64_t CandBase = Cand.RIP;
@@ -5060,7 +5063,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
             }
           } else {
             Function.LocalGet(WasmScratchLocal1);
-            Function.I64Const(std::bit_cast<int64_t>(Entry.RIP));
+            Function.I64ConstPcRel(Entry.RIP, GuestEntry);
             Function.I64Eq();
           }
           Require(Function.If(), "Wasm64 could not open multi-const MIC RIP match");
@@ -5154,7 +5157,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         };
         uint64_t RefillDeltaBase = 0;
         bool UseRefillRipDelta = false;
-        if (ConstMicSlots.size() >= 4u) {
+        if (ConstMicSlots.size() >= 4u && !Function.IsPcRelActive()) {
           size_t FullLebBytes = 0;
           for (const auto& E : ConstMicSlots) {
             FullLebBytes += 1u + SignedLeb64Len(std::bit_cast<int64_t>(E.RIP)) + 1u;
@@ -5197,7 +5200,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
             }
           } else {
             Function.LocalGet(WasmScratchLocal1);
-            Function.I64Const(std::bit_cast<int64_t>(Entry.RIP));
+            Function.I64ConstPcRel(Entry.RIP, GuestEntry);
             Function.I64Eq();
           }
           Require(Function.If(), "Wasm64 could not open multi-const MIC refill match");
@@ -10658,6 +10661,20 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   CodeEmitter::FunctionEmitter Function {{CodeEmitter::ValType::I64}, std::move(Locals),
                                          CodeEmitter::FunctionEmitter::LocalLayout::FirstUse,
                                          DirectBase + MaxHelpers};
+  fextl::vector<CodeEmitter::FunctionEmitter::WasmPcReloc> PcRelocs;
+  if (SystemImports.EnablePcRelocCapture) {
+    Function.EnablePcRelocCapture(&PcRelocs);
+    if (CheckTF) {
+      Function.NotePcRelDecline(static_cast<uint32_t>(WasmPcRelocDecline::CheckTF));
+    } else if (ReadOnlyMemory.Read != nullptr || ReadOnlyMemory.TranslatePage != nullptr) {
+      Function.NotePcRelDecline(static_cast<uint32_t>(WasmPcRelocDecline::ReadOnlyMem));
+    } else if (SystemImports.DirectFunctionBaseIndex.has_value() ||
+               !SystemImports.DirectModuleTargets.empty() ||
+               !SystemImports.DirectModuleReturnTargets.empty() ||
+               !SystemImports.DirectModuleIndirectTargets.empty()) {
+      Function.NotePcRelDecline(static_cast<uint32_t>(WasmPcRelocDecline::DirectModule));
+    }
+  }
   if (SystemImports.UseMem32Table32) {
     Function.SetAddressMode(CodeEmitter::ModuleConfig {
         CodeEmitter::TableIndexWidth::I32,
@@ -10942,7 +10959,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     constexpr uint32_t RIPOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
     if (GuestEntries.size() == 1) {
       Function.LocalGet(WasmStateParameter);
-      Function.I64Const(std::bit_cast<int64_t>(GuestEntry));
+      Function.I64ConstPcRel(GuestEntry, GuestEntry);
       Require(Function.I64Store(RIPOffset, 3), "Wasm64 prologue could not store dispatch-budget guest RIP");
     }
     Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
@@ -11853,7 +11870,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       EntryBlockIndex < Blocks.size() &&
       (Blocks[EntryBlockIndex].Header->EntryPoint || Blocks[EntryBlockIndex].Header->GuestBlockBoundary);
     if (!EntryBlockSetsActiveRIP) {
-      Function.I64Const(std::bit_cast<int64_t>(GuestEntry));
+      Function.I64ConstPcRel(GuestEntry, GuestEntry);
       Function.LocalSet(WasmActiveGuestRIPLocal);
     }
     if (!LoopStartsAtEntry) {
@@ -11947,7 +11964,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         for (size_t t = 0; t < K; ++t) {
           Function.End();
           Function.LocalGet(WasmActiveGuestRIPLocal);
-          Function.I64Const(std::bit_cast<int64_t>(EntryPointTargets[t].GuestRIP));
+          Function.NotePcRelDecline(static_cast<uint32_t>(WasmPcRelocDecline::IndirectEntryTable));
+          Function.I64ConstPcRel(EntryPointTargets[t].GuestRIP, GuestEntry);
           Function.I64Ne();
           const uint32_t CurDepth = Function.CurrentControlDepth();
           Require(CurDepth >= MissDepth, "Wasm64 prologue table dispatch depth underflow");
@@ -11971,7 +11989,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           continue;
         }
         Function.LocalGet(WasmActiveGuestRIPLocal);
-        Function.I64Const(std::bit_cast<int64_t>(GuestEntry + Header->GuestEntryOffset));
+        Function.I64ConstPcRel(GuestEntry + Header->GuestEntryOffset, GuestEntry);
         Function.I64Eq();
         Function.If();
         Function.I64Const(BlockIndex);
@@ -14051,7 +14069,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         const uint64_t HdrRIP = Block.Header->EntryPoint
           ? (GuestEntry + Block.Header->GuestEntryOffset)
           : BlockOwnerRIP[BlockIndex];
-        Function.I64Const(std::bit_cast<int64_t>(HdrRIP));
+        Function.I64ConstPcRel(HdrRIP, GuestEntry);
         Function.LocalSet(WasmActiveGuestRIPLocal);
       }
       // Z3-w269: Hoist the iter-0 ExactInsnBudgetMode check above $outer_hdr/$inner
@@ -14262,7 +14280,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       Function.I64Eqz();
       Function.I32Eqz();
       Function.If();
-      Function.I64Const(std::bit_cast<int64_t>(LoopHeaderRIP));
+      Function.I64ConstPcRel(LoopHeaderRIP, GuestEntry);
       Function.LocalSet(WasmActiveGuestRIPLocal);
       if (!TryEmitSharedColdExit(Context, WasmExitReason::Continue)) {
         if (HasLocalBudget) {
@@ -14270,7 +14288,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
         EmitMaterializeGuestRegisters(Function, Context.ExitDirtyRegisters);
         Function.LocalGet(WasmStateParameter);
-        Function.I64Const(std::bit_cast<int64_t>(LoopHeaderRIP));
+        Function.I64ConstPcRel(LoopHeaderRIP, GuestEntry);
         constexpr uint32_t RIPOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
         Require(Function.I64Store(RIPOffset, 3), "Wasm64 could not store self-loop dispatch-budget guest RIP");
         Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
@@ -14325,7 +14343,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                    ActiveMruPlan->HeaderBlock == ActiveMruPlan->LastBlock &&
                    ActiveMruPlan->SingleMemOpInLoadBlock &&
                    BlockIndex == ActiveMruPlan->HeaderBlock && !CheckTF)) {
-        Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
+        Function.I64ConstPcRel(Context.CurrentGuestRIP, Context.GuestEntry);
         Function.LocalSet(WasmActiveGuestRIPLocal);
       }
       if (NeedsLoopBudgetCheck[BlockIndex] ||
@@ -14418,7 +14436,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                        ActiveMruPlan->HeaderBlock == ActiveMruPlan->LastBlock &&
                        ActiveMruPlan->SingleMemOpInLoadBlock &&
                        BlockIndex == ActiveMruPlan->HeaderBlock && !CheckTF)) {
-            Function.I64Const(std::bit_cast<int64_t>(LoopHeaderRIP));
+            Function.I64ConstPcRel(LoopHeaderRIP, GuestEntry);
             Function.LocalSet(WasmActiveGuestRIPLocal);
           }
         }
@@ -16749,7 +16767,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
 #endif
         Function.LocalGet(WasmStateParameter);
-        Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
+        Function.I64ConstPcRel(Context.CurrentGuestRIP, Context.GuestEntry);
         Function.I64Const(std::bit_cast<int64_t>(FlagsAndBudget));
         ColdRetRelocs.push_back(Function.CallPlaceholder(/*Tail=*/true));
         Context.SawTerminator = true;
@@ -17472,7 +17490,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             const uint32_t CompletedInsns =
               Context.ExactInsnBudgetMode ? Context.CurrentBlockCompletedInsns : snapshot_prefix(Context.CurrentGuestRIP);
             Function.LocalGet(WasmStateParameter);
-            Function.I64Const(static_cast<int64_t>(Context.CurrentGuestRIP));
+            Function.I64ConstPcRel(Context.CurrentGuestRIP, Context.GuestEntry);
             Require(Function.I64Store(SnapshotAccessPC), "RMW load AccessPC");
             Function.LocalGet(WasmStateParameter);
             Function.I64Const(static_cast<int64_t>(uint64_t{CompletedInsns} | (uint64_t{1} << 32)));
@@ -17504,7 +17522,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                 Function.LocalSet(WasmNZCVLocal);
               }
               if (Context.SharedColdExitDepth != 0) {
-                Function.I64Const(static_cast<int64_t>(Context.CurrentGuestRIP));
+                Function.I64ConstPcRel(Context.CurrentGuestRIP, Context.GuestEntry);
                 Function.LocalSet(WasmActiveGuestRIPLocal);
                 Require(TryEmitSharedColdExit(Context, static_cast<WasmExitReason>(SnapshotTranslationMiss)),
                         "RMW load shared cold exit");
@@ -20703,7 +20721,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             if (SystemImports.DirectFlatGuestMemory && !CheckTF) {
               Context.PendingGuestRIP = true;
             } else {
-              Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
+              Function.I64ConstPcRel(Context.CurrentGuestRIP, Context.GuestEntry);
               Function.LocalSet(WasmActiveGuestRIPLocal);
             }
             if (NeedsLoopBudgetCheck[Plan.LastBlock] ||
@@ -21150,6 +21168,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     .BranchHints = std::move(BranchHints),
     .ExtraCodePages = std::move(ExtraCodePages),
     .PrivateGlobalCount = PrivateGlobalMIC.Allocated,
+    .PcRelocs = std::move(PcRelocs),
+    .PcRelocDecline = static_cast<WasmPcRelocDecline>(Function.GetPcRelDecline()),
   };
 }
 

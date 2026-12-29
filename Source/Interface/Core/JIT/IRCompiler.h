@@ -101,6 +101,23 @@ struct WasmReadOnlyMemoryReader {
   void* UserData = nullptr;
 };
 
+enum class WasmPcRelocDecline : uint8_t {
+  None = 0,
+  DirectModule = 1,
+  ReadOnlyMem = 2,
+  CheckTF = 3,
+  RepCmpsScas = 4,
+  IndirectEntryTable = 5,
+  ConstMic = 6,
+  PcRelTrunc32 = 7,
+  PcRelConstFold = 8,
+  DirectCallLeafInline = 9,
+  InternalError = 10,
+  NonSingleRegion = 11,
+  MissingTemplate = 12,
+  Disabled = 13,
+};
+
 struct Wasm64IRCompileResult {
   fextl::vector<uint8_t> FunctionBody;
   uint64_t GuestEntry {};
@@ -110,6 +127,8 @@ struct Wasm64IRCompileResult {
   fextl::vector<CodeEmitter::BranchHint> BranchHints {};
   fextl::vector<uint64_t> ExtraCodePages;
   uint32_t PrivateGlobalCount = 0;
+  fextl::vector<CodeEmitter::FunctionEmitter::WasmPcReloc> PcRelocs {};
+  WasmPcRelocDecline PcRelocDecline = WasmPcRelocDecline::None;
 };
 
 struct WasmImportTracker {
@@ -246,6 +265,9 @@ struct WasmSystemImports {
   std::optional<uint32_t> HoistFastMemImportBase;
   // Static AOT mode: skip SMC TailCache epoch checks on cross-region direct calls/returns.
   bool OmitDirectModuleEpochCheck = false;
+  // Opt-in Z3 W502: capture explicit compiler-proven PC-relative i64.const relocations
+  // encoded as canonical fixed-width 10-byte SLEB128 slots. Default false (0B diff).
+  bool EnablePcRelocCapture = false;
   // When set, CompileWasm64IR keeps global function indices unremapped and
   // places the block function at *DirectFunctionBaseIndex (with InternalHelpers
   // at *DirectFunctionBaseIndex + 1 + i).
@@ -469,7 +491,8 @@ namespace Wasm64 {
   void EmitFlushLocalBudget(CodeEmitter::FunctionEmitter& Function);
   void EmitFlushDeferredSyscallR11(CodeEmitter::FunctionEmitter& Function, WasmFastMemTracker* FastMem = nullptr);
   bool TryGetIntegerConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t& Out);
-  bool TryGetRIPConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry, uint64_t& Out);
+  bool TryGetRIPConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry, uint64_t& Out,
+                         bool* OutIsPcRel = nullptr);
   void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask,
                             const WasmSystemImports* SystemImports, WasmImportTracker* ImportTracker,
                             bool CheckCsIdx = true, bool Is64BitGuest = false,
@@ -554,7 +577,7 @@ namespace Wasm64 {
         DeferredFastSpanGuestRIP = true;
         return;
       }
-      Function.I64Const(std::bit_cast<int64_t>(CurrentGuestRIP));
+      Function.I64ConstPcRel(CurrentGuestRIP, GuestEntry);
       Function.LocalSet(WasmActiveGuestRIPLocal);
       DeferredFastSpanGuestRIP = false;
     }

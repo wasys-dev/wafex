@@ -57,6 +57,7 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 #include <chrono>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #endif
 
@@ -102,6 +103,9 @@ void snapshot_end_leaf_batch();
 void snapshot_reset_batch_region(uint64_t entry_pc);
 #if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
 void snapshot_verify_candidate(bool enabled);
+void snapshot_get_markers(uint32_t* out_offsets, uint8_t* out_norm_bits, uint32_t* out_count);
+void snapshot_replay_markers(const uint32_t* in_offsets, const uint8_t* in_norm_bits,
+                             uint32_t count, bool is_rmw);
 #endif
 #endif
 
@@ -135,6 +139,65 @@ struct SnapshotReuseState {
   uint64_t VerifyP2Aborts {0}, Status5Aborts {0};
   uint64_t P1Hits {0}, P2Hits {0}, P2Recorded {0}, P2PeekHits {0};
   uint64_t DiagRejCounts[32] {};
+  // Z3 W502b: opt-in (default OFF via op=11) compiler-tracked explicit-relocation
+  // Wasm template cache skipping BOTH GenerateIR and CompileWasm64IR on exact P1+P2 hits.
+  bool TemplateMode {false};
+  bool TemplateVerify {false};
+  bool TemplateVerifyActive {false};
+  struct WasmTemplateReloc {
+    uint32_t ModuleOffset {0};
+    int64_t DeltaFromEntry {0};
+  };
+  struct WasmTemplateEntry {
+    uint64_t ModeHash {0};
+    uint64_t EntryPageOff {0};
+    uint64_t BasePC {0};
+    uint64_t P2Base {0};
+    uint64_t P1Hash {0};
+    uint64_t P2Hash {0};
+    bool HasPage2 {false};
+    uint32_t P1Offset {0};
+    uint32_t P2Offset {0};
+    std::vector<uint8_t> P1Bytes {};
+    std::vector<uint8_t> P2Bytes {};
+    std::vector<uint8_t> WasmBytes {};
+    std::vector<WasmTemplateReloc> Relocs {};
+    uint32_t DecodedInsns {0};
+    uint32_t DecodedBytes {0};
+    uint32_t PostBlockCount {0};
+    uint32_t PostTotalOps {0};
+    uint32_t SnapshotMarkerFlags {0};
+    uint32_t VerP2Offset {0};
+    uint32_t VerP2Span {0};
+    uint32_t MarkerCount {0};
+    std::vector<uint32_t> MarkerOffsets {};
+    uint8_t MarkerNormBits[32] {};
+    uint64_t LastUse {0};
+  };
+  struct PendingTemplateCapture {
+    bool Active {false};
+    bool HasPage2 {false};
+    uint64_t EntryPC {0};
+    uint64_t BasePC {0};
+    uint64_t ModeHash {0};
+    uint64_t P2Base {0};
+    uint32_t P1Offset {0};
+    uint32_t P1Len {0};
+    uint32_t P2Offset {0};
+    uint32_t P2Len {0};
+    const uint8_t* P1Ptr {nullptr};
+    const uint8_t* P2Ptr {nullptr};
+    uint32_t SnapshotMarkerFlags {0};
+  } PendingTpl {};
+  std::vector<WasmTemplateEntry> Templates {};
+  std::unordered_map<uint64_t, std::vector<size_t>> TemplatePrefixIdx {};
+  size_t TemplateCap {4096U};
+  size_t TemplateBytes {0U};
+  size_t TemplateMaxBytes {64ULL * 1024ULL * 1024ULL};
+  uint64_t TemplateClock {1ULL};
+  uint64_t TemplateHits {0}, TemplateMisses {0}, TemplateRecorded {0}, TemplateDeclines {0};
+  uint64_t CodegenCallsSaved {0}, TemplateVerifyExact {0}, TemplateVerifyMismatch {0};
+  uint64_t TemplateEvictions {0};
 };
 static SnapshotReuseState g_snap_reuse;
 
@@ -160,6 +223,216 @@ void snapshot_reuse_configure(uint64_t Epoch, uint32_t Cap) {
       UseCap, 32ULL * 1024ULL * 1024ULL);
   g_snap_reuse.Session->SetExportWireMode(
       Wafex::GuestIR::ColdProbeFallbackReuseSession::ExportWireMode::RawFast);
+  g_snap_reuse.TemplateCap = UseCap;
+}
+
+void snapshot_reuse_set_template_mode(bool Enable, bool Verify) {
+  g_snap_reuse.TemplateMode = Enable;
+  g_snap_reuse.TemplateVerify = Enable && Verify;
+}
+
+static uint64_t SnapshotTemplateModeHash(uint32_t MaxInsns, bool HasPage2) {
+  uint64_t H = 0xCBF29CE484222325ULL;
+  auto Mix = [&](uint64_t V) {
+    H ^= V;
+    H *= 0x100000001B3ULL;
+    H ^= H >> 32;
+  };
+  Mix(g_snap_reuse.EpochKey);
+  Mix(g_snap_reuse.SessionId);
+  Mix(g_snap_reuse.MemoryPages);
+  Mix(MaxInsns);
+  const uint64_t Flags =
+      (g_snap_reuse.Mem32 ? 1ULL : 0ULL) |
+      (g_snap_reuse.TailChaining ? 2ULL : 0ULL) |
+      (g_snap_reuse.Hoist ? 4ULL : 0ULL) |
+      (g_snap_reuse.Elide ? 8ULL : 0ULL) |
+      (g_snap_reuse.InlineTLB ? 16ULL : 0ULL) |
+      (g_snap_reuse.AllowSyscall ? 32ULL : 0ULL) |
+      (HasPage2 ? 64ULL : 0ULL);
+  Mix(Flags);
+  return H;
+}
+
+static uint64_t SnapshotTemplateBucketKey(uint64_t ModeHash, bool HasPage2, uint64_t EntryPC,
+                                          const uint8_t* Code, size_t CodeSize) {
+  uint64_t P8 = 0ULL;
+  const size_t Take = CodeSize < 8U ? CodeSize : 8U;
+  if (Code && Take > 0U) std::memcpy(&P8, Code, Take);
+  uint64_t H = ModeHash ^ (P8 * 0x9E3779B97F4A7C15ULL);
+  if (HasPage2) H ^= (EntryPC & 4095ULL) * 0xBF58476D1CE4E5B9ULL;
+  H ^= H >> 30;
+  H *= 0x94D049BB133111EBULL;
+  return H;
+}
+
+static void SnapshotTemplateClear() {
+  g_snap_reuse.Templates.clear();
+  g_snap_reuse.TemplatePrefixIdx.clear();
+  g_snap_reuse.TemplateBytes = 0U;
+}
+
+static bool SnapshotTemplateTryPatch(
+    uint64_t EntryPC, const uint8_t* Code, size_t CodeSize,
+    bool HasPage2, uint64_t P2Base, const uint8_t* P2Ptr, size_t P2Size,
+    uint32_t MaxInsns, std::vector<uint8_t>& OutWasm,
+    SnapshotReuseState::WasmTemplateEntry& OutMeta) {
+  if (!g_snap_reuse.TemplateMode || !g_snap_reuse.Read || g_snap_reuse.Templates.empty() ||
+      !Code || CodeSize == 0U) {
+    return false;
+  }
+  const uint64_t MHash = SnapshotTemplateModeHash(MaxInsns, HasPage2);
+  const uint64_t BKey = SnapshotTemplateBucketKey(MHash, HasPage2, EntryPC, Code, CodeSize);
+  auto It = g_snap_reuse.TemplatePrefixIdx.find(BKey);
+  if (It == g_snap_reuse.TemplatePrefixIdx.end()) return false;
+  const uint64_t EntryPageOff = HasPage2 ? (EntryPC & 4095ULL) : 0ULL;
+  for (size_t Idx : It->second) {
+    auto& E = g_snap_reuse.Templates[Idx];
+    if (E.WasmBytes.empty() || E.ModeHash != MHash || E.HasPage2 != HasPage2) continue;
+    if (HasPage2) {
+      if (E.EntryPageOff != EntryPageOff) continue;
+      if ((P2Base - EntryPC) != (E.P2Base - E.BasePC)) continue;
+      if (E.P2Bytes.size() > 0U) {
+        if (!P2Ptr || E.P2Offset > P2Size || E.P2Bytes.size() > P2Size - E.P2Offset) continue;
+        if (std::memcmp(P2Ptr + E.P2Offset, E.P2Bytes.data(), E.P2Bytes.size()) != 0) continue;
+      }
+    }
+    if (E.P1Offset > CodeSize || E.P1Bytes.size() > CodeSize - E.P1Offset) continue;
+    if (std::memcmp(Code + E.P1Offset, E.P1Bytes.data(), E.P1Bytes.size()) != 0) continue;
+    // Exact byte proof on BOTH P1 & P2 passed: copy template and apply explicit relocs.
+    OutWasm = E.WasmBytes;
+    for (const auto& R : E.Relocs) {
+      const uint64_t NewTarget = EntryPC + static_cast<uint64_t>(R.DeltaFromEntry);
+      uint8_t Slot[10];
+      CodeEmitter::ByteBuffer::EncodeSLEB128Fixed10(Slot, std::bit_cast<int64_t>(NewTarget));
+      std::memcpy(OutWasm.data() + R.ModuleOffset, Slot, 10U);
+    }
+    E.LastUse = g_snap_reuse.TemplateClock++;
+    OutMeta.DecodedInsns = E.DecodedInsns;
+    OutMeta.DecodedBytes = E.DecodedBytes;
+    OutMeta.PostBlockCount = E.PostBlockCount;
+    OutMeta.PostTotalOps = E.PostTotalOps;
+    OutMeta.SnapshotMarkerFlags = E.SnapshotMarkerFlags;
+    OutMeta.VerP2Offset = E.VerP2Offset;
+    OutMeta.VerP2Span = E.VerP2Span;
+    OutMeta.MarkerCount = E.MarkerCount;
+    OutMeta.MarkerOffsets = E.MarkerOffsets;
+    std::memcpy(OutMeta.MarkerNormBits, E.MarkerNormBits, sizeof(OutMeta.MarkerNormBits));
+    return true;
+  }
+  return false;
+}
+
+static void SnapshotTemplateEvictOne() {
+  size_t Victim = 0U;
+  uint64_t Oldest = UINT64_MAX;
+  for (size_t I = 0U; I < g_snap_reuse.Templates.size(); ++I) {
+    if (!g_snap_reuse.Templates[I].WasmBytes.empty() && g_snap_reuse.Templates[I].LastUse < Oldest) {
+      Oldest = g_snap_reuse.Templates[I].LastUse;
+      Victim = I;
+    }
+  }
+  auto& V = g_snap_reuse.Templates[Victim];
+  const size_t Freed = V.P1Bytes.size() + V.P2Bytes.size() + V.WasmBytes.size();
+  g_snap_reuse.TemplateBytes = (g_snap_reuse.TemplateBytes >= Freed) ? (g_snap_reuse.TemplateBytes - Freed) : 0U;
+  V.WasmBytes.clear();
+  V.P1Bytes.clear();
+  V.P2Bytes.clear();
+  V.Relocs.clear();
+  V.MarkerOffsets.clear();
+  ++g_snap_reuse.TemplateEvictions;
+}
+
+static void SnapshotTemplateStore(
+    const SnapshotReuseState::PendingTemplateCapture& Cap,
+    const std::vector<uint8_t>& WasmBytes,
+    size_t Func0BodyOffset,
+    const fextl::vector<CodeEmitter::FunctionEmitter::WasmPcReloc>& PcRelocs,
+    uint32_t DecodedInsns, uint32_t DecodedBytes,
+    uint32_t PostBlockCount, uint32_t PostTotalOps) {
+  if (!g_snap_reuse.TemplateMode || !g_snap_reuse.Write || !Cap.Active ||
+      Cap.P1Len == 0U || !Cap.P1Ptr || Func0BodyOffset == 0U ||
+      WasmBytes.empty() || WasmBytes.size() > 256U * 1024U) {
+    ++g_snap_reuse.TemplateDeclines;
+    return;
+  }
+  // Verify every compiler-recorded relocation points to a canonical i64.const (0x42)
+  // 10-byte SLEB128 slot inside WasmBytes. Fail closed on ANY anomaly.
+  std::vector<SnapshotReuseState::WasmTemplateReloc> ModRelocs;
+  ModRelocs.reserve(PcRelocs.size());
+  for (const auto& R : PcRelocs) {
+    const size_t ModOff = Func0BodyOffset + static_cast<size_t>(R.ImmOffset);
+    if (ModOff == 0U || ModOff < Func0BodyOffset || ModOff + 10U > WasmBytes.size() ||
+        WasmBytes[ModOff - 1U] != 0x42U) {
+      ++g_snap_reuse.TemplateDeclines;
+      return;
+    }
+    ModRelocs.push_back({static_cast<uint32_t>(ModOff), R.DeltaFromEntry});
+  }
+  // Require P1Prefix of entryPC for indexing (matches SnapshotTemplateBucketKey).
+  if (Cap.P1Offset > 0U) {
+    ++g_snap_reuse.TemplateDeclines;
+    return;
+  }
+  const size_t NeedBytes = static_cast<size_t>(Cap.P1Len) + static_cast<size_t>(Cap.P2Len) + WasmBytes.size();
+  if (NeedBytes > g_snap_reuse.TemplateMaxBytes) {
+    ++g_snap_reuse.TemplateDeclines;
+    return;
+  }
+  while (!g_snap_reuse.Templates.empty() &&
+         (g_snap_reuse.TemplateBytes + NeedBytes > g_snap_reuse.TemplateMaxBytes ||
+          g_snap_reuse.Templates.size() >= g_snap_reuse.TemplateCap)) {
+    SnapshotTemplateEvictOne();
+    if (g_snap_reuse.Templates.size() >= g_snap_reuse.TemplateCap) {
+      // Compact full table lazily when cap reached.
+      g_snap_reuse.TemplatePrefixIdx.clear();
+      std::vector<SnapshotReuseState::WasmTemplateEntry> Live;
+      Live.reserve(g_snap_reuse.Templates.size());
+      for (auto& E : g_snap_reuse.Templates) {
+        if (!E.WasmBytes.empty()) {
+          const uint64_t K = SnapshotTemplateBucketKey(
+              E.ModeHash, E.HasPage2, E.BasePC, E.P1Bytes.data(), E.P1Bytes.size());
+          g_snap_reuse.TemplatePrefixIdx[K].push_back(Live.size());
+          Live.push_back(std::move(E));
+        }
+      }
+      g_snap_reuse.Templates.swap(Live);
+    }
+  }
+  SnapshotReuseState::WasmTemplateEntry E {};
+  E.ModeHash = Cap.ModeHash;
+  E.EntryPageOff = Cap.HasPage2 ? (Cap.EntryPC & 4095ULL) : 0ULL;
+  E.BasePC = Cap.BasePC;
+  E.P2Base = Cap.P2Base;
+  E.HasPage2 = Cap.HasPage2;
+  E.P1Offset = Cap.P1Offset;
+  E.P2Offset = Cap.P2Offset;
+  E.P1Bytes.assign(Cap.P1Ptr, Cap.P1Ptr + Cap.P1Len);
+  if (Cap.HasPage2 && Cap.P2Len > 0U && Cap.P2Ptr) {
+    E.P2Bytes.assign(Cap.P2Ptr, Cap.P2Ptr + Cap.P2Len);
+  }
+  E.WasmBytes = WasmBytes;
+  E.Relocs = std::move(ModRelocs);
+  E.DecodedInsns = DecodedInsns;
+  E.DecodedBytes = DecodedBytes;
+  E.PostBlockCount = PostBlockCount;
+  E.PostTotalOps = PostTotalOps;
+  E.SnapshotMarkerFlags = Cap.SnapshotMarkerFlags;
+  E.VerP2Offset = Cap.P2Offset;
+  E.VerP2Span = Cap.P2Len;
+  uint32_t MOffs[256] {};
+  uint32_t MCnt = 0U;
+  snapshot_get_markers(MOffs, E.MarkerNormBits, &MCnt);
+  E.MarkerCount = MCnt;
+  if (MCnt > 0U) E.MarkerOffsets.assign(MOffs, MOffs + MCnt);
+  E.LastUse = g_snap_reuse.TemplateClock++;
+  const uint64_t BKey = SnapshotTemplateBucketKey(
+      E.ModeHash, E.HasPage2, E.BasePC, E.P1Bytes.data(), E.P1Bytes.size());
+  const size_t NewIdx = g_snap_reuse.Templates.size();
+  g_snap_reuse.Templates.push_back(std::move(E));
+  g_snap_reuse.TemplatePrefixIdx[BKey].push_back(NewIdx);
+  g_snap_reuse.TemplateBytes += NeedBytes;
+  ++g_snap_reuse.TemplateRecorded;
 }
 
 void snapshot_reuse_set_flags(bool Write, bool Verify, bool AllowSyscall, bool Read = true) {
@@ -228,6 +501,7 @@ uint64_t snapshot_reuse_import_commit() {
 }
 
 uint64_t snapshot_reuse_invalidate(uint64_t Base, uint32_t Size) {
+  SnapshotTemplateClear();
   if (!g_snap_reuse.Session) return 0ULL;
   if (Size == 0U) {
     return static_cast<uint64_t>(g_snap_reuse.Session->InvalidateAll());
@@ -259,6 +533,14 @@ uint64_t snapshot_reuse_stat(uint32_t Idx) {
   case 19U: return g_snap_reuse.P2Hits;
   case 20U: return g_snap_reuse.P2Recorded;
   case 21U: return g_snap_reuse.P2PeekHits;
+  case 22U: return g_snap_reuse.TemplateHits;
+  case 23U: return g_snap_reuse.TemplateMisses;
+  case 24U: return g_snap_reuse.TemplateRecorded;
+  case 25U: return g_snap_reuse.TemplateDeclines;
+  case 26U: return g_snap_reuse.CodegenCallsSaved;
+  case 27U: return g_snap_reuse.TemplateVerifyExact;
+  case 28U: return g_snap_reuse.TemplateVerifyMismatch;
+  case 29U: return g_snap_reuse.TemplateEvictions;
   default: return 0ULL;
   }
 }
@@ -1175,7 +1457,7 @@ struct GuestIRCompiler::Impl {
       } else if (g_snap_reuse.ActiveForRequest) {
         ++g_snap_reuse.Skipped;
       }
-      if (SnapReuseEligible && g_snap_reuse.Read) {
+      if (SnapReuseEligible && g_snap_reuse.Read && !g_snap_reuse.TemplateVerifyActive) {
         ++g_snap_reuse.Lookups;
         ColdFrontendSnapshotMeta SnapMeta {};
         ReuseRejectReason SnapReason = ReuseRejectReason::CacheMiss;
@@ -1559,6 +1841,22 @@ struct GuestIRCompiler::Impl {
                   MS.CallSiteBytes = CallSite->Bytes;
                   MS.CallSiteTarget = CallSite->Target;
                 }
+              }
+              if (g_snap_reuse.TemplateMode && !SnapHasP2 || (g_snap_reuse.TemplateMode && SnapHasP2 && Sp.Page2SpanBytes > 0U)) {
+                auto& PT = g_snap_reuse.PendingTpl;
+                PT.Active = true;
+                PT.HasPage2 = SnapHasP2;
+                PT.EntryPC = Region.EntryPC;
+                PT.BasePC = Region.BasePC;
+                PT.ModeHash = SnapshotTemplateModeHash(Region.MaxInstructions, SnapHasP2);
+                PT.P2Base = SnapP2Base;
+                PT.P1Offset = Sp.Page1Offset;
+                PT.P1Len = Sp.Page1SpanBytes;
+                PT.P2Offset = Sp.Page2Offset;
+                PT.P2Len = Sp.Page2SpanBytes;
+                PT.P1Ptr = Region.Code + Sp.Page1Offset;
+                PT.P2Ptr = (SnapHasP2 && SnapP2Ptr) ? (SnapP2Ptr + Sp.Page2Offset) : nullptr;
+                PT.SnapshotMarkerFlags = MS.SnapshotMarkerFlags;
               }
               Stored = g_snap_reuse.Session->RecordExactFrontendView(SnapReuseKQ, *Generated.IRView, MS);
             }
@@ -2095,6 +2393,67 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   Spec.LiveSpecGPRs.assign(LiveSpecGPRs.begin(), LiveSpecGPRs.end());
   FEXCore::CPU::Wasm64IRCompileResult Compilation;
   Impl::DirectCallSite CallSite {};
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+  g_snap_reuse.PendingTpl.Active = false;
+  bool TplVerifyPending = false;
+  std::vector<uint8_t> TplVerifyBytes;
+  if (g_snap_reuse.TemplateMode && g_snap_reuse.ActiveForRequest &&
+      Arch == FEXCore::GuestArch::X86_64 && memory_snapshot() && !Compat32 &&
+      EnableMultiblock && !IsThumb && LiveSpecGPRs.empty() &&
+      Code && CodeSize > 0U && EntryPC == BasePC) {
+    Imports.EnablePcRelocCapture = true;
+    uint64_t TplP2Base = 0ULL;
+    size_t TplP2Size = 0U;
+    const bool TplHasP2 = snapshot_has_page2() && snapshot_get_page2(&TplP2Base, &TplP2Size);
+    const uint8_t* TplP2Ptr = TplHasP2 ? snapshot_get_page2_ptr() : nullptr;
+    SnapshotReuseState::WasmTemplateEntry TplMeta {};
+    if (SnapshotTemplateTryPatch(
+            EntryPC, Code, CodeSize, TplHasP2, TplP2Base, TplP2Ptr, TplP2Size,
+            MaxInstructions, TplVerifyBytes, TplMeta)) {
+      ++g_snap_reuse.TemplateHits;
+      if (!g_snap_reuse.TemplateVerify) {
+        ++g_snap_reuse.CodegenCallsSaved;
+        set_isolated_rmw((TplMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedRmw) != 0U);
+        set_isolated_split_store((TplMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedSplitStore) != 0U);
+        set_snapshot_decoded_end(TplMeta.DecodedBytes);
+        if (TplHasP2 && TplMeta.VerP2Span > 0U) {
+          snapshot_record_used_page2(TplP2Base, TplMeta.VerP2Offset, TplMeta.VerP2Span);
+        }
+        snapshot_replay_markers(
+            TplMeta.MarkerOffsets.empty() ? nullptr : TplMeta.MarkerOffsets.data(),
+            TplMeta.MarkerNormBits, TplMeta.MarkerCount,
+            (TplMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedRmw) != 0U);
+        Result.DecodedInstructions = TplMeta.DecodedInsns;
+        Result.DecodedBytes = TplMeta.DecodedBytes;
+        Result.Telemetry.PostRA = true;
+        Result.Telemetry.PostBlockCount = TplMeta.PostBlockCount;
+        Result.Telemetry.PostTotalOps = TplMeta.PostTotalOps;
+        Result.WasmModuleBytes = std::move(TplVerifyBytes);
+        Result.Success = true;
+        g_snap_reuse.LastHit = true;
+        return Result;
+      }
+      TplVerifyPending = true;
+    } else {
+      ++g_snap_reuse.TemplateMisses;
+    }
+  }
+  struct TplVerifyGuard {
+    bool Active {false};
+    explicit TplVerifyGuard(bool On) : Active(On) {
+      if (Active) {
+        g_snap_reuse.TemplateVerifyActive = true;
+        snapshot_verify_candidate(true);
+      }
+    }
+    ~TplVerifyGuard() {
+      if (Active) {
+        g_snap_reuse.TemplateVerifyActive = false;
+        snapshot_verify_candidate(false);
+      }
+    }
+  } TplVGuard(TplVerifyPending);
+#endif
 #if defined(WAFEX_FRONTEND_REUSE_HOOK)
   // Z3 W497: arm the opt-in frontend reuse query for this single CompileRegion.
   Impl_->InitFrontendReuse();
@@ -2383,10 +2742,39 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   // and TailCache.h, so hot MIC hit paths can drop the redundant `i64.eqz; br_if` epoch check.
   std::vector<CodeEmitter::ModuleBuilder::GlobalDef> PrivateGlobals(
       Compilation.PrivateGlobalCount, {CodeEmitter::ValType::I64, UINT64_C(0x100000000)});
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+  size_t Func0BodyOffset = 0U;
+  const auto ModuleVec = Builder.FinalizeWithGlobals(PrivateGlobals, &Func0BodyOffset);
+  Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
+  if (g_snap_reuse.TemplateMode && g_snap_reuse.ActiveForRequest) {
+    if (TplVerifyPending) {
+      if (TplVerifyBytes.size() == Result.WasmModuleBytes.size() &&
+          (TplVerifyBytes.empty() ||
+           std::memcmp(TplVerifyBytes.data(), Result.WasmModuleBytes.data(), TplVerifyBytes.size()) == 0)) {
+        ++g_snap_reuse.TemplateVerifyExact;
+      } else {
+        ++g_snap_reuse.TemplateVerifyMismatch;
+      }
+      g_snap_reuse.LastHit = true;
+    } else if (g_snap_reuse.PendingTpl.Active && !g_snap_reuse.TemplateVerifyActive) {
+      if (CallSite.Instructions == 0U &&
+          Compilation.PcRelocDecline == FEXCore::CPU::WasmPcRelocDecline::None) {
+        SnapshotTemplateStore(
+            g_snap_reuse.PendingTpl, Result.WasmModuleBytes, Func0BodyOffset,
+            Compilation.PcRelocs, Result.DecodedInstructions, Result.DecodedBytes,
+            Result.Telemetry.PostBlockCount, Result.Telemetry.PostTotalOps);
+      } else {
+        ++g_snap_reuse.TemplateDeclines;
+      }
+    }
+    g_snap_reuse.PendingTpl.Active = false;
+  }
+#else
   const auto ModuleVec = PrivateGlobals.empty()
       ? Builder.Finalize()
       : Builder.FinalizeWithGlobals(PrivateGlobals);
   Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
+#endif
   if (CacheActive) {
     (void)BlockCache.Store(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(Arch), Result.WasmModuleBytes);
   }

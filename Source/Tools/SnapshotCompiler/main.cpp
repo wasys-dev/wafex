@@ -30,6 +30,7 @@ static bool need_page;
 namespace Wafex::GuestIR {
 void snapshot_reuse_configure(uint64_t Epoch, uint32_t Cap);
 void snapshot_reuse_set_flags(bool Write, bool Verify, bool AllowSyscall, bool Read = true);
+void snapshot_reuse_set_template_mode(bool Enable, bool Verify);
 void snapshot_reuse_set_request(bool Active, uint32_t MemoryPages, bool Mem32,
                                 bool TailChaining, bool Hoist, bool Elide, bool InlineTLB);
 bool snapshot_reuse_last_hit();
@@ -67,6 +68,9 @@ uint64_t frontend_reuse_control(uint32_t op, uint64_t arg0, uint32_t arg1) {
     g_snap_reuse_allow_syscall = arg1 != 0u;
     Wafex::GuestIR::snapshot_reuse_set_flags(
         g_snap_reuse_write, g_snap_reuse_verify, g_snap_reuse_allow_syscall, g_snap_reuse_read);
+    return 1ULL;
+  case 11u:
+    Wafex::GuestIR::snapshot_reuse_set_template_mode((arg1 & 1u) != 0u, (arg1 & 2u) != 0u);
     return 1ULL;
   default: return 0ULL;
   }
@@ -323,6 +327,38 @@ void snapshot_verify_candidate(bool enabled) {
     report_markers = saved_markers;
     report_operations = saved_ops;
     active = false;
+  }
+}
+void snapshot_get_markers(uint32_t* out_offsets, uint8_t* out_norm_bits, uint32_t* out_count) {
+  if (!out_count) return;
+  const uint32_t n = markers <= 256u ? markers : 0u;
+  *out_count = n;
+  if (out_offsets && n) {
+    std::memcpy(out_offsets, offsets, n * sizeof(uint32_t));
+  }
+  if (out_norm_bits) {
+    std::memset(out_norm_bits, 0, 32);
+    for (uint32_t i = 0; i < n; ++i) {
+      if (normalize_carry[i]) out_norm_bits[i >> 3] |= static_cast<uint8_t>(1u << (i & 7u));
+    }
+  }
+}
+void snapshot_replay_markers(const uint32_t* in_offsets, const uint8_t* in_norm_bits,
+                             uint32_t count, bool is_rmw) {
+  if (count > 256u) __builtin_trap();
+  markers = count;
+  marker_base = base;
+  set_isolated_rmw(is_rmw);
+  for (uint32_t i = 0; i < count; ++i) {
+    offsets[i] = in_offsets[i];
+    normalize_carry[i] = in_norm_bits && ((in_norm_bits[i >> 3] & (1u << (i & 7u))) != 0u);
+    if (!report_markers) continue;
+    if (marker_batch_active) {
+      ++marker_batch_count;
+      marker_batch_rmw |= is_rmw;
+    } else {
+      report_marker(in_offsets[i], is_rmw ? 1u : 0u);
+    }
   }
 }
 #endif

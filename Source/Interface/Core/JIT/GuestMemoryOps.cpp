@@ -34,7 +34,7 @@ void EmitSnapshotLocation(LoweringContext& Context, bool Unconditional = true) {
   }
   auto& F = Context.Function;
   F.LocalGet(WasmStateParameter);
-  F.I64Const(static_cast<int64_t>(AccessPC));
+  F.I64ConstPcRel(AccessPC, Context.GuestEntry);
   Require(F.I64Store(SnapshotAccessPC), "snapshot memory position");
   F.LocalGet(WasmStateParameter);
   // Two adjacent little-endian u32 fields. A cold RMW read must request
@@ -81,7 +81,7 @@ inline bool EmitFastMemMemoryCallMaybeSinkLoc(LoweringContext& Context, WasmFast
     const uint32_t CompletedInsns =
       Context.ExactInsnBudgetMode ? Context.CurrentBlockCompletedInsns : snapshot_prefix(Context.CurrentGuestRIP);
     const uint64_t Completed = uint64_t{CompletedInsns} | (uint64_t{isolated_rmw()} << 32);
-    F.I64Const(static_cast<int64_t>(AccessPC));
+    F.I64ConstPcRel(AccessPC, Context.GuestEntry);
     F.I64Const(static_cast<int64_t>(Completed));
     if (IsSelectiveLocalFastMemKind(Context, Kind)) {
       WasmImportTracker* SavedHoist = Context.FastMem->HoistTracker;
@@ -415,9 +415,9 @@ void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitPro
         if (AccessPCInFrame && InsnLen >= 1 && InsnLen <= 15) {
           F.I64Const(static_cast<int64_t>(InsnLen));
         } else {
-          F.I64Const(static_cast<int64_t>(Context.CurrentGuestRIP));
+          F.I64ConstPcRel(Context.CurrentGuestRIP, Context.GuestEntry);
           F.LocalSet(WasmActiveGuestRIPLocal);
-          F.I64Const(static_cast<int64_t>(NextRIP));
+          F.I64ConstPcRel(NextRIP, Context.GuestEntry);
         }
         Require(F.Br(Depth - Context.SharedSmcColdExitDepth), "Wasm64 could not branch to shared SMC cold exit");
         return;
@@ -426,7 +426,7 @@ void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitPro
       // to the SINGLE EmitMaterializeGuestRegisters / SharedColdExit path below
       // so zero duplicate register spills are emitted in ANY block.
       HasSmcSelectedRIP = true;
-      F.I64Const(static_cast<int64_t>(Context.CurrentGuestRIP));
+      F.I64ConstPcRel(Context.CurrentGuestRIP, Context.GuestEntry);
       F.LocalSet(WasmActiveGuestRIPLocal);
       F.LocalGet(WasmStateParameter);
       Require(F.I32Load8U(SnapshotFaultCode), "snapshot SMC si_code");
@@ -443,7 +443,7 @@ void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitPro
         Context.ExactInsnBudgetMode ? Context.CurrentBlockCompletedInsns : Completed;
       F.I64Const(static_cast<int64_t>(SmcCompletedInsns + 1u));
       Require(F.I64Store(SnapshotCompleted), "snapshot SMC completed+1");
-      F.I64Const(static_cast<int64_t>(NextRIP));
+      F.I64ConstPcRel(NextRIP, Context.GuestEntry);
       F.LocalSet(WasmActiveGuestRIPLocal);
       if (g_active_rmw_saved_flags_base != 0u) {
         F.Else();
@@ -483,7 +483,7 @@ void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitPro
     // or unconditionally defined before the first fault, branch, or memory op.
     if (!EmitProgress && Context.SharedColdExitDepth != 0 && g_active_rep_entry_flags_base == 0u) {
       if (!HasSmcSelectedRIP) {
-        F.I64Const(static_cast<int64_t>(Context.CurrentGuestRIP));
+        F.I64ConstPcRel(Context.CurrentGuestRIP, Context.GuestEntry);
         F.LocalSet(WasmActiveGuestRIPLocal);
       }
       if (Context.EntryColdReloadGPRMask != 0u) {
@@ -522,7 +522,7 @@ void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitPro
   if (HasSmcSelectedRIP) {
     F.LocalGet(WasmActiveGuestRIPLocal);
   } else {
-    F.I64Const(static_cast<int64_t>(Context.CurrentGuestRIP));
+    F.I64ConstPcRel(Context.CurrentGuestRIP, Context.GuestEntry);
   }
   Require(F.I64Store(SnapshotRip), "snapshot restart RIP");
   F.I64Const(SnapshotTranslationMiss);
@@ -570,7 +570,7 @@ void EmitMemoryFaultIfOnStack(LoweringContext& Context, bool MaterializeGuestSta
   // A thunk call enters here with its frame already materialized at the call RIP.
   if (MaterializeGuestState && !EmitFaultState && Context.SharedColdExitDepth != 0) {
     auto& F = Context.Function;
-    F.I64Const(static_cast<int64_t>(Context.CurrentGuestRIP));
+    F.I64ConstPcRel(Context.CurrentGuestRIP, Context.GuestEntry);
     F.LocalSet(WasmActiveGuestRIPLocal);
   }
   if (MaterializeGuestState && !EmitFaultState && Context.SharedColdExitDepth != 0 && Context.EntryColdReloadGPRMask != 0u) {
