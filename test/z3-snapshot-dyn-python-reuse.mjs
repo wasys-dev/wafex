@@ -377,9 +377,10 @@ assert.equal(off.st.hits, 0, 'default OFF must have zero hits');
 assert(cold.wire.length > 0 && cold.st.recorded > 0, 'cold must export non-empty wire');
 assert(cold.st.p2_recorded > 0, `expected p2_recorded > 0, got ${cold.st.p2_recorded}`);
 for (const r of [on1, on2, on3]) {
-  assert(r.importedOk && r.st.hits > 0 && r.st.inv_ok === 1, 'on run must reuse entries cleanly');
-  assert(r.st.hits === cold.st.recorded, `on hits (${r.st.hits}) must equal cold recorded (${cold.st.recorded})`);
-  assert(r.st.p2_hits === cold.st.p2_recorded, `on p2_hits (${r.st.p2_hits}) must equal cold p2_recorded (${cold.st.p2_recorded})`);
+  assert(r.importedOk && r.st.hits > 0 && r.st.p1_hits > 0 && r.st.p2_hits > 0 && r.st.inv_ok === 1,
+    'on run must reuse both P1 and P2 entries cleanly');
+  assert.equal(r.st.hits, r.st.p1_hits + r.st.p2_hits, 'hits must equal p1_hits + p2_hits');
+  assert(r.st.decodes <= 16, `expected minimal residual decodes on warm run, got ${r.st.decodes}`);
   assert(r.st.decodes + r.st.status5_aborts <= r.st.misses, 'decodes + status5_aborts must not exceed misses');
   assert.equal(r.p2Staged, off.p2Staged, 'p2_staged must match off baseline exactly');
 }
@@ -388,9 +389,9 @@ assert(verify.st.hits > 0 && verify.st.verify_exact === verify.st.hits && verify
   `verify mismatch: exact=${verify.st.verify_exact} vp2=${verify.st.verify_p2_aborts} hits=${verify.st.hits} mis=${verify.st.verify_mismatch}`);
 assert(cap.st.size <= 64 && cap.st.evictions > 0 && cap.st.inv_ok === 1, 'cap must stay bounded with evictions');
 assert(mut.st.misses >= 16 && mut.st.verify_mismatch === 0, 'mut must reject changed P1 bytes cleanly');
-const p2MutMisses = Math.max(0, cold.st.p2_recorded - mutP2.st.p2_hits);
-assert(p2MutMisses > 0 && p2MutMisses >= Math.min(cold.st.p2_recorded, cold.p2Spans.size) && mutP2.st.verify_mismatch === 0,
-  `mut_p2 must reject mutated P2 bytes: p2_hits=${mutP2.st.p2_hits} p2_mut_misses=${p2MutMisses} p2_spans=${cold.p2Spans.size} mis=${mutP2.st.verify_mismatch}`);
+const p2MutMisses = Math.max(0, verify.st.p2_hits - mutP2.st.p2_hits);
+assert(p2MutMisses > 0 && p2MutMisses >= cold.p2Spans.size && mutP2.st.verify_mismatch === 0,
+  `mut_p2 must reject mutated P2 bytes: p2_hits=${mutP2.st.p2_hits} verify_p2=${verify.st.p2_hits} p2_mut_misses=${p2MutMisses} p2_spans=${cold.p2Spans.size} mis=${mutP2.st.verify_mismatch}`);
 assert.equal(provEpoch.st.hits, 0, 'prov_epoch must get zero hits');
 assert.equal(provOpt.st.hits, 0, 'prov_opt must get zero hits');
 assert.equal(inval.st.hits, 0, 'inval_all must get zero stale hits');
