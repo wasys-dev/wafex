@@ -450,7 +450,8 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
                 "ExternalCodeCacheBridge.h optionally includes kwfex mm_invalidation.h and slot_manager.h.",
             ],
         }, indent=2) + "\n")
-    for name in ["snapshot-block.mjs", "snapshot-compiler.mjs", "fastmem-helpers-wasm.mjs"]:
+    for name in ["snapshot-block.mjs", "snapshot-compiler.mjs", "fastmem-helpers-wasm.mjs",
+                 "linked-block-reuse.mjs", "linked-guest-pc.mjs"]:
         src_js = source.parent / "runtime" / name
         if src_js.is_file():
             shutil.copyfile(src_js, output / name)
