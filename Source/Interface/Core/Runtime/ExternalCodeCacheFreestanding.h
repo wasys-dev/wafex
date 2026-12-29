@@ -515,12 +515,6 @@ struct WafexExtCacheEntry {
   // Reuses trailing alignment padding (offset 116, sizeof remains 120 B).
   uint8_t batch_role;
 #endif
-#if WAFEX_EXT_CACHE_FRAME_PFN
-  // Captured only for a prepared, single-page, read-only installation.
-  uint8_t frame_ro;
-  // Only a newly installed module can receive a compiler certificate.
-  uint8_t frame_fresh;
-#endif
 };
 
 // Set-associative lookup front cache. The entry index is only a hint: lookups
@@ -682,6 +676,9 @@ struct WafexExtCache {
   uint64_t detached_batches;
   uint64_t rechecked_slots;
 #if WAFEX_EXT_CACHE_FRAME_PFN
+  // The final three bytes of each 120-byte entry encode the second page.
+  // Keep certificate eligibility outside that packed representation.
+  struct { uint8_t ro, fresh; } frame_state[WAFEX_EXT_CACHE_CAP];
   struct WafexExtCacheFrameCert frame_certs[WAFEX_EXT_CACHE_FRAME_SETS]
                                            [WAFEX_EXT_CACHE_FRAME_WAYS];
   // 1-based certificate positions, for removing a released handle in O(1).

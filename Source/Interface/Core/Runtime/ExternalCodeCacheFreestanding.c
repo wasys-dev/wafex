@@ -1117,7 +1117,7 @@ int WafexExtCacheCertifyFrameRelative(
       !hash_find_pos(cache, as_id, mode, guest_pc, &idx, 0) ||
       !entry_is_bound_current_as(cache, idx)) return 0;
   const struct WafexExtCacheEntry *e = &cache->entries[idx];
-  if (!entry_is_ro_reusable(e) || !e->frame_ro || !e->frame_fresh ||
+  if (!entry_is_ro_reusable(e) || !cache->frame_state[idx].ro || !cache->frame_state[idx].fresh ||
       e->page_count != 1u ||
       e->phys_pfn[0] == ~0ull || e->handle != handle ||
       e->table_slot != table_slot || e->fn == 0 ||
@@ -1157,7 +1157,7 @@ int WafexExtCacheCertifyFrameRelative(
   for (uint32_t i = 0u; i < source_length; ++i) cert->source[i] = saved[i];
   cert->handle = handle;
   *handle_way = set * WAFEX_EXT_CACHE_FRAME_WAYS + way + 1u;
-  cache->entries[idx].frame_fresh = 0u;
+  cache->frame_state[idx].fresh = 0u;
   ++cache->frame_cert_count;
   ++cache->frame_cert_admissions;
   return 1;
@@ -1990,13 +1990,13 @@ static int rebind_matched_entry(struct WafexExtCache *cache, uint32_t idx) {
 #if WAFEX_EXT_CACHE_FRAME_PFN
   // A rebound module is never a fresh compiler output, even if a caller
   // supplied new compiler metadata for the attempted installation.
-  entry->frame_fresh = 0u;
-  if (entry->frame_ro &&
+  cache->frame_state[idx].fresh = 0u;
+  if (cache->frame_state[idx].ro &&
       (cache->prepared.page_count != 1u ||
        cache->prepared.effective_writable || cache->prepared.pages[0].writable ||
        cache->prepared.need_data_cache_flush)) {
     frame_cert_drop(cache, idx);
-    entry->frame_ro = 0u;
+    cache->frame_state[idx].ro = 0u;
   }
 #endif
   int was_unbound = 0;
@@ -2227,7 +2227,7 @@ static int rebind_frame_relative(struct WafexExtCache *cache,
         cert->entry_index >= WAFEX_EXT_CACHE_CAP) continue;
     const uint32_t idx = cert->entry_index;
     const struct WafexExtCacheEntry *e = &cache->entries[idx];
-    if (!entry_is_ro_reusable(e) || !e->frame_ro ||
+    if (!entry_is_ro_reusable(e) || !cache->frame_state[idx].ro ||
         entry_is_bound_current_as(cache, idx) || e->handle != cert->handle || e->table_slot != cert->table_slot ||
         e->fn == 0 || !is_valid_slot(e->table_slot) || e->page_count != 1u ||
         e->source_hash_valid != 1u || e->source_len != length ||
@@ -3101,8 +3101,8 @@ int WafexExtCacheBindBatchGroup(struct WafexExtCache *cache,
     const uint32_t idx = entry_indices[i];
 #if WAFEX_EXT_CACHE_FRAME_PFN
     frame_cert_drop(cache, idx);
-    cache->entries[idx].frame_ro = 0u;
-    cache->entries[idx].frame_fresh = 0u;
+    cache->frame_state[idx].ro = 0u;
+    cache->frame_state[idx].fresh = 0u;
 #endif
     cache->entries[idx].batch_role =
         (uint8_t)(i == 0u ? WAFEX_EXT_CACHE_BATCH_ROLE_HEAD
@@ -3261,8 +3261,8 @@ int WafexExtCacheInstallBatchGroup(
     e->count = m->count;
     e->writable = 0u;
 #if WAFEX_EXT_CACHE_FRAME_PFN
-    e->frame_ro = 0u;
-    e->frame_fresh = 0u;
+    cache->frame_state[idx].ro = 0u;
+    cache->frame_state[idx].fresh = 0u;
 #endif
     e->source_len = m->source_len;
     e->source_hash_lo = m->source_hash_lo;
@@ -4118,10 +4118,10 @@ int WafexExtCacheInstallBlock(
   e->count = block_count;
   e->writable = 0u;
 #if WAFEX_EXT_CACHE_FRAME_PFN
-  e->frame_ro = (uint8_t)(has_prepared && cache->prepared.page_count == 1u &&
+  cache->frame_state[idx].ro = (uint8_t)(has_prepared && cache->prepared.page_count == 1u &&
       !cache->prepared.effective_writable && !cache->prepared.pages[0].writable &&
       !cache->prepared.need_data_cache_flush);
-  e->frame_fresh = e->frame_ro;
+  cache->frame_state[idx].fresh = cache->frame_state[idx].ro;
 #endif
   e->source_len = source_len;
   e->hash_len = (has_prepared && cache->prepared.proven_hash_len <= source_len)

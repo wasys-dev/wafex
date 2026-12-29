@@ -16,13 +16,11 @@ jobs:
         run: |
           set -euo pipefail
           core=Source/Interface/Core
-          sed '/^int WafexExtCacheCertifyFrameRelative(/,/^}/s/return 0;/return (fprintf(stderr, "reject at %d\\n", __LINE__),0);/g' \
-            "$core/Runtime/ExternalCodeCacheFreestanding.c" > "$RUNNER_TEMP/diagnose.c"
           for cc in gcc clang; do
             for frame in 0 1; do
               "$cc" -std=c11 -O2 -I"$core/Runtime" -I"$core/Dispatcher" -I"$core" \
                 -DWAFEX_EXT_CACHE_FRAME_PFN="$frame" \
-                -include stdio.h "$RUNNER_TEMP/diagnose.c" unittests/TestExternalCodeCacheFreestanding.c \
+                "$core/Runtime/ExternalCodeCacheFreestanding.c" unittests/TestExternalCodeCacheFreestanding.c \
                 -o "$RUNNER_TEMP/recheck-batch"
               "$RUNNER_TEMP/recheck-batch"
             done
