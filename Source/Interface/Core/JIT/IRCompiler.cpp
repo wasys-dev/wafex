@@ -17232,6 +17232,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         const auto* Marker = IR.GetOp<IR::IROp_GuestOpcode>(CodeNode);
         Require(Marker != nullptr, "Wasm64 GuestOpcode marker missing payload");
 #if defined(WAFEX_SNAPSHOT_COMPILER)
+        if (SystemImports.ExternalMMMTrackStage2) {
+          // Stage 2 returns immediately after a committed guarded writer.
+          // Use the lowering's live carry-polarity state at this boundary,
+          // rather than reconstructing it from PostRA op names.
+          set_snapshot_marker_carry(Marker->GuestEntryOffset, Context.PendingCarryInvert);
+        }
         if (SystemImports.ExternalMMMTrackStage2 && Context.CurrentBlockSeenMarker) {
           // Finish any Stage 2 atomic instruction whose committed code write
           // was deferred by EmitGuestMemoryAtomic before starting this one.

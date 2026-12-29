@@ -11,6 +11,7 @@ void set_isolated_rmw(bool value);
 bool isolated_split_store();
 void set_isolated_split_store(bool value);
 void record_snapshot_marker(uint32_t offset, bool normalizeCarry);
+void set_snapshot_marker_carry(uint32_t offset, bool normalizeCarry);
 void set_snapshot_marker_base(uint64_t entry_pc);
 void reset_snapshot_markers();
 unsigned snapshot_prefix(uint64_t rip);

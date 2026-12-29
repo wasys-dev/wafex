@@ -147,6 +147,15 @@ void record_snapshot_marker(uint32_t offset, bool normalizeCarry) {
   offsets[markers++] = offset;
   if (report_markers) report_marker(offset, rmw);
 }
+void set_snapshot_marker_carry(uint32_t offset, bool normalizeCarry) {
+  for (unsigned i = 0; i < markers; ++i) {
+    if (offsets[i] == offset) {
+      normalize_carry[i] = normalizeCarry;
+      return;
+    }
+  }
+  __builtin_trap();
+}
 bool snapshot_normalize_carry(unsigned prefix) {
   if (is_arm64_snapshot && markers == 0) return false;
   if (prefix >= markers) __builtin_trap();
