@@ -180,6 +180,7 @@ struct PreRACaptureState {
   uint32_t LastMsDyn {0u};
   uint32_t LastMsPrefix {0u};
   uint32_t LastMsW1 {0u}, LastMsW2 {0u}, LastMsW4 {0u}, LastMsW8 {0u};
+  Wafex::ColdIR::PreRAExportSplitNs* SplitProf {nullptr};
   Wafex::ColdIR::ColdIR2BExportInput Input {};
   Wafex::ColdIR::ColdIR2BExportResult Result {};
 };
@@ -213,6 +214,9 @@ public:
       const auto T1 = std::chrono::steady_clock::now();
       State_->LastExportNs = static_cast<uint64_t>(
           std::chrono::duration_cast<std::chrono::nanoseconds>(T1 - T0).count());
+      if (State_->SplitProf && State_->Result.Success) {
+        (void)Wafex::ColdIR::ExportPreRAToCIR3Profiled(View, State_->Input, State_->SplitProf);
+      }
       if (!State_->Result.Success && State_->Result.RejectOpName == "MemSet") {
         for (auto [BN, BH] : View.GetBlocks()) {
           (void)BH;
@@ -5202,6 +5206,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             };
             std::vector<BenchFuncPair> DiffExecPairs;
             uint64_t TotalPreExportNs513 = 0u;
+            Wafex::ColdIR::PreRAExportSplitNs Split514{};
             uint32_t Ms513Total = 0u, Ms513App = 0u, Ms513Ops = 0u, Ms513ConstLe16 = 0u, Ms513ConstGt16 = 0u;
             uint32_t Ms513Dyn = 0u, Ms513Prefix = 0u, Ms513W1 = 0u, Ms513W2 = 0u, Ms513W4 = 0u, Ms513W8 = 0u;
             std::vector<BenchFuncPair> PreRaOnlyPairs;
@@ -5324,6 +5329,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 const uint32_t CodeLen = static_cast<uint32_t>(std::min<uint64_t>(Fn.Size, 4096u));
                 Cap = PreRACaptureState{};
                 Cap.Active = true;
+                Cap.SplitProf = &Split514;
                 Cap.Input.EntryRIP = EntryPC;
                 Cap.Input.GuestCodeBytes = CodeLen;
                 Cap.Input.CodePageWritable = false;
@@ -9317,6 +9323,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               uint32_t Nat512FirstLen = 0u;
               uint32_t Nat512FirstMeta = 0u;
               uint32_t Nat512DecFailHist[512]{};
+              uint32_t Nat512SkipExecHist[64]{};
 #if defined(__x86_64__)
               struct RipRel513 { size_t DispOff; size_t InsnStart; size_t InsnEnd; uint8_t Op; uint8_t Op2; uint8_t Reg; bool IsLea; bool RexW; };
               struct RipSlot513 { uint64_t Base; size_t PoolOff; uint8_t Data[16]; };
@@ -10022,7 +10029,10 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     for (size_t x = 0u; x < 16u; ++x) std::memcpy(Fr + SnapshotXmm + x * 16u, S.Xmm[x].data(), 16u);
                     WafexColdIR2BResult R{};
                     const int Ok = WafexColdIR2BExecuteValidated(Fr, sizeof(Fr), P.PreBytes.data(), P.PreBytes.size(), Meta, 64u, &DOps, &R);
-                    if (Ok != 1 || R.status != WAFEX_CIR3_OK) { if (k == 0u) ++Nat512SkipExec; break; }
+                    if (Ok != 1 || R.status != WAFEX_CIR3_OK) {
+                      if (k == 0u) { ++Nat512SkipExec; if (R.status < 64u) ++Nat512SkipExecHist[R.status]; }
+                      break;
+                    }
                     // Redirect clean interior CIR4 exits (FT_INTERNAL==0 / TK_INTERNAL==0)
                     // at ExitOff directly to RetTramp so native exits at the exact same PC.
                     if (R.next_rip >= P.EntryPC && R.next_rip < P.EntryPC + CopyLen) {
@@ -10238,6 +10248,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           Ms513Dyn, Ms513Prefix, Ms513W1, Ms513W2, Ms513W4, Ms513W8);
               uint64_t OneShotValNs = 0u, OneShotExecNs = 0u;
               uint32_t OneShotCnt = 0u, OneShotOk = 0u;
+              uint32_t OneShotStatusHist[64]{};
               {
                 const size_t Limit = std::min<size_t>(AllBlobs511.size(), 4001u);
                 const ExecState S0 = MakeSandState(0u);
@@ -10265,6 +10276,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   OneShotExecNs += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Te1 - Te0).count());
                   ++OneShotCnt;
                   if (Eok == 1 && R.status == WAFEX_CIR3_OK) ++OneShotOk;
+                  else if (R.status < 64u) ++OneShotStatusHist[R.status];
+                  else ++OneShotStatusHist[63u];
                 }
               }
               const double AvgExpUs = (TotalPreOk > 0u) ? (static_cast<double>(TotalPreExportNs513) / (1000.0 * TotalPreOk)) : 0.0;
@@ -10273,6 +10286,28 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               std::printf("[PASS] H3 W513 TransientOneShotAndMemSetAudit: blobs=%u ok=%u avg_export_us=%.2f avg_val_us=%.3f avg_exec1_us=%.3f avg_1shot_total_us=%.2f prera_native_diff_funcs=%u prera_native_runs=%u prera_native_rip_funcs=%u memset_total=%u memset_const_le16=%u cir_info_static_ok=1 cir4_fp_rewrite_ok=1 mismatches=%u\n",
                           OneShotCnt, OneShotOk, AvgExpUs, AvgValUs, AvgExecUs, (AvgExpUs + AvgValUs + AvgExecUs),
                           Nat512Funcs, Nat512Runs, Nat512Rip, Ms513Total, Ms513ConstLe16,
+                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
+              const uint64_t SplitN = static_cast<uint64_t>(Split514.SingleCalls + Split514.Cir4Calls);
+              const double Denom = (SplitN > 0u) ? (1000.0 * static_cast<double>(SplitN)) : 1.0;
+              std::printf("[AUDIT-W514-EXPORT-SPLIT] calls=%llu single=%u cir4=%u setup_reset_us=%.2f pass1_lower_us=%.2f pass2_alias_dce_us=%.2f cir4_cfg_liveness_us=%.2f emit_serialize_us=%.2f sum_us=%.2f\n",
+                          (unsigned long long)SplitN, Split514.SingleCalls, Split514.Cir4Calls,
+                          static_cast<double>(Split514.SetupResetNs) / Denom,
+                          static_cast<double>(Split514.Pass1LowerNs) / Denom,
+                          static_cast<double>(Split514.Pass2AliasDceNs) / Denom,
+                          static_cast<double>(Split514.Cir4CfgLivenessNs) / Denom,
+                          static_cast<double>(Split514.EmitSerializeNs) / Denom,
+                          static_cast<double>(Split514.SetupResetNs + Split514.Pass1LowerNs + Split514.Pass2AliasDceNs + Split514.Cir4CfgLivenessNs + Split514.EmitSerializeNs) / Denom);
+              std::printf("[AUDIT-W514-1SHOT-EXIT] ok=%u non_ok=%u", OneShotOk, (OneShotCnt - OneShotOk));
+              for (uint32_t si = 0u; si < 64u; ++si) if (OneShotStatusHist[si]) std::printf(" st%u:%u", si, OneShotStatusHist[si]);
+              std::printf("\n");
+              std::printf("[AUDIT-W514-SKIPEXEC] total=%u", Nat512SkipExec);
+              for (uint32_t si = 0u; si < 64u; ++si) if (Nat512SkipExecHist[si]) std::printf(" st%u:%u", si, Nat512SkipExecHist[si]);
+              std::printf("\n");
+              const double W514NormPct = (kW509ExpBeforeRatio > 0.0) ? ((ExpAfterRatio / kW509ExpBeforeRatio - 1.0) * 100.0) : 0.0;
+              std::printf("[PASS] H3 W514 ExportSpeedAndTransientAudit: blobs=%u avg_export_us=%.2f avg_val_us=%.3f avg_exec1_us=%.3f avg_1shot_total_us=%.2f exp_ratio_before=%.4f exp_ratio_after=%.4f exp_norm_pct=%.2f cir_digest_match=%u prera_native_diff_funcs=%u prera_native_runs=%u mismatches=%u\n",
+                          OneShotCnt, AvgExpUs, AvgValUs, AvgExecUs, (AvgExpUs + AvgValUs + AvgExecUs),
+                          kW509ExpBeforeRatio, ExpAfterRatio, W514NormPct, DigestMatch,
+                          Nat512Funcs, Nat512Runs,
                           (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
             }
             std::fflush(stdout);

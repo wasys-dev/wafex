@@ -16,8 +16,23 @@ namespace Wafex::ColdIR {
 //   aliasing 0..15); overflow fails closed with "temp_slot_overflow".
 // - Unsupported ops, multi-block IR (other than 3-block DirectJcc), indirect
 //   jumps, and unverified call/ret exits fail closed (Success = false).
+struct PreRAExportSplitNs {
+  uint64_t SetupResetNs = 0u;
+  uint64_t Pass1LowerNs = 0u;
+  uint64_t Pass2AliasDceNs = 0u;
+  uint64_t Cir4CfgLivenessNs = 0u;
+  uint64_t EmitSerializeNs = 0u;
+  uint32_t SingleCalls = 0u;
+  uint32_t Cir4Calls = 0u;
+};
+
 [[nodiscard]] ColdIR2BExportResult ExportPreRAToCIR3(
     const FEXCore::IR::IRListView& IR,
     const ColdIR2BExportInput& Input);
+
+[[nodiscard]] ColdIR2BExportResult ExportPreRAToCIR3Profiled(
+    const FEXCore::IR::IRListView& IR,
+    const ColdIR2BExportInput& Input,
+    PreRAExportSplitNs* OutSplit);
 
 } // namespace Wafex::ColdIR
