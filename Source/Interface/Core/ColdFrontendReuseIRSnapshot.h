@@ -998,7 +998,14 @@ private:
   std::vector<SlotNode> Slots_ {};   // Flat intrusive LRU (zero per-entry node heap allocs).
   std::vector<uint32_t> PcIndex_ {}; // Flat power-of-2 open-addressed EntryPC index.
   std::vector<uint32_t> ContentIndex_ {}; // Secondary (BytesHash+Span+Mode) index for PC-rebindable entries.
-  std::vector<uint32_t> Prefix4Index_ {}; // Secondary O(1) 4-byte prefix index for blind diff-PC lookup.
+  struct PrefixBucket {
+    uint32_t SlotIdx {kInvalidSlotIdx};
+    uint32_t Tag {0}; // (Tier << 30) | (Prefix4Hash >> 34) — inline tag avoids scattered Slot chases (Z3 W490).
+  };
+  static constexpr uint32_t PackPrefixTag(uint8_t Tier, uint64_t Hash) noexcept {
+    return (static_cast<uint32_t>(Tier & 3U) << 30) | static_cast<uint32_t>(Hash >> 34);
+  }
+  std::vector<PrefixBucket> Prefix4Index_ {}; // Secondary O(1) tagged prefix index for blind diff-PC lookup.
   uint32_t Head_ {kInvalidSlotIdx};  // MRU
   uint32_t Tail_ {kInvalidSlotIdx};  // LRU
   uint32_t FreeHead_ {kInvalidSlotIdx};
@@ -1046,7 +1053,7 @@ private:
   mutable std::unique_ptr<uint8_t[]> ExportIRRawScratch_ {};
   mutable size_t ExportIRRawCap_ {0};
   mutable std::vector<uint32_t> ExportPoolToWireScratch_ {};
-  mutable std::vector<uint32_t> ExportRawBlobHTScratch_ {};
+  mutable std::vector<uint64_t> ExportRawBlobHTScratch_ {}; // (HashHi32 << 32) | BlobId (Z3 W490).
   mutable std::unique_ptr<uint32_t[]> ExportHuffEnc2Scratch_ {};
   // Reusable import decompression buffers (eliminates mmap/munmap + minor page faults — Z3 W479).
   mutable std::unique_ptr<uint8_t[]> ImportBlobRawScratch_ {};

@@ -16945,6 +16945,11 @@ int main() {
                                                   LLookMs * 1000.0 / DivL, static_cast<double>(LProbes) / DivL,
                                                   LCopyMs * 1000.0 / DivL, LUs, RUs,
                                                   ExactCopy87, LZOk87, AuditDefaultOff ? 1 : 0, Inv87 ? 1 : 0, Allocs87);
+                                      std::printf("[PASS] Z3 W490 TaggedPrefixAndBlobDedupOpt: funcs=%zu raw_lookup_us=%.3f raw_probes=%.2f lz_lookup_us=%.3f lz_probes=%.2f huff_blob_dedup_ms=%.2f huff_only_exp_ms=%.2f rawfast_blob_dedup_ms=%.2f rawfast_exp_ms=%.2f exact_copy=%zu/%zu audit_default_off=%d inv_ok=%d steady_allocs=%zu\n",
+                                                  LZOk87, RLookMs * 1000.0 / DivR, static_cast<double>(RProbes) / DivR,
+                                                  LLookMs * 1000.0 / DivL, static_cast<double>(LProbes) / DivL,
+                                                  HEA.BlobDedupMs, HExp80, RFEA.BlobDedupMs, RFExpMs,
+                                                  ExactCopy87, LZOk87, AuditDefaultOff ? 1 : 0, Inv87 ? 1 : 0, Allocs87);
                                       std::fflush(stdout);
                                       CHECK(AuditDefaultOff && Inv87 && Allocs87 == 0U && LZCnt87 > 0U &&
                                             RawOk87 == LZOk87 && RawOk87 == DirOk87 && ExactCopy87 == LZOk87 && LZOk87 > 1000U);

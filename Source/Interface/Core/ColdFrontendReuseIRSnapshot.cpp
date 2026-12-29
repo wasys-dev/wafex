@@ -1691,11 +1691,12 @@ void ColdProbeFallbackReuseSession::Prefix4IndexInsert(uint32_t SlotIdx) noexcep
     return;
   }
   const size_t Mask = Prefix4Index_.size() - 1U;
-  size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(Slots_[SlotIdx].Prefix4Hash)) & Mask;
-  while (Prefix4Index_[Pos] != kInvalidSlotIdx) {
+  const uint64_t H = Slots_[SlotIdx].Prefix4Hash;
+  size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(H)) & Mask;
+  while (Prefix4Index_[Pos].SlotIdx != kInvalidSlotIdx) {
     Pos = (Pos + 1U) & Mask;
   }
-  Prefix4Index_[Pos] = SlotIdx;
+  Prefix4Index_[Pos] = {SlotIdx, PackPrefixTag(Slots_[SlotIdx].PrefixTier, H)};
 }
 
 void ColdProbeFallbackReuseSession::Prefix4IndexErase(uint32_t SlotIdx,
@@ -1707,7 +1708,7 @@ void ColdProbeFallbackReuseSession::Prefix4IndexErase(uint32_t SlotIdx,
   size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(OldPrefix4Hash)) & Mask;
   bool Found = false;
   for (size_t Step = 0; Step < Prefix4Index_.size(); ++Step) {
-    const uint32_t CurVal = Prefix4Index_[Pos];
+    const uint32_t CurVal = Prefix4Index_[Pos].SlotIdx;
     if (CurVal == SlotIdx) {
       Found = true;
       break;
@@ -1722,9 +1723,9 @@ void ColdProbeFallbackReuseSession::Prefix4IndexErase(uint32_t SlotIdx,
   }
   size_t Empty = Pos;
   size_t Cur = (Empty + 1U) & Mask;
-  while (Prefix4Index_[Cur] != kInvalidSlotIdx) {
-    const uint32_t Cand = Prefix4Index_[Cur];
-    const size_t Home = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(Slots_[Cand].Prefix4Hash)) & Mask;
+  while (Prefix4Index_[Cur].SlotIdx != kInvalidSlotIdx) {
+    const PrefixBucket Cand = Prefix4Index_[Cur];
+    const size_t Home = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(Slots_[Cand.SlotIdx].Prefix4Hash)) & Mask;
     const size_t DistCur = (Cur - Home) & Mask;
     const size_t DistEmpty = (Cur - Empty) & Mask;
     if (DistCur >= DistEmpty) {
@@ -1733,7 +1734,7 @@ void ColdProbeFallbackReuseSession::Prefix4IndexErase(uint32_t SlotIdx,
     }
     Cur = (Cur + 1U) & Mask;
   }
-  Prefix4Index_[Empty] = kInvalidSlotIdx;
+  Prefix4Index_[Empty] = PrefixBucket{};
 }
 
 void ColdProbeFallbackReuseSession::RebuildPrefixFilters() noexcept {
@@ -1902,7 +1903,7 @@ void ColdProbeFallbackReuseSession::RebuildIndex() noexcept {
   }
   if (!Prefix4Index_.empty()) {
     for (auto& V : Prefix4Index_) {
-      V = kInvalidSlotIdx;
+      V = PrefixBucket{};
     }
   }
   std::memset(Prefix4Bloom_, 0, sizeof(Prefix4Bloom_));
@@ -1944,7 +1945,7 @@ void ColdProbeFallbackReuseSession::ReserveIndexCapacityForBatch(size_t AddEntri
   PcIndex_.assign(NewSize, kInvalidSlotIdx);
   if (EnableDiffPCIndex_) {
     ContentIndex_.assign(NewSize, kInvalidSlotIdx);
-    Prefix4Index_.assign(NewSize, kInvalidSlotIdx);
+    Prefix4Index_.assign(NewSize, PrefixBucket{});
   }
   if (ActiveCount_ == 0U) {
     return;
@@ -1975,7 +1976,7 @@ void ColdProbeFallbackReuseSession::EnsureIndexCapacity() {
     PcIndex_.assign(InitSize, kInvalidSlotIdx);
     if (EnableDiffPCIndex_) {
       ContentIndex_.assign(InitSize, kInvalidSlotIdx);
-      Prefix4Index_.assign(InitSize, kInvalidSlotIdx);
+      Prefix4Index_.assign(InitSize, PrefixBucket{});
     }
     return;
   }
@@ -1986,7 +1987,7 @@ void ColdProbeFallbackReuseSession::EnsureIndexCapacity() {
   PcIndex_.assign(NewSize, kInvalidSlotIdx);
   if (EnableDiffPCIndex_) {
     ContentIndex_.assign(NewSize, kInvalidSlotIdx);
-    Prefix4Index_.assign(NewSize, kInvalidSlotIdx);
+    Prefix4Index_.assign(NewSize, PrefixBucket{});
   }
   std::memset(Prefix4Bloom_, 0, sizeof(Prefix4Bloom_));
   std::memset(RawPrefix16Bloom_, 0, sizeof(RawPrefix16Bloom_));
@@ -3536,14 +3537,15 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
       if (!Bloom16KTest(Prefix4Bloom_, THash)) {
         continue;
       }
+      const uint32_t WantTag = PackPrefixTag(Tier, THash);
       for (size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(THash)) & Mask;
-           Prefix4Index_[Pos] != kInvalidSlotIdx;
+           Prefix4Index_[Pos].SlotIdx != kInvalidSlotIdx;
            Pos = (Pos + 1U) & Mask) {
-        const uint32_t Idx = Prefix4Index_[Pos];
+        const PrefixBucket B = Prefix4Index_[Pos];
         ++SessionStats_.DiffPCProbes;
-        if (Slots_[Idx].PrefixTier == Tier &&
-            Slots_[Idx].Prefix4Hash == THash &&
-            TryCandidate(Idx)) {
+        if (B.Tag == WantTag &&
+            Slots_[B.SlotIdx].Prefix4Hash == THash &&
+            TryCandidate(B.SlotIdx)) {
           return true;
         }
       }
@@ -3728,15 +3730,16 @@ bool ColdProbeFallbackReuseSession::PeekRequiredBranchPagePC(
       if (!Bloom16KTest(Prefix4Bloom_, THash)) {
         continue;
       }
+      const uint32_t WantTag = PackPrefixTag(Tier, THash);
       for (size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(THash)) & Mask;
-           Prefix4Index_[Pos] != kInvalidSlotIdx;
+           Prefix4Index_[Pos].SlotIdx != kInvalidSlotIdx;
            Pos = (Pos + 1U) & Mask) {
-        const uint32_t Idx = Prefix4Index_[Pos];
+        const PrefixBucket B = Prefix4Index_[Pos];
         uint64_t CandP2 = 0ULL;
         size_t P1Len = 0U;
-        if (Slots_[Idx].PrefixTier == Tier &&
-            Slots_[Idx].Prefix4Hash == THash &&
-            MatchesPeekCandidate(Idx, CandP2, P1Len)) {
+        if (B.Tag == WantTag &&
+            Slots_[B.SlotIdx].Prefix4Hash == THash &&
+            MatchesPeekCandidate(B.SlotIdx, CandP2, P1Len)) {
           RecordCand(CandP2, P1Len);
         }
       }
@@ -4409,7 +4412,9 @@ size_t CompressLZ77WireFast(const uint8_t* Src, size_t SrcLen, uint8_t* OutBuf) 
         }
       }
     }
-    ++Pos;
+    // Capped LZ4-style acceleration on incompressible literal runs (Z3 W490):
+    // keeps step=1 for first 32 literal bytes, ramps up to step=8 afterwards.
+    Pos += std::min<size_t>(1U + ((Pos - LitStart) >> 5), 8U);
   }
   FlushLZLiteralsRaw(Src, LitStart, SrcLen, OutPtr);
   return static_cast<size_t>(OutPtr - OutBuf);
@@ -6379,25 +6384,27 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
   auto& PoolToWire = ExportPoolToWireScratch_;
   auto& RawBlobHT = ExportRawBlobHTScratch_;
   RawBlobHT.clear();
+  constexpr uint64_t kRawBlobEmpty = static_cast<uint64_t>(kInvalidSlotIdx);
   size_t CandHint = 256U;
   auto RawBlobHTInsert = [&](uint32_t Id, uint64_t Hash) {
     if (RawBlobHT.empty() || (WireBlobs.size() * 2U > RawBlobHT.size())) {
       size_t NewSz = RawBlobHT.empty() ? 256U : (RawBlobHT.size() * 2U);
       const size_t TargetSz = std::max<size_t>(WireBlobs.size() * 2U, CandHint);
       while (NewSz < TargetSz) { NewSz *= 2U; }
-      RawBlobHT.assign(NewSz, kInvalidSlotIdx);
+      RawBlobHT.assign(NewSz, kRawBlobEmpty);
       const size_t Mask = NewSz - 1U;
       for (uint32_t B = 0U; B < static_cast<uint32_t>(WireBlobs.size()); ++B) {
-        size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(WireBlobs[B].Hash)) & Mask;
-        while (RawBlobHT[Pos] != kInvalidSlotIdx) { Pos = (Pos + 1U) & Mask; }
-        RawBlobHT[Pos] = B;
+        const uint64_t BH = WireBlobs[B].Hash;
+        size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(BH)) & Mask;
+        while (RawBlobHT[Pos] != kRawBlobEmpty) { Pos = (Pos + 1U) & Mask; }
+        RawBlobHT[Pos] = (BH & 0xFFFFFFFF00000000ULL) | static_cast<uint64_t>(B);
       }
       return;
     }
     const size_t Mask = RawBlobHT.size() - 1U;
     size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(Hash)) & Mask;
-    while (RawBlobHT[Pos] != kInvalidSlotIdx) { Pos = (Pos + 1U) & Mask; }
-    RawBlobHT[Pos] = Id;
+    while (RawBlobHT[Pos] != kRawBlobEmpty) { Pos = (Pos + 1U) & Mask; }
+    RawBlobHT[Pos] = (Hash & 0xFFFFFFFF00000000ULL) | static_cast<uint64_t>(Id);
   };
   auto InternBlob = [&](uint32_t PoolIdx, const uint8_t* Ptr, size_t Len, uint64_t Hash) -> uint32_t {
     if (!Ptr || Len == 0U) {
@@ -6413,27 +6420,32 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
       if (!RawBlobHT.empty()) { RawBlobHTInsert(Id, Hash); }
       return Id;
     }
-    // O(1) dedup for unpooled raw-producer slots (Z3 W476/W481 pre-sized scratch).
+    // O(1) tagged dedup for unpooled raw-producer slots (Z3 W476/W481/W490).
     if (RawBlobHT.empty()) {
       size_t NewSz = 256U;
       const size_t TargetSz = std::max<size_t>((WireBlobs.size() + 1U) * 2U, CandHint);
       while (NewSz < TargetSz) { NewSz *= 2U; }
-      RawBlobHT.assign(NewSz, kInvalidSlotIdx);
+      RawBlobHT.assign(NewSz, kRawBlobEmpty);
       const size_t Mask = NewSz - 1U;
       for (uint32_t B = 0U; B < static_cast<uint32_t>(WireBlobs.size()); ++B) {
-        size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(WireBlobs[B].Hash)) & Mask;
-        while (RawBlobHT[Pos] != kInvalidSlotIdx) { Pos = (Pos + 1U) & Mask; }
-        RawBlobHT[Pos] = B;
+        const uint64_t BH = WireBlobs[B].Hash;
+        size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(BH)) & Mask;
+        while (RawBlobHT[Pos] != kRawBlobEmpty) { Pos = (Pos + 1U) & Mask; }
+        RawBlobHT[Pos] = (BH & 0xFFFFFFFF00000000ULL) | static_cast<uint64_t>(B);
       }
     }
+    const uint64_t HashTag = Hash & 0xFFFFFFFF00000000ULL;
     const size_t Mask = RawBlobHT.size() - 1U;
     for (size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(Hash)) & Mask;
-         RawBlobHT[Pos] != kInvalidSlotIdx;
+         RawBlobHT[Pos] != kRawBlobEmpty;
          Pos = (Pos + 1U) & Mask) {
-      const uint32_t B = RawBlobHT[Pos];
-      if (WireBlobs[B].Hash == Hash && WireBlobs[B].Len == Len &&
-          std::memcmp(WireBlobs[B].Ptr, Ptr, Len) == 0) {
-        return B;
+      const uint64_t Entry = RawBlobHT[Pos];
+      if ((Entry & 0xFFFFFFFF00000000ULL) == HashTag) {
+        const uint32_t B = static_cast<uint32_t>(Entry);
+        if (WireBlobs[B].Hash == Hash && WireBlobs[B].Len == Len &&
+            std::memcmp(WireBlobs[B].Ptr, Ptr, Len) == 0) {
+          return B;
+        }
       }
     }
     const uint32_t Id = static_cast<uint32_t>(WireBlobs.size());
