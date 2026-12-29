@@ -66,12 +66,13 @@ static int mock_install(void *user_data, const uint8_t *bytes, uint32_t len,
 }
 
 static int mock_resolve(void *user_data, uint64_t handle,
+                        uint64_t installed_table_slot,
                         uint64_t *out_table_slot, WafexSnapshotBlock *out_fn) {
   struct MockGlueState *st = (struct MockGlueState *)user_data;
   if (st->resolve_fail_handle && (int)handle == st->resolve_fail_handle) {
     return 0;
   }
-  uint64_t s = handle;
+  uint64_t s = installed_table_slot;
   *out_table_slot = s;
   *out_fn = (WafexSnapshotBlock)(uintptr_t)(0x100000ull + s);
   return 1;
