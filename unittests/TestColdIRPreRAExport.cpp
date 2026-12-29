@@ -9843,11 +9843,6 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       break;
                     }
                   }
-                  // Skip split/non-contiguous CIR4 chunks where an internal edge jumps outside GuestCode.
-                  if (IsC4 && AnyIntEdge && !ExtJmp.empty()) {
-                    ++Nat512SkipEdge;
-                    continue;
-                  }
                   uint8_t Meta = 0u; uint32_t Vst = 0u;
                   if (WafexColdIR2BValidateBlob(P.PreBytes.data(), P.PreBytes.size(), &Meta, &Vst) != 1) continue;
                   std::memcpy(Rwx512, P.GuestCode.data(), CopyLen);
