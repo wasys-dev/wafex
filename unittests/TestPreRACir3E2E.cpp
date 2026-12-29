@@ -332,9 +332,9 @@ int main() {
   {
     std::array<uint64_t, 16> In{};
     In[11] = 0x76543210abcULL;
-    RunIndirect("jmp r11", kIndJmpR11, sizeof(kIndJmpR11), 0x51007000ULL, 1u, In, In[11], WAFEX_CIR3_OK);
+    RunIndirect("jmp r11", kIndJmpR11, sizeof(kIndJmpR11), 0x53007000ULL, 1u, In, In[11], WAFEX_CIR3_OK);
     In[7] = 0x456789abcdefULL;
-    RunIndirect("mov then jmp", kMovIndJmp, sizeof(kMovIndJmp), 0x51008000ULL, 2u, In, In[7], WAFEX_CIR3_OK);
+    RunIndirect("mov then jmp", kMovIndJmp, sizeof(kMovIndJmp), 0x53008000ULL, 2u, In, In[7], WAFEX_CIR3_OK);
   }
 
   // Part 2: Real Pre-RA Declines -> Same-IR Single-RA Fallback (RARunCount == 1, FrontendDecodeCount == 1)
@@ -365,8 +365,8 @@ int main() {
 
   const auto RdtscBase = RunDecline("kRdtsc", kRdtsc, sizeof(kRdtsc), 0x51005000ULL);
   // Memory targets and indirect calls require distinct proofs.
-  (void)RunDecline("jmp [rax]", kIndJmpMem, sizeof(kIndJmpMem), 0x51009000ULL);
-  (void)RunDecline("call rax", kIndCall, sizeof(kIndCall), 0x5100a000ULL);
+  (void)RunDecline("jmp [rax]", kIndJmpMem, sizeof(kIndJmpMem), 0x53009000ULL);
+  (void)RunDecline("call rax", kIndCall, sizeof(kIndCall), 0x5300a000ULL);
 
   // Boundary declines: Pre-RA hook must reject BEFORE invoking ExportPreRAToCIR3.
   std::fprintf(stderr, "[STEP] boundary cross-page\n"); std::fflush(stderr);
