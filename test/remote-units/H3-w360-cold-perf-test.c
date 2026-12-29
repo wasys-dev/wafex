@@ -77,7 +77,8 @@ static int w360_exec(uint8_t *frame, size_t frame_size,
 
 static void build_cir3_blob(uint8_t *out, uint32_t len, uint64_t entry_pc, uint8_t insns, uint8_t tag) {
     assert(len >= WAFEX_CIR_SIDECAR_MIN_BLOB && len <= WAFEX_CIR_SIDECAR_BLOB_MAX);
-    memset(out, tag, len);
+    memset(out, 0, 36u);
+    memset(out + 36u, tag, len - 36u);
     out[0] = 'C'; out[1] = 'I'; out[2] = 'R'; out[3] = '3';
     wafex_cir_wr32(out + 4u, len);
     wafex_cir_wr64(out + 8u, entry_pc);
