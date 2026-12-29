@@ -4318,29 +4318,13 @@ static int exec_cir4_multiblock(uint8_t *frame,
   return commit_cir3_phase3(&st, frame, mem_ops, accum_insns, next_rip, exit_taken, out_result);
 }
 
-int WafexColdIR2BExecute(uint8_t *frame, size_t frame_size,
-                         const uint8_t *buf, size_t buf_len,
-                         uint32_t budget, const WafexColdIRMemOps *mem_ops,
-                         WafexColdIR2BResult *out_result) {
-  if (!out_result) {
-    return 0;
+static uint32_t validate_cir3_phase1(const uint8_t *buf, size_t buf_len,
+                                     uint32_t *out_flags) {
+  if (!buf || buf_len < (size_t)WAFEX_CIR3_HEADER_BYTES) {
+    return (uint32_t)WAFEX_CIR3_ERR_BAD_LENGTH;
   }
-  if (!frame || !buf) {
-    return fail3(out_result, WAFEX_CIR3_ERR_NULL_ARG);
-  }
-  if (frame_size < (size_t)SnapshotFrameSize) {
-    return fail3(out_result, WAFEX_CIR3_ERR_FRAME_TOO_SMALL);
-  }
-  if (buf_len >= 4u && read_u32_le(buf) == 0x34524943u /* "CIR4" */) {
-    return exec_cir4_multiblock(frame, buf, buf_len, budget, mem_ops, out_result);
-  }
-  if (buf_len < (size_t)WAFEX_CIR3_HEADER_BYTES) {
-    return fail3(out_result, WAFEX_CIR3_ERR_BAD_LENGTH);
-  }
-
-  // ===== PHASE 1: FULL STATIC VALIDATION (zero mem_ops calls, zero frame writes) =====
   if (read_u32_le(buf) != 0x33524943u /* "CIR3" */) {
-    return fail3(out_result, WAFEX_CIR3_ERR_BAD_MAGIC);
+    return (uint32_t)WAFEX_CIR3_ERR_BAD_MAGIC;
   }
 
   const uint32_t total_bytes = read_u32_le(buf + 4);
@@ -4353,68 +4337,45 @@ int WafexColdIR2BExecute(uint8_t *frame, size_t frame_size,
   const uint32_t rec_count = read_u32_le(buf + 36);
 
   if (!is_canonical_rip(entry_rip) || !is_canonical_rip(fallthrough_rip)) {
-    return fail3(out_result, WAFEX_CIR3_ERR_BAD_RIP);
+    return (uint32_t)WAFEX_CIR3_ERR_BAD_RIP;
   }
   if (term_kind == (uint8_t)WAFEX_CIR3_TERM_STRAIGHTLINE ||
       term_kind == (uint8_t)WAFEX_CIR3_TERM_RET) {
-    if (taken_rip != 0u) {
-      return fail3(out_result, WAFEX_CIR3_ERR_BAD_RIP);
-    }
-    if (cond_kind != 0u) {
-      return fail3(out_result, WAFEX_CIR3_ERR_BAD_COND);
-    }
+    if (taken_rip != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_RIP;
+    if (cond_kind != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_COND;
   } else if (term_kind == (uint8_t)WAFEX_CIR3_TERM_DIRECT_JMP ||
              term_kind == (uint8_t)WAFEX_CIR3_TERM_CALL_REL) {
-    if (!is_canonical_rip(taken_rip)) {
-      return fail3(out_result, WAFEX_CIR3_ERR_BAD_RIP);
-    }
-    if (cond_kind != 0u) {
-      return fail3(out_result, WAFEX_CIR3_ERR_BAD_COND);
-    }
+    if (!is_canonical_rip(taken_rip)) return (uint32_t)WAFEX_CIR3_ERR_BAD_RIP;
+    if (cond_kind != 0u) return (uint32_t)WAFEX_CIR3_ERR_BAD_COND;
   } else if (term_kind == (uint8_t)WAFEX_CIR3_TERM_DIRECT_JCC) {
-    if (!is_canonical_rip(taken_rip)) {
-      return fail3(out_result, WAFEX_CIR3_ERR_BAD_RIP);
-    }
-    if (cond_kind > 15u) {
-      return fail3(out_result, WAFEX_CIR3_ERR_BAD_COND);
-    }
+    if (!is_canonical_rip(taken_rip)) return (uint32_t)WAFEX_CIR3_ERR_BAD_RIP;
+    if (cond_kind > 15u) return (uint32_t)WAFEX_CIR3_ERR_BAD_COND;
   } else if (term_kind == (uint8_t)WAFEX_CIR3_TERM_INDIRECT_JMP) {
-    // cond_kind holds target_slot (0..63); fallthrough_rip & taken_rip must be 0.
     if (fallthrough_rip != 0u || taken_rip != 0u) {
-      return fail3(out_result, WAFEX_CIR3_ERR_BAD_RIP);
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_RIP;
     }
     if (cond_kind >= (uint8_t)WAFEX_CIR3_SLOT_COUNT) {
-      return fail3(out_result, WAFEX_CIR3_ERR_BAD_SLOT);
+      return (uint32_t)WAFEX_CIR3_ERR_BAD_SLOT;
     }
   } else {
-    return fail3(out_result, WAFEX_CIR3_ERR_BAD_TERM);
+    return (uint32_t)WAFEX_CIR3_ERR_BAD_TERM;
   }
 
   if (guest_insns < 1u || guest_insns > (uint16_t)WAFEX_CIR3_MAX_GUEST_INSNS) {
-    return fail3(out_result, WAFEX_CIR3_ERR_BAD_GUEST_INSNS);
-  }
-  if ((uint32_t)guest_insns > budget) {
-    return fail3(out_result, WAFEX_CIR3_ERR_INSUFFICIENT_BUDGET);
+    return (uint32_t)WAFEX_CIR3_ERR_BAD_GUEST_INSNS;
   }
   if (rec_count > (uint32_t)WAFEX_CIR3_MAX_RECORDS ||
       (rec_count == 0u && term_kind == (uint8_t)WAFEX_CIR3_TERM_STRAIGHTLINE)) {
-    return fail3(out_result, WAFEX_CIR3_ERR_BAD_REC_COUNT);
+    return (uint32_t)WAFEX_CIR3_ERR_BAD_REC_COUNT;
   }
 
   const uint32_t expected_bytes =
       (uint32_t)WAFEX_CIR3_HEADER_BYTES +
       rec_count * (uint32_t)WAFEX_CIR3_RECORD_BYTES;
   if (total_bytes != expected_bytes || buf_len != (size_t)expected_bytes) {
-    return fail3(out_result, WAFEX_CIR3_ERR_BAD_LENGTH);
+    return (uint32_t)WAFEX_CIR3_ERR_BAD_LENGTH;
   }
 
-  if (entry_rip != read_u64_le(frame + SnapshotRip)) {
-    return fail3(out_result, WAFEX_CIR3_ERR_ENTRY_RIP_MISMATCH);
-  }
-
-  // Static pass over all records: validate encodings, temp define-before-read,
-  // multi-store cap (<= WAFEX_CIR3_MAX_STORES incl. CallRel), no LOAD/Ret after
-  // STORE, and mem_ops.
   uint64_t static_def = 0u;
   uint32_t total_stores = (term_kind == (uint8_t)WAFEX_CIR3_TERM_CALL_REL) ? 1u : 0u;
   uint32_t seen_store = 0u;
@@ -4427,31 +4388,63 @@ int WafexColdIR2BExecute(uint8_t *frame, size_t frame_size,
     const uint32_t err = validate_cir3_record(rec, &static_def, NULL, 1,
                                               &seen_store, &total_stores,
                                               &needs_read, &needs_write);
-    if (err != (uint32_t)WAFEX_CIR3_OK) {
-      return fail3(out_result, err);
-    }
+    if (err != (uint32_t)WAFEX_CIR3_OK) return err;
   }
-
   if (total_stores > (uint32_t)WAFEX_CIR3_MAX_STORES) {
-    return fail3(out_result, WAFEX_CIR3_ERR_MULTI_STORE);
+    return (uint32_t)WAFEX_CIR3_ERR_MULTI_STORE;
   }
   (void)seen_store;
   if (term_kind == (uint8_t)WAFEX_CIR3_TERM_INDIRECT_JMP &&
       cond_kind >= (uint8_t)WAFEX_CIR3_GPR_COUNT &&
       (static_def & (1ULL << cond_kind)) == 0u) {
-    return fail3(out_result, WAFEX_CIR3_ERR_UNDEF_TEMP);
+    return (uint32_t)WAFEX_CIR3_ERR_UNDEF_TEMP;
   }
-  if ((needs_read || needs_write) && !mem_ops) {
-    return fail3(out_result, WAFEX_CIR3_ERR_NO_MEM_OPS);
+  if (out_flags) {
+    *out_flags = (needs_read ? 1u : 0u) |
+                 (needs_write ? 2u : 0u) |
+                 ((total_stores > 1u) ? 4u : 0u);
   }
-  if (needs_read && !mem_ops->read) {
-    return fail3(out_result, WAFEX_CIR3_ERR_NO_MEM_OPS);
-  }
-  if (total_stores > 1u && !mem_ops->read) {
-    return fail3(out_result, WAFEX_CIR3_ERR_NO_MEM_OPS);
-  }
+  return (uint32_t)WAFEX_CIR3_OK;
+}
+
+static uint32_t check_cir3_mem_ops(uint32_t flags, const WafexColdIRMemOps *mem_ops) {
+  const uint32_t needs_read = (flags & 1u) != 0u;
+  const uint32_t needs_write = (flags & 2u) != 0u;
+  const uint32_t multi_store = (flags & 4u) != 0u;
+  if ((needs_read || needs_write) && !mem_ops) return (uint32_t)WAFEX_CIR3_ERR_NO_MEM_OPS;
+  if ((needs_read || multi_store) && !mem_ops->read) return (uint32_t)WAFEX_CIR3_ERR_NO_MEM_OPS;
   if (needs_write && (!mem_ops->probe_write || !mem_ops->write)) {
-    return fail3(out_result, WAFEX_CIR3_ERR_NO_MEM_OPS);
+    return (uint32_t)WAFEX_CIR3_ERR_NO_MEM_OPS;
+  }
+  return (uint32_t)WAFEX_CIR3_OK;
+}
+
+uint32_t WafexColdIR2BValidateCir3(const uint8_t *buf, size_t buf_len,
+                                   uint32_t *out_flags) {
+  return validate_cir3_phase1(buf, buf_len, out_flags);
+}
+
+static int exec_cir3_phase23(uint8_t *frame, const uint8_t *buf,
+                             uint32_t budget, uint32_t validated_flags,
+                             const WafexColdIRMemOps *mem_ops,
+                             WafexColdIR2BResult *out_result) {
+  const uint64_t entry_rip = read_u64_le(buf + 8);
+  const uint64_t fallthrough_rip = read_u64_le(buf + 16);
+  const uint64_t taken_rip = read_u64_le(buf + 24);
+  const uint8_t term_kind = buf[32];
+  const uint8_t cond_kind = buf[33];
+  const uint16_t guest_insns = read_u16_le(buf + 34);
+  const uint32_t rec_count = read_u32_le(buf + 36);
+
+  if ((uint32_t)guest_insns > budget) {
+    return fail3(out_result, WAFEX_CIR3_ERR_INSUFFICIENT_BUDGET);
+  }
+  if (entry_rip != read_u64_le(frame + SnapshotRip)) {
+    return fail3(out_result, WAFEX_CIR3_ERR_ENTRY_RIP_MISMATCH);
+  }
+  const uint32_t mops_err = check_cir3_mem_ops(validated_flags, mem_ops);
+  if (mops_err != (uint32_t)WAFEX_CIR3_OK) {
+    return fail3(out_result, mops_err);
   }
 
   // ===== PHASE 2: SHADOW SIMULATION (reads + probe_write ONLY, zero mutations!) =====
@@ -4520,4 +4513,40 @@ int WafexColdIR2BExecute(uint8_t *frame, size_t frame_size,
   if (st.caspair_armed != 0u) return fail3(out_result, WAFEX_CIR3_ERR_BAD_OPERAND);
 
   return commit_cir3_phase3(&st, frame, mem_ops, (uint32_t)guest_insns, next_rip, taken, out_result);
+}
+
+int WafexColdIR2BExecuteValidated(uint8_t *frame, size_t frame_size,
+                                  const uint8_t *buf, size_t buf_len,
+                                  uint32_t budget, uint32_t validated_flags,
+                                  const WafexColdIRMemOps *mem_ops,
+                                  WafexColdIR2BResult *out_result) {
+  if (!out_result) return 0;
+  if (!frame || !buf) return fail3(out_result, WAFEX_CIR3_ERR_NULL_ARG);
+  if (frame_size < (size_t)SnapshotFrameSize) {
+    return fail3(out_result, WAFEX_CIR3_ERR_FRAME_TOO_SMALL);
+  }
+  if (buf_len < (size_t)WAFEX_CIR3_HEADER_BYTES) {
+    return fail3(out_result, WAFEX_CIR3_ERR_BAD_LENGTH);
+  }
+  return exec_cir3_phase23(frame, buf, budget, validated_flags, mem_ops, out_result);
+}
+
+int WafexColdIR2BExecute(uint8_t *frame, size_t frame_size,
+                         const uint8_t *buf, size_t buf_len,
+                         uint32_t budget, const WafexColdIRMemOps *mem_ops,
+                         WafexColdIR2BResult *out_result) {
+  if (!out_result) return 0;
+  if (!frame || !buf) return fail3(out_result, WAFEX_CIR3_ERR_NULL_ARG);
+  if (frame_size < (size_t)SnapshotFrameSize) {
+    return fail3(out_result, WAFEX_CIR3_ERR_FRAME_TOO_SMALL);
+  }
+  if (buf_len >= 4u && read_u32_le(buf) == 0x34524943u /* "CIR4" */) {
+    return exec_cir4_multiblock(frame, buf, buf_len, budget, mem_ops, out_result);
+  }
+  uint32_t vflags = 0u;
+  const uint32_t verr = validate_cir3_phase1(buf, buf_len, &vflags);
+  if (verr != (uint32_t)WAFEX_CIR3_OK) {
+    return fail3(out_result, verr);
+  }
+  return exec_cir3_phase23(frame, buf, budget, vflags, mem_ops, out_result);
 }

@@ -210,6 +210,18 @@ int WafexColdIR2BExecute(uint8_t *frame, size_t frame_size,
                          uint32_t budget, const WafexColdIRMemOps *mem_ops,
                          WafexColdIR2BResult *out_result);
 
+/* H3 W538: once-only static CIR3 validation (bit0=needs_read, bit1=needs_write,
+ * bit2=multi_store). Only call WafexColdIR2BExecuteValidated on an immutable
+ * private copy whose buffer passed WafexColdIR2BValidateCir3(). */
+uint32_t WafexColdIR2BValidateCir3(const uint8_t *buf, size_t buf_len,
+                                   uint32_t *out_flags);
+
+int WafexColdIR2BExecuteValidated(uint8_t *frame, size_t frame_size,
+                                  const uint8_t *buf, size_t buf_len,
+                                  uint32_t budget, uint32_t validated_flags,
+                                  const WafexColdIRMemOps *mem_ops,
+                                  WafexColdIR2BResult *out_result);
+
 #ifdef __cplusplus
 }
 #endif

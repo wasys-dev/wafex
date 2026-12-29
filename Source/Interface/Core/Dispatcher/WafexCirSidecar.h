@@ -211,6 +211,8 @@ struct WafexCirSidecarStats {
     /* H3 W536: 1-slot direct chain hint & cross-page chain hits (appended). */
     uint64_t chain_hint_hits;
     uint64_t chain_cross_page_hits;
+    /* H3 W538: once-validated CIR3 fast-path executions (appended). */
+    uint64_t preval_hits;
 };
 
 /* Experimental per-guest-PC committed CIR3 measurement. Kept separate from
@@ -305,6 +307,8 @@ struct WafexCirSidecar {
     uint32_t anti_churn_enabled;
     /* H3 W535/W536/W537: default-off CIR->CIR direct chaining mode (0=off, 1=same-page/32, 2=cross-page/auth16/hint/256). */
     uint32_t chain_enabled;
+    /* H3 W538: default-off lazy once-per-record CIR3 static validation. */
+    uint32_t preval_enabled;
     uint64_t churn_seen[WAFEX_CIR_CHURN_CAP];
     /* H3 W536: speculative 1-slot chain target hint (stored as slot + 1, 0 = empty). */
     uint32_t chain_hint[WAFEX_CIR_SIDECAR_CAP];
@@ -669,6 +673,7 @@ static inline void wafex_cir_detach_slot(struct WafexCirSidecar *sc,
     r->has_guest_bytes = 0u;
     r->has_pfn1 = 0u;
     r->clock_ref = 0u;
+    r->pad0 = 0u;
     sc->chain_hint[slot] = 0u;
     r->hits = 0u;
     r->guest_len = 0u;
@@ -846,6 +851,13 @@ static inline int WafexCirSidecarSetChainMode(
     struct WafexCirSidecar *sc, uint32_t mode) {
     if (!sc || mode > 2u || sc->compile_window_open || sc->jit_busy) return 0;
     sc->chain_enabled = mode;
+    return 1;
+}
+
+static inline int WafexCirSidecarSetPrevalEnabled(
+    struct WafexCirSidecar *sc, uint32_t enabled) {
+    if (!sc || enabled > 1u || sc->compile_window_open || sc->jit_busy) return 0;
+    sc->preval_enabled = enabled;
     return 1;
 }
 
@@ -1029,6 +1041,7 @@ static inline int wafex_cir_register_cir3_internal(
                          : WAFEX_CIR_SRC_FIXTURE;
     r->has_pfn1 = cross ? 1u : 0u;
     r->clock_ref = 0u;
+    r->pad0 = 0u;
     sc->chain_hint[slot] = 0u;
     r->hits = inherited_hits;
     r->guest_len = guest_len;
@@ -1195,6 +1208,7 @@ static inline int WafexCirSidecarRegisterCir4Ex(
                          : WAFEX_CIR_SRC_FIXTURE;
     r->has_pfn1 = cross ? 1u : 0u;
     r->clock_ref = 0u;
+    r->pad0 = 0u;
     sc->chain_hint[slot] = 0u;
     r->hits = 0u;
     r->guest_len = guest_len;
@@ -1846,8 +1860,27 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
                                   step_budget, &sc->auth.mem_ops, &cres);
         } else {
 #if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
-            ok = WafexColdIR2BExecute(frame, frame_size, rec->blob, rec->blob_len,
-                                      step_budget, &sc->auth.mem_ops, &cres);
+            if (sc->preval_enabled && rec->format == WAFEX_CIR_FMT_CIR3) {
+                if ((rec->pad0 & 0x80u) == 0u) {
+                    uint32_t vflags = 0u;
+                    if (WafexColdIR2BValidateCir3(rec->blob, rec->blob_len, &vflags) == 0u) {
+                        rec->pad0 = (uint8_t)(0x80u | (vflags & 0x7u));
+                    }
+                }
+                if ((rec->pad0 & 0x80u) != 0u) {
+                    ok = WafexColdIR2BExecuteValidated(
+                        frame, frame_size, rec->blob, rec->blob_len,
+                        step_budget, (uint32_t)(rec->pad0 & 0x7u),
+                        &sc->auth.mem_ops, &cres);
+                    ++sc->stats.preval_hits;
+                } else {
+                    ok = WafexColdIR2BExecute(frame, frame_size, rec->blob, rec->blob_len,
+                                              step_budget, &sc->auth.mem_ops, &cres);
+                }
+            } else {
+                ok = WafexColdIR2BExecute(frame, frame_size, rec->blob, rec->blob_len,
+                                          step_budget, &sc->auth.mem_ops, &cres);
+            }
 #else
             ok = 0;
 #endif
