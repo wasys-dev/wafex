@@ -408,6 +408,7 @@ target_sources(WafexIRCompiler INTERFACE
 target_compile_features(WafexIRCompiler INTERFACE cxx_std_20)
 target_include_directories(WafexIRCompiler INTERFACE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/Source>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/CodeEmitter/include>
 )
 if(WAFEX_FEXCORE_INCLUDE_DIRS)
