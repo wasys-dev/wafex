@@ -1,0 +1,27 @@
+name: Detached frame cache
+on:
+  push:
+    branches: [codex/h3-pfn-frame, codex/h3-pfn-frame-v2]
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Revoke, revalidate and release detached slots
+        run: |
+          set -euo pipefail
+          core=Source/Interface/Core
+          for cc in gcc clang; do
+            for frame in 0 1; do
+              "$cc" -std=c11 -O2 -I"$core/Runtime" -I"$core/Dispatcher" -I"$core" \
+                -DWAFEX_EXT_CACHE_FRAME_PFN="$frame" \
+                "$core/Runtime/ExternalCodeCacheFreestanding.c" unittests/TestExternalCodeCacheFreestanding.c \
+                -o "$RUNNER_TEMP/recheck-batch"
+              "$RUNNER_TEMP/recheck-batch"
+            done
+          done

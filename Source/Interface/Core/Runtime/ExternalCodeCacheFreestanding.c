@@ -1056,10 +1056,125 @@ static void bump_chain_epoch_for_invalidation(struct WafexExtCache *cache) {
 }
 #endif
 
+#if WAFEX_EXT_CACHE_FRAME_PFN
+static uint32_t frame_cert_set(uint64_t pfn, uint64_t mode, uint64_t pc) {
+  return (uint32_t)(mix_key(pfn, mode, pc & (WAFEX_EXT_CACHE_PAGE_SIZE - 1ull)) &
+                    (WAFEX_EXT_CACHE_FRAME_SETS - 1u));
+}
+
+// A full handle bucket rejects new certificates; it never evicts a live
+// module. This directory is only for prompt removal on external release.
+static uint32_t *frame_handle_way(struct WafexExtCache *cache, uint64_t handle) {
+  const uint32_t set = (uint32_t)(mix_key(handle, 0u, 0u) &
+                                  (WAFEX_EXT_CACHE_FRAME_HANDLE_SETS - 1u));
+  uint32_t *empty = 0;
+  for (uint32_t way = 0u; way < WAFEX_EXT_CACHE_FRAME_HANDLE_WAYS; ++way) {
+    uint32_t *slot = &cache->frame_handles[set][way];
+    if (*slot == 0u) {
+      if (empty == 0) empty = slot;
+    } else if (*slot <= WAFEX_EXT_CACHE_FRAME_SETS * WAFEX_EXT_CACHE_FRAME_WAYS) {
+      const uint32_t n = *slot - 1u;
+      if (cache->frame_certs[n / WAFEX_EXT_CACHE_FRAME_WAYS]
+                            [n % WAFEX_EXT_CACHE_FRAME_WAYS].handle == handle)
+        return slot;
+    }
+  }
+  return empty;
+}
+
+static void frame_cert_erase(struct WafexExtCache *cache,
+                             struct WafexExtCacheFrameCert *cert) {
+  if (cert->handle == 0u) return;
+  uint32_t *slot = frame_handle_way(cache, cert->handle);
+  if (slot != 0) *slot = 0u;
+  zero_bytes(cert, sizeof(*cert));
+  if (cache->frame_cert_count != 0u) --cache->frame_cert_count;
+}
+
+static void frame_cert_drop(struct WafexExtCache *cache, uint32_t idx) {
+  const struct WafexExtCacheEntry *e = &cache->entries[idx];
+  const uint32_t set = frame_cert_set(e->phys_pfn[0], e->mode, e->guest_pc);
+  for (uint32_t way = 0u; way < WAFEX_EXT_CACHE_FRAME_WAYS; ++way) {
+    struct WafexExtCacheFrameCert *cert = &cache->frame_certs[set][way];
+    if (cert->handle != 0u && cert->entry_index == idx)
+      frame_cert_erase(cache, cert);
+  }
+}
+#endif
+
+int WafexExtCacheCertifyFrameRelative(
+    struct WafexExtCache *cache, uint64_t as_id, uint64_t mode,
+    uint64_t guest_pc, uint64_t handle, uint64_t table_slot,
+    const unsigned char *source, unsigned source_length) {
+#if WAFEX_EXT_CACHE_FRAME_PFN
+  uint32_t idx = 0u;
+  if (cache == 0 || cache->enabled == 0u || source == 0 || handle == 0u ||
+      !is_valid_slot(table_slot) || !guest_pc || guest_pc >= (1ULL << 47) ||
+      source_length == 0u ||
+      source_length > WAFEX_EXT_CACHE_FRAME_SOURCE_MAX ||
+      (guest_pc & (WAFEX_EXT_CACHE_PAGE_SIZE - 1ull)) + source_length >
+          WAFEX_EXT_CACHE_PAGE_SIZE ||
+      !hash_find_pos(cache, as_id, mode, guest_pc, &idx, 0) ||
+      !entry_is_bound_current_as(cache, idx)) return 0;
+  const struct WafexExtCacheEntry *e = &cache->entries[idx];
+  if (!entry_is_ro_reusable(e) || !e->frame_ro || !e->frame_fresh ||
+      e->page_count != 1u ||
+      e->phys_pfn[0] == ~0ull || e->handle != handle ||
+      e->table_slot != table_slot || e->fn == 0 ||
+      e->source_hash_valid != 1u || e->source_len != source_length) return 0;
+#if WAFEX_EXT_CACHE_BATCH_GROUPS
+  if (cache->batch_next[idx] != 0u ||
+      e->batch_role != WAFEX_EXT_CACHE_BATCH_ROLE_SINGLE) return 0;
+#endif
+  // This is a consistency check, not a proof of source identity. The trusted
+  // caller supplies the exact compiler input. Reuse below compares all bytes.
+  const uint32_t hash_length = e->hash_len != 0u ? e->hash_len : e->source_len;
+  uint64_t lo = 0u, hi = 0u;
+  if (hash_length > source_length) return 0;
+  source_fingerprint(source, hash_length, &lo, &hi);
+  if (lo != e->source_hash_lo || hi != e->source_hash_hi) return 0;
+
+  // Snapshot before erasing any old record; the caller must keep the input
+  // stable throughout this call. Only this private copy survives.
+  unsigned char saved[WAFEX_EXT_CACHE_FRAME_SOURCE_MAX];
+  for (uint32_t i = 0u; i < source_length; ++i) saved[i] = source[i];
+  frame_cert_drop(cache, idx);
+  uint32_t *handle_way = frame_handle_way(cache, handle);
+  if (handle_way == 0 || *handle_way != 0u) return 0;
+  const uint32_t set = frame_cert_set(e->phys_pfn[0], mode, guest_pc);
+  struct WafexExtCacheFrameCert *ways = cache->frame_certs[set];
+  uint32_t way = 0u;
+  while (way < WAFEX_EXT_CACHE_FRAME_WAYS && ways[way].handle != 0u) ++way;
+  if (way == WAFEX_EXT_CACHE_FRAME_WAYS) {
+    way = (uint32_t)((handle ^ table_slot) & (WAFEX_EXT_CACHE_FRAME_WAYS - 1u));
+    frame_cert_erase(cache, &ways[way]);
+    ++cache->frame_cert_evictions;
+  }
+  struct WafexExtCacheFrameCert *cert = &ways[way];
+  cert->entry_index = idx;
+  cert->table_slot = table_slot;
+  cert->source_length = source_length;
+  for (uint32_t i = 0u; i < source_length; ++i) cert->source[i] = saved[i];
+  cert->handle = handle;
+  *handle_way = set * WAFEX_EXT_CACHE_FRAME_WAYS + way + 1u;
+  cache->entries[idx].frame_fresh = 0u;
+  ++cache->frame_cert_count;
+  ++cache->frame_cert_admissions;
+  return 1;
+#else
+  (void)cache; (void)as_id; (void)mode; (void)guest_pc; (void)handle;
+  (void)table_slot; (void)source; (void)source_length;
+  return 0;
+#endif
+}
+
 #if WAFEX_EXT_CACHE_BATCH_GROUPS
 static void retire_entry_unlink_only(struct WafexExtCache *cache, uint32_t idx,
                                      uint32_t hash_pos, int has_hash_pos) {
   struct WafexExtCacheEntry *e = &cache->entries[idx];
+#if WAFEX_EXT_CACHE_FRAME_PFN
+  frame_cert_drop(cache, idx);
+#endif
   invalidate_l1_entry(cache, e, idx);
   track_entry_presence(cache, e, 0);
 #if WAFEX_EXT_CACHE_PFN_IDX
@@ -1153,6 +1268,9 @@ static void retire_entry(struct WafexExtCache *cache, uint32_t idx,
   if (e->valid == 0u) {
     return;
   }
+#if WAFEX_EXT_CACHE_FRAME_PFN
+  frame_cert_drop(cache, idx);
+#endif
   // Clear only this entry's matching L1 way. Unrelated hot blocks remain
   // warm across range and physical-PFN invalidation.
   invalidate_l1_entry(cache, e, idx);
@@ -1343,6 +1461,13 @@ static uint32_t allocate_entry_slot(struct WafexExtCache *cache) {
 static void flush_all_entries(struct WafexExtCache *cache,
                               uint64_t new_code_gen) {
   uint32_t i = 0u;
+#if WAFEX_EXT_CACHE_FRAME_PFN
+  if (cache->frame_cert_count != 0u) {
+    zero_bytes(cache->frame_certs, sizeof(cache->frame_certs));
+    zero_bytes(cache->frame_handles, sizeof(cache->frame_handles));
+    cache->frame_cert_count = 0u;
+  }
+#endif
   // Global, address-space, overflow, and teardown flushes invalidate L1 in O(1).
   invalidate_l1(cache);
   // Flushes include entries retired in bulk, so clear all link slots before
@@ -1862,6 +1987,18 @@ static int rebind_matched_entry(struct WafexExtCache *cache, uint32_t idx) {
     return 0;
   }
 
+#if WAFEX_EXT_CACHE_FRAME_PFN
+  // A rebound module is never a fresh compiler output, even if a caller
+  // supplied new compiler metadata for the attempted installation.
+  entry->frame_fresh = 0u;
+  if (entry->frame_ro &&
+      (cache->prepared.page_count != 1u ||
+       cache->prepared.effective_writable || cache->prepared.pages[0].writable ||
+       cache->prepared.need_data_cache_flush)) {
+    frame_cert_drop(cache, idx);
+    entry->frame_ro = 0u;
+  }
+#endif
   int was_unbound = 0;
 #if WAFEX_EXT_CACHE_AS_EPOCH
   was_unbound = entry_is_ro_reusable(entry) &&
@@ -1873,6 +2010,12 @@ static int rebind_matched_entry(struct WafexExtCache *cache, uint32_t idx) {
       pfns_unchanged = 0;
     }
   }
+  // The physical index key also contains guest_pc. A certified frame
+  // rebind changes that key even when the physical page does not change.
+#if WAFEX_EXT_CACHE_FRAME_PFN
+  int pfn_key_unchanged =
+      pfns_unchanged && entry->guest_pc == cache->prepared.guest_pc;
+#endif
   int same_va_and_pfns =
       pfns_unchanged &&
       entry_va_start(entry) ==
@@ -1892,6 +2035,9 @@ static int rebind_matched_entry(struct WafexExtCache *cache, uint32_t idx) {
   if (!pfns_unchanged) {
     pfn_idx_remove_entry(cache, entry, idx);
   }
+#endif
+#if WAFEX_EXT_CACHE_FRAME_PFN
+  if (!pfn_key_unchanged) pfn_hash_remove_entry(cache, entry, idx);
 #endif
 #if WAFEX_EXT_CACHE_CHAIN_CAP > 0u
   if (!was_unbound || cache->active_links != 0u) {
@@ -1941,6 +2087,9 @@ static int rebind_matched_entry(struct WafexExtCache *cache, uint32_t idx) {
   if (!pfns_unchanged) {
     pfn_idx_add_entry(cache, idx);
   }
+#endif
+#if WAFEX_EXT_CACHE_FRAME_PFN
+  if (!pfn_key_unchanged) pfn_hash_insert_existing(cache, idx);
 #endif
   hash_insert_existing(cache, idx);
   l1_insert(cache, idx);
@@ -2053,6 +2202,58 @@ static int rebind_prepared_with_snapshot(struct WafexExtCache *cache,
   }
   return 0;
 }
+
+#if WAFEX_EXT_CACHE_FRAME_PFN
+// This path is reached only with a fresh, permission-checked snapshot.
+// The PFN/offset index selects candidates, never authorizes a hit.
+static int rebind_frame_relative(struct WafexExtCache *cache,
+                                 const unsigned char *snapshot,
+                                 unsigned length, unsigned limit) {
+  const struct WafexExtCachePrepared *p = &cache->prepared;
+  if (!cache->enabled || !p->valid || snapshot == 0 || length == 0u ||
+      length > WAFEX_EXT_CACHE_FRAME_SOURCE_MAX || p->page_count != 1u ||
+      !p->guest_pc || p->guest_pc >= (1ULL << 47) ||
+      p->effective_writable || p->pages[0].writable ||
+      p->need_data_cache_flush || cache->need_data_cache_flush ||
+      cache->force_single_step || p->pages[0].phys_pfn == ~0ull ||
+      p->pages[0].guest_page_base !=
+          (p->guest_pc & ~(WAFEX_EXT_CACHE_PAGE_SIZE - 1ull)) ||
+      (p->guest_pc & (WAFEX_EXT_CACHE_PAGE_SIZE - 1ull)) + length >
+          WAFEX_EXT_CACHE_PAGE_SIZE || cache->frame_cert_count == 0u) return 0;
+  const uint32_t set = frame_cert_set(p->pages[0].phys_pfn, p->mode, p->guest_pc);
+  for (uint32_t way = 0u; way < WAFEX_EXT_CACHE_FRAME_WAYS; ++way) {
+    const struct WafexExtCacheFrameCert *cert = &cache->frame_certs[set][way];
+    if (cert->handle == 0u || cert->source_length != length ||
+        cert->entry_index >= WAFEX_EXT_CACHE_CAP) continue;
+    const uint32_t idx = cert->entry_index;
+    const struct WafexExtCacheEntry *e = &cache->entries[idx];
+    if (!entry_is_ro_reusable(e) || !e->frame_ro ||
+        entry_is_bound_current_as(cache, idx) || e->handle != cert->handle || e->table_slot != cert->table_slot ||
+        e->fn == 0 || !is_valid_slot(e->table_slot) || e->page_count != 1u ||
+        e->source_hash_valid != 1u || e->source_len != length ||
+        e->mode != p->mode || e->code_gen != p->code_gen ||
+        e->phys_pfn[0] != p->pages[0].phys_pfn ||
+        e->page_generation[0] != p->pages[0].page_generation ||
+        e->guest_pc == p->guest_pc ||
+        (e->guest_pc & (WAFEX_EXT_CACHE_PAGE_SIZE - 1ull)) !=
+            (p->guest_pc & (WAFEX_EXT_CACHE_PAGE_SIZE - 1ull)) ||
+        e->count > limit || (p->block_count != 0u && p->block_count != e->count))
+      continue;
+#if WAFEX_EXT_CACHE_BATCH_GROUPS
+    if (cache->batch_next[idx] != 0u ||
+        e->batch_role != WAFEX_EXT_CACHE_BATCH_ROLE_SINGLE) continue;
+#endif
+    uint32_t i = 0u;
+    for (; i < length && cert->source[i] == snapshot[i]; ++i) {}
+    if (i != length) {
+      ++cache->frame_byte_misses;
+      continue;
+    }
+    return rebind_matched_entry(cache, idx);
+  }
+  return 0;
+}
+#endif
 
 static int rebind_prepared_fingerprint(struct WafexExtCache *cache,
                                        uint64_t hash_lo, uint64_t hash_hi,
@@ -2898,6 +3099,11 @@ int WafexExtCacheBindBatchGroup(struct WafexExtCache *cache,
   }
   for (uint32_t i = 0u; i < count; ++i) {
     const uint32_t idx = entry_indices[i];
+#if WAFEX_EXT_CACHE_FRAME_PFN
+    frame_cert_drop(cache, idx);
+    cache->entries[idx].frame_ro = 0u;
+    cache->entries[idx].frame_fresh = 0u;
+#endif
     cache->entries[idx].batch_role =
         (uint8_t)(i == 0u ? WAFEX_EXT_CACHE_BATCH_ROLE_HEAD
                           : WAFEX_EXT_CACHE_BATCH_ROLE_FOLLOWER);
@@ -3054,6 +3260,10 @@ int WafexExtCacheInstallBatchGroup(
     e->fn = m->fn;
     e->count = m->count;
     e->writable = 0u;
+#if WAFEX_EXT_CACHE_FRAME_PFN
+    e->frame_ro = 0u;
+    e->frame_fresh = 0u;
+#endif
     e->source_len = m->source_len;
     e->source_hash_lo = m->source_hash_lo;
     e->source_hash_hi = m->source_hash_hi;
@@ -3662,8 +3872,17 @@ int WafexExtCacheLookupBlockWithSnapshot(
     clear_prepared_source(&cache->prepared);
     cache->stats.l1_misses += 1u;
   }
-  if (!rebind_prepared_with_snapshot(cache, snapshot, snapshot_length, limit,
-                                     &cached_len, &cached_lo, &cached_hi)) {
+  int rebound = rebind_prepared_with_snapshot(
+      cache, snapshot, snapshot_length, limit, &cached_len, &cached_lo,
+      &cached_hi);
+#if WAFEX_EXT_CACHE_FRAME_PFN
+  int frame_rebound = 0;
+  if (!rebound) {
+    frame_rebound = rebind_frame_relative(cache, snapshot, snapshot_length, limit);
+    rebound = frame_rebound;
+  }
+#endif
+  if (!rebound) {
     // Pure cold miss (or rejected rebind): leave source_hash_valid == 0 so
     // CompileSnapshot hashes [0, consumed_bytes) once post-compile.
     if (!va_found) {
@@ -3671,9 +3890,14 @@ int WafexExtCacheLookupBlockWithSnapshot(
     }
     return WafexPersistentBlockMiss;
   }
-  return WafexExtCacheLookupBlock(opaque, guest_pc, limit, out_handle,
-                                  out_table_slot, out_fn, out_count,
-                                  out_writable);
+  const int result = WafexExtCacheLookupBlock(
+      opaque, guest_pc, limit, out_handle, out_table_slot, out_fn, out_count,
+      out_writable);
+#if WAFEX_EXT_CACHE_FRAME_PFN
+  if (frame_rebound && result == WafexPersistentBlockReady)
+    ++cache->frame_rebind_hits;
+#endif
+  return result;
 }
 
 int WafexExtCacheInstallBlock(
@@ -3893,6 +4117,12 @@ int WafexExtCacheInstallBlock(
   e->fn = fn;
   e->count = block_count;
   e->writable = 0u;
+#if WAFEX_EXT_CACHE_FRAME_PFN
+  e->frame_ro = (uint8_t)(has_prepared && cache->prepared.page_count == 1u &&
+      !cache->prepared.effective_writable && !cache->prepared.pages[0].writable &&
+      !cache->prepared.need_data_cache_flush);
+  e->frame_fresh = e->frame_ro;
+#endif
   e->source_len = source_len;
   e->hash_len = (has_prepared && cache->prepared.proven_hash_len <= source_len)
                     ? cache->prepared.proven_hash_len
@@ -3997,6 +4227,27 @@ void WafexExtCacheReleaseBlock(void *opaque, uint64_t handle,
   if (cache == 0 || handle == 0u) {
     return;
   }
+#if WAFEX_EXT_CACHE_FRAME_PFN
+  if (cache->frame_cert_count != 0u) {
+    uint32_t *way = frame_handle_way(cache, handle);
+    if (way != 0 && *way != 0u) {
+      const uint32_t n = *way - 1u;
+      struct WafexExtCacheFrameCert *cert =
+          &cache->frame_certs[n / WAFEX_EXT_CACHE_FRAME_WAYS]
+                             [n % WAFEX_EXT_CACHE_FRAME_WAYS];
+      const uint32_t idx = cert->entry_index;
+      if (idx < WAFEX_EXT_CACHE_CAP && cache->entries[idx].valid &&
+          cache->entries[idx].handle == handle &&
+          cache->entries[idx].table_slot == cert->table_slot) {
+        retire_entry(cache, idx, 0u, 0);
+        maybe_rebuild_hash(cache);
+        flush_pending_releases(cache);
+        return;
+      }
+      frame_cert_erase(cache, cert);
+    }
+  }
+#endif
   bump_epoch(cache);
   queue_release(cache, handle);
   flush_pending_releases(cache);

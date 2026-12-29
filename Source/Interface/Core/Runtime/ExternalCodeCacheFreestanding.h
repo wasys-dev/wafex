@@ -94,6 +94,21 @@ extern "C" {
 #define WAFEX_EXT_CACHE_AS_EPOCH 1u
 #endif
 
+// Experimental: retain independently owned source bytes for explicitly certified
+// frame-relative singleton modules. All users of WafexExtCache must use the
+// same setting (it changes the opt-in structure layout).
+#ifndef WAFEX_EXT_CACHE_FRAME_PFN
+#define WAFEX_EXT_CACHE_FRAME_PFN WAFEX_EXT_CACHE_AS_EPOCH
+#endif
+#if WAFEX_EXT_CACHE_FRAME_PFN && !WAFEX_EXT_CACHE_AS_EPOCH
+#error "Frame PFN reuse requires address-space epochs"
+#endif
+#define WAFEX_EXT_CACHE_FRAME_SOURCE_MAX 960u
+#define WAFEX_EXT_CACHE_FRAME_SETS 1024u
+#define WAFEX_EXT_CACHE_FRAME_WAYS 4u
+#define WAFEX_EXT_CACHE_FRAME_HANDLE_SETS 4096u
+#define WAFEX_EXT_CACHE_FRAME_HANDLE_WAYS 2u
+
 #ifndef WAFEX_EXT_CACHE_BATCH_GROUPS
 #define WAFEX_EXT_CACHE_BATCH_GROUPS 0u
 #endif
@@ -500,6 +515,12 @@ struct WafexExtCacheEntry {
   // Reuses trailing alignment padding (offset 116, sizeof remains 120 B).
   uint8_t batch_role;
 #endif
+#if WAFEX_EXT_CACHE_FRAME_PFN
+  // Captured only for a prepared, single-page, read-only installation.
+  uint8_t frame_ro;
+  // Only a newly installed module can receive a compiler certificate.
+  uint8_t frame_fresh;
+#endif
 };
 
 // Set-associative lookup front cache. The entry index is only a hint: lookups
@@ -552,6 +573,18 @@ struct WafexExtCacheDirectLink {
   uint8_t valid;
   uint8_t _pad[7];
 };
+
+#if WAFEX_EXT_CACHE_FRAME_PFN
+// Each record owns its complete source window. A record is only a candidate;
+// its entry identity and all current mapping permissions are checked again.
+struct WafexExtCacheFrameCert {
+  uint64_t handle;
+  uint64_t table_slot;
+  uint32_t entry_index;
+  uint32_t source_length;
+  unsigned char source[WAFEX_EXT_CACHE_FRAME_SOURCE_MAX];
+};
+#endif
 
 struct WafexExtCache {
   struct WafexExtCacheGlue glue;
@@ -648,6 +681,18 @@ struct WafexExtCache {
   uint32_t recheck_batch;
   uint64_t detached_batches;
   uint64_t rechecked_slots;
+#if WAFEX_EXT_CACHE_FRAME_PFN
+  struct WafexExtCacheFrameCert frame_certs[WAFEX_EXT_CACHE_FRAME_SETS]
+                                           [WAFEX_EXT_CACHE_FRAME_WAYS];
+  // 1-based certificate positions, for removing a released handle in O(1).
+  uint32_t frame_handles[WAFEX_EXT_CACHE_FRAME_HANDLE_SETS]
+                        [WAFEX_EXT_CACHE_FRAME_HANDLE_WAYS];
+  uint32_t frame_cert_count;
+  uint64_t frame_cert_admissions;
+  uint64_t frame_cert_evictions;
+  uint64_t frame_rebind_hits;
+  uint64_t frame_byte_misses;
+#endif
 };
 
 #ifdef __cplusplus
@@ -686,6 +731,19 @@ int WafexExtCacheLookupBlockWithSnapshot(
     const unsigned char *snapshot, unsigned snapshot_length,
     uint64_t *out_handle, uint64_t *out_table_slot, WafexSnapshotBlock *out_fn,
     unsigned *out_count, unsigned *out_writable) WAFEX_EXT_CACHE_NOEXCEPT;
+// Trusted compiler/installer only: call immediately after the exact module has
+// been freshly installed at (as_id, mode, guest_pc), with its returned handle
+// and table slot. The caller certifies that the module reads its entry PC from
+// the current frame and has no other dependence on the original guest PC.
+// source must be the complete, unchanged guest byte window used to compile
+// that module, not a new fetch or a hash. No guest view is retained. Returns 0
+// if disabled, stale, unsupported, or inconsistent. Never infer this proof
+// from a module tag or short fingerprint alone.
+int WafexExtCacheCertifyFrameRelative(
+    struct WafexExtCache *cache, uint64_t as_id, uint64_t mode,
+    uint64_t guest_pc, uint64_t handle, uint64_t table_slot,
+    const unsigned char *source, unsigned source_length)
+    WAFEX_EXT_CACHE_NOEXCEPT;
 int WafexExtCacheRecordPreparedSource(
     struct WafexExtCache *cache, uint64_t guest_pc,
     const unsigned char *source, unsigned source_length)

@@ -150,6 +150,124 @@ static void prepare_one(struct WafexExtCache *cache, uint64_t as_id,
                                    writable, 0) == 1);
 }
 
+#if WAFEX_EXT_CACHE_FRAME_PFN
+// Exercises the trusted-certificate boundary with a mock installer. The
+// compiler integration must separately prove its frame-relative modules.
+static int frame_lookup(struct WafexExtCache *cache, uint64_t pc, uint64_t pfn,
+                        uint64_t gen, uint64_t mode, uint32_t writable,
+                        const unsigned char *source, unsigned len, unsigned limit,
+                        uint64_t *handle, uint64_t *slot) {
+  struct WafexExtCachePage pg = {0};
+  pg.guest_page_base = pc & ~4095ull;
+  pg.phys_pfn = pfn;
+  pg.page_generation = gen;
+  pg.writable = writable;
+  assert(WafexExtCachePrepareBlock(cache, 1u, mode, pc, gen, &pg, 1u, 4u,
+                                   writable, 0u));
+  WafexSnapshotBlock fn = 0;
+  unsigned count = 0u, wr = 0u;
+  return WafexExtCacheLookupBlockWithSnapshot(cache, pc, limit, source, len,
+                                               handle, slot, &fn, &count, &wr);
+}
+
+static void test_frame_reuse(struct WafexExtCache *cache) {
+  struct MockGlueState st;
+  struct WafexExtCacheGlue glue;
+  init_mock(&st, &glue);
+  WafexExtCacheInit(cache, &glue);
+  WafexExtCacheSetEnabled(cache, 1u);
+  uint64_t epoch = 0u, handle = 0u, slot = 0u, found = 0u, found_slot = 0u;
+  uint32_t flags = 0u;
+  unsigned count = 0u, persistent = 0u;
+  WafexSnapshotBlock fn = 0;
+  const unsigned char wasm[] = {0x00, 0x61, 0x73, 0x6d};
+  const unsigned char good[] = {0x48, 0x89, 0xe5, 0xc3};
+  unsigned char source[] = {0x48, 0x89, 0xe5, 0xc3};
+  const uint64_t old_pc = 0x600123ull, new_pc = 0x700123ull, pfn = 77u;
+  assert(WafexExtCacheSyncInvalidation(cache, &epoch, &flags));
+
+  // An unmarked installation must never move to a different virtual PC.
+  prepare_one(cache, 1u, old_pc, pfn, 1u, 0u);
+  assert(WafexExtCacheRecordPreparedSource(cache, old_pc, source, sizeof(source)));
+  assert(WafexExtCacheInstallBlock(cache, old_pc, wasm, sizeof(wasm), 16u, 0u,
+                                    &handle, &slot, &fn, &count, &persistent)
+         == WafexPersistentBlockReady && persistent == 1u);
+  st.queued[0].kind = WafexExtCacheInvKernelWriteRebindable;
+  st.queued_count = 1u;
+  assert(WafexExtCacheSyncInvalidation(cache, &epoch, &flags));
+  assert(frame_lookup(cache, new_pc, pfn, 1u, 0u, 0u, good, sizeof(good), 16u,
+                      &found, &found_slot) == WafexPersistentBlockMiss);
+  assert(WafexExtCacheReleaseAll(cache));
+
+  prepare_one(cache, 1u, old_pc, pfn, 1u, 0u);
+  assert(WafexExtCacheRecordPreparedSource(cache, old_pc, source, sizeof(source)));
+  assert(WafexExtCacheInstallBlock(cache, old_pc, wasm, sizeof(wasm), 16u, 0u,
+                                    &handle, &slot, &fn, &count, &persistent)
+         == WafexPersistentBlockReady && persistent == 1u);
+  assert(!WafexExtCacheCertifyFrameRelative(cache, 1u, 0u, old_pc, handle + 1u,
+                                             slot, source, sizeof(source)));
+  source[0] ^= 1u;
+  assert(!WafexExtCacheCertifyFrameRelative(cache, 1u, 0u, old_pc, handle,
+                                             slot, source, sizeof(source)));
+  source[0] ^= 1u;
+  assert(WafexExtCacheCertifyFrameRelative(cache, 1u, 0u, old_pc, handle,
+                                            slot, source, sizeof(source)));
+  assert(cache->frame_cert_count == 1u);
+  // The certificate owns its bytes; an active entry cannot be rebound.
+  source[0] ^= 1u;
+  assert(frame_lookup(cache, new_pc, pfn, 1u, 0u, 0u, good, sizeof(good), 16u,
+                      &found, &found_slot) == WafexPersistentBlockMiss);
+  st.queued[0].kind = WafexExtCacheInvKernelWriteRebindable;
+  st.queued_count = 1u;
+  assert(WafexExtCacheSyncInvalidation(cache, &epoch, &flags));
+
+  // Each rejection leaves the candidate usable for the subsequent positive.
+  assert(frame_lookup(cache, new_pc, pfn, 1u, 0u, 0u, source, sizeof(source), 16u,
+                      &found, &found_slot) == WafexPersistentBlockMiss);
+  assert(frame_lookup(cache, new_pc, pfn, 1u, 0u, 0u, good, 3u, 16u,
+                      &found, &found_slot) == WafexPersistentBlockMiss);
+  assert(frame_lookup(cache, new_pc + 1u, pfn, 1u, 0u, 0u, good, sizeof(good),
+                      16u, &found, &found_slot) == WafexPersistentBlockMiss);
+  assert(frame_lookup(cache, new_pc, pfn + 1u, 1u, 0u, 0u, good, sizeof(good),
+                      16u, &found, &found_slot) == WafexPersistentBlockMiss);
+  assert(frame_lookup(cache, new_pc, pfn, 2u, 0u, 0u, good, sizeof(good), 16u,
+                      &found, &found_slot) == WafexPersistentBlockMiss);
+  assert(frame_lookup(cache, new_pc, pfn, 1u, 1u, 0u, good, sizeof(good), 16u,
+                      &found, &found_slot) == WafexPersistentBlockMiss);
+  assert(frame_lookup(cache, new_pc, pfn, 1u, 0u, 1u, good, sizeof(good), 16u,
+                      &found, &found_slot) == WafexPersistentBlockMiss);
+  assert(frame_lookup(cache, new_pc, pfn, 1u, 0u, 0u, good, sizeof(good), 3u,
+                      &found, &found_slot) == WafexPersistentBlockMiss);
+  assert(frame_lookup(cache, 0x700ffeull, pfn, 1u, 0u, 0u, good, sizeof(good),
+                      16u, &found, &found_slot) == WafexPersistentBlockMiss);
+  assert(frame_lookup(cache, new_pc, pfn, 1u, 0u, 0u, good, sizeof(good), 16u,
+                      &found, &found_slot) == WafexPersistentBlockReady);
+  assert(found == handle && found_slot == slot && cache->frame_rebind_hits == 1u);
+  // The ordinary same-PC path must find the moved PFN index key.
+  st.queued[0].kind = WafexExtCacheInvKernelWriteRebindable;
+  st.queued_count = 1u;
+  assert(WafexExtCacheSyncInvalidation(cache, &epoch, &flags));
+  assert(frame_lookup(cache, new_pc, pfn, 1u, 0u, 0u, good, sizeof(good), 16u,
+                      &found, &found_slot) == WafexPersistentBlockReady);
+  assert(found == handle && found_slot == slot && cache->frame_rebind_hits == 1u);
+  assert(WafexExtCacheInvalidatePhysRange(cache, pfn, pfn + 1u) == 1u);
+  assert(cache->frame_cert_count == 0u);
+  assert(WafexExtCacheReleaseAll(cache) && cache->frame_cert_count == 0u);
+  // Explicit release of a certified installation also removes its indices.
+  source[0] ^= 1u;
+  prepare_one(cache, 1u, old_pc, pfn, 1u, 0u);
+  assert(WafexExtCacheRecordPreparedSource(cache, old_pc, source, sizeof(source)));
+  assert(WafexExtCacheInstallBlock(cache, old_pc, wasm, sizeof(wasm), 16u, 0u,
+                                    &handle, &slot, &fn, &count, &persistent)
+         == WafexPersistentBlockReady);
+  assert(WafexExtCacheCertifyFrameRelative(cache, 1u, 0u, old_pc, handle,
+                                            slot, source, sizeof(source)));
+  WafexExtCacheReleaseBlock(cache, handle, slot);
+  assert(cache->frame_cert_count == 0u && cache->active == 0u);
+  assert(WafexExtCacheReleaseAll(cache));
+}
+#endif
+
 int main(void) {
   struct WafexExtCache *cache =
       (struct WafexExtCache *)calloc(1, sizeof(*cache));
@@ -369,6 +487,9 @@ int main(void) {
   assert(cache->active == 0 && st.live_count == 0);
   assert(cache->detached_batches == 1);
   printf("RECHECK_BATCH_PASS\n");
+#if WAFEX_EXT_CACHE_FRAME_PFN
+  test_frame_reuse(cache);
+#endif
   free(cache);
   printf("FREESTANDING_CODECACHE_UNIT_PASS\n");
   return 0;
