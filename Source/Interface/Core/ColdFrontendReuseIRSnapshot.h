@@ -105,6 +105,7 @@ struct CapturedIRListSnapshot {
   // [Page1GuestBytes | Page2GuestBytes | pad16 | IRData | pad16 | IRList]
   // (1 allocation instead of 3-4).
   AlignedBuffer CompactStorage {};
+  const uint8_t* SlabBase {nullptr}; // Non-owning view into session ImportSlabs_ (Z3 W483).
   size_t CompactCapacity {0};
   size_t CompactUsedBytes {0};
   size_t GuestBytesSize {0};
@@ -112,18 +113,26 @@ struct CapturedIRListSnapshot {
   size_t DataOffset {0};
   size_t ListOffset {0};
 
+  [[nodiscard]] const uint8_t* CompactBase() const noexcept {
+    return CompactStorage ? CompactStorage.get() : SlabBase;
+  }
+  [[nodiscard]] bool HasCompactStorage() const noexcept {
+    return CompactStorage != nullptr || SlabBase != nullptr;
+  }
   [[nodiscard]] const uint8_t* DataPtr() const noexcept {
-    return CompactStorage ? (CompactStorage.get() + DataOffset) : Data.get();
+    const uint8_t* Base = CompactBase();
+    return Base ? (Base + DataOffset) : Data.get();
   }
   [[nodiscard]] const uint8_t* ListPtr() const noexcept {
-    return CompactStorage ? (CompactStorage.get() + ListOffset) : ListData.get();
+    const uint8_t* Base = CompactBase();
+    return Base ? (Base + ListOffset) : ListData.get();
   }
   [[nodiscard]] const uint8_t* GuestBytesPtr() const noexcept {
-    return CompactStorage ? CompactStorage.get() : nullptr;
+    return CompactBase();
   }
   [[nodiscard]] const uint8_t* Page2BytesPtr() const noexcept {
-    return (CompactStorage && Page2BytesSize > 0U)
-        ? (CompactStorage.get() + GuestBytesSize) : nullptr;
+    const uint8_t* Base = CompactBase();
+    return (Base && Page2BytesSize > 0U) ? (Base + GuestBytesSize) : nullptr;
   }
 
   bool WasPostRA {false};
@@ -743,6 +752,7 @@ private:
     uint32_t InMemLZBytes {0}; // Nonzero iff IRData||IRList stored LZ77-compressed right after P1|P2 (Z3 W455).
     uint32_t P1PoolIdx {kInvalidSlotIdx}; // Deduplicated shared P1 guest page index (Z3 W455).
     uint32_t P2PoolIdx {kInvalidSlotIdx}; // Deduplicated shared P2 guest page index (Z3 W455).
+    uint32_t SlabIdx {kInvalidSlotIdx};   // Refcounted raw-import aligned slab index (Z3 W483).
     mutable uint32_t HotIdx {kInvalidSlotIdx}; // O(1) link to bounded HotTier decoded LRU slot (Z3 W460).
     uint8_t EntryByteLen {0}; // min(PostBytes, 16) for tiered blind lookup.
     uint8_t PrefixTier {0};   // 0=1..3B, 1=4..7B, 2=8..15B, 3=>=16B
@@ -807,6 +817,7 @@ private:
                          const uint8_t* ListPtr, size_t ListSize) const noexcept;
   uint32_t AcquireGuestBlob(const uint8_t* Ptr, size_t Len, uint64_t Hash);
   void ReleaseGuestBlob(uint32_t& Idx) noexcept;
+  void ReleaseImportSlab(uint32_t& Idx) noexcept;
   [[nodiscard]] const uint8_t* SlotP1Ptr(const SlotNode& N) const noexcept;
   [[nodiscard]] const uint8_t* SlotP2Ptr(const SlotNode& N) const noexcept;
   [[nodiscard]] bool ImportBatchBlobPool(uint32_t EntryCount,
@@ -909,6 +920,14 @@ private:
   std::vector<GuestBlobEntry> GuestBlobPool_ {};
   std::vector<uint32_t> GuestBlobFree_ {};
   size_t GuestBlobPoolBytes_ {0};
+  struct ImportSlab {
+    CapturedIRListSnapshot::AlignedBuffer Buf {};
+    size_t Bytes {0};
+    uint32_t RefCount {0};
+  };
+  std::vector<ImportSlab> ImportSlabs_ {};
+  std::vector<uint32_t> ImportSlabFree_ {};
+  size_t ImportSlabBytes_ {0};
   size_t EvictsSinceBloomRefresh_ {0};
   uint64_t BloomRefreshCount_ {0};
   std::vector<SlotNode> Slots_ {};   // Flat intrusive LRU (zero per-entry node heap allocs).

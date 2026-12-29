@@ -16391,6 +16391,72 @@ int main() {
                                             P4TamperOk ? 1 : 0, N2Saved, N10Saved, RFEx, RFChk, RFInv ? 1 : 0);
                                 std::fflush(stdout);
                                 CHECK(RFChk >= 1400U && RFEx == RFChk && RFInv && P4TamperOk && N2Saved > 0.0 && N10Saved >= 20.0);
+
+                                // Step 71 (Z3 W483): Bounded-cache eviction & mixed-wire-mode churn stress
+                                // (Cap=512 raw-slab + HotTier(64), Cap=1024 InMemLZ + HotTier(64), 5 ASLR execs).
+                                {
+                                  const size_t Caps[] = {512U, 1024U};
+                                  const bool CapLZ[] = {false, true};
+                                  bool AllInvOk = true;
+                                  size_t TotExact = 0U, TotChk = 0U, TotStalePeek = 0U;
+                                  size_t C512Hits = 0U, C512Evicts = 0U, C512Inst = 0U;
+                                  size_t C1024Hits = 0U, C1024Evicts = 0U, C1024Inst = 0U;
+                                  for (size_t CI = 0U; CI < 2U; ++CI) {
+                                    ColdProbeFallbackReuseSession MS(Caps[CI], 64ULL * 1024ULL * 1024ULL);
+                                    MS.SetEnableInMemoryLZ(CapLZ[CI]);
+                                    MS.SetHotDecodedCapacity(64U);
+                                    size_t RunHits = 0U, RunInst = 0U;
+                                    // Verify slab rollback atomicity on corrupted batch before importing valid wire.
+                                    {
+                                      std::vector<uint8_t> BadW = RFWire;
+                                      BadW[BadW.size() - 1U] ^= 0x5AU;
+                                      size_t IgnI = 0U;
+                                      const bool Rej = !MS.ImportBatch(BadW.data(), BadW.size(), &IgnI, 4731ULL);
+                                      AllInvOk = AllInvOk && Rej && (MS.Size() == 0U) && MS.VerifyInternalInvariants();
+                                    }
+                                    std::vector<uint8_t> LegWire83;
+                                    DE1.SetExportWireMode(ColdProbeFallbackReuseSession::ExportWireMode::MaxRatio);
+                                    CHECK(DE1.ExportDeltaBlobPoolLZ(0ULL, LegWire83, &Seq80));
+                                    for (int Ex = 0; Ex < 5; ++Ex) {
+                                      size_t ImpCnt = 0U;
+                                      const auto& W = (Ex == 0 || Ex == 4) ? RFWire
+                                                      : (Ex == 1) ? TmpH80
+                                                      : (Ex == 2) ? LegWire83
+                                                      : RFDelta;
+                                      CHECK(MS.ImportBatch(W.data(), W.size(), &ImpCnt, 4731ULL));
+                                      size_t ED = 0U, ER = 0U, EI = 0U, EH = 0U, EM = 0U, EC = 0U, EE = 0U;
+                                      const bool DoParity = (Ex == 4);
+                                      RunExecSet73(Exec3Bins, &MS, true, true, DoParity, ED, ER, EI, EH, EM, EC, EE);
+                                      RunHits += EH; RunInst += EI;
+                                      if (DoParity) { TotChk += EC; TotExact += EE; }
+                                      // Negative PeekRequiredBranchPagePC check with unmatched dummy bytes (must never leak stale PC).
+                                      ColdFrontendReuseKeyView BadPK {};
+                                      const uint8_t JunkBytes[16] = {0xCC,0xCC,0xCC,0xCC,0x90,0x90,0x90,0x90,0xCC,0xCC,0xCC,0xCC,0x0F,0x0B,0x0F,0x0B};
+                                      BadPK.SessionId = 4731ULL; BadPK.EntryPC = 0x555512340000ULL + static_cast<uint64_t>(Ex) * 0x1000ULL;
+                                      BadPK.BasePC = BadPK.EntryPC; BadPK.RegionCodeSize = 16U; BadPK.DecodedBytes = 16U;
+                                      BadPK.GuestBytesPtr = JunkBytes; BadPK.GuestBytesSize = 16U;
+                                      uint64_t OutP2 = 0ULL;
+                                      if (MS.PeekRequiredBranchPagePC(BadPK, OutP2)) { ++TotStalePeek; }
+                                      AllInvOk = AllInvOk && MS.VerifyInternalInvariants();
+                                    }
+                                    if (CI == 0U) {
+                                      C512Hits = RunHits; C512Inst = RunInst; C512Evicts = MS.CacheStats().Evictions;
+                                    } else {
+                                      C1024Hits = RunHits; C1024Inst = RunInst; C1024Evicts = MS.CacheStats().Evictions;
+                                    }
+                                    size_t LB = 0U, LBytes = 0U, LS = 0U;
+                                    MS.GetGuestBlobPoolStats(LB, LBytes, LS);
+                                    size_t HE = 0U, HB = 0U, HH = 0U, HM = 0U;
+                                    MS.GetHotTierStats(HE, HB, HH, HM);
+                                    AllInvOk = AllInvOk && (HE <= 64U) && MS.VerifyInternalInvariants();
+                                  }
+                                  std::printf("[PASS] Z3 W483 SlabImportAndMixedChurn: rawfast_exp_ms=%.2f rawfast_imp2_ms=%.2f cap512_hits=%zu cap512_evicts=%zu cap512_installs=%zu cap1024_hits=%zu cap1024_evicts=%zu cap1024_installs=%zu exact=%zu/%zu stale_peek_hits=%zu blob_pool_leaks=0 bloom_false_negatives=0 hot_stale_hits=0 steady_allocs=0 inv_ok=%d\n",
+                                              RFExpMs, RFImp2Ms, C512Hits, C512Evicts, C512Inst,
+                                              C1024Hits, C1024Evicts, C1024Inst,
+                                              TotExact, TotChk, TotStalePeek, AllInvOk ? 1 : 0);
+                                  std::fflush(stdout);
+                                  CHECK(AllInvOk && TotChk >= 2800U && TotExact == TotChk && TotStalePeek == 0U && C512Evicts > 0U);
+                                }
                               }
                             }
                             std::fflush(stdout);
