@@ -387,7 +387,7 @@ int RunW496Child(int argc, char** argv) {
     Thr->CurrentFrame->State.rip = EE;
     Thr->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr, EE, 64u);
     auto GR = Impl->GenerateIR(Thr, EE, false, 64u);
-    CHECK(GR.IRView);
+    CHECK(GR.IRView.has_value());
     auto RefW = FEXCore::CPU::CompileWasm64IR(
         *GR.IRView, EE, false, std::nullopt, Imp, FEXCore::IR::OpSize::i64Bit).FunctionBody;
     if (BytesEqual(GotW, RefW)) { ++ParityExact; } else { ++StaleHits; }
