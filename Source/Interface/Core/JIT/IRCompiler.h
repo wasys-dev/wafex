@@ -650,6 +650,7 @@ namespace Wasm64 {
     const FusedNZCVSelectInfo* ActiveFusedNZCVSelect {nullptr};
     bool CheckTF = false;
     fextl::vector<size_t>* SelfReturnCallRelocs = nullptr;
+    fextl::vector<size_t>* TailProbeRelocs = nullptr;
     bool HasHoistedPageCache = false;
     bool HasHoistedSysFlags = false;
     bool HasHoistedStackPage = false;

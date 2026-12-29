@@ -2292,7 +2292,10 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
                        GuestAddressSize == IR::OpSize::i64Bit,
                        HasConstRIP ? std::optional<uint64_t> {ConstRIP} : std::nullopt,
                        GuestEntry, SelfReturnCallRelocs, HasLocalBudget, HasDeferredSyscallR11, FastMem,
-                       Exit->Hint == IR::BranchHint::Return, nullptr, PrivateGlobalMIC,
+                       Exit->Hint == IR::BranchHint::Return,
+                       SystemImports && SystemImports->EnablePcFrame && !HasConstRIP && !WritesCsIdx &&
+                         GuestAddressSize == IR::OpSize::i64Bit && PrivateGlobalMIC == nullptr ? TailProbeRelocs : nullptr,
+                       PrivateGlobalMIC,
                        Exit->Hint == IR::BranchHint::Call);
   SawTerminator = true;
   return;

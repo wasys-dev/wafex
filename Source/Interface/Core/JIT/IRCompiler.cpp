@@ -4684,6 +4684,14 @@ WasmCompiledInternalHelper BuildTailProbeHelper(uint32_t ResolveImport, bool Che
   Fn.I64Eqz();
   Require(Fn.BrIfUnlikely(0), "Wasm64 TailProbeHelper zero epoch word");
 
+  // Match the inline L2 probe's full epoch check before accepting a packed
+  // entry epoch. A stale LocalEpoch may otherwise alias after a 32-bit wrap.
+  Fn.LocalGet(CachePtr);
+  Require(Fn.I64Load(offsetof(WasmTailCache, LocalEpoch)), "Wasm64 TailProbeHelper load local epoch");
+  Fn.LocalGet(CachedEp64);
+  Fn.I64Ne();
+  Require(Fn.BrIfUnlikely(0), "Wasm64 TailProbeHelper stale local epoch");
+
   EmitTailCacheTwoWayProbe(Fn, Frame, UseMem32Table32 ? EntryPtr32 : EntryPtr, NewRIP, Slot, Entries,
                            std::nullopt, [&]() {
     Fn.LocalGet(Slot);
@@ -14534,6 +14542,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.ReturnTargets = &BlockReturnTargets[BlockIndex];
     Context.CheckTF = CheckTF;
     Context.SelfReturnCallRelocs = &SelfReturnCallRelocs;
+    Context.TailProbeRelocs = &TailProbeRelocs;
     Context.HasHoistedPageCache = HasHoistedPageCache;
     Context.HasHoistedSysFlags = HasHoistedSysFlags;
     Context.HasHoistedStackPage = HasHoistedStackPage;
