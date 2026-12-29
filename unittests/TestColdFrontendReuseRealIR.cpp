@@ -16958,6 +16958,10 @@ int main() {
                                                   HEA.BlobDedupMs, HEA.BlobCompMs, HEA.BlobRawBytes, HEA.BlobCompBytes,
                                                   HEA.HuffEncodeMs, HExp80, RFEA.BlobDedupMs, RFEA.BlobCompMs, RFExpMs,
                                                   TmpH80.size(), ExactCopy87, LZOk87, AuditDefaultOff ? 1 : 0, Inv87 ? 1 : 0, Allocs87);
+                                      std::printf("[PASS] Z3 W492 BatchedBitBufAndFastBlobLZ: huff_dedup_ms=%.2f huff_blob_comp_ms=%.2f blob_raw_bytes=%zu blob_comp_bytes=%zu huff_encode_ms=%.2f huff_only_exp_ms=%.2f rawfast_exp_ms=%.2f wire_bytes=%zu exact_copy=%zu/%zu audit_default_off=%d inv_ok=%d steady_allocs=%zu\n",
+                                                  HEA.BlobDedupMs, HEA.BlobCompMs, HEA.BlobRawBytes, HEA.BlobCompBytes,
+                                                  HEA.HuffEncodeMs, HExp80, RFExpMs,
+                                                  TmpH80.size(), ExactCopy87, LZOk87, AuditDefaultOff ? 1 : 0, Inv87 ? 1 : 0, Allocs87);
                                       std::fflush(stdout);
                                       CHECK(AuditDefaultOff && Inv87 && Allocs87 == 0U && LZCnt87 > 0U &&
                                             RawOk87 == LZOk87 && RawOk87 == DirOk87 && ExactCopy87 == LZOk87 && LZOk87 > 1000U);

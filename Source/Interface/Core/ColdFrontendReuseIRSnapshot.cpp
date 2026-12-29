@@ -4344,7 +4344,8 @@ size_t CompressLZ77Raw(const uint8_t* Src, size_t SrcLen, uint8_t* OutBuf) noexc
 
 // Fast 1-way greedy LZ77 encoder for opt-in ExportWireMode::FastLZ (Z3 W477):
 // emits the exact same LZ77 token stream as CompressLZ77Raw (zero decoder changes).
-size_t CompressLZ77WireFast(const uint8_t* Src, size_t SrcLen, uint8_t* OutBuf) noexcept {
+size_t CompressLZ77WireFast(const uint8_t* Src, size_t SrcLen, uint8_t* OutBuf,
+                            uint32_t SkipShift = 5U, uint32_t MaxSkip = 8U) noexcept {
   const uint64_t RawLen64 = static_cast<uint64_t>(SrcLen);
   std::memcpy(OutBuf, &RawLen64, sizeof(RawLen64));
   uint8_t* OutPtr = OutBuf + sizeof(RawLen64);
@@ -4395,10 +4396,16 @@ size_t CompressLZ77WireFast(const uint8_t* Src, size_t SrcLen, uint8_t* OutBuf) 
             }
             MatchLen += 8U;
           }
-          if (MatchLen < MaxLen && Src[Prev + MatchLen] == Src[Pos + MatchLen]) {
-            while (MatchLen < MaxLen && Src[Prev + MatchLen] == Src[Pos + MatchLen]) {
-              ++MatchLen;
+          if (MatchLen + 4U <= MaxLen) {
+            uint32_t A32 = 0U, B32 = 0U;
+            std::memcpy(&A32, Src + Prev + MatchLen, 4U);
+            std::memcpy(&B32, Src + Pos + MatchLen, 4U);
+            if (A32 == B32) {
+              MatchLen += 4U;
             }
+          }
+          while (MatchLen < MaxLen && Src[Prev + MatchLen] == Src[Pos + MatchLen]) {
+            ++MatchLen;
           }
           FlushLZLiteralsRaw(Src, LitStart, Pos, OutPtr);
           const uint16_t Dist = static_cast<uint16_t>(Pos - Prev);
@@ -4416,9 +4423,8 @@ size_t CompressLZ77WireFast(const uint8_t* Src, size_t SrcLen, uint8_t* OutBuf) 
         }
       }
     }
-    // Capped LZ4-style acceleration on incompressible literal runs (Z3 W490):
-    // keeps step=1 for first 32 literal bytes, ramps up to step=8 afterwards.
-    Pos += std::min<size_t>(1U + ((Pos - LitStart) >> 5), 8U);
+    // Capped LZ4-style acceleration on incompressible literal runs (Z3 W490/W492).
+    Pos += std::min<size_t>(1U + ((Pos - LitStart) >> SkipShift), MaxSkip);
   }
   FlushLZLiteralsRaw(Src, LitStart, SrcLen, OutPtr);
   return static_cast<size_t>(OutPtr - OutBuf);
@@ -6591,7 +6597,9 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
       ? CompressLZ77Raw(BlobRawPtr, BlobRawBytes, BlobCompPtr)
       : (ExportWireMode_ == ExportWireMode::RawFast)
             ? CompressLZ77LiteralOnly(BlobRawPtr, BlobRawBytes, BlobCompPtr)
-            : CompressLZ77WireFast(BlobRawPtr, BlobRawBytes, BlobCompPtr);
+            : (ExportWireMode_ == ExportWireMode::HuffmanOnly)
+                  ? CompressLZ77WireFast(BlobRawPtr, BlobRawBytes, BlobCompPtr, 4U, 16U)
+                  : CompressLZ77WireFast(BlobRawPtr, BlobRawBytes, BlobCompPtr);
   auto TEH0 = std::chrono::steady_clock::now();
   LastExportAudit_.BlobCompMs =
       std::chrono::duration_cast<std::chrono::nanoseconds>(TEH0 - TEBC0).count() / 1e6;
@@ -6880,7 +6888,8 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
       uint32_t BitCnt = 0U;
       size_t K = 0U;
       if (Enc2Ptr) {
-        // 8-symbol unroll issuing 4 Enc2[65536] lookups upfront for 4x L2 MLP (Z3 W491).
+        // 8-symbol unroll issuing 4 Enc2[65536] lookups upfront + BitCnt-gated
+        // WriteBE64 flush (~4x fewer overlapping 8B stores — Z3 W491/W492).
         for (; K + 8U <= N; K += 8U) {
           uint64_t W8 = 0ULL;
           std::memcpy(&W8, P + K, 8U);
@@ -6892,22 +6901,26 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
           const uint32_t LenA = (E01 & 0xFFU) + L23;
           const uint64_t WordA = (static_cast<uint64_t>(E01 >> 8) << L23) |
                                  static_cast<uint64_t>(E23 >> 8);
-          WriteBE64(OutPtr, BitBuf);
-          const uint32_t BO1 = BitCnt >> 3;
-          OutPtr += BO1;
-          BitCnt &= 7U;
-          BitBuf <<= (BO1 << 3);
+          if (BitCnt + LenA >= 64U) {
+            WriteBE64(OutPtr, BitBuf);
+            const uint32_t BO1 = BitCnt >> 3;
+            OutPtr += BO1;
+            BitCnt &= 7U;
+            BitBuf <<= (BO1 << 3);
+          }
           BitCnt += LenA;
           BitBuf |= WordA << (64U - BitCnt);
           const uint32_t L67 = E67 & 0xFFU;
           const uint32_t LenB = (E45 & 0xFFU) + L67;
           const uint64_t WordB = (static_cast<uint64_t>(E45 >> 8) << L67) |
                                  static_cast<uint64_t>(E67 >> 8);
-          WriteBE64(OutPtr, BitBuf);
-          const uint32_t BO2 = BitCnt >> 3;
-          OutPtr += BO2;
-          BitCnt &= 7U;
-          BitBuf <<= (BO2 << 3);
+          if (BitCnt + LenB >= 64U) {
+            WriteBE64(OutPtr, BitBuf);
+            const uint32_t BO2 = BitCnt >> 3;
+            OutPtr += BO2;
+            BitCnt &= 7U;
+            BitBuf <<= (BO2 << 3);
+          }
           BitCnt += LenB;
           BitBuf |= WordB << (64U - BitCnt);
         }
@@ -6921,11 +6934,13 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
           const uint32_t Len4 = (E01 & 0xFFU) + L23;
           const uint64_t Word4 = (static_cast<uint64_t>(E01 >> 8) << L23) |
                                  static_cast<uint64_t>(E23 >> 8);
-          WriteBE64(OutPtr, BitBuf);
-          const uint32_t BytesOut = BitCnt >> 3;
-          OutPtr += BytesOut;
-          BitCnt &= 7U;
-          BitBuf <<= (BytesOut << 3);
+          if (BitCnt + Len4 >= 64U) {
+            WriteBE64(OutPtr, BitBuf);
+            const uint32_t BytesOut = BitCnt >> 3;
+            OutPtr += BytesOut;
+            BitCnt &= 7U;
+            BitBuf <<= (BytesOut << 3);
+          }
           BitCnt += Len4;
           BitBuf |= Word4 << (64U - BitCnt);
         }
@@ -6942,11 +6957,13 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
                                  (static_cast<uint64_t>(C1.Code) << L23) |
                                  (static_cast<uint64_t>(C2.Code) << C3.Len) |
                                  static_cast<uint64_t>(C3.Code);
-          WriteBE64(OutPtr, BitBuf);
-          const uint32_t BytesOut = BitCnt >> 3;
-          OutPtr += BytesOut;
-          BitCnt &= 7U;
-          BitBuf <<= (BytesOut << 3);
+          if (BitCnt + Len4 >= 64U) {
+            WriteBE64(OutPtr, BitBuf);
+            const uint32_t BytesOut = BitCnt >> 3;
+            OutPtr += BytesOut;
+            BitCnt &= 7U;
+            BitBuf <<= (BytesOut << 3);
+          }
           BitCnt += Len4;
           BitBuf |= Word4 << (64U - BitCnt);
         }
