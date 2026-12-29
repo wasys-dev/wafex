@@ -8283,22 +8283,9 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
       BH.TotalBytes != static_cast<uint64_t>(Size - sizeof(PortableBatchHeader))) {
     return false;
   }
-  // Z3 W495: For RawFast wire (kPortableFlagBlobPoolLZ | kPortableFlagParallelHash4,
-  // IRMode==0, !EnableInMemoryLZ_), fuse checksum verification into the single-pass
-  // atomic UseSlab copy loop inside ImportBatchBlobPoolCore — strictly verified
-  // BEFORE ANY mutation to *this (100% fail-closed on tamper/error)!
-  const uint8_t* FastPayload = Data + sizeof(PortableBatchHeader);
-  const size_t FastPayloadSize = static_cast<size_t>(BH.TotalBytes);
-  if (UseParallelHash4 &&
-      BaseFlags == kPortableFlagBlobPoolLZ &&
-      !EnableInMemoryLZ_ &&
-      BH.EntryCount >= 16U &&
-      FastPayloadSize >= 32U &&
-      FastPayload[28U] == 0U) {
-    LastImportChecksumMs_ = 0.0;
-    return ImportBatchBlobPoolLZ(
-        BH.EntryCount, FastPayload, FastPayloadSize, OutImportedCount, OverrideSessionId, &BH.Checksum64);
-  }
+  // Note (Z3 W497): keep eager HashParallel4Bytes64 + vectorized ERMS memcpy on
+  // RawFast import (W495 deferred CopyAndUpdate regressed p1_copy_ms 2.16->9.42 ms
+  // under cold-DRAM load, tipping n2_saved_pct=-1.2%). W494 export fusion stays ON.
   auto TIChk0 = std::chrono::steady_clock::now();
   const uint64_t ActualChecksum = UseParallelHash4
       ? HashParallel4Bytes64(Data + sizeof(PortableBatchHeader), static_cast<size_t>(BH.TotalBytes))
