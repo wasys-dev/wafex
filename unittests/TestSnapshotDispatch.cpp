@@ -959,6 +959,13 @@ void TestMTrackRetriesStaleCompileBeforeInstall() {
 
   CHECK(WafexDispatchPersistentWithSnapshotHooks(
             &Run, &Hooks, &MTrackHooks) == WafexSlice);
+  if (H.MTrackBegins != 2u || H.MTrackAfterFetch != 2u) {
+    std::fprintf(stderr,
+                 "MTrack retry counters: begin=%u after_fetch=%u after_compile=%u before_entry=%u compiles=%u installs=%u\n",
+                 H.MTrackBegins, H.MTrackAfterFetch, H.MTrackAfterCompile,
+                 H.MTrackBeforeEntry, H.CompileCalls,
+                 H.PersistentInstallAttempts);
+  }
   CHECK(H.MTrackBegins == 2 && H.MTrackAfterFetch == 2);
   CHECK(H.MTrackAfterCompile == 2 && H.MTrackBeforeEntry == 1);
   CHECK(H.CompileCalls == 2 && H.CompileLimits[0] == 1 &&
