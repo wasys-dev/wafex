@@ -282,9 +282,24 @@ namespace {
 
     Output.State.exceptionFlags |= Working.exceptionFlags;
     const X80SoftFloat OutX80(f128_to_extF80(&Output.State, Result));
-    const bool RoundedUp = DidF128RoundAway(Result, OutX80, Output.State);
+    bool RoundedUp = DidF128RoundAway(Result, OutX80, Output.State);
     const uint8_t Flags = X87UnaryEdge::WithUnmaskedSubnormalUnderflow(
       FCW, Output.State.exceptionFlags, OutX80.Top.Exponent, OutX80.Significand);
+    if ((Flags & softfloat_flag_underflow) != 0 && (FCW & 0x0010u) == 0 && Exponent < SmallExponentLimit) {
+      // Unmasked UM=0 scales tiny 2^x - 1 (~ x * ln(2)) by +2^24576 before rounding.
+      // Apply two exact 2^12288 factors to Extended (keeps full 113-bit precision in f128).
+      constexpr float128_t Ln2 {{0xf35793c7673007e6ULL, 0x3ffe62e42fefa39eULL}};
+      constexpr float128_t ScaleHalfUp {{0x0ULL, static_cast<uint64_t>(0x3fff + 12288) << 48}};
+      softfloat_state RescaleState = Output.State;
+      RescaleState.exceptionFlags = 0;
+      const float128_t ScaledExt = f128_mul(&RescaleState, f128_mul(&RescaleState, Extended, ScaleHalfUp), ScaleHalfUp);
+      const float128_t ScaledResult = f128_mul(&RescaleState, ScaledExt, Ln2);
+      const X80SoftFloat ScaledX80(f128_to_extF80(&RescaleState, ScaledResult));
+      RoundedUp = DidF128RoundAway(ScaledResult, ScaledX80, RescaleState);
+      X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, Flags);
+      Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = RoundedUp ? 1 : 0;
+      return GuestVector(ScaledX80);
+    }
     const bool Trapped = X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, Flags);
     Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = (!IsUnmaskedOeUeTrap(FCW, Flags, Trapped) && RoundedUp) ? 1 : 0;
     return GuestVector(OutX80);

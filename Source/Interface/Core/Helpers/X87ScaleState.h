@@ -66,10 +66,32 @@ inline Ext80Value ScaleFiniteExt80(FEXCore::Core::CpuStateFrame* Frame, uint16_t
     return {Sign, static_cast<uint16_t>(Exponent), Value.Significand};
   }
 
+  constexpr int UnmaskedBiasAdjust = 24576; // +/- 3 * 2^13 per Intel/AMD SDM.
   Ext80Value Factor;
   if (Exponent >= InfinityExponent) {
+    if ((FCW & 0x0008u) == 0) {
+      const int Adjusted = Exponent - UnmaskedBiasAdjust;
+      if (Adjusted > 0 && Adjusted < InfinityExponent) {
+        RecordX87Flag(Frame, FCW, FEXCore::X86State::X87FLAG_OE_LOC, 0x0008);
+        return {Sign, static_cast<uint16_t>(Adjusted), Value.Significand};
+      }
+      Value = {Sign, InfinityExponent - 1, IntegerBit};
+      Factor = {0, ExponentBias + 1, IntegerBit};
+      const Ext80Value Out = MulExt80(static_cast<uint16_t>(FCW & ~0x0c00u), Value, Factor);
+      Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = 1;
+      return Out;
+    }
     Value = {Sign, InfinityExponent - 1, IntegerBit};
     Factor = {0, ExponentBias + 1, IntegerBit};
+  } else if (Exponent <= 0 && (FCW & 0x0010u) == 0) {
+    const int Adjusted = Exponent + UnmaskedBiasAdjust;
+    if (Adjusted > 0 && Adjusted < InfinityExponent) {
+      RecordX87Flag(Frame, FCW, FEXCore::X86State::X87FLAG_UE_LOC, 0x0010);
+      return {Sign, static_cast<uint16_t>(Adjusted), Value.Significand};
+    }
+    Value = {Sign, 1, IntegerBit};
+    Factor = {0, 1, IntegerBit};
+    return MulExt80(static_cast<uint16_t>(FCW & ~0x0c00u), Value, Factor);
   } else if (Exponent <= -64) {
     Value = {Sign, 1, IntegerBit};
     Factor = {0, 1, IntegerBit};
