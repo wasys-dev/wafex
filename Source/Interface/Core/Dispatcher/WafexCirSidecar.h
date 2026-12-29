@@ -1613,11 +1613,19 @@ static inline uint32_t wafex_cir_try_cross_asid_pfn_rebind(
         !sc->auth.strict_rebind_allowed(sc->auth.ctx)) {
         return WAFEX_CIR_SIDECAR_SLOT_NONE;
     }
+    /* H3 W531: single 4-level PTE walk covering the full single-page prefix.
+     * Any matching single-page candidate satisfies r->guest_len <= probe_len,
+     * so live_mem == fetched_bytes == r->guest_bytes holds by transitivity with
+     * zero second authorize_exec_block() call (and still checks post-auth epoch
+     * stability before mutating the record). */
+    const uint32_t single_page_avail = (uint32_t)(0x1000ULL - (pc & 0xfffULL));
+    uint32_t probe_len = fetched_len < single_page_avail ? fetched_len : single_page_avail;
+    if (probe_len > WAFEX_CIR_SIDECAR_GUEST_MAX) probe_len = WAFEX_CIR_SIDECAR_GUEST_MAX;
     uint64_t live_pfn0 = 0ULL, dummy_pfn1 = 0ULL;
     if (!sc->auth.authorize_exec_block(
-            sc->auth.ctx, pc, 1u, fetched_bytes,
+            sc->auth.ctx, pc, probe_len, fetched_bytes,
             0ULL, 0xffffffffffffffffULL, &live_pfn0, &dummy_pfn1) ||
-        live_pfn0 == 0ULL) {
+        live_pfn0 == 0ULL || dummy_pfn1 != 0xffffffffffffffffULL) {
         return WAFEX_CIR_SIDECAR_SLOT_NONE;
     }
     const uint32_t b = wafex_cir_pfn_bucket(live_pfn0);
@@ -1630,6 +1638,7 @@ static inline uint32_t wafex_cir_try_cross_asid_pfn_rebind(
             r->has_pfn1 || r->pfn1 != 0xffffffffffffffffULL ||
             r->pfn0 != live_pfn0 || r->pc != pc ||
             !r->has_guest_bytes || r->guest_len == 0u ||
+            r->guest_len > probe_len ||
             r->guest_len > WAFEX_CIR_SIDECAR_GUEST_MAX ||
             r->guest_len > fetched_len ||
             (uint64_t)(r->guest_len - 1u) > UINT64_MAX - pc ||
@@ -1658,13 +1667,6 @@ static inline uint32_t wafex_cir_try_cross_asid_pfn_rebind(
             if (fetched_bytes[i] != r->guest_bytes[i]) { bytes_ok = 0; break; }
         }
         if (!bytes_ok) continue;
-        uint64_t chk_pfn0 = 0ULL, chk_pfn1 = 0ULL;
-        if (!sc->auth.authorize_exec_block(
-                sc->auth.ctx, pc, r->guest_len, r->guest_bytes,
-                r->pfn0, r->pfn1, &chk_pfn0, &chk_pfn1) ||
-            chk_pfn0 != r->pfn0 || chk_pfn1 != 0xffffffffffffffffULL) {
-            continue;
-        }
         uint64_t asid_after = 0ULL, gen_after = 0ULL, epoch_after = 0ULL;
         if (sc->compile_window_open || sc->jit_busy ||
             !sc->auth.strict_rebind_allowed(sc->auth.ctx) ||
@@ -1673,6 +1675,11 @@ static inline uint32_t wafex_cir_try_cross_asid_pfn_rebind(
             asid_after != live_asid || gen_after != live_gen ||
             epoch_after != live_epoch) {
             return WAFEX_CIR_SIDECAR_SLOT_NONE;
+        }
+        /* Reset per-ASID heat on cross-process rebind so cold blocks executed
+         * once per fork/exec stay in Pre-RA CIR instead of double-paying JIT. */
+        if (r->asid != live_asid) {
+            r->hits = 0u;
         }
         wafex_cir_pc_hash_remove_slot(sc, cur, r->asid, r->pc);
         r->asid = live_asid;
