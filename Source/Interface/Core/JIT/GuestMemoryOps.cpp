@@ -1210,6 +1210,13 @@ void EmitWideStoreSpanPreProbeDynamic(LoweringContext& Context) {
 void EmitGuestMemoryAtomic(LoweringContext& Context, IR::OpSize Size, WasmGuestAtomicOperation Operation) {
 #if defined(WAFEX_SNAPSHOT_COMPILER)
   EmitSnapshotLocation(Context);
+#else
+  // Atomic helpers may fault before their result reaches the destination
+  // register. Publish this instruction's RIP before entering either the
+  // inline fast path or the faultable helper so the fault exit cannot retain
+  // the block-entry RIP.
+  Context.Function.I64Const(static_cast<int64_t>(Context.CurrentGuestRIP));
+  Context.Function.LocalSet(WasmActiveGuestRIPLocal);
 #endif
   const uint32_t Width = ScalarSize(Size);
   if (Context.SystemImports != nullptr && Context.SystemImports->DirectFlatGuestMemory &&
@@ -1431,6 +1438,11 @@ void EmitGuestMemoryAtomic(LoweringContext& Context, IR::OpSize Size, WasmGuestA
 void EmitGuestMemoryCAS128(LoweringContext& Context) {
 #if defined(WAFEX_SNAPSHOT_COMPILER)
   EmitSnapshotLocation(Context);
+#else
+  // CMPXCHG16B uses a separate import but has the same precise-fault RIP
+  // requirement as scalar atomics.
+  Context.Function.I64Const(static_cast<int64_t>(Context.CurrentGuestRIP));
+  Context.Function.LocalSet(WasmActiveGuestRIPLocal);
 #endif
   const uint32_t Import = RequireImport(Context.SystemImports, &WasmSystemImports::MemoryCAS128, "guest 128-bit compare-exchange");
 
