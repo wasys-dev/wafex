@@ -1540,6 +1540,11 @@ int main() {
           Sb.FinalizeMs, 100.0 * Sb.FinalizeMs / std::max(Sb.TotalMs, 0.01),
           Sb.BlkHdrMs, Sb.OpLoopMs, Sb.EpilogueMs, Sb.HelpersMs, Sb.FinishMs);
       std::printf(
+          "[PASS] Z2 W581 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=emit_block_op_dest_class_and_meta op_loop_ms=%.2f ir_emit_ms=%.2f z3_w493_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.OpLoopMs, Sb.IrEmitMs);
+      std::printf(
           "[PASS] Z2 W580 Opt: funcs=%zu byte_exact=%zu/%zu "
           "target=op_loop_span_barrier_and_tls_skip op_loop_ms=%.2f ir_emit_ms=%.2f\n",
           Ok276, Exact276, Funcs.size(),

@@ -19626,7 +19626,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                     }
                     break;
                   }
-                  if (IR::GetHasDest(SH->Op) || SH->Op == IR::IROps::OP_STOREREGISTER) {
+                  if ((kTempGprMeta[static_cast<size_t>(SH->Op)] & 0x10u) != 0u ||
+                      SH->Op == IR::IROps::OP_STOREREGISTER) {
                     const IR::PhysicalRegister WR(SN);
                     if (!WR.IsInvalid() &&
                         (WR.AsRegClass() == IR::RegClass::GPR || WR.AsRegClass() == IR::RegClass::GPRFixed) &&
@@ -19805,7 +19806,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                         (K < DeadFlagSkip.size() && DeadFlagSkip[K])) {
                       continue;
                     }
-                    const uint8_t NumArgs = IR::GetRAArgs(Op);
+                    const uint8_t NumArgs = static_cast<uint8_t>(kTempGprMeta[static_cast<size_t>(Op)] & 0x0Fu);
                     for (uint8_t A = 0; A < NumArgs; ++A) {
                       const auto R = PhysicalRegForValue(IR, H->Args[A]);
                       if (R.has_value() && *R == ShiftDest) {
@@ -20042,7 +20043,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                   }
                   break;
                 }
-                if (IR::GetHasDest(SH->Op) || SH->Op == IR::IROps::OP_STOREREGISTER) {
+                if ((kTempGprMeta[static_cast<size_t>(SH->Op)] & 0x10u) != 0u ||
+                    SH->Op == IR::IROps::OP_STOREREGISTER) {
                   const IR::PhysicalRegister WR(SN);
                   if (!WR.IsInvalid() &&
                       (WR.AsRegClass() == IR::RegClass::GPR || WR.AsRegClass() == IR::RegClass::GPRFixed) &&
@@ -20221,59 +20223,76 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
           break;
         }
-        default:
-          if (IR::GetHasDest(IROp->Op) &&
-              IROp->Op != IR::IROps::OP_POP && IROp->Op != IR::IROps::OP_POPTWO &&
-              IROp->Op != IR::IROps::OP_DIV && IROp->Op != IR::IROps::OP_UDIV &&
-              IROp->Op != IR::IROps::OP_CPUID && IROp->Op != IR::IROps::OP_XGETBV &&
-              IROp->Op != IR::IROps::OP_CASPAIR && IROp->Op != IR::IROps::OP_LOADMEMPAIR &&
-              IROp->Op != IR::IROps::OP_LOADCONTEXTPAIR && IROp->Op != IR::IROps::OP_STORECONTEXTPAIR &&
-              IROp->Op != IR::IROps::OP_THUNK && IROp->Op != IR::IROps::OP_MEMCPY &&
-              IROp->Op != IR::IROps::OP_MEMSET && IROp->Op != IR::IROps::OP_PUSHTWO) {
+        default: {
+          // Z2 W581: L1-resident dest-class table replacing out-of-line GetHasDest() +
+          // 14-op clobber chain + 21-case ProvenZExt32 switch on every EmitBlockOp op.
+          constexpr uint8_t kEDCClobber = 1u << 0;
+          constexpr uint8_t kEDCAluI32  = 1u << 1;
+          constexpr uint8_t kEDCSpecial = 1u << 2;
+          static constexpr auto kEmitDestClass = []() constexpr {
+            std::array<uint8_t, kTgpTableSize> T {};
+            for (const IR::IROps Op : {
+                     IR::IROps::OP_POP, IR::IROps::OP_POPTWO, IR::IROps::OP_DIV,
+                     IR::IROps::OP_UDIV, IR::IROps::OP_CPUID, IR::IROps::OP_XGETBV,
+                     IR::IROps::OP_CASPAIR, IR::IROps::OP_LOADMEMPAIR,
+                     IR::IROps::OP_LOADCONTEXTPAIR, IR::IROps::OP_STORECONTEXTPAIR,
+                     IR::IROps::OP_THUNK, IR::IROps::OP_MEMCPY, IR::IROps::OP_MEMSET,
+                     IR::IROps::OP_PUSHTWO}) {
+              const size_t Idx = static_cast<size_t>(Op);
+              if (Idx < kTgpTableSize) T[Idx] |= kEDCClobber;
+            }
+            for (const IR::IROps Op : {
+                     IR::IROps::OP_ADD, IR::IROps::OP_SUB, IR::IROps::OP_MUL,
+                     IR::IROps::OP_XOR, IR::IROps::OP_AND, IR::IROps::OP_OR,
+                     IR::IROps::OP_NOT, IR::IROps::OP_LSHL, IR::IROps::OP_LSHR,
+                     IR::IROps::OP_ASHR, IR::IROps::OP_ADDWITHFLAGS,
+                     IR::IROps::OP_SUBWITHFLAGS, IR::IROps::OP_ANDWITHFLAGS,
+                     IR::IROps::OP_POPCOUNT, IR::IROps::OP_NZCVSELECT,
+                     IR::IROps::OP_SELECT}) {
+              const size_t Idx = static_cast<size_t>(Op);
+              if (Idx < kTgpTableSize) T[Idx] |= kEDCAluI32;
+            }
+            for (const IR::IROps Op : {
+                     IR::IROps::OP_BFE, IR::IROps::OP_LOADMEM, IR::IROps::OP_WASMLOADMEM,
+                     IR::IROps::OP_LOADMEMTSO, IR::IROps::OP_WASMLOADMEMTSO}) {
+              const size_t Idx = static_cast<size_t>(Op);
+              if (Idx < kTgpTableSize) T[Idx] |= kEDCSpecial;
+            }
+            return T;
+          }();
+          const size_t OpIdx = static_cast<size_t>(IROp->Op);
+          const uint8_t DestCls = kEmitDestClass[OpIdx];
+          if ((kTempGprMeta[OpIdx] & 0x10u) != 0u && (DestCls & kEDCClobber) == 0u) {
             const IR::PhysicalRegister DstReg(CodeNode);
             Context.SetKnownGPRConstant(DstReg, std::nullopt);
             bool ProvenZExt32 = false;
-            switch (IROp->Op) {
-            case IR::IROps::OP_BFE:
-              ProvenZExt32 = (IR.GetOp<IR::IROp_Bfe>(CodeNode)->Width <= 32u);
-              break;
-            case IR::IROps::OP_LOADMEM:
-              ProvenZExt32 = (IR.GetOp<IR::IROp_LoadMem>(CodeNode)->Class == IR::RegClass::GPR &&
-                              IROp->Size <= IR::OpSize::i32Bit);
-              break;
-            case IR::IROps::OP_WASMLOADMEM:
-              ProvenZExt32 = (IR.GetOp<IR::IROp_WasmLoadMem>(CodeNode)->Class == IR::RegClass::GPR &&
-                              IROp->Size <= IR::OpSize::i32Bit);
-              break;
-            case IR::IROps::OP_LOADMEMTSO:
-              ProvenZExt32 = (IR.GetOp<IR::IROp_LoadMemTSO>(CodeNode)->Class == IR::RegClass::GPR &&
-                              IROp->Size <= IR::OpSize::i32Bit);
-              break;
-            case IR::IROps::OP_WASMLOADMEMTSO:
-              ProvenZExt32 = (IR.GetOp<IR::IROp_WasmLoadMemTSO>(CodeNode)->Class == IR::RegClass::GPR &&
-                              IROp->Size <= IR::OpSize::i32Bit);
-              break;
-            case IR::IROps::OP_ADD:
-            case IR::IROps::OP_SUB:
-            case IR::IROps::OP_MUL:
-            case IR::IROps::OP_XOR:
-            case IR::IROps::OP_AND:
-            case IR::IROps::OP_OR:
-            case IR::IROps::OP_NOT:
-            case IR::IROps::OP_LSHL:
-            case IR::IROps::OP_LSHR:
-            case IR::IROps::OP_ASHR:
-            case IR::IROps::OP_ADDWITHFLAGS:
-            case IR::IROps::OP_SUBWITHFLAGS:
-            case IR::IROps::OP_ANDWITHFLAGS:
-            case IR::IROps::OP_POPCOUNT:
-            case IR::IROps::OP_NZCVSELECT:
-            case IR::IROps::OP_SELECT:
+            if ((DestCls & kEDCAluI32) != 0u) {
               // Strict: ONLY i32Bit (NormalizeIntegerTop does NOT mask i8/i16).
               ProvenZExt32 = (IROp->Size == IR::OpSize::i32Bit);
-              break;
-            default:
-              break;
+            } else if ((DestCls & kEDCSpecial) != 0u) {
+              switch (IROp->Op) {
+              case IR::IROps::OP_BFE:
+                ProvenZExt32 = (IR.GetOp<IR::IROp_Bfe>(CodeNode)->Width <= 32u);
+                break;
+              case IR::IROps::OP_LOADMEM:
+                ProvenZExt32 = (IR.GetOp<IR::IROp_LoadMem>(CodeNode)->Class == IR::RegClass::GPR &&
+                                IROp->Size <= IR::OpSize::i32Bit);
+                break;
+              case IR::IROps::OP_WASMLOADMEM:
+                ProvenZExt32 = (IR.GetOp<IR::IROp_WasmLoadMem>(CodeNode)->Class == IR::RegClass::GPR &&
+                                IROp->Size <= IR::OpSize::i32Bit);
+                break;
+              case IR::IROps::OP_LOADMEMTSO:
+                ProvenZExt32 = (IR.GetOp<IR::IROp_LoadMemTSO>(CodeNode)->Class == IR::RegClass::GPR &&
+                                IROp->Size <= IR::OpSize::i32Bit);
+                break;
+              case IR::IROps::OP_WASMLOADMEMTSO:
+                ProvenZExt32 = (IR.GetOp<IR::IROp_WasmLoadMemTSO>(CodeNode)->Class == IR::RegClass::GPR &&
+                                IROp->Size <= IR::OpSize::i32Bit);
+                break;
+              default:
+                break;
+              }
             }
             if (ProvenZExt32) {
               Context.SetKnownZeroExt32GPR(DstReg, true);
@@ -20283,10 +20302,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
           break;
         }
+        }
       }
       if (HasDeferredSyscallR11 &&
           IROp->Op != IR::IROps::OP_SYSCALL && IROp->Op != IR::IROps::OP_WASMSYSCALL &&
-          (IR::GetHasDest(IROp->Op) || IROp->Op == IR::IROps::OP_STOREREGISTER)) {
+          ((kTempGprMeta[static_cast<size_t>(IROp->Op)] & 0x10u) != 0u ||
+           IROp->Op == IR::IROps::OP_STOREREGISTER)) {
         const IR::PhysicalRegister DstReg(CodeNode);
         if (DstReg.AsRegClass() == IR::RegClass::GPRFixed && DstReg.Reg == FEXCore::X86State::REG_R11) {
           Function.I64Const(0);
