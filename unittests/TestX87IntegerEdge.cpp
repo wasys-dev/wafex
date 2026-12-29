@@ -3,6 +3,7 @@
 
 #include <cassert>
 #include <cstdint>
+#include <cstdio>
 
 namespace {
 using namespace FEXCore::CPU;
@@ -153,6 +154,50 @@ int main() {
   RecordFloatLoadSNaN(&Frame, 0x037E, IsFloat32SNaN(0x7fc00001u));
   assert(!CheckUnsupportedExt80Store(&Frame, 0x037E, IntegerBit, Bias));
   assert(Frame.State.flags[X87FLAG_IE_LOC] == 0 && Frame.State.flags[X87FLAG_ES_LOC] == 0);
+
+  // 11. CommitScalarIntegerConversion propagates C1 (round-up sets 1; exact, round-down,
+  //     FISTTP, overflow/IE, and unnormal clear stale C1=1 -> 0).
+  struct C1IntCase {
+    const char* Name;
+    X87ExtractValue Val;
+    X87IntegerStoreSize Size;
+    uint16_t FCW;
+    bool Trunc;
+    uint64_t ExpBits;
+    uint8_t ExpIE;
+    uint8_t ExpPE;
+    uint8_t ExpC1;
+  };
+  const C1IntCase C1Cases[] {
+    {"1.5_rc0", {UINT64_C(0xC000000000000000), Bias}, X87IntegerStoreSize::Bits64, 0x037F, false, 2ULL, 0, 1, 1},
+    {"1.5_rc1", {UINT64_C(0xC000000000000000), Bias}, X87IntegerStoreSize::Bits64, 0x077F, false, 1ULL, 0, 1, 0},
+    {"2.5_rc0", {UINT64_C(0xA000000000000000), Bias + 1}, X87IntegerStoreSize::Bits64, 0x037F, false, 2ULL, 0, 1, 0},
+    {"-1.5_rc1", {UINT64_C(0xC000000000000000), SignBit | Bias}, X87IntegerStoreSize::Bits64, 0x077F, false, UINT64_C(-2), 0, 1, 1},
+    {"-1.5_rc2", {UINT64_C(0xC000000000000000), SignBit | Bias}, X87IntegerStoreSize::Bits64, 0x0B7F, false, UINT64_C(-1), 0, 1, 0},
+    {"fisttp_1.5", {UINT64_C(0xC000000000000000), Bias}, X87IntegerStoreSize::Bits64, 0x0B7F, true, 1ULL, 0, 1, 0},
+    {"den1_rc2", {1ULL, 0}, X87IntegerStoreSize::Bits64, 0x0B7F, false, 1ULL, 0, 1, 1},
+    {"den1_rc0", {1ULL, 0}, X87IntegerStoreSize::Bits64, 0x037F, false, 0ULL, 0, 1, 0},
+    {"exact_1", {IntegerBit, Bias}, X87IntegerStoreSize::Bits32, 0x037F, false, 1ULL, 0, 0, 0},
+    {"unnorm", {UINT64_C(0x4000000000000000), Bias}, X87IntegerStoreSize::Bits64, 0x037F, false, UINT64_C(0x8000000000000000), 1, 0, 0},
+    {"i64max_rc0", {UINT64_C(0xFFFFFFFFFFFFFFFF), Bias + 62}, X87IntegerStoreSize::Bits64, 0x037F, false, UINT64_C(0x8000000000000000), 1, 0, 0},
+  };
+  int C1Failures = 0;
+  for (const auto& C : C1Cases) {
+    ResetFlags(Frame);
+    Frame.State.flags[X87FLAG_C1_LOC] = C.ExpC1 ? 0 : 1; // Set opposite pre-C1 to catch stale retention.
+    const auto Res = EvaluateX87IntegerStore(C.Val, C.Size, C.FCW, C.Trunc);
+    const uint64_t GotBits = CommitScalarIntegerConversion(&Frame, C.FCW, C.Size, Res);
+    const uint8_t GotIE = Frame.State.flags[X87FLAG_IE_LOC];
+    const uint8_t GotPE = Frame.State.flags[X87FLAG_PE_LOC];
+    const uint8_t GotC1 = Frame.State.flags[X87FLAG_C1_LOC];
+    if (GotBits != C.ExpBits || GotIE != C.ExpIE || GotPE != C.ExpPE || GotC1 != C.ExpC1) {
+      ++C1Failures;
+      std::fprintf(stderr, "FAIL %s got=(0x%llx IE=%u PE=%u C1=%u) exp=(0x%llx IE=%u PE=%u C1=%u)\n",
+                   C.Name, static_cast<unsigned long long>(GotBits), GotIE, GotPE, GotC1,
+                   static_cast<unsigned long long>(C.ExpBits), C.ExpIE, C.ExpPE, C.ExpC1);
+    }
+  }
+  assert(C1Failures == 0);
 
   return 0;
 }

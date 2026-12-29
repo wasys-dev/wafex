@@ -161,7 +161,7 @@ export function createSoftFloatImports({ query, memory, frameBase, fcwOffset, in
     const result = query(args, 'x87 soft-float integer conversion');
     assert.ok(result && typeof result === 'object' && !Array.isArray(result), 'soft-float integer query must return a JSON object');
     const value = resultU64(result.value, 'soft-float integer result');
-    applyStatus(frame, result.invalid, result.x87_status);
+    applyStatus(frame, result.invalid, result.x87_status, result.x87_cond, result.x87_cond_mask);
     return BigInt.asIntN(64, value);
   }
 
