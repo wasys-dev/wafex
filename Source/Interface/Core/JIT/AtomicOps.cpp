@@ -107,6 +107,13 @@ void LoweringContext::Op_Atomic(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   // helper appends Frame, width, and operation, then returns the old value.
   EmitMemoryAddress(Function, IR, Addr, IR::OrderedNodeWrapper {}, IR::MemOffsetType::SXTX, 1, GuestEntry);
   if (Operation == WasmGuestAtomicOperation::CompareExchange) {
+    // CMPXCHG's destination register is also its accumulator input. The
+    // atomic helper can take a guest-fault exit before the old memory value is
+    // written back, so publish the expected accumulator value to that local
+    // first. This preserves a preceding guest MOV on the fault edge even when
+    // the post-RA block emitter folds that MOV into the CAS operand.
+    EmitValue(Function, IR, Expected, GuestEntry);
+    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
     EmitOperand(Desired);
     EmitOperand(Expected);
   } else {
