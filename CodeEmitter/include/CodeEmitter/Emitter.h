@@ -2938,7 +2938,7 @@ private:
     uint64_t Val;
     uint32_t Depth;
   };
-  static constexpr size_t kConstI64CacheSize = 4u;
+  static constexpr size_t kConstI64CacheSize = 8u;
   ConstI64CacheEntry ConstI64Cache[kConstI64CacheSize] {};
   size_t ConstI64CacheCount = 0;
 };

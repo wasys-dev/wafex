@@ -344,7 +344,25 @@ thread_local uint32_t g_active_rep_entry_flags_base = 0u;
 void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitProgress, bool MaterializeGuestState = true, bool AccessPCInFrame = false) {
   auto& F = Context.Function;
   const unsigned Completed = snapshot_prefix(Context.CurrentGuestRIP);
-  if (snapshot_normalize_carry(Completed)) {
+  const bool NeedNormCarry = snapshot_normalize_carry(Completed);
+  const bool NoColdFlagReplay =
+    !Context.ActiveDeferredReturnFlags.has_value() &&
+    !Context.ActiveColdLoadFlagReplay.has_value() &&
+    !Context.EmitColdEdgeFlagReplay;
+  const bool BaseSharedSmcEligible =
+    !EmitProgress && MaterializeGuestState && !isolated_rmw() &&
+    Context.SharedSmcColdExitDepth != 0 &&
+    g_active_rmw_saved_flags_base == 0u && g_active_rep_entry_flags_base == 0u;
+  const bool IsCallPre = BaseSharedSmcEligible ? snapshot_is_call_at(Context.CurrentGuestRIP) : false;
+  const uint64_t NextRIPPre = (BaseSharedSmcEligible && !IsCallPre) ? snapshot_next_rip(Context.CurrentGuestRIP) : 0;
+  const uint64_t InsnLenPre = (NextRIPPre > Context.CurrentGuestRIP) ? (NextRIPPre - Context.CurrentGuestRIP) : 0;
+  // Z2 W609: When taking the short SharedSmcColdExit payload path with no
+  // deferred cold flag replay, pack NeedNormCarry into bit 4 (0x10) so the
+  // 11-byte NZCV carry flip is emitted once per module instead of per arm.
+  const bool HoistNormCarry =
+    NeedNormCarry && NoColdFlagReplay && BaseSharedSmcEligible && AccessPCInFrame &&
+    (IsCallPre || (NextRIPPre != 0 && InsnLenPre >= 1 && InsnLenPre <= 15));
+  if (NeedNormCarry && !HoistNormCarry) {
     // Same CF conversion as Op_CarryArithmetic(OP_CARRYINVERT), but only
     // on the returning edge. The continuing block still owns its local CF.
     F.LocalGet(WasmNZCVLocal);
@@ -358,7 +376,7 @@ void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitPro
     F.LocalGet(g_active_rmw_saved_flags_base + 1u);
     F.LocalSet(WasmFixedRegisterLocalBase + GuestAFRegister);
     F.LocalGet(g_active_rmw_saved_flags_base + 2u);
-    if (snapshot_normalize_carry(Completed)) {
+    if (NeedNormCarry) {
       F.I32Const(1 << 29);
       F.I32Xor();
     }
@@ -368,19 +386,16 @@ void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitPro
   bool RmwFlagsRestored = false;
   if (!EmitProgress) {
     // Cold-only post-store Case-B dual-VA SMC redispatch (Grant.present == 2).
-    // snapshot_normalize_carry(Completed) above already ran on this cold edge.
-    const bool IsCall = snapshot_is_call_at(Context.CurrentGuestRIP);
-    const uint64_t NextRIP = IsCall ? 0 : snapshot_next_rip(Context.CurrentGuestRIP);
+    // snapshot_normalize_carry(Completed) above already ran unless hoisted.
+    const bool IsCall = BaseSharedSmcEligible ? IsCallPre : snapshot_is_call_at(Context.CurrentGuestRIP);
+    const uint64_t NextRIP = IsCall ? 0 : (BaseSharedSmcEligible ? NextRIPPre : snapshot_next_rip(Context.CurrentGuestRIP));
     if (IsCall) {
       // CALL's stack push already committed: clear synthetic SMC flag and let
       // CALL finish branching to CalleeRIP (cache epoch forces clean re-fetch).
-      // Z2 W604: Route CALL cold exits through SharedSmcColdExit with sentinel
-      // payload 0 (disjoint from InsnLen [1..15] and NextRIP >= 16) so the
-      // SMC check/clear, AccessPC load, and SnapshotTranslationMiss constant
-      // are emitted once per module instead of at every CALL site.
-      if (AccessPCInFrame && MaterializeGuestState && !isolated_rmw() &&
-          Context.SharedSmcColdExitDepth != 0 &&
-          g_active_rmw_saved_flags_base == 0u && g_active_rep_entry_flags_base == 0u) {
+      // Z2 W604/W609: Route CALL cold exits through SharedSmcColdExit with
+      // payload 0 (or 0x10 when carry normalization is hoisted), disjoint from
+      // InsnLen [1..15]/[0x11..0x1f] and full NextRIP >= 32.
+      if (AccessPCInFrame && BaseSharedSmcEligible) {
         const auto Depth = F.CurrentControlDepth();
         Require(Depth >= Context.SharedSmcColdExitDepth, "Wasm64 shared SMC cold exit block is not open");
         if (Context.ActiveDeferredReturnFlags.has_value()) {
@@ -393,7 +408,7 @@ void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitPro
         if (Context.EntryColdReloadGPRMask != 0u) {
           EmitRestoreGuestRegisters(F, GuestRegisterMask {Context.EntryColdReloadGPRMask, false, false, false, 0u});
         }
-        F.I64Const(0);
+        F.I64Const(HoistNormCarry ? 0x10 : 0);
         Require(F.Br(Depth - Context.SharedSmcColdExitDepth), "Wasm64 could not branch to shared CALL SMC cold exit");
         return;
       }
@@ -412,14 +427,12 @@ void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitPro
       Require(F.I32Store8(SnapshotFaultFlag), "clear CALL SMC flag");
       F.End();
     } else if (NextRIP != 0) {
-      if (MaterializeGuestState && !isolated_rmw() && Context.SharedSmcColdExitDepth != 0 &&
-          g_active_rmw_saved_flags_base == 0u && g_active_rep_entry_flags_base == 0u) {
-        // H1 W244/W259: jump to the single shared SMC check block.
+      const uint64_t InsnLen = BaseSharedSmcEligible ? InsnLenPre : (NextRIP > Context.CurrentGuestRIP ? (NextRIP - Context.CurrentGuestRIP) : 0);
+      const bool TakeShortPayload = AccessPCInFrame && InsnLen >= 1 && InsnLen <= 15;
+      if (BaseSharedSmcEligible && (TakeShortPayload || NextRIP >= 32)) {
+        // H1 W244/W259 / Z2 W609: jump to the single shared SMC check block.
         // When SnapshotAccessPC already holds CurrentGuestRIP and InsnLen is
-        // in [1, 15], push only the 1-byte InsnLen instead of two 48-bit PCs;
-        // SharedSmcColdExit loads AccessPC once into WasmActiveGuestRIPLocal
-        // and computes NextRIP = AccessPC + InsnLen (cuts 14-16 B per cold arm,
-        // zero hot-path overhead).
+        // in [1, 15], push only the 1-byte payload (InsnLen | (HoistNormCarry ? 0x10 : 0)).
         const auto Depth = F.CurrentControlDepth();
         Require(Depth >= Context.SharedSmcColdExitDepth, "Wasm64 shared SMC cold exit block is not open");
         if (Context.ActiveDeferredReturnFlags.has_value()) {
@@ -434,9 +447,8 @@ void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitPro
         if (Context.EntryColdReloadGPRMask != 0u) {
           EmitRestoreGuestRegisters(F, GuestRegisterMask {Context.EntryColdReloadGPRMask, false, false, false, 0u});
         }
-        const uint64_t InsnLen = NextRIP > Context.CurrentGuestRIP ? (NextRIP - Context.CurrentGuestRIP) : 0;
-        if (AccessPCInFrame && InsnLen >= 1 && InsnLen <= 15) {
-          F.I64Const(static_cast<int64_t>(InsnLen));
+        if (TakeShortPayload) {
+          F.I64Const(static_cast<int64_t>(InsnLen | (HoistNormCarry ? 0x10u : 0u)));
         } else {
           F.I64Const(static_cast<int64_t>(Context.CurrentGuestRIP));
           F.LocalSet(WasmActiveGuestRIPLocal);

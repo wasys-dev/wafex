@@ -9469,12 +9469,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   bool HasReturnExit = false;
   bool AnyBlockHasComplexExit = false;
   bool HasExternalBackwardLoopEdge = false;
-  uint32_t DistinctFastMemKindMask = 0;
   std::array<uint16_t, 10> FastMemKindUseCount {};
   auto RecordFastMemKind = [&](bool IsStore, IR::OpSize Size) noexcept {
     const uint32_t W = static_cast<uint32_t>(Size);
     const uint32_t Shift = (W == 1u ? 0u : W == 2u ? 1u : W == 4u ? 2u : W == 8u ? 3u : W == 16u ? 4u : 5u);
-    DistinctFastMemKindMask |= 1u << ((IsStore ? 6u : 0u) + Shift);
     if (Shift < 5u) {
       const uint32_t EnumIdx = (IsStore ? 5u : 0u) + Shift; // matches WasmFastMemKind::Load8..Store128
       if (FastMemKindUseCount[EnumIdx] < UINT16_MAX) {
@@ -10789,17 +10787,15 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   const bool IsShortRetLeaf =
     HasReturnExit && !AnyBlockHasComplexExit &&
     TotalLeafGuestInsns <= 16u && TotalLeafMemOps >= 2u;
-  // C3-w119 unified: C3-w113 IsShortRetLeaf + H2-w287a HasExternalBackwardLoopEdge +
-  // C3-w117 DistinctFastMemKinds <= 2 (all guarded by !DisableMegaSccMru).
+  // C3-w119 / Z2-W609: Keep FastMem helpers module-internal on hot/loop blocks
+  // (HasExplicitLoopBackEdge, IsShortRetLeaf, IsExtBackwardLoopLocal). Cold
+  // straight-line blocks use hoisted runtime imports to avoid duplicating
+  // ~120-150 B local helpers per module.
   const bool IsExtBackwardLoopLocal =
     HasExternalBackwardLoopEdge && !AnyBlockHasComplexExit &&
     !CheckTF && !WritesCsIdx && Blocks.size() <= 8 && GuestMemOpCount <= 8;
-  const uint32_t DistinctFastMemKinds = static_cast<uint32_t>(std::popcount(DistinctFastMemKindMask));
-  const bool IsLowKindLocalFastMem =
-    !AnyBlockHasComplexExit && !CheckTF && !WritesCsIdx &&
-    DistinctFastMemKinds >= 1u && DistinctFastMemKinds <= 2u;
   const bool PreferLocalFastMemHelpers =
-    (HasExplicitLoopBackEdge || IsShortRetLeaf || IsExtBackwardLoopLocal || IsLowKindLocalFastMem) &&
+    (HasExplicitLoopBackEdge || IsShortRetLeaf || IsExtBackwardLoopLocal) &&
     !DisableMegaSccMru;
   uint32_t SelectiveLocalFastMemMask = 0;
   if (SystemImports.HoistFastMemHelpers && SystemImports.HoistFastMemImportBase &&
@@ -10808,12 +10804,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     // (matching the 12 static exports of runtime/fastmem-helpers-wasm.mjs).
     FastMem.HoistTracker = &ImportTracker;
     FastMem.HoistImportBase = *SystemImports.HoistFastMemImportBase;
-    // H1-w301: In multi-kind blocks that miss PreferLocalFastMemHelpers, keep
-    // any scalar/128-bit Load/Store kind used >= 2x module-internal (sinkable via
-    // C3-w110) while leaving 1-use cold kinds and Probe* helpers external.
+    // H1-w301 / Z2-W609: In non-loop blocks that miss PreferLocalFastMemHelpers,
+    // only keep a scalar/128-bit Load/Store kind module-internal once it hits
+    // byte break-even (>= 12 uses), leaving cold 1..11-use kinds and Probe*
+    // helpers on the hoisted runtime imports.
     if (!DisableMegaSccMru && !CheckTF && !WritesCsIdx) {
       for (uint32_t K = 0; K < FastMemKindUseCount.size(); ++K) {
-        if (FastMemKindUseCount[K] >= 2u) {
+        if (FastMemKindUseCount[K] >= 12u) {
           SelectiveLocalFastMemMask |= (1u << K);
         }
       }
@@ -21142,38 +21139,62 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 #if defined(WAFEX_SNAPSHOT_COMPILER)
   if (SharedSmcColdExitDepth != 0) {
     // Shared cold-only Case-B dual-VA SMC redispatch epilogue (H1 W244/W259).
-    // Stack carries 0 (Z2 W604: CALL cold exit, clear synthetic SMC flag only),
-    // InsnLen in [1, 15] (SnapshotAccessPC holds CurrentGuestRIP), or full
-    // NextRIP (>= 16, WasmActiveGuestRIPLocal already set). Falls directly into
-    // SharedColdExit with SnapshotTranslationMiss.
+    // Stack carries short payload [0..31] (bit 4 = hoisted normalize carry,
+    // low 4 bits: 0 = CALL cold exit, [1..15] = InsnLen with SnapshotAccessPC
+    // holding CurrentGuestRIP), or full NextRIP (>= 32, WasmActiveGuestRIPLocal
+    // already set). Falls directly into SharedColdExit with SnapshotTranslationMiss.
     Function.End();
     if (!HasPotentialGuestStore) {
-      // H3-w281c: Read-only regions (e.g. qsort_cmp_u32, strcmp, strlen) contain
-      // zero guest stores and cannot trigger post-store Case-B dual-VA SMC
-      // redispatch; recover only AccessPC when the cold arm passed InsnLen < 16.
-      Function.I64Const(16);
+      // H3-w281c / Z2-W609: Read-only regions contain zero guest stores and
+      // cannot trigger post-store Case-B dual-VA SMC redispatch; decode short
+      // payload < 32 (optional bit-4 carry flip + AccessPC reload).
+      Function.LocalTee(WasmScratchLocal0);
+      Function.I64Const(32);
       Function.I64LtU();
       Function.If();
+        Function.LocalGet(WasmScratchLocal0);
+        Function.I32WrapI64();
+        Function.I32Const(0x10);
+        Function.I32And();
+        Function.If();
+          Function.LocalGet(WasmNZCVLocal);
+          Function.I32Const(1 << 29);
+          Function.I32Xor();
+          Function.LocalSet(WasmNZCVLocal);
+        Function.End();
         Function.LocalGet(WasmStateParameter);
         Require(Function.I64Load(SnapshotAccessPC), "shared snapshot RO load access PC");
         Function.LocalSet(WasmActiveGuestRIPLocal);
       Function.End();
     } else {
       Function.LocalTee(WasmScratchLocal0);
-      Function.I64Eqz();
+      Function.I64Const(32);
+      Function.I64LtU();
       Function.If();
-        // CALL cold exit: restart at AccessPC (do not bump SnapshotCompleted).
-        Function.LocalGet(WasmStateParameter);
-        Require(Function.I64Load(SnapshotAccessPC), "shared snapshot CALL load access PC");
-        Function.LocalSet(WasmActiveGuestRIPLocal);
-      Function.Else();
         Function.LocalGet(WasmScratchLocal0);
-        Function.I64Const(16);
-        Function.I64LtU();
+        Function.I32WrapI64();
+        Function.I32Const(0x10);
+        Function.I32And();
         Function.If();
-          Function.LocalGet(WasmStateParameter);
-          Require(Function.I64Load(SnapshotAccessPC), "shared snapshot SMC load access PC");
-          Function.LocalTee(WasmActiveGuestRIPLocal);
+          Function.LocalGet(WasmNZCVLocal);
+          Function.I32Const(1 << 29);
+          Function.I32Xor();
+          Function.LocalSet(WasmNZCVLocal);
+          Function.LocalGet(WasmScratchLocal0);
+          Function.I64Const(0x0f);
+          Function.I64And();
+          Function.LocalSet(WasmScratchLocal0);
+        Function.End();
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load(SnapshotAccessPC), "shared snapshot SMC load access PC");
+        Function.LocalSet(WasmActiveGuestRIPLocal);
+        // Non-zero low payload is InsnLen [1..15]; 0 is CALL (leave 0 so
+        // SnapshotCompleted is not bumped below).
+        Function.LocalGet(WasmScratchLocal0);
+        Function.I64Eqz();
+        Function.I32Eqz();
+        Function.If();
+          Function.LocalGet(WasmActiveGuestRIPLocal);
           Function.LocalGet(WasmScratchLocal0);
           Function.I64Add();
           Function.LocalSet(WasmScratchLocal0);
