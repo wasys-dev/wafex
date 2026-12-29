@@ -207,7 +207,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/wafex-guest-ir-test
-          build-fex-ir/TestGuestIR /tmp/wafex-guest-ir-test
+          stdbuf -oL build-fex-ir/TestGuestIR /tmp/wafex-guest-ir-test
           WAFEX_GUEST_IR_TEST_DIR=/tmp/wafex-guest-ir-test \
             WAFEX_GUEST_IR_BIN=build-fex-ir/TestGuestIR \
             node --test test/guest-ir-v8.test.mjs test/guest-elf-v8.test.mjs
