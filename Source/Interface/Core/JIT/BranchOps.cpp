@@ -721,7 +721,8 @@ bool EmitIndirectEntryTableDispatch(LoweringContext& Context,
   for (size_t t = 0; t < K; ++t) {
     Function.End();
     Function.LocalGet(WasmScratchLocal1);
-    Function.I64Const(std::bit_cast<int64_t>(Targets[t].GuestRIP));
+    Function.NotePcRelDecline(static_cast<uint32_t>(WasmPcRelocDecline::IndirectEntryTable));
+    Function.I64ConstPcRel(Targets[t].GuestRIP, Context.GuestEntry);
     Function.I64Ne();
     const uint32_t CurDepth = Function.CurrentControlDepth();
     Require(CurDepth >= MissDepth, "Wasm64 indirect table dispatch depth underflow");
@@ -880,7 +881,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   auto EmitFlushDeferredSyscallRip = [&]() {
     if (DeferredSyscallRipStore) {
       Function.LocalGet(WasmStateParameter);
-      Function.I64Const(std::bit_cast<int64_t>(*DeferredSyscallRipStore));
+      Function.I64ConstPcRel(*DeferredSyscallRipStore, GuestEntry);
       Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, State.rip)),
               "Wasm64 could not store deferred syscall RIP");
     }
@@ -912,7 +913,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       Function.LocalGet(WasmStateParameter);
     }
     if (ConstNextRIP) {
-      Function.I64Const(std::bit_cast<int64_t>(*ConstNextRIP));
+      Function.I64ConstPcRel(*ConstNextRIP, GuestEntry);
     } else {
       Function.LocalGet(WasmStateParameter);
       Require(Function.I64Load(RipOffset), "Wasm64 could not load RIP for syscall RCX");
@@ -1397,7 +1398,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
           Require(Function.I64Store(RaxOffset), "Wasm64 could not store inline syscall RAX");
           if (ConstNextRIP) {
             Function.LocalGet(WasmStateParameter);
-            Function.I64Const(std::bit_cast<int64_t>(*ConstNextRIP));
+            Function.I64ConstPcRel(*ConstNextRIP, GuestEntry);
             Function.LocalTee(WasmScratchLocal1);
             Require(Function.I64Store(RipOffset), "Wasm64 could not store constant next RIP after inline syscall");
           } else {
@@ -1868,7 +1869,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       Function.LocalGet(WasmScratchLocal2);
       Require(Function.I64Store(RaxOffset), "Wasm64 could not store inline x86_64 getpid return");
       if (ConstNextRIP) {
-        Function.I64Const(std::bit_cast<int64_t>(*ConstNextRIP));
+        Function.I64ConstPcRel(*ConstNextRIP, GuestEntry);
         Function.LocalTee(WasmScratchLocal1);
       } else {
         Function.LocalGet(WasmStateParameter);
@@ -2163,7 +2164,7 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
     if (Exit->Hint == IR::BranchHint::Return && ReturnTargets != nullptr && !ReturnTargets->empty()) {
       for (const auto& Target : *ReturnTargets) {
         Function.LocalGet(WasmScratchLocal1);
-        Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
+        Function.I64ConstPcRel(Target.GuestRIP, GuestEntry);
         Function.I64Eq();
         EmitConditionalBlockJump(*this, Target.BlockIndex, true);
       }
@@ -2182,7 +2183,7 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
               }
               if (Target.GuestRIP != GuestEntry) {
                 Function.LocalGet(WasmScratchLocal1);
-                Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
+                Function.I64ConstPcRel(Target.GuestRIP, GuestEntry);
                 Function.I64Eq();
                 EmitConditionalBlockJump(*this, Target.BlockIndex);
               }
@@ -2197,7 +2198,7 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
           if (EntryPointTargets->size() <= 4u) {
             for (const auto& Target : *EntryPointTargets) {
               Function.LocalGet(WasmScratchLocal1);
-              Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
+              Function.I64ConstPcRel(Target.GuestRIP, GuestEntry);
               Function.I64Eq();
               EmitConditionalBlockJump(*this, Target.BlockIndex);
             }

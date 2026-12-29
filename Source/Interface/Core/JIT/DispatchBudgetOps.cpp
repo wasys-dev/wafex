@@ -51,7 +51,7 @@ void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP) {
         Function.LocalGet(WasmScratchLocal1);
         Require(Function.I32Load(0), "Wasm64 REP could not load WriterState");
         Function.IfUnlikely();
-          Function.I64Const(std::bit_cast<int64_t>(GuestRIP));
+          Function.I64ConstPcRel(GuestRIP, Context.GuestEntry);
           Function.LocalSet(WasmActiveGuestRIPLocal);
           if (!TryEmitSharedColdExit(Context, WasmExitReason::Continue)) {
             if (Context.HasDeferredSyscallR11) {
@@ -62,7 +62,7 @@ void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP) {
             }
             EmitMaterializeGuestRegisters(Function, Context.ExitDirtyRegisters);
             Function.LocalGet(WasmStateParameter);
-            Function.I64Const(std::bit_cast<int64_t>(GuestRIP));
+            Function.I64ConstPcRel(GuestRIP, Context.GuestEntry);
             Require(Function.I64Store(RIPOffset, 3), "Wasm64 REP could not store yield guest RIP");
             Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
             Function.Return();
@@ -85,7 +85,7 @@ void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP) {
       Function.I64LtU();
     }
     Function.IfUnlikely();
-    Function.I64Const(std::bit_cast<int64_t>(GuestRIP));
+    Function.I64ConstPcRel(GuestRIP, Context.GuestEntry);
     Function.LocalSet(WasmActiveGuestRIPLocal);
     if (!TryEmitSharedColdExit(Context, WasmExitReason::Continue)) {
       if (Context.HasDeferredSyscallR11) {
@@ -96,7 +96,7 @@ void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP) {
       }
       EmitMaterializeGuestRegisters(Function, Context.ExitDirtyRegisters);
       Function.LocalGet(WasmStateParameter);
-      Function.I64Const(std::bit_cast<int64_t>(GuestRIP));
+      Function.I64ConstPcRel(GuestRIP, Context.GuestEntry);
       Require(Function.I64Store(RIPOffset, 3), "Wasm64 could not store the dispatch-budget guest RIP");
       Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
       Function.Return();
@@ -115,7 +115,7 @@ void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP) {
     Function.IfUnlikely();
     Function.I64Const(0);
     Function.LocalSet(WasmBudgetLocal);
-    Function.I64Const(std::bit_cast<int64_t>(GuestRIP));
+    Function.I64ConstPcRel(GuestRIP, Context.GuestEntry);
     Function.LocalSet(WasmActiveGuestRIPLocal);
     if (!TryEmitSharedColdExit(Context, WasmExitReason::Continue)) {
       if (Context.HasDeferredSyscallR11) {
@@ -124,7 +124,7 @@ void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP) {
       EmitFlushLocalBudget(Function);
       EmitMaterializeGuestRegisters(Function, Context.ExitDirtyRegisters);
       Function.LocalGet(WasmStateParameter);
-      Function.I64Const(std::bit_cast<int64_t>(GuestRIP));
+      Function.I64ConstPcRel(GuestRIP, Context.GuestEntry);
       Require(Function.I64Store(RIPOffset, 3), "Wasm64 could not store the dispatch-budget guest RIP");
       Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
       Function.Return();
@@ -139,7 +139,7 @@ void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP) {
   Function.I64Eqz();
   Function.IfUnlikely();
 
-  Function.I64Const(std::bit_cast<int64_t>(GuestRIP));
+  Function.I64ConstPcRel(GuestRIP, Context.GuestEntry);
   Function.LocalSet(WasmActiveGuestRIPLocal);
   // This exit is at a guest block boundary, where the local register cache can
   // be fully materialized before returning to the dispatcher.
@@ -149,7 +149,7 @@ void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP) {
     }
     EmitMaterializeGuestRegisters(Function, Context.ExitDirtyRegisters);
     Function.LocalGet(WasmStateParameter);
-    Function.I64Const(std::bit_cast<int64_t>(GuestRIP));
+    Function.I64ConstPcRel(GuestRIP, Context.GuestEntry);
     Require(Function.I64Store(RIPOffset, 3), "Wasm64 could not store the dispatch-budget guest RIP");
     Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
     Function.Return();

@@ -326,6 +326,13 @@ static uint32_t cold_decline_reason_len;
 static uint32_t cold_decline_op_name_len;
 // Opt-in (default OFF) Pre-RA CIR3 + ColdProbeFallbackReuseSession control state.
 static uint32_t pre_ra_flags = 0u;
+static bool portable_jit = false;
+static bool portable_candidate = false;
+bool snapshot_use_entry_binding() {
+  return portable_jit && !cold_destination && !page2_staged && !branch_page_allowed &&
+         !in_batch_compile && !report_operations;
+}
+void snapshot_certify_entry_binding() { portable_candidate = true; }
 static uint64_t pre_ra_export_hits = 0u;
 static uint64_t pre_ra_export_declines = 0u;
 static uint64_t pre_ra_total_ra_runs = 0u;
@@ -410,6 +417,9 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   static_assert(offsetof(Frame, SynchronousFaultData.err_code) == SnapshotFaultError);
   static_assert(offsetof(Frame, WasmMemoryFaultAddress) == SnapshotFaultAddress);
   Request r {};
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  portable_candidate = false;
+#endif
   receive(&r);
   marker_batch_active = false;
   // Request.dispatch bitfield (non-overlapping, backward-compatible):
@@ -719,6 +729,12 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     return 0u;
   case 3u:
     return pre_ra_reuse_session.InvalidateByPageRange(arg & ~4095ULL, 4096ULL);
+  case 4u:
+    portable_jit = arg == 1u;
+    portable_candidate = false;
+    return portable_jit;
+  case 5u:
+    return portable_candidate;
   default:
     return 0u;
   }

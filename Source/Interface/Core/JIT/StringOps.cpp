@@ -267,7 +267,7 @@ namespace {
     if (!memory_snapshot()) return;
     auto& Function = Context.Function;
     Function.LocalGet(WasmStateParameter);
-    Function.I64Const(static_cast<int64_t>(Context.CurrentGuestRIP));
+    Function.I64ConstPcRel(Context.CurrentGuestRIP, Context.GuestEntry);
     Require(Function.I64Store(SnapshotAccessPC), "snapshot bulk access PC");
     Function.LocalGet(WasmStateParameter);
     const uint32_t BulkCompleted =

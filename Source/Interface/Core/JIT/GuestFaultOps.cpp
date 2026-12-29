@@ -66,7 +66,7 @@ void EmitGuestFaultExit(LoweringContext& Context, IR::BreakDefinition Fault, boo
     Function.I32Const(static_cast<int32_t>(Context.CurrentBlockCompletedInsns));
     Require(Function.I32Store(SnapshotCompleted, 2), "Wasm64 could not store GuestFault SnapshotCompleted");
     if (PublishRIP && Context.PendingGuestRIP && !IsInstructionFetchFault) {
-      Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
+      Function.I64ConstPcRel(Context.CurrentGuestRIP, Context.GuestEntry);
       Function.LocalSet(WasmActiveGuestRIPLocal);
     }
   }

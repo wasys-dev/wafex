@@ -8,6 +8,8 @@
 std::vector<uint8_t>* snapshot_cold_destination();
 bool snapshot_cold_probe_active();
 bool snapshot_cold_read_only();
+bool snapshot_use_entry_binding();
+void snapshot_certify_entry_binding();
 void snapshot_mark_cold_declined(const char* RejectReason, const char* RejectOpName);
 #endif
 #include "Runtime/RuntimeImports.h"
@@ -1454,7 +1456,14 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   // Optional cross-execve persistent block cache (enabled via WAFEX_PERSISTENT_BLOCK_CACHE_DIR).
   // Key covers every input determining the emitted self-contained Wasm64 bytes.
   auto& BlockCache = FEXCore::CPU::PersistentBlockCache::Default();
-  const bool CacheActive = BlockCache.Enabled() && Code != nullptr && CodeSize > 0 && Impl_->PreRAProbe == nullptr;
+  bool EntryBinding = false;
+#if defined(WAFEX_SNAPSHOT_COMPILER) && defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  EntryBinding = Arch == FEXCore::GuestArch::X86_64 && !Compat32 && !IsThumb &&
+                 memory_snapshot() && EnableMultiblock && EnableTailChaining &&
+                 LiveSpecGPRs.empty() && EntryPC == BasePC && Code && CodeSize &&
+                 CodeSize <= 4096ULL - (EntryPC & 4095ULL) && snapshot_use_entry_binding();
+#endif
+  const bool CacheActive = !EntryBinding && BlockCache.Enabled() && Code != nullptr && CodeSize > 0 && Impl_->PreRAProbe == nullptr;
   uint64_t CacheKeyHi = 0;
   uint64_t CacheKeyLo = 0;
   if (CacheActive) {
@@ -1690,6 +1699,15 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     }
   }
 
+  if (EntryBinding) {
+    if (!Builder.TryImportEntryPC()) {
+      Result.Error = "Could not import immutable snapshot PC";
+      return Result;
+    }
+    Imports.EnablePcRelocCapture = true;
+    Imports.EnablePcGlobal = true;
+    Imports.PrivateGlobalBase = Builder.GlobalImportCount();
+  }
   GuestRegionSpec Spec {Code, CodeSize, BasePC, EntryPC, MaxInstructions, IsThumb};
   Spec.LiveSpecGPRs.assign(LiveSpecGPRs.begin(), LiveSpecGPRs.end());
   FEXCore::CPU::Wasm64IRCompileResult Compilation;
@@ -2167,6 +2185,19 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     const auto ModuleVec = Builder.FinalizeWithGlobals(PrivateGlobals);
     Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
   }
+#if defined(WAFEX_SNAPSHOT_COMPILER) && defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  if (EntryBinding) {
+    // The last custom section supplies this installation's base. A byte-exact
+    // module can be shared even if the guest snapshot is ineligible for reuse.
+    auto& Bytes = Result.WasmModuleBytes;
+    Bytes.insert(Bytes.end(), {0, 17, 8, 'w','a','f','e','x','.','p','c'});
+    for (unsigned I = 0; I < 8; ++I) Bytes.push_back(static_cast<uint8_t>(EntryPC >> (I * 8)));
+    if (!CallSite.Instructions && Compilation.PcRelocDecline == FEXCore::CPU::WasmPcRelocDecline::None &&
+        Compilation.PcRelocs.empty() && Result.DecodedBytes && Result.DecodedBytes <= CodeSize) {
+      snapshot_certify_entry_binding();
+    }
+  }
+#endif
   if (CacheActive) {
     (void)BlockCache.Store(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(Arch), Result.WasmModuleBytes);
   }

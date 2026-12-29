@@ -156,6 +156,21 @@ public:
     }
   }
 
+  static void EncodeSLEB128Fixed10(uint8_t Out[10], int64_t V) noexcept {
+    uint64_t U = static_cast<uint64_t>(V);
+    for (int i = 0; i < 9; ++i) {
+      Out[i] = static_cast<uint8_t>((U & 0x7Fu) | 0x80u);
+      U >>= 7;
+    }
+    Out[9] = (V < 0) ? 0x7Fu : 0x00u;
+  }
+
+  void EmitSLEB128Fixed10(int64_t V) {
+    uint8_t Tmp[10];
+    EncodeSLEB128Fixed10(Tmp, V);
+    Append(Tmp, 10);
+  }
+
   void Append(void const* Ptr, size_t Size) {
     if (Size == 0 || Ptr == nullptr) {
       return;
