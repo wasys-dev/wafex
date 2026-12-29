@@ -2261,7 +2261,13 @@ struct GuestIRCompiler::Impl {
             const auto Sp = ComputeExactDecodedPageSpans(
                 Thread->FrontendDecoder.get(), Region.BasePC, Region.CodeSize,
                 SnapHasP2, SnapP2Base, static_cast<uint32_t>(SnapP2Size), false);
-            if (Sp.Sound && Region.CodeSize <= UINT32_MAX && (!SnapHasP2 || SnapP2Size <= UINT32_MAX)) {
+            // In standalone memory_snapshot() mode, Wasm64ReadGuestInstructionBytes
+            // physically cannot read outside P1/P2 (main.cpp:394-409). When every
+            // decoded block passed SUCCESS inside P1/P2 (s1=s2=s3=0) and only
+            // Info->CodePages carried an extra page hint (s4), template capture is
+            // still 100% sound under complete P1+P2 fetch-window memcmp.
+            const bool TplSpanOk = Sp.Sound || (Sp.FailReason == 4U && memory_snapshot());
+            if (TplSpanOk && Region.CodeSize <= UINT32_MAX && (!SnapHasP2 || SnapP2Size <= UINT32_MAX)) {
               auto& PT = g_snap_reuse.PendingTpl;
               PT.Active = true;
               PT.HasPage2 = SnapHasP2;

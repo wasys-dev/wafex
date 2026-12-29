@@ -215,6 +215,12 @@ function makeCompiler(mod) {
       if (c > 0) tplDecl[`d${d}`] = c;
     }
     o.tplDecl = tplDecl;
+    const d0Sub = {};
+    for (let s = 0; s < 5; ++s) {
+      const c = Number(ctrl(9, 2n, s));
+      if (c > 0) d0Sub[`s${s}`] = c;
+    }
+    o.tplD0Sub = d0Sub;
     return o;
   }
 
@@ -508,7 +514,7 @@ console.log(`[PASS] Z3 W501 SnapshotDynPythonHasPage2Reuse: modules=${JSON.strin
     console.log(`[Z3-W502C-PY] label=${label} compiled=${compiled} failed=${failed} wall_ms=${wallMs.toFixed(2)} ` +
       `tpl_hits=${d.tpl_hits} tpl_misses=${d.tpl_misses} tpl_p2_peeks=${d.tpl_p2_peeks} tpl_rec=${d.tpl_recorded} tpl_decl=${d.tpl_declines} ` +
       `codegen_saved=${d.codegen_saved} tpl_vex=${d.tpl_verify_exact} tpl_vmis=${d.tpl_verify_mismatch} ` +
-      `fe_lookups=${d.lookups} fe_rec=${d.recorded} tpl_decl_hist=${JSON.stringify(after.tplDecl)}`);
+      `fe_lookups=${d.lookups} fe_rec=${d.recorded} tpl_decl_hist=${JSON.stringify(after.tplDecl)} tpl_d0_sub=${JSON.stringify(after.tplD0Sub)}`);
     if (recDiag.length > 0) console.log(`[Z3-W502H-REREC] label=${label} sample=${JSON.stringify(recDiag)}`);
     return { compiled, failed, wallMs, d, after };
   }
