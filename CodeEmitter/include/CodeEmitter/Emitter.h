@@ -2301,6 +2301,15 @@ public:
       for (auto& Hint : BranchHints) {
         Hint.Offset += PrefixSize;
       }
+      if (PcRelocs != nullptr) {
+        for (auto& Reloc : *PcRelocs) {
+          if (Reloc.ImmOffset <= UINT32_MAX - PrefixSize) {
+            Reloc.ImmOffset += PrefixSize;
+          } else {
+            NotePcRelDecline(10u);
+          }
+        }
+      }
       Complete.Append(Body);
       Body = std::move(Complete);
     }

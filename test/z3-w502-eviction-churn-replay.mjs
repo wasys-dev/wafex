@@ -333,12 +333,16 @@ assert.equal(onChurn32.traps, 0, `on_churn_mem32_cap4096 trapped ${onChurn32.tra
 assert.equal(onChurn32.st.inv_ok, 1, 'on_churn_mem32_cap4096 internal invariants failed');
 assert.equal(onTpl32.traps, 0, `on_template_mem32_cap4096 trapped ${onTpl32.traps} times!`);
 assert.equal(onTpl32.st.inv_ok, 1, 'on_template_mem32_cap4096 internal invariants failed');
+assert(onTpl32.st.tpl_recorded > 0, `expected tpl_recorded > 0, got ${onTpl32.st.tpl_recorded}`);
+assert(onTpl32.st.tpl_hits > 0, `expected tpl_hits > 0, got ${onTpl32.st.tpl_hits}`);
 assert(onTpl32.st.codegen_saved > 0, `expected codegen_calls_saved > 0, got ${onTpl32.st.codegen_saved}`);
 assert.equal(verTpl32.traps, 0, 'verify_template_mem32 trapped');
+assert(verTpl32.st.tpl_hits > 0, `expected verify_template_mem32 tpl_hits > 0, got ${verTpl32.st.tpl_hits}`);
 assert.equal(verTpl32.st.tpl_verify_mismatch, 0, `verify_template_mem32 byte mismatch: ${verTpl32.st.tpl_verify_mismatch}`);
 assert.equal(verTpl32.st.tpl_verify_exact, verTpl32.st.tpl_hits, 'verify_template_mem32 exact != hits');
 assert.equal(verTpl32.verifyVsRefDiffs, 0, 'verify_template_mem32 markers differ from OFF reference');
 assert.equal(verTpl64.traps, 0, 'verify_template_mem64 trapped');
+assert(verTpl64.st.tpl_hits > 0, `expected verify_template_mem64 tpl_hits > 0, got ${verTpl64.st.tpl_hits}`);
 assert.equal(verTpl64.st.tpl_verify_mismatch, 0, `verify_template_mem64 byte mismatch: ${verTpl64.st.tpl_verify_mismatch}`);
 assert.equal(verTpl64.st.tpl_verify_exact, verTpl64.st.tpl_hits, 'verify_template_mem64 exact != hits');
 assert.equal(ver32.traps, 0, 'verify_markers_mem32 trapped');

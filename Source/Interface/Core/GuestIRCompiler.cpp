@@ -148,13 +148,17 @@ struct SnapshotReuseState {
     uint32_t ModuleOffset {0};
     int64_t DeltaFromEntry {0};
   };
+  static constexpr size_t kTplNull = static_cast<size_t>(-1);
   struct WasmTemplateEntry {
     uint64_t ModeHash {0};
     uint64_t EntryPageOff {0};
     uint64_t BasePC {0};
     uint64_t P2Base {0};
-    uint64_t P1Hash {0};
-    uint64_t P2Hash {0};
+    uint64_t BucketKey {0};
+    size_t BucketPos {kTplNull};
+    size_t LruPrev {kTplNull};
+    size_t LruNext {kTplNull};
+    bool Alive {false};
     bool HasPage2 {false};
     uint32_t P1Offset {0};
     uint32_t P2Offset {0};
@@ -172,7 +176,6 @@ struct SnapshotReuseState {
     uint32_t MarkerCount {0};
     std::vector<uint32_t> MarkerOffsets {};
     uint8_t MarkerNormBits[32] {};
-    uint64_t LastUse {0};
   };
   struct PendingTemplateCapture {
     bool Active {false};
@@ -191,10 +194,14 @@ struct SnapshotReuseState {
   } PendingTpl {};
   std::vector<WasmTemplateEntry> Templates {};
   std::unordered_map<uint64_t, std::vector<size_t>> TemplatePrefixIdx {};
+  size_t TemplateLruHead {kTplNull};
+  size_t TemplateLruTail {kTplNull};
+  size_t TemplateFreeHead {kTplNull};
+  size_t TemplateLiveCount {0U};
+  uint16_t TemplatePrefixLenMask {0U};
   size_t TemplateCap {4096U};
   size_t TemplateBytes {0U};
   size_t TemplateMaxBytes {64ULL * 1024ULL * 1024ULL};
-  uint64_t TemplateClock {1ULL};
   uint64_t TemplateHits {0}, TemplateMisses {0}, TemplateRecorded {0}, TemplateDeclines {0};
   uint64_t CodegenCallsSaved {0}, TemplateVerifyExact {0}, TemplateVerifyMismatch {0};
   uint64_t TemplateEvictions {0};
@@ -231,13 +238,16 @@ void snapshot_reuse_set_template_mode(bool Enable, bool Verify) {
   g_snap_reuse.TemplateVerify = Enable && Verify;
 }
 
-static uint64_t SnapshotTemplateModeHash(uint32_t MaxInsns, bool HasPage2) {
+static uint64_t SnapshotTemplateModeHash(uint32_t MaxInsns, bool HasPage2,
+                                         uint64_t EntryPC, size_t CodeSize) {
   uint64_t H = 0xCBF29CE484222325ULL;
   auto Mix = [&](uint64_t V) {
     H ^= V;
     H *= 0x100000001B3ULL;
     H ^= H >> 32;
   };
+  const bool SinglePageShortTail =
+      (!HasPage2 && CodeSize < 15U && CodeSize == 4096U - (EntryPC & 4095ULL));
   Mix(g_snap_reuse.EpochKey);
   Mix(g_snap_reuse.SessionId);
   Mix(g_snap_reuse.MemoryPages);
@@ -249,26 +259,95 @@ static uint64_t SnapshotTemplateModeHash(uint32_t MaxInsns, bool HasPage2) {
       (g_snap_reuse.Elide ? 8ULL : 0ULL) |
       (g_snap_reuse.InlineTLB ? 16ULL : 0ULL) |
       (g_snap_reuse.AllowSyscall ? 32ULL : 0ULL) |
-      (HasPage2 ? 64ULL : 0ULL);
+      (HasPage2 ? 64ULL : 0ULL) |
+      (snapshot_branch_page_allowed() ? 128ULL : 0ULL) |
+      (SinglePageShortTail ? 256ULL : 0ULL);
   Mix(Flags);
+  if (HasPage2 || SinglePageShortTail) {
+    Mix(EntryPC & 4095ULL);
+  }
   return H;
 }
 
 static uint64_t SnapshotTemplateBucketKey(uint64_t ModeHash, bool HasPage2, uint64_t EntryPC,
-                                          const uint8_t* Code, size_t CodeSize) {
+                                          const uint8_t* Code, uint32_t PrefixLen) {
   uint64_t P8 = 0ULL;
-  const size_t Take = CodeSize < 8U ? CodeSize : 8U;
-  if (Code && Take > 0U) std::memcpy(&P8, Code, Take);
-  uint64_t H = ModeHash ^ (P8 * 0x9E3779B97F4A7C15ULL);
+  if (Code && PrefixLen > 0U) {
+    std::memcpy(&P8, Code, PrefixLen <= 8U ? PrefixLen : 8U);
+  }
+  uint64_t H = ModeHash ^ (static_cast<uint64_t>(PrefixLen) * 0xD6E8FEB86659FD93ULL) ^
+               (P8 * 0x9E3779B97F4A7C15ULL);
   if (HasPage2) H ^= (EntryPC & 4095ULL) * 0xBF58476D1CE4E5B9ULL;
   H ^= H >> 30;
   H *= 0x94D049BB133111EBULL;
   return H;
 }
 
+static void SnapshotTemplateLruUnlink(size_t Idx) {
+  auto& E = g_snap_reuse.Templates[Idx];
+  if (E.LruPrev != SnapshotReuseState::kTplNull) {
+    g_snap_reuse.Templates[E.LruPrev].LruNext = E.LruNext;
+  } else if (g_snap_reuse.TemplateLruHead == Idx) {
+    g_snap_reuse.TemplateLruHead = E.LruNext;
+  }
+  if (E.LruNext != SnapshotReuseState::kTplNull) {
+    g_snap_reuse.Templates[E.LruNext].LruPrev = E.LruPrev;
+  } else if (g_snap_reuse.TemplateLruTail == Idx) {
+    g_snap_reuse.TemplateLruTail = E.LruPrev;
+  }
+  E.LruPrev = SnapshotReuseState::kTplNull;
+  E.LruNext = SnapshotReuseState::kTplNull;
+}
+
+static void SnapshotTemplateLruPushFront(size_t Idx) {
+  auto& E = g_snap_reuse.Templates[Idx];
+  E.LruPrev = SnapshotReuseState::kTplNull;
+  E.LruNext = g_snap_reuse.TemplateLruHead;
+  if (g_snap_reuse.TemplateLruHead != SnapshotReuseState::kTplNull) {
+    g_snap_reuse.Templates[g_snap_reuse.TemplateLruHead].LruPrev = Idx;
+  } else {
+    g_snap_reuse.TemplateLruTail = Idx;
+  }
+  g_snap_reuse.TemplateLruHead = Idx;
+}
+
+static void SnapshotTemplateBucketInsert(size_t Idx, uint64_t BKey) {
+  auto& Vec = g_snap_reuse.TemplatePrefixIdx[BKey];
+  g_snap_reuse.Templates[Idx].BucketKey = BKey;
+  g_snap_reuse.Templates[Idx].BucketPos = Vec.size();
+  Vec.push_back(Idx);
+}
+
+static void SnapshotTemplateBucketErase(size_t Idx) {
+  auto& E = g_snap_reuse.Templates[Idx];
+  if (E.BucketPos == SnapshotReuseState::kTplNull) return;
+  auto It = g_snap_reuse.TemplatePrefixIdx.find(E.BucketKey);
+  if (It != g_snap_reuse.TemplatePrefixIdx.end()) {
+    auto& Vec = It->second;
+    const size_t Pos = E.BucketPos;
+    if (Pos < Vec.size() && Vec[Pos] == Idx) {
+      const size_t Last = Vec.back();
+      Vec.pop_back();
+      if (Pos < Vec.size()) {
+        Vec[Pos] = Last;
+        g_snap_reuse.Templates[Last].BucketPos = Pos;
+      }
+      if (Vec.empty()) {
+        g_snap_reuse.TemplatePrefixIdx.erase(It);
+      }
+    }
+  }
+  E.BucketPos = SnapshotReuseState::kTplNull;
+}
+
 static void SnapshotTemplateClear() {
   g_snap_reuse.Templates.clear();
   g_snap_reuse.TemplatePrefixIdx.clear();
+  g_snap_reuse.TemplateLruHead = SnapshotReuseState::kTplNull;
+  g_snap_reuse.TemplateLruTail = SnapshotReuseState::kTplNull;
+  g_snap_reuse.TemplateFreeHead = SnapshotReuseState::kTplNull;
+  g_snap_reuse.TemplateLiveCount = 0U;
+  g_snap_reuse.TemplatePrefixLenMask = 0U;
   g_snap_reuse.TemplateBytes = 0U;
 }
 
@@ -277,61 +356,62 @@ static bool SnapshotTemplateTryPatch(
     bool HasPage2, uint64_t P2Base, const uint8_t* P2Ptr, size_t P2Size,
     uint32_t MaxInsns, std::vector<uint8_t>& OutWasm,
     SnapshotReuseState::WasmTemplateEntry& OutMeta) {
-  if (!g_snap_reuse.TemplateMode || !g_snap_reuse.Read || g_snap_reuse.Templates.empty() ||
+  if (!g_snap_reuse.TemplateMode || !g_snap_reuse.Read || g_snap_reuse.TemplateLiveCount == 0U ||
       !Code || CodeSize == 0U) {
     return false;
   }
-  const uint64_t MHash = SnapshotTemplateModeHash(MaxInsns, HasPage2);
-  const uint64_t BKey = SnapshotTemplateBucketKey(MHash, HasPage2, EntryPC, Code, CodeSize);
-  auto It = g_snap_reuse.TemplatePrefixIdx.find(BKey);
-  if (It == g_snap_reuse.TemplatePrefixIdx.end()) return false;
+  const uint64_t MHash = SnapshotTemplateModeHash(MaxInsns, HasPage2, EntryPC, CodeSize);
   const uint64_t EntryPageOff = HasPage2 ? (EntryPC & 4095ULL) : 0ULL;
-  for (size_t Idx : It->second) {
-    auto& E = g_snap_reuse.Templates[Idx];
-    if (E.WasmBytes.empty() || E.ModeHash != MHash || E.HasPage2 != HasPage2) continue;
-    if (HasPage2) {
-      if (E.EntryPageOff != EntryPageOff) continue;
-      if ((P2Base - EntryPC) != (E.P2Base - E.BasePC)) continue;
-      if (E.P2Bytes.size() > 0U) {
-        if (!P2Ptr || E.P2Offset > P2Size || E.P2Bytes.size() > P2Size - E.P2Offset) continue;
-        if (std::memcmp(P2Ptr + E.P2Offset, E.P2Bytes.data(), E.P2Bytes.size()) != 0) continue;
+  const uint32_t MaxL = CodeSize < 8U ? static_cast<uint32_t>(CodeSize) : 8U;
+  for (uint32_t L = MaxL; L >= 1U; --L) {
+    if ((g_snap_reuse.TemplatePrefixLenMask & static_cast<uint16_t>(1U << L)) == 0U) continue;
+    const uint64_t BKey = SnapshotTemplateBucketKey(MHash, HasPage2, EntryPC, Code, L);
+    auto It = g_snap_reuse.TemplatePrefixIdx.find(BKey);
+    if (It == g_snap_reuse.TemplatePrefixIdx.end()) continue;
+    for (size_t Idx : It->second) {
+      auto& E = g_snap_reuse.Templates[Idx];
+      if (!E.Alive || E.ModeHash != MHash || E.HasPage2 != HasPage2) continue;
+      if (HasPage2) {
+        if (E.EntryPageOff != EntryPageOff) continue;
+        if ((P2Base - EntryPC) != (E.P2Base - E.BasePC)) continue;
+        if (!E.P2Bytes.empty()) {
+          if (!P2Ptr || E.P2Offset > P2Size || E.P2Bytes.size() > P2Size - E.P2Offset) continue;
+          if (std::memcmp(P2Ptr + E.P2Offset, E.P2Bytes.data(), E.P2Bytes.size()) != 0) continue;
+        }
       }
+      if (E.P1Offset > CodeSize || E.P1Bytes.size() > CodeSize - E.P1Offset) continue;
+      if (std::memcmp(Code + E.P1Offset, E.P1Bytes.data(), E.P1Bytes.size()) != 0) continue;
+      // Exact byte proof on BOTH P1 & P2 passed: copy template and apply explicit relocs.
+      OutWasm = E.WasmBytes;
+      for (const auto& R : E.Relocs) {
+        const uint64_t NewTarget = EntryPC + static_cast<uint64_t>(R.DeltaFromEntry);
+        uint8_t Slot[10];
+        CodeEmitter::CodeBuffer::EncodeSLEB128Fixed10(Slot, std::bit_cast<int64_t>(NewTarget));
+        std::memcpy(OutWasm.data() + R.ModuleOffset, Slot, 10U);
+      }
+      OutMeta.DecodedInsns = E.DecodedInsns;
+      OutMeta.DecodedBytes = E.DecodedBytes;
+      OutMeta.PostBlockCount = E.PostBlockCount;
+      OutMeta.PostTotalOps = E.PostTotalOps;
+      OutMeta.SnapshotMarkerFlags = E.SnapshotMarkerFlags;
+      OutMeta.VerP2Offset = E.VerP2Offset;
+      OutMeta.VerP2Span = E.VerP2Span;
+      OutMeta.MarkerCount = E.MarkerCount;
+      OutMeta.MarkerOffsets = E.MarkerOffsets;
+      std::memcpy(OutMeta.MarkerNormBits, E.MarkerNormBits, sizeof(OutMeta.MarkerNormBits));
+      SnapshotTemplateLruUnlink(Idx);
+      SnapshotTemplateLruPushFront(Idx);
+      return true;
     }
-    if (E.P1Offset > CodeSize || E.P1Bytes.size() > CodeSize - E.P1Offset) continue;
-    if (std::memcmp(Code + E.P1Offset, E.P1Bytes.data(), E.P1Bytes.size()) != 0) continue;
-    // Exact byte proof on BOTH P1 & P2 passed: copy template and apply explicit relocs.
-    OutWasm = E.WasmBytes;
-    for (const auto& R : E.Relocs) {
-      const uint64_t NewTarget = EntryPC + static_cast<uint64_t>(R.DeltaFromEntry);
-      uint8_t Slot[10];
-      CodeEmitter::CodeBuffer::EncodeSLEB128Fixed10(Slot, std::bit_cast<int64_t>(NewTarget));
-      std::memcpy(OutWasm.data() + R.ModuleOffset, Slot, 10U);
-    }
-    E.LastUse = g_snap_reuse.TemplateClock++;
-    OutMeta.DecodedInsns = E.DecodedInsns;
-    OutMeta.DecodedBytes = E.DecodedBytes;
-    OutMeta.PostBlockCount = E.PostBlockCount;
-    OutMeta.PostTotalOps = E.PostTotalOps;
-    OutMeta.SnapshotMarkerFlags = E.SnapshotMarkerFlags;
-    OutMeta.VerP2Offset = E.VerP2Offset;
-    OutMeta.VerP2Span = E.VerP2Span;
-    OutMeta.MarkerCount = E.MarkerCount;
-    OutMeta.MarkerOffsets = E.MarkerOffsets;
-    std::memcpy(OutMeta.MarkerNormBits, E.MarkerNormBits, sizeof(OutMeta.MarkerNormBits));
-    return true;
   }
   return false;
 }
 
 static void SnapshotTemplateEvictOne() {
-  size_t Victim = 0U;
-  uint64_t Oldest = UINT64_MAX;
-  for (size_t I = 0U; I < g_snap_reuse.Templates.size(); ++I) {
-    if (!g_snap_reuse.Templates[I].WasmBytes.empty() && g_snap_reuse.Templates[I].LastUse < Oldest) {
-      Oldest = g_snap_reuse.Templates[I].LastUse;
-      Victim = I;
-    }
-  }
+  const size_t Victim = g_snap_reuse.TemplateLruTail;
+  if (Victim == SnapshotReuseState::kTplNull) return;
+  SnapshotTemplateLruUnlink(Victim);
+  SnapshotTemplateBucketErase(Victim);
   auto& V = g_snap_reuse.Templates[Victim];
   const size_t Freed = V.P1Bytes.size() + V.P2Bytes.size() + V.WasmBytes.size();
   g_snap_reuse.TemplateBytes = (g_snap_reuse.TemplateBytes >= Freed) ? (g_snap_reuse.TemplateBytes - Freed) : 0U;
@@ -340,6 +420,10 @@ static void SnapshotTemplateEvictOne() {
   V.P2Bytes.clear();
   V.Relocs.clear();
   V.MarkerOffsets.clear();
+  V.Alive = false;
+  V.LruNext = g_snap_reuse.TemplateFreeHead;
+  g_snap_reuse.TemplateFreeHead = Victim;
+  if (g_snap_reuse.TemplateLiveCount > 0U) --g_snap_reuse.TemplateLiveCount;
   ++g_snap_reuse.TemplateEvictions;
 }
 
@@ -351,6 +435,7 @@ static void SnapshotTemplateStore(
     uint32_t DecodedInsns, uint32_t DecodedBytes,
     uint32_t PostBlockCount, uint32_t PostTotalOps) {
   if (!g_snap_reuse.TemplateMode || !g_snap_reuse.Write || !Cap.Active ||
+      g_snap_reuse.TemplateCap == 0U ||
       Cap.P1Len == 0U || !Cap.P1Ptr || Func0BodyOffset == 0U ||
       WasmBytes.empty() || WasmBytes.size() > 256U * 1024U) {
     ++g_snap_reuse.TemplateDeclines;
@@ -379,37 +464,37 @@ static void SnapshotTemplateStore(
     ++g_snap_reuse.TemplateDeclines;
     return;
   }
-  while (!g_snap_reuse.Templates.empty() &&
+  while (g_snap_reuse.TemplateLiveCount > 0U &&
          (g_snap_reuse.TemplateBytes + NeedBytes > g_snap_reuse.TemplateMaxBytes ||
-          g_snap_reuse.Templates.size() >= g_snap_reuse.TemplateCap)) {
+          g_snap_reuse.TemplateLiveCount >= g_snap_reuse.TemplateCap)) {
     SnapshotTemplateEvictOne();
-    if (g_snap_reuse.Templates.size() >= g_snap_reuse.TemplateCap) {
-      // Compact full table lazily when cap reached.
-      g_snap_reuse.TemplatePrefixIdx.clear();
-      std::vector<SnapshotReuseState::WasmTemplateEntry> Live;
-      Live.reserve(g_snap_reuse.Templates.size());
-      for (auto& E : g_snap_reuse.Templates) {
-        if (!E.WasmBytes.empty()) {
-          const uint64_t K = SnapshotTemplateBucketKey(
-              E.ModeHash, E.HasPage2, E.BasePC, E.P1Bytes.data(), E.P1Bytes.size());
-          g_snap_reuse.TemplatePrefixIdx[K].push_back(Live.size());
-          Live.push_back(std::move(E));
-        }
-      }
-      g_snap_reuse.Templates.swap(Live);
-    }
   }
-  SnapshotReuseState::WasmTemplateEntry E {};
+  size_t Slot = SnapshotReuseState::kTplNull;
+  if (g_snap_reuse.TemplateFreeHead != SnapshotReuseState::kTplNull) {
+    Slot = g_snap_reuse.TemplateFreeHead;
+    g_snap_reuse.TemplateFreeHead = g_snap_reuse.Templates[Slot].LruNext;
+  } else {
+    Slot = g_snap_reuse.Templates.size();
+    g_snap_reuse.Templates.emplace_back();
+  }
+  auto& E = g_snap_reuse.Templates[Slot];
   E.ModeHash = Cap.ModeHash;
   E.EntryPageOff = Cap.HasPage2 ? (Cap.EntryPC & 4095ULL) : 0ULL;
   E.BasePC = Cap.BasePC;
   E.P2Base = Cap.P2Base;
+  E.BucketKey = 0ULL;
+  E.BucketPos = SnapshotReuseState::kTplNull;
+  E.LruPrev = SnapshotReuseState::kTplNull;
+  E.LruNext = SnapshotReuseState::kTplNull;
+  E.Alive = true;
   E.HasPage2 = Cap.HasPage2;
   E.P1Offset = Cap.P1Offset;
   E.P2Offset = Cap.P2Offset;
   E.P1Bytes.assign(Cap.P1Ptr, Cap.P1Ptr + Cap.P1Len);
   if (Cap.HasPage2 && Cap.P2Len > 0U && Cap.P2Ptr) {
     E.P2Bytes.assign(Cap.P2Ptr, Cap.P2Ptr + Cap.P2Len);
+  } else {
+    E.P2Bytes.clear();
   }
   E.WasmBytes = WasmBytes;
   E.Relocs = std::move(ModRelocs);
@@ -424,13 +509,18 @@ static void SnapshotTemplateStore(
   uint32_t MCnt = 0U;
   snapshot_get_markers(MOffs, E.MarkerNormBits, &MCnt);
   E.MarkerCount = MCnt;
-  if (MCnt > 0U) E.MarkerOffsets.assign(MOffs, MOffs + MCnt);
-  E.LastUse = g_snap_reuse.TemplateClock++;
+  if (MCnt > 0U) {
+    E.MarkerOffsets.assign(MOffs, MOffs + MCnt);
+  } else {
+    E.MarkerOffsets.clear();
+  }
+  const uint32_t PLen = Cap.P1Len < 8U ? Cap.P1Len : 8U;
+  g_snap_reuse.TemplatePrefixLenMask |= static_cast<uint16_t>(1U << PLen);
   const uint64_t BKey = SnapshotTemplateBucketKey(
-      E.ModeHash, E.HasPage2, E.BasePC, E.P1Bytes.data(), E.P1Bytes.size());
-  const size_t NewIdx = g_snap_reuse.Templates.size();
-  g_snap_reuse.Templates.push_back(std::move(E));
-  g_snap_reuse.TemplatePrefixIdx[BKey].push_back(NewIdx);
+      E.ModeHash, E.HasPage2, E.BasePC, E.P1Bytes.data(), PLen);
+  SnapshotTemplateBucketInsert(Slot, BKey);
+  SnapshotTemplateLruPushFront(Slot);
+  ++g_snap_reuse.TemplateLiveCount;
   g_snap_reuse.TemplateBytes += NeedBytes;
   ++g_snap_reuse.TemplateRecorded;
 }
@@ -1849,7 +1939,7 @@ struct GuestIRCompiler::Impl {
                 PT.HasPage2 = SnapHasP2;
                 PT.EntryPC = Region.EntryPC;
                 PT.BasePC = Region.BasePC;
-                PT.ModeHash = SnapshotTemplateModeHash(Region.MaxInstructions, SnapHasP2);
+                PT.ModeHash = SnapshotTemplateModeHash(Region.MaxInstructions, SnapHasP2, Region.EntryPC, Region.CodeSize);
                 PT.P2Base = SnapP2Base;
                 PT.P1Offset = Sp.Page1Offset;
                 PT.P1Len = Sp.Page1SpanBytes;
