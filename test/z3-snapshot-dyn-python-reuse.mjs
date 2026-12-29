@@ -40,6 +40,7 @@ function makeCompiler(mod) {
   let thread = 0n;
   const mappings = new Map();
   let curPc = 0n, curBytes = null, curFlags = 0, curResult = null, received = false;
+  let curMarkers = 0, markerCallbacks = 0;
 
   function syscall(number, ...args) {
     const [a, b, c, d, e] = args.map(Number);
@@ -90,7 +91,13 @@ function makeCompiler(mod) {
     linux: { syscall, get_thread_area: () => thread },
     linux_user_poll: { poll_needed: () => 0 },
     pilot: {
-      marker() {},
+      marker(count, isolated) {
+        // The compact marker protocol reports the count, not an instruction offset.
+        assert(Number.isInteger(count) && count > 0 && count <= 256, 'invalid marker count');
+        assert(isolated === 0 || isolated === 1, 'invalid marker isolation flag');
+        curMarkers += count;
+        ++markerCallbacks;
+      },
       operation() {},
       request(ptr) {
         received = true;
@@ -124,6 +131,7 @@ function makeCompiler(mod) {
     curFlags = flags >>> 0;
     curResult = null;
     received = false;
+    curMarkers = markerCallbacks = 0;
     let status = e.WafexCompileSnapshot(0x4d430001);
     let p2Staged = false;
     if (status === 5 && getPage2) {
@@ -140,6 +148,8 @@ function makeCompiler(mod) {
           u8(ptr, p2Bytes.length).set(p2Bytes);
           curResult = null;
           received = false;
+          // A staged retry is a separate snapshot request.
+          curMarkers = markerCallbacks = 0;
           status = e.WafexCompileSnapshot(0x4d430001);
           p2Staged = true;
           if (p2SpanOut && status === 0) {
@@ -151,7 +161,10 @@ function makeCompiler(mod) {
         }
       }
     }
-    return { status, result: curResult, p2Staged };
+    if (status === 0 && curResult) {
+      assert(markerCallbacks === (curMarkers ? 1 : 0), 'invalid compact marker callback count');
+    }
+    return { status, result: curResult, p2Staged, markers: curMarkers };
   }
 
   function exportWire() {
@@ -274,7 +287,8 @@ for (const ms of modSpecs) {
 assert(allFuncs.length >= 200, `expected >= 200 dynamic-ELF Python funcs, got ${allFuncs.length}`);
 
 function runLaunch(label, { useReuse, flags = BASE_FLAGS, epoch = 1n, cap = 4096, write = false, verify = false,
-  allowSyscall = true, wire = null, mutateCount = 0, mutP2Map = null, recordP2Spans = false, invalLabel = null }) {
+  allowSyscall = true, wire = null, mutateCount = 0, mutP2Map = null, recordP2Spans = false, invalLabel = null,
+  checkMarkers = false }) {
   const c = makeCompiler(reuseMod);
   let importedOk = true;
   let importMs = 0;
@@ -297,6 +311,7 @@ function runLaunch(label, { useReuse, flags = BASE_FLAGS, epoch = 1n, cap = 4096
   }
   let compiled = 0, failed = 0, p2Staged = 0, status5 = 0;
   const p2Spans = recordP2Spans ? new Map() : null;
+  const markerCounts = checkMarkers ? new Map() : null;
   const t0 = performance.now();
   const reqFlags = useReuse ? (flags | REUSE_FLAG) : flags;
   for (let i = 0; i < allFuncs.length; ++i) {
@@ -309,6 +324,7 @@ function runLaunch(label, { useReuse, flags = BASE_FLAGS, epoch = 1n, cap = 4096
       bytes[0] = bytes[0] === 0x90 ? 0xcc : 0x90;
       if (bytes.length > 1) bytes[1] ^= 0x01;
     }
+    const exactBefore = checkMarkers && verify ? c.stat(9) : 0;
     const r = c.compileSlice(pc, bytes, reqFlags, reqP2 => {
       const p2Vaddr = Number(reqP2 - bias);
       if (p2Vaddr >= f.seg.pVaddr && p2Vaddr < f.seg.pVaddr + f.seg.pFilesz) {
@@ -319,8 +335,10 @@ function runLaunch(label, { useReuse, flags = BASE_FLAGS, epoch = 1n, cap = 4096
       return null;
     }, mutP2Map, i, p2Spans);
     if (r.p2Staged) ++p2Staged;
-    if (r.status === 0 && r.result) ++compiled;
-    else { ++failed; if (r.status === 5) ++status5; }
+    if (r.status === 0 && r.result) {
+      ++compiled;
+      if (markerCounts) markerCounts.set(i, { count: r.markers, verified: verify && c.stat(9) > exactBefore });
+    } else { ++failed; if (r.status === 5) ++status5; }
   }
   const wallMs = performance.now() - t0;
   const outWire = (useReuse && write) ? c.exportWire() : new Uint8Array(0);
@@ -334,11 +352,11 @@ function runLaunch(label, { useReuse, flags = BASE_FLAGS, epoch = 1n, cap = 4096
     `imported=${st.imported} import_failed=${st.import_failed} wire_bytes=${outWire.length} ` +
     `size=${st.size} evictions=${st.evictions} verify_exact=${st.verify_exact} verify_mismatch=${st.verify_mismatch} ` +
     `inv_ok=${st.inv_ok} inval_removed=${invalRemoved} rej=${JSON.stringify(st.rej)}`);
-  return { compiled, failed, p2Staged, wallMs, importMs, importedOk, wire: outWire, st, biases, p2Spans };
+  return { compiled, failed, p2Staged, wallMs, importMs, importedOk, wire: outWire, st, biases, p2Spans, markerCounts };
 }
 
 runLaunch('warmup', { useReuse: false });
-const off1 = runLaunch('off1', { useReuse: false });
+const off1 = runLaunch('off1', { useReuse: false, checkMarkers: true });
 const off2 = runLaunch('off2', { useReuse: false });
 const off3 = runLaunch('off3', { useReuse: false });
 const off = {
@@ -349,10 +367,10 @@ const off = {
 };
 const coldNoSys = runLaunch('cold_no_syscall', { useReuse: true, write: true, allowSyscall: false });
 const cold = runLaunch('cold', { useReuse: true, write: true, allowSyscall: true, recordP2Spans: true });
-const on1 = runLaunch('on1', { useReuse: true, wire: cold.wire, allowSyscall: true });
+const on1 = runLaunch('on1', { useReuse: true, wire: cold.wire, allowSyscall: true, checkMarkers: true });
 const on2 = runLaunch('on2', { useReuse: true, wire: cold.wire, allowSyscall: true });
 const on3 = runLaunch('on3', { useReuse: true, wire: cold.wire, allowSyscall: true });
-const verify = runLaunch('verify', { useReuse: true, wire: cold.wire, verify: true, allowSyscall: true });
+const verify = runLaunch('verify', { useReuse: true, wire: cold.wire, verify: true, allowSyscall: true, checkMarkers: true });
 const cap = runLaunch('cap64', { useReuse: true, wire: cold.wire, cap: 64, allowSyscall: true });
 const mut = runLaunch('mut16', { useReuse: true, wire: cold.wire, verify: true, mutateCount: 16, allowSyscall: true });
 const mutP2 = runLaunch('mut_p2', { useReuse: true, wire: cold.wire, verify: true, mutP2Map: cold.p2Spans, allowSyscall: true });
@@ -387,6 +405,16 @@ for (const r of [on1, on2, on3]) {
 assert(verify.st.hits > 0 && verify.st.verify_exact === verify.st.hits && verify.st.verify_mismatch === 0 &&
   verify.st.verify_p2_aborts === 0,
   `verify mismatch: exact=${verify.st.verify_exact} vp2=${verify.st.verify_p2_aborts} hits=${verify.st.hits} mis=${verify.st.verify_mismatch}`);
+let verifiedMarkerSamples = 0;
+for (const [i, sample] of verify.markerCounts) {
+  const offSample = off1.markerCounts.get(i);
+  const onSample = on1.markerCounts.get(i);
+  assert(offSample && onSample, `missing successful marker baseline for function ${i}`);
+  assert.equal(sample.count, offSample.count, `verify/OFF marker count differs for function ${i}`);
+  assert.equal(sample.count, onSample.count, `verify/reuse marker count differs for function ${i}`);
+  if (sample.verified && sample.count > 0) ++verifiedMarkerSamples;
+}
+assert(verifiedMarkerSamples > 0, 'expected a verified reuse with nonzero markers');
 assert(cap.st.size <= 64 && cap.st.evictions > 0 && cap.st.inv_ok === 1, 'cap must stay bounded with evictions');
 assert(mut.st.misses >= 16 && mut.st.verify_mismatch === 0, 'mut must reject changed P1 bytes cleanly');
 const p2MutMisses = Math.max(0, verify.st.p2_hits - mutP2.st.p2_hits);
