@@ -778,6 +778,11 @@ function runStage2CrossPageStore(compilerModule, reject) {
       value = (value << 8n) | BigInt(current[index]);
     return value;
   };
+  const vector = buildVectorBridge(memory,
+    (address, length) => span(BigInt(address), Number(length)).slice(),
+    (address, payload) => span(BigInt(address), payload.length).set(payload));
+  runtime.WafexMemoryLoadVector = vector.load_vec;
+  runtime.WafexMemoryStoreVector = vector.store_vec;
   for (const {name, kind} of imports) {
     if (kind === 'function' && !Object.hasOwn(runtime, name)) runtime[name] = () => 0n;
   }
