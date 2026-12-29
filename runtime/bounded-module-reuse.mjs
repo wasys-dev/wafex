@@ -72,7 +72,6 @@ export function createBoundedModuleReuse({
   maxEntries = HARD_MAX_ENTRIES,
   maxBytes = HARD_MAX_BYTES,
   maxSingleBytes = HARD_MAX_SINGLE_BYTES,
-  protectRepeatModules = false,
 } = {}) {
   maxEntries = positiveLimit(maxEntries, 'maxEntries', HARD_MAX_ENTRIES);
   maxBytes = positiveLimit(maxBytes, 'maxBytes', HARD_MAX_BYTES);
@@ -87,10 +86,6 @@ export function createBoundedModuleReuse({
   const buckets = new Array(capacity).fill(null);
   const index = hash => (hash ^ (hash >>> 16)) & (capacity - 1);
   let oldest = null, newest = null;
-  const protect = protectRepeatModules === true;
-  const protectedLimitEntries = protect ? Math.floor(maxEntries / 2) : 0;
-  const protectedLimitBytes = protect ? Math.floor(maxBytes / 2) : 0;
-  let protectedOldest = null, protectedNewest = null;
   // Snapshot shared or unaligned input once. Scratch stays local to this
   // synchronous lookup; only misses need storage that outlives the call.
   const scratch = new Uint8Array(maxSingleBytes);
@@ -115,15 +110,6 @@ export function createBoundedModuleReuse({
     maxEntries,
     maxBytes,
     maxSingleBytes,
-    protectRepeatModules:protect,
-    protectedLimitEntries,
-    protectedLimitBytes,
-    protectedEntries: 0,
-    protectedBytes: 0,
-    protectedPromotions: 0,
-    protectedDemotions: 0,
-    probationEvictions: 0,
-    protectedEvictions: 0,
     clears: 0,
     clearedEntries: 0,
   };
@@ -143,64 +129,10 @@ export function createBoundedModuleReuse({
     newest = entry;
   }
 
-  function unlinkProtected(entry) {
-    if (entry.prev) entry.prev.next = entry.next;
-    else protectedOldest = entry.next;
-    if (entry.next) entry.next.prev = entry.prev;
-    else protectedNewest = entry.prev;
-    --stats.protectedEntries;
-    stats.protectedBytes -= entry.bytes.byteLength;
-  }
-
-  function appendProtected(entry) {
-    entry.prev = protectedNewest;
-    entry.next = null;
-    if (protectedNewest) protectedNewest.next = entry;
-    else protectedOldest = entry;
-    protectedNewest = entry;
-    ++stats.protectedEntries;
-    stats.protectedBytes += entry.bytes.byteLength;
-  }
-
-  function touch(entry, hit = false) {
-    if (!protect) {
-      if (entry !== newest) {
-        unlink(entry);
-        append(entry);
-      }
-      return;
-    }
-    if (entry.protected) {
-      if (entry !== protectedNewest) {
-        unlinkProtected(entry);
-        appendProtected(entry);
-      }
-      return;
-    }
-    // Admission is not a hit. Require two successful lookups before
-    // protecting an entry; duplicate publication only refreshes recency.
-    if (hit && entry.hits < 2) ++entry.hits;
-    const size = entry.bytes.byteLength;
-    if (hit && entry.hits === 2 && protectedLimitEntries &&
-        size <= protectedLimitBytes) {
-      // Demotion keeps the protected segment within both half budgets.
-      while (stats.protectedEntries >= protectedLimitEntries ||
-             stats.protectedBytes + size > protectedLimitBytes) {
-        const victim = protectedOldest;
-        unlinkProtected(victim);
-        victim.protected = false;
-        victim.hits = 0;
-        append(victim);
-        ++stats.protectedDemotions;
-      }
-      unlink(entry);
-      entry.protected = true;
-      appendProtected(entry);
-      ++stats.protectedPromotions;
-    } else if (entry !== newest) {
-      unlink(entry);
-      append(entry);
-    }
+  function touch(entry) {
+    if (entry === newest) return;
+    unlink(entry);
+    append(entry);
   }
 
   function addSecondary(group, entry) {
@@ -270,7 +202,7 @@ export function createBoundedModuleReuse({
     const entry = find(hash, words, scratch, length);
     if (entry) {
       ++stats.hits;
-      touch(entry, true);
+      touch(entry);
       return {module: entry.module, cacheable: false, bytes: null};
     }
     ++stats.misses;
@@ -290,16 +222,9 @@ export function createBoundedModuleReuse({
   }
 
   function evictOldest() {
-    // Prefer the probation queue, even if a protected entry is older.
-    const entry = oldest ?? protectedOldest;
+    const entry = oldest;
     if (!entry) return false;
-    if (entry.protected) {
-      unlinkProtected(entry);
-      ++stats.protectedEvictions;
-    } else {
-      unlink(entry);
-      ++stats.probationEvictions;
-    }
+    unlink(entry);
     if (entry.prior) entry.prior.chain = entry.chain;
     else buckets[index(entry.hash)] = entry.chain;
     if (entry.chain) entry.chain.prior = entry.prior;
@@ -332,7 +257,7 @@ export function createBoundedModuleReuse({
       if (!evictOldest()) return false;
     // Eviction may have changed this bucket, including its head.
     const entry = {hash, bytes, module, chain: buckets[i], prior: null, prev: null, next: null,
-      words: byteWords, secondaryHash: null, group: null, protected:false, hits:0};
+      words: byteWords, secondaryHash: null, group: null};
     for (let peer = buckets[i]; peer; peer = peer.chain) {
       if (peer.hash === hash) {
         if (peer.group) addSecondary(peer.group, entry);
@@ -354,12 +279,10 @@ export function createBoundedModuleReuse({
     stats.clearedEntries += stats.entries;
     ++stats.clears;
     buckets.fill(null);
-    oldest = newest = protectedOldest = protectedNewest = null;
+    oldest = newest = null;
     scratch.fill(0);
     stats.entries = 0;
     stats.bytes = 0;
-    stats.protectedEntries = 0;
-    stats.protectedBytes = 0;
   }
 
   return {
