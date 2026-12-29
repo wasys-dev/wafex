@@ -52,6 +52,7 @@ typedef struct TestMemory {
   uint32_t reads;
   uint32_t probes;
   uint32_t writes;
+  uint32_t reject_write;
 } TestMemory;
 
 static uint8_t GuestFrame[SnapshotFrameSize];
@@ -132,7 +133,7 @@ static int memory_probe_write(void *ctx, uint64_t address, uint8_t width) {
 static int memory_write(void *ctx, uint64_t address, uint8_t width, uint64_t value) {
   TestMemory *memory = (TestMemory *)ctx;
   ++memory->writes;
-  if (!stack_range(memory, address, width)) return -1;
+  if (memory->reject_write || !stack_range(memory, address, width)) return -1;
   const uint64_t offset = address - memory->base;
   for (uint8_t i = 0; i < width; ++i) memory->bytes[offset + i] = (uint8_t)(value >> (i * 8u));
   return 0;
@@ -155,43 +156,40 @@ static uint8_t alignment_data_byte(uint32_t index) {
 
 // Allow the allocator to insert moves. Check guard ordering in the real
 // stream, and verify the actual registers, access and fault behavior below.
-static uint32_t validate_alignment_blob(uint64_t pc, uint32_t blob_length) {
-  if (blob_length < (uint32_t)WAFEX_CIR3_HEADER_BYTES ||
-      blob_length > (uint32_t)sizeof(Blob)) {
+static uint32_t validate_alignment_blob(uint64_t pc, uint32_t blob_length,
+                                        uint32_t store, uint32_t aligned) {
+  if (blob_length < (uint32_t)WAFEX_CIR3_HEADER_BYTES || blob_length > (uint32_t)sizeof(Blob))
     return ALIGNMENT_ERR_LENGTH;
-  }
-  if (read_u32(Blob) != 0x33524943u || read_u32(Blob + 4) != blob_length ||
-      read_u64(Blob + 8) != pc) {
+  if (read_u32(Blob) != 0x33524943u || read_u32(Blob + 4) != blob_length || read_u64(Blob + 8) != pc)
     return ALIGNMENT_ERR_HEADER;
-  }
-
   const uint32_t count = read_u32(Blob + 36);
   if (count > WAFEX_CIR3_MAX_RECORDS || read_u16_local(Blob + 34) != 1u ||
       WAFEX_CIR3_HEADER_BYTES + count * WAFEX_CIR3_RECORD_BYTES != blob_length)
     return ALIGNMENT_ERR_SHAPE;
-  int guarded = 0;
+  uint32_t guards = 0u, moves = 0u;
   for (uint32_t i = 0; i < count; ++i) {
     const uint8_t *op = Blob + WAFEX_CIR3_HEADER_BYTES + i * WAFEX_CIR3_RECORD_BYTES;
-    if (op[0] == WAFEX_CIR3_OP_CHECK_ALIGN && read_u64(op + 8) == 16u)
-      guarded = 1;
-    if (op[0] == WAFEX_CIR3_OP_VEC_LOAD)
-      return guarded && op[1] == 16u ? 0u : ALIGNMENT_ERR_SHAPE;
+    if (op[0] == WAFEX_CIR3_OP_CHECK_ALIGN) {
+      if (moves || read_u64(op + 8) != 16u) return ALIGNMENT_ERR_SHAPE;
+      ++guards;
+    }
+    if (op[0] == WAFEX_CIR3_OP_VEC_LOAD || op[0] == WAFEX_CIR3_OP_VEC_STORE) {
+      if (op[0] != (store ? WAFEX_CIR3_OP_VEC_STORE : WAFEX_CIR3_OP_VEC_LOAD) ||
+          op[1] != 16u || guards != aligned) return ALIGNMENT_ERR_SHAPE;
+      ++moves;
+    }
   }
-  return ALIGNMENT_ERR_SHAPE;
+  return moves == 1u && guards == aligned ? 0u : ALIGNMENT_ERR_SHAPE;
 }
 
 static void prepare_alignment_run(uint64_t pc, uint64_t rdi) {
   for (size_t i = 0; i < (size_t)SnapshotFrameSize; ++i) GuestFrame[i] = 0;
   for (size_t i = 0; i < (size_t)STACK_BYTES; ++i) Stack.bytes[i] = 0;
   Stack.base = STACK_BASE;
-  Stack.reads = 0u;
-  Stack.probes = 0u;
-  Stack.writes = 0u;
-
-  for (uint32_t i = 0; i < 16u; ++i) {
+  Stack.reads = Stack.probes = Stack.writes = Stack.reject_write = 0u;
+  for (uint32_t i = 0; i < 32u; ++i)
     Stack.bytes[ALIGNMENT_DATA_OFFSET + i] = alignment_data_byte(i);
-    GuestFrame[SnapshotXmm + i] = (uint8_t)(0xe0u + i);
-  }
+  for (uint32_t i = 0; i < 16u; ++i) GuestFrame[SnapshotXmm + i] = (uint8_t)(0xe0u + i);
   const uint64_t rsp = STACK_BASE + (uint64_t)STACK_BYTES - 8u;
   write_u64(Stack.bytes + (size_t)(rsp - Stack.base), ALIGNMENT_RETURN_PC);
   write_u64(GuestFrame + SnapshotRip, pc);
@@ -201,57 +199,80 @@ static void prepare_alignment_run(uint64_t pc, uint64_t rdi) {
   for (size_t i = 0; i < (size_t)SnapshotFrameSize; ++i) GuestFrameBefore[i] = GuestFrame[i];
 }
 
-// Execute a compiler-produced MOVAPS/MOVDQA cold blob with RDI aligned and
-// RDI+8. The aligned load commits XMM0 and stops before RET, while the
-// unaligned execution faults before any memory callback or frame commit.
-__attribute__((export_name("cir_verify_alignment")))
-uint32_t cir_verify_alignment(uint64_t pc, uint32_t blob_length, uint32_t insn_bytes) {
-  const uint32_t shape = validate_alignment_blob(pc, blob_length);
-  if (shape != 0u) return shape;
-
+// Execute the actual compiler's vector move at aligned, unaligned, and
+// inaccessible addresses. A guarded move must fault before any callback.
+static uint32_t verify_vector_move(uint64_t pc, uint32_t blob_length, uint32_t insn_bytes,
+                                   uint32_t store, uint32_t aligned) {
+  const uint32_t shape = validate_alignment_blob(pc, blob_length, store, aligned);
+  if (shape) return shape;
+  // A one-instruction prefix can encode fallthrough as an explicit exit.
+  // Check the branch bit against the actual terminator, and the target below.
+  const uint32_t direct = Blob[32] == WAFEX_CIR3_TERM_DIRECT_JMP;
+  if (!direct && Blob[32] != WAFEX_CIR3_TERM_STRAIGHTLINE) return ALIGNMENT_ERR_ALIGNED_STATE;
   const WafexColdIRMemOps mem_ops = {&Stack, memory_read, memory_probe_write, memory_write};
-  const uint64_t aligned_rdi = STACK_BASE + (uint64_t)ALIGNMENT_DATA_OFFSET;
-  const uint64_t initial_rsp = STACK_BASE + (uint64_t)STACK_BYTES - 8u;
-
-  prepare_alignment_run(pc, aligned_rdi);
-  if (!WafexColdIR2BExecute(GuestFrame, sizeof(GuestFrame), Blob, blob_length,
-                            2u, &mem_ops, &Result) || Result.status != WAFEX_CIR3_OK) {
-    return ALIGNMENT_ERR_ALIGNED_EXEC;
-  }
-  FrameUnchanged = (uint32_t)frames_equal(GuestFrame, GuestFrameBefore);
-  if (Result.completed_insns != 1u || Result.next_rip != pc + insn_bytes ||
-      Result.taken != 0u || Result.committed_store != 0u ||
-      read_u64(GuestFrame + SnapshotRip) != pc + insn_bytes ||
-      read_u64(GuestFrame + SnapshotGpr + GPR_RSP * 8u) != initial_rsp ||
-      FrameUnchanged != 0u) {
-    return ALIGNMENT_ERR_ALIGNED_STATE;
-  }
-  for (uint32_t i = 0; i < 16u; ++i) {
-    if (GuestFrame[SnapshotXmm + i] != alignment_data_byte(i)) {
-      return ALIGNMENT_ERR_ALIGNED_VECTOR;
+  const uint64_t base = STACK_BASE + (uint64_t)ALIGNMENT_DATA_OFFSET;
+  const uint64_t rsp = STACK_BASE + (uint64_t)STACK_BYTES - 8u;
+  // Cases: aligned, unaligned, inaccessible aligned, inaccessible unaligned,
+  // and a write callback failure after successful probes.
+  for (uint32_t scenario = 0; scenario < (store ? 5u : 4u); ++scenario) {
+    const uint32_t offset = (scenario == 1u) ? 8u : 0u;
+    const uint64_t addr = scenario == 2u ? STACK_BASE + STACK_BYTES + 0x100u :
+      scenario == 3u ? STACK_BASE + STACK_BYTES + 0x108u : base + offset;
+    prepare_alignment_run(pc, addr);
+    Stack.reject_write = scenario == 4u;
+    const int ok = WafexColdIR2BExecute(GuestFrame, sizeof(GuestFrame), Blob, blob_length,
+                                       1u, &mem_ops, &Result);
+    const int guard_fault = aligned && (scenario == 1u || scenario == 3u);
+    const int access_fault = scenario == 2u || scenario == 3u;
+    const uint32_t expected = guard_fault ? WAFEX_CIR3_ERR_MEM_PROBE_FAULT :
+      access_fault ? (store ? WAFEX_CIR3_ERR_MEM_PROBE_FAULT : WAFEX_CIR3_ERR_MEM_READ_FAULT) :
+      scenario == 4u ? WAFEX_CIR3_ERR_MEM_WRITE_FAULT : WAFEX_CIR3_OK;
+    if (Result.status != expected || !!ok != (expected == WAFEX_CIR3_OK)) return ALIGNMENT_ERR_ALIGNED_EXEC;
+    FrameUnchanged = (uint32_t)frames_equal(GuestFrame, GuestFrameBefore);
+    if (expected == WAFEX_CIR3_OK) {
+      if (Result.completed_insns != 1u || Result.next_rip != pc + insn_bytes || Result.taken != direct ||
+          read_u64(GuestFrame + SnapshotRip) != pc + insn_bytes ||
+          read_u64(GuestFrame + SnapshotGpr + GPR_RSP * 8u) != rsp ||
+          read_u64(GuestFrame + SnapshotGpr + GPR_RDI * 8u) != addr || FrameUnchanged)
+        return ALIGNMENT_ERR_ALIGNED_STATE;
+      if (store ? (!Result.committed_store || !Stack.probes || !Stack.writes) :
+                  (Result.committed_store || !Stack.reads || Stack.probes || Stack.writes))
+        return ALIGNMENT_ERR_ALIGNED_CALLBACKS;
+      for (uint32_t i = 0; i < 16u; ++i) {
+        const uint8_t want = store ? (uint8_t)(0xe0u + i) : alignment_data_byte(offset + i);
+        if (GuestFrame[SnapshotXmm + i] != want) return ALIGNMENT_ERR_ALIGNED_VECTOR;
+      }
+    } else {
+      if (!FrameUnchanged || Result.completed_insns || Result.next_rip || Result.taken || Result.committed_store)
+        return ALIGNMENT_ERR_UNALIGNED_FRAME;
+      if (guard_fault && (Stack.reads || Stack.probes || Stack.writes)) return ALIGNMENT_ERR_UNALIGNED_CALLBACKS;
+      if (!guard_fault && access_fault &&
+          (store ? (!Stack.probes || Stack.writes) : (!Stack.reads || Stack.probes || Stack.writes)))
+        return ALIGNMENT_ERR_UNALIGNED_CALLBACKS;
+      if (scenario == 4u && (!Stack.probes || !Stack.reads || Stack.writes != 1u))
+        return ALIGNMENT_ERR_UNALIGNED_CALLBACKS;
+    }
+    for (uint32_t i = 0; i < 32u; ++i) {
+      const uint8_t want = expected == WAFEX_CIR3_OK && store && i >= offset && i < offset + 16u ?
+        (uint8_t)(0xe0u + i - offset) : alignment_data_byte(i);
+      if (Stack.bytes[ALIGNMENT_DATA_OFFSET + i] != want) return ALIGNMENT_ERR_UNALIGNED_FRAME;
     }
   }
-  if (Stack.reads != 2u || Stack.probes != 0u || Stack.writes != 0u) {
-    return ALIGNMENT_ERR_ALIGNED_CALLBACKS;
-  }
-
-  prepare_alignment_run(pc, aligned_rdi + 8u);
-  if (WafexColdIR2BExecute(GuestFrame, sizeof(GuestFrame), Blob, blob_length,
-                           2u, &mem_ops, &Result) ||
-      Result.status != WAFEX_CIR3_ERR_MEM_PROBE_FAULT) {
-    return ALIGNMENT_ERR_UNALIGNED_STATUS;
-  }
-  if (Result.completed_insns != 0u || Result.next_rip != 0u || Result.taken != 0u ||
-      Result.committed_store != 0u || read_u64(GuestFrame + SnapshotRip) != pc ||
-      read_u64(GuestFrame + SnapshotGpr + GPR_RSP * 8u) != initial_rsp) {
-    return ALIGNMENT_ERR_UNALIGNED_RETIRE;
-  }
-  FrameUnchanged = (uint32_t)frames_equal(GuestFrame, GuestFrameBefore);
-  if (FrameUnchanged != 1u) return ALIGNMENT_ERR_UNALIGNED_FRAME;
-  if (Stack.reads != 0u || Stack.probes != 0u || Stack.writes != 0u) {
-    return ALIGNMENT_ERR_UNALIGNED_CALLBACKS;
-  }
+  Stack.reject_write = 0u;
   return 0u;
+}
+
+// Legacy post-RA aligned-load probe, also used by run.mjs.
+__attribute__((export_name("cir_verify_alignment")))
+uint32_t cir_verify_alignment(uint64_t pc, uint32_t blob_length, uint32_t insn_bytes) {
+  return verify_vector_move(pc, blob_length, insn_bytes, 0u, 1u);
+}
+
+// mode: 0=MOVAPS load, 1=MOVAPS store, 2=MOVUPS load, 3=MOVUPS store.
+__attribute__((export_name("cir_verify_vector_move")))
+uint32_t cir_verify_vector_move(uint64_t pc, uint32_t blob_length, uint32_t insn_bytes, uint32_t mode) {
+  if (mode > 3u) return ALIGNMENT_ERR_SHAPE;
+  return verify_vector_move(pc, blob_length, insn_bytes, mode & 1u, mode < 2u);
 }
 
 __attribute__((export_name("cir_blob_ptr")))
@@ -276,6 +297,7 @@ static uint32_t cir_run_impl(uint32_t blob_length, uint64_t pc, uint32_t budget,
   Stack.reads = 0;
   Stack.probes = 0;
   Stack.writes = 0;
+  Stack.reject_write = 0;
   const uint64_t rsp = STACK_BASE + (uint64_t)STACK_BYTES - 8u;
   write_u64(Stack.bytes + (size_t)(rsp - Stack.base), return_pc);
 
