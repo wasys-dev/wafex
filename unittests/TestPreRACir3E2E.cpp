@@ -1030,7 +1030,6 @@ int main() {
         double RestoreMs {0.0};
         double DefCondMs {0.0};
         double PostChkMs {0.0};
-        double IrSetupMs {0.0};
         double IrBlkPreMs {0.0};
         double IrEmitMs {0.0};
         double HelpersMs {0.0};
@@ -1244,7 +1243,6 @@ int main() {
             P.IrRestoreRestNs / 1e6,
             P.IrDefCondTablesNs / 1e6,
             P.PostIRChecksNs / 1e6,
-            P.IrSetupAndScanNs / 1e6,
             P.IrBlockPrePassNs / 1e6,
             P.IrEmitLoopNs / 1e6,
             P.IrEmitHelpersNs / 1e6,
@@ -1530,7 +1528,7 @@ int main() {
       const double W555NormPct = 100.0 * (W555Ratio - W555RefRatio) / W555RefRatio;
       std::printf(
           "[PASS] Z2 W555 Opt: funcs=%zu byte_exact=%zu/%zu "
-          "target=alg before_ms=0.64 after_ms=%.2f norm_pct=%.1f h3_w512_folded=1\n",
+          "target=alg before_ms=0.64 after_ms=%.2f norm_pct=%.1f h3_w512_folded=1 z3_w475_folded=1\n",
           Ok276, Exact276, Funcs.size(),
           Sb.PassAlgMs, W555NormPct);
       // W553 baseline (15c283d35, CI 52410874079):

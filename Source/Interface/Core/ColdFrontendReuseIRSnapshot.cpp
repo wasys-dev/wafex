@@ -2445,8 +2445,6 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
   size_t PreCompLen = 0U;
   bool UseLZSlot = false;
   if (EnableInMemoryLZ_ &&
-      ValidateBufferGeometry(IRView.GetData(), IRView.GetDataSize(),
-                             IRView.GetListData(), IRView.GetListSize()) &&
       (IRView.GetDataSize() + IRView.GetListSize()) >= MinLZRawBytes_ &&
       CompressRawIRIntoScratch(
           reinterpret_cast<const uint8_t*>(IRView.GetData()), IRView.GetDataSize(),
@@ -2585,6 +2583,9 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
   ReleaseGuestBlob(Slots_[Target].P1PoolIdx);
   ReleaseGuestBlob(Slots_[Target].P2PoolIdx);
   bool CaptureOk = false;
+  bool HaveGuestHashes = false;
+  uint64_t CachedH1 = 0ULL;
+  uint64_t CachedH2 = 0ULL;
   if (UseLZSlot) {
     const bool WasPostRA = IRView.PostRA();
     const bool ProdOk = (Meta.ProducerMaxInstructions == 0U) ||
@@ -2594,12 +2595,13 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
     if (ProdOk && StorePage1Len <= CapturedIRListSnapshot::kMaxDataBytes &&
         StorePage2Len <= CapturedIRListSnapshot::kMaxDataBytes &&
         EnsureAlignedCapacity(Dst.Snapshot.CompactStorage, Dst.Snapshot.CompactCapacity, PreCompLen)) {
-      const uint64_t H1 = ColdFrontendReuseCache::HashGuestBytes64(StorePage1Ptr, StorePage1Len);
-      const uint64_t H2 = (StorePage2Len > 0U)
+      CachedH1 = ColdFrontendReuseCache::HashGuestBytes64(StorePage1Ptr, StorePage1Len);
+      CachedH2 = (StorePage2Len > 0U)
           ? ColdFrontendReuseCache::HashGuestBytes64(StorePage2Ptr, StorePage2Len) : 0ULL;
-      Slots_[Target].P1PoolIdx = AcquireGuestBlob(StorePage1Ptr, StorePage1Len, H1);
+      HaveGuestHashes = true;
+      Slots_[Target].P1PoolIdx = AcquireGuestBlob(StorePage1Ptr, StorePage1Len, CachedH1);
       Slots_[Target].P2PoolIdx = (StorePage2Len > 0U)
-          ? AcquireGuestBlob(StorePage2Ptr, StorePage2Len, H2) : kInvalidSlotIdx;
+          ? AcquireGuestBlob(StorePage2Ptr, StorePage2Len, CachedH2) : kInvalidSlotIdx;
       std::memcpy(Dst.Snapshot.CompactStorage.get(), InMemLZCompScratch_.get(), PreCompLen);
       auto& S = Dst.Snapshot;
       S.Data.reset(); S.DataCapacity = 0U;
@@ -2715,9 +2717,11 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
     Slots_[Target].PrefixTier = 0U;
     Slots_[Target].FirstByte = 0U;
   }
-  Slots_[Target].BytesHash = ColdFrontendReuseCache::HashGuestBytes64(StorePage1Ptr, StorePage1Len);
+  Slots_[Target].BytesHash = HaveGuestHashes
+      ? CachedH1 : ColdFrontendReuseCache::HashGuestBytes64(StorePage1Ptr, StorePage1Len);
   Slots_[Target].Page2BytesHash = (StorePage2Len > 0U)
-      ? ColdFrontendReuseCache::HashGuestBytes64(StorePage2Ptr, StorePage2Len)
+      ? (HaveGuestHashes ? CachedH2
+                         : ColdFrontendReuseCache::HashGuestBytes64(StorePage2Ptr, StorePage2Len))
       : 0ULL;
   Slots_[Target].InsertSeq = NextInsertSeq_++;
   Slots_[Target].RawPrefixHash = 0ULL;
@@ -4292,12 +4296,7 @@ size_t CompressLZ77Raw(const uint8_t* Src, size_t SrcLen, uint8_t* OutBuf) noexc
   if (SrcLen < 0x6F000000ULL) {
     BaseOff += static_cast<uint32_t>(SrcLen) + 65536U;
   }
-  auto Hash4 = [](const uint8_t* P) noexcept -> uint32_t {
-    uint32_t V = 0U;
-    std::memcpy(&V, P, 4U);
-    return ((V * 2654435761U) >> 19) & (kHashSize - 1U);
-  };
-  auto MatchAt = [&](size_t Pos, uint32_t PrevStamped) noexcept -> size_t {
+  auto MatchAt = [&](size_t Pos, uint32_t PrevStamped, uint32_t Cur4) noexcept -> size_t {
     if (PrevStamped < CurBase) {
       return 0U;
     }
@@ -4305,9 +4304,14 @@ size_t CompressLZ77Raw(const uint8_t* Src, size_t SrcLen, uint8_t* OutBuf) noexc
     if (Pos <= Prev || (Pos - Prev) > 65535U) {
       return 0U;
     }
+    uint32_t Prev4 = 0U;
+    std::memcpy(&Prev4, Src + Prev, 4U);
+    if (Prev4 != Cur4) {
+      return 0U;
+    }
     size_t MaxLen = SrcLen - Pos;
     if (MaxLen > 131U) { MaxLen = 131U; }
-    size_t MatchLen = 0U;
+    size_t MatchLen = 4U;
     while (MatchLen + 8U <= MaxLen) {
       uint64_t A = 0ULL, B = 0ULL;
       std::memcpy(&A, Src + Prev + MatchLen, 8U);
@@ -4328,13 +4332,15 @@ size_t CompressLZ77Raw(const uint8_t* Src, size_t SrcLen, uint8_t* OutBuf) noexc
     return MatchLen;
   };
   auto BestMatch = [&](size_t Pos, size_t& OutPrev) noexcept -> size_t {
-    const uint32_t H = Hash4(Src + Pos);
+    uint32_t Cur4 = 0U;
+    std::memcpy(&Cur4, Src + Pos, 4U);
+    const uint32_t H = ((Cur4 * 2654435761U) >> 19) & (kHashSize - 1U);
     const uint32_t P0 = Table[H][0];
     const uint32_t P1 = Table[H][1];
     Table[H][1] = P0;
     Table[H][0] = CurBase + static_cast<uint32_t>(Pos);
-    const size_t L0 = MatchAt(Pos, P0);
-    const size_t L1 = MatchAt(Pos, P1);
+    const size_t L0 = MatchAt(Pos, P0, Cur4);
+    const size_t L1 = MatchAt(Pos, P1, Cur4);
     if (L1 > L0) {
       OutPrev = static_cast<size_t>(P1 - CurBase);
       return L1;
