@@ -9692,14 +9692,15 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       BlockArm64SpDirty = false;
     }
     bool HasComplexExitOrString = false;
-    // Z2 W565: Inline per-BlockIdx init (all 12 arrays verified non_BlockIdx=0) avoids 12 assign/fill passes.
+    // Z2 W572: Accumulate per-block counters in local scalars to avoid repeated
+    // vector-pointer reloads inside the hot allops_scan loop (100% byte-exact).
     BlockOwnerRIP[BlockIdx] = RunningMarkerRIP;
-    BlockFirstMarkerRIP[BlockIdx] = 0;
-    BlockGuestInsnCount[BlockIdx] = 0;
+    uint64_t CurFirstMarkerRIP = 0;
+    uint32_t CurGuestInsns = 0;
+    uint32_t CurMemOps = 0;
+    uint32_t CurStoreOps = 0;
     UncondSucc[BlockIdx] = std::nullopt;
     BlockDirtyRegisters[BlockIdx] = GuestRegisterMask {};
-    BlockMemOpCount[BlockIdx] = 0;
-    BlockStoreOpCount[BlockIdx] = 0;
     BlockHasMaskedVecOp[BlockIdx] = 0;
     BlockHasNZCVSelect[BlockIdx] = 0;
     BlockHasFlagOp[BlockIdx] = 0;
@@ -9712,7 +9713,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         continue;
       }
       if (IROp->Op == IR::IROps::OP_GUESTOPCODE) {
-        ++BlockGuestInsnCount[BlockIdx];
+        ++CurGuestInsns;
         RunningMarkerRIP =
           ResolveSignedGuestOffset(GuestEntry, static_cast<uint32_t>(IR.GetOp<IR::IROp_GuestOpcode>(CodeNode)->GuestEntryOffset));
 #if defined(WAFEX_SNAPSHOT_COMPILER)
@@ -9720,8 +9721,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           HasRepCmpsOrScasInsn = true;
         }
 #endif
-        if (BlockFirstMarkerRIP[BlockIdx] == 0) {
-          BlockFirstMarkerRIP[BlockIdx] = RunningMarkerRIP;
+        if (CurFirstMarkerRIP == 0) {
+          CurFirstMarkerRIP = RunningMarkerRIP;
         }
         continue;
       }
@@ -9768,7 +9769,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         break;
       case IR::IROps::OP_LOADMEM: {
         ++GuestMemOpCount;
-        ++BlockMemOpCount[BlockIdx];
+        ++CurMemOps;
         RecordFastMemKind(false, IROp->Size);
         const auto* Load = IR.GetOp<IR::IROp_LoadMem>(CodeNode);
         if (Load->Class == IR::RegClass::GPR || Load->Class == IR::RegClass::FPR) {
@@ -9782,7 +9783,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
       case IR::IROps::OP_WASMLOADMEM: {
         ++GuestMemOpCount;
-        ++BlockMemOpCount[BlockIdx];
+        ++CurMemOps;
         RecordFastMemKind(false, IROp->Size);
         const auto* Load = IR.GetOp<IR::IROp_WasmLoadMem>(CodeNode);
         if ((Load->Class == IR::RegClass::GPR || Load->Class == IR::RegClass::FPR) && IsX86StackBase(Load->Addr)) {
@@ -9792,8 +9793,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
       case IR::IROps::OP_STOREMEM: {
         ++GuestMemOpCount;
-        ++BlockMemOpCount[BlockIdx];
-        ++BlockStoreOpCount[BlockIdx];
+        ++CurMemOps;
+        ++CurStoreOps;
         RecordFastMemKind(true, IROp->Size);
         const auto* Store = IR.GetOp<IR::IROp_StoreMem>(CodeNode);
         if (Store->Class == IR::RegClass::GPR || Store->Class == IR::RegClass::FPR) {
@@ -9808,16 +9809,16 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_LOADMEMTSO:
       case IR::IROps::OP_WASMLOADMEMTSO:
         ++GuestMemOpCount;
-        ++BlockMemOpCount[BlockIdx];
+        ++CurMemOps;
         RecordFastMemKind(false, IROp->Size);
         break;
       case IR::IROps::OP_STOREMEMTSO:
         ++GuestMemOpCount;
-        ++BlockMemOpCount[BlockIdx];
+        ++CurMemOps;
         RecordFastMemKind(true, IROp->Size);
         break;
       case IR::IROps::OP_STOREMEMPAIR:
-        ++BlockStoreOpCount[BlockIdx];
+        ++CurStoreOps;
         break;
       case IR::IROps::OP_WASMCHECKALIGNMENT:
         HasWasmCheckAlign64 = true;
@@ -10392,6 +10393,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     if (Block.TermNode == nullptr) {
       Block.OpTermLen = Block.OpFullLen;
     }
+    BlockFirstMarkerRIP[BlockIdx] = CurFirstMarkerRIP;
+    BlockGuestInsnCount[BlockIdx] = CurGuestInsns;
+    BlockMemOpCount[BlockIdx] = CurMemOps;
+    BlockStoreOpCount[BlockIdx] = CurStoreOps;
     BlockDirtyRegisters[BlockIdx] = DirtyRegisters;
     AllDirtyRegisters.GPRMask |= DirtyRegisters.GPRMask;
     AllDirtyRegisters.ExtGPRMask |= DirtyRegisters.ExtGPRMask;
@@ -10402,24 +10407,16 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     AllDirtyRegisters.AF = AllDirtyRegisters.AF || DirtyRegisters.AF;
   }
   const bool CacheExtGPR = CanCacheExtGPR && ((UsedRegisters.ExtGPRMask | AllDirtyRegisters.ExtGPRMask) != 0);
-  if (!CacheExtGPR && AllDirtyRegisters.ExtGPRMask != 0) {
+  const bool ClearExtGPR = !CacheExtGPR && AllDirtyRegisters.ExtGPRMask != 0;
+  if (!CacheExtGPR) {
     UsedRegisters.ExtGPRMask = 0;
     AllDirtyRegisters.ExtGPRMask = 0;
-    for (auto& Mask : BlockDirtyRegisters) {
-      Mask.ExtGPRMask = 0;
-    }
-  } else if (!CacheExtGPR) {
-    UsedRegisters.ExtGPRMask = 0;
   }
   const bool CacheExtVec = CanCacheExtVec && ((UsedRegisters.ExtVecMask | AllDirtyRegisters.ExtVecMask) != 0);
-  if (!CacheExtVec && AllDirtyRegisters.ExtVecMask != 0) {
+  const bool ClearExtVec = !CacheExtVec && AllDirtyRegisters.ExtVecMask != 0;
+  if (!CacheExtVec) {
     UsedRegisters.ExtVecMask = 0;
     AllDirtyRegisters.ExtVecMask = 0;
-    for (auto& Mask : BlockDirtyRegisters) {
-      Mask.ExtVecMask = 0;
-    }
-  } else if (!CacheExtVec) {
-    UsedRegisters.ExtVecMask = 0;
   }
 #if defined(WAFEX_SNAPSHOT_COMPILER)
   if (memory_snapshot() && !isolated_rmw() && HasRepCmpsOrScasInsn) {
@@ -10451,15 +10448,18 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   if (WriteThroughPF) {
     UsedRegisters.PF = false;
     AllDirtyRegisters.PF = false;
-    for (auto& Mask : BlockDirtyRegisters) {
-      Mask.PF = false;
-    }
   }
   if (WriteThroughAF) {
     UsedRegisters.AF = false;
     AllDirtyRegisters.AF = false;
+  }
+  // Z2 W572: Fuse up to 4 BlockDirtyRegisters clear loops into a single guarded pass.
+  if (ClearExtGPR || ClearExtVec || WriteThroughPF || WriteThroughAF) {
     for (auto& Mask : BlockDirtyRegisters) {
-      Mask.AF = false;
+      if (ClearExtGPR) Mask.ExtGPRMask = 0;
+      if (ClearExtVec) Mask.ExtVecMask = 0;
+      if (WriteThroughPF) Mask.PF = false;
+      if (WriteThroughAF) Mask.AF = false;
     }
   }
   DirtyRegisters = AllDirtyRegisters;
