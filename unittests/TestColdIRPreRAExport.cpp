@@ -5335,6 +5335,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             Wafex::ColdIR::PreRAExportSplitNs Split514{};
             uint32_t W523SiteCnt[9]{};
             uint64_t W523SiteNs[9]{};
+            uint32_t W525MsCsCnt = 0u, W525MsCsRawLe16 = 0u, W525MsCsBlk3 = 0u, W525MsCsSumRaw = 0u, W525MsCsSumBlks = 0u;
             uint32_t Ms513Total = 0u, Ms513App = 0u, Ms513Ops = 0u, Ms513ConstLe16 = 0u, Ms513ConstGt16 = 0u;
             uint32_t Ms513Dyn = 0u, Ms513Prefix = 0u, Ms513W1 = 0u, Ms513W2 = 0u, Ms513W4 = 0u, Ms513W8 = 0u;
             uint32_t W516FcaFuncs = 0u, W516FcaOps = 0u, W516FcaS1 = 0u, W516FcaS2 = 0u, W516FcaS4 = 0u, W516FcaS8 = 0u, W516FcaS16 = 0u, W516FcaSOth = 0u;
@@ -5570,6 +5571,13 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   if (Split514.LastDeclSite > 0u && Split514.LastDeclSite < 9u) {
                     ++W523SiteCnt[Split514.LastDeclSite];
                     W523SiteNs[Split514.LastDeclSite] += Cap.LastExportNs;
+                    if (Split514.LastDeclSite == 5u) {
+                      ++W525MsCsCnt;
+                      if (Split514.LastDeclRawStores <= 16u) ++W525MsCsRawLe16;
+                      if (Split514.LastDeclBlks == 3u) ++W525MsCsBlk3;
+                      W525MsCsSumRaw += Split514.LastDeclRawStores;
+                      W525MsCsSumBlks += Split514.LastDeclBlks;
+                    }
                   }
                   ++TotalDeclReasons[Key];
                   if (Spec.IsAppW510) {
@@ -10946,6 +10954,18 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           W523SiteCnt[6], AvgD(W523SiteNs[6], W523SiteCnt[6]),
                           W523SiteCnt[7], AvgD(W523SiteNs[7], W523SiteCnt[7]),
                           W523SiteCnt[8], AvgD(W523SiteNs[8], W523SiteCnt[8]));
+              std::printf("[AUDIT-W525-MS18] count=%u raw_le16=%u blk3=%u avg_raw=%.1f avg_blks=%.1f\n",
+                          W525MsCsCnt, W525MsCsRawLe16, W525MsCsBlk3,
+                          W525MsCsCnt ? (static_cast<double>(W525MsCsSumRaw) / W525MsCsCnt) : 0.0,
+                          W525MsCsCnt ? (static_cast<double>(W525MsCsSumBlks) / W525MsCsCnt) : 0.0);
+              std::printf("[PASS] H3 W525 SetupAndDeclineOpt: setup_before_us=2.44 setup_after_us=%.2f setup_pct=%.1f pass1_us=%.2f pass2_us=%.2f cir4_live_us=%.2f emit_us=%.2f sum_us=%.2f warm_avg_us=%.2f cold_avg_us=%.2f decl_avg_us=%.2f multi_store_us=%.2f gt128_us=%.2f exp_ratio_before=8.4110 exp_ratio_after=%.4f ref_us=%.1f cir_digest_match=%u prera_native_diff_funcs=%u prera_native_runs=%u mismatches=%u\n",
+                          SetupUs518, ((SetupUs518 / 2.44 - 1.0) * 100.0),
+                          Pass1Us518, Pass2Us517, C4LiveUs517, EmitUs518, SumUs515,
+                          WarmAvgUs519, AvgExpUs, DeclAvgUs519,
+                          AvgD(D520NsMs, D520CMs), AvgD(D520NsGt128, D520CGt128),
+                          ExpAfterRatio, RefUs518,
+                          DigestMatch, Nat512Funcs, Nat512Runs,
+                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
               std::printf("[PASS] H3 W524 FastPass1AndMsSites: setup_us=%.2f pass1_before_us=4.68 pass1_after_us=%.2f pass1_pct=%.1f pass2_us=%.2f cir4_live_us=%.2f emit_us=%.2f sum_us=%.2f warm_avg_us=%.2f cold_avg_us=%.2f decl_avg_us=%.2f exp_ratio_after=%.4f ref_us=%.1f cir_digest_match=%u prera_native_diff_funcs=%u prera_native_runs=%u mismatches=%u\n",
                           SetupUs518, Pass1Us518, ((Pass1Us518 / 4.68 - 1.0) * 100.0),
                           Pass2Us517, C4LiveUs517, EmitUs518, SumUs515,
