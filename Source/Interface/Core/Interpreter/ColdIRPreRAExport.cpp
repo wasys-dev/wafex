@@ -2657,8 +2657,8 @@ template<bool AllowMultiBlock>
       case FEXCore::IR::IROps::OP_EXITFUNCTION:
         ++Prof->P1OpsCtrl; break;
       default: {
-        const char* Nm = FEXCore::IR::GetName(IROp->Op);
-        if (Nm && (Nm[0] == 'V' || (Nm[0] == 'L' && Nm[4] == 'N'))) ++Prof->P1OpsVec;
+        const std::string_view Nm = FEXCore::IR::GetName(IROp->Op);
+        if (!Nm.empty() && (Nm[0] == 'V' || (Nm.size() > 4u && Nm[0] == 'L' && Nm[4] == 'N'))) ++Prof->P1OpsVec;
         else ++Prof->P1OpsOther;
         break;
       }
