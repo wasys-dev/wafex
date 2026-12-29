@@ -153,7 +153,7 @@ std::optional<FEXCore::CPU::WasmSystemImports> AddSystemImports(CodeEmitter::Mod
       NeedsInvalidateCode |= Op->Op == FEXCore::IR::IROps::OP_THREADREMOVECODEENTRY;
       NeedsValidateCodeBytes |= Op->Op == FEXCore::IR::IROps::OP_VALIDATECODEBYTES;
       const bool SSEArithmetic = Op->Op == FEXCore::IR::IROps::OP_VFADDV ||
-                                (Op->Op == FEXCore::IR::IROps::OP_VFADDP && Op->Size == FEXCore::IR::OpSize::i128Bit) ||
+                                Op->Op == FEXCore::IR::IROps::OP_VFADDP ||
                                 Op->Op == FEXCore::IR::IROps::OP_VFADD || Op->Op == FEXCore::IR::IROps::OP_VFSUB ||
                                     Op->Op == FEXCore::IR::IROps::OP_VFMUL || Op->Op == FEXCore::IR::IROps::OP_VFDIV ||
                                     Op->Op == FEXCore::IR::IROps::OP_VFSQRT ||
@@ -161,15 +161,23 @@ std::optional<FEXCore::CPU::WasmSystemImports> AddSystemImports(CodeEmitter::Mod
                                     Op->Op == FEXCore::IR::IROps::OP_VFSUBSCALARINSERT ||
                                     Op->Op == FEXCore::IR::IROps::OP_VFMULSCALARINSERT ||
                                     Op->Op == FEXCore::IR::IROps::OP_VFDIVSCALARINSERT ||
-                                    Op->Op == FEXCore::IR::IROps::OP_VFSQRTSCALARINSERT;
+                                    Op->Op == FEXCore::IR::IROps::OP_VFSQRTSCALARINSERT ||
+                                    Op->Op == FEXCore::IR::IROps::OP_WASMFLOATMULADD ||
+                                    Op->Op == FEXCore::IR::IROps::OP_WASMVECTORFLOATMULADD;
       NeedsSSEFloat32 |= SSEArithmetic && Op->ElementSize == FEXCore::IR::OpSize::i32Bit;
       NeedsSSEFloat64 |= SSEArithmetic && Op->ElementSize == FEXCore::IR::OpSize::i64Bit;
       NeedsSoftFloatUnary |=
         Op->Op == FEXCore::IR::IROps::OP_F80SQRT || Op->Op == FEXCore::IR::IROps::OP_F80ROUND ||
         Op->Op == FEXCore::IR::IROps::OP_F80XTRACT_EXP || Op->Op == FEXCore::IR::IROps::OP_F80XTRACT_SIG ||
         Op->Op == FEXCore::IR::IROps::OP_F80F2XM1 || Op->Op == FEXCore::IR::IROps::OP_F80SIN || Op->Op == FEXCore::IR::IROps::OP_F80COS ||
+        Op->Op == FEXCore::IR::IROps::OP_F80SINCOS ||
         Op->Op == FEXCore::IR::IROps::OP_F80TAN || Op->Op == FEXCore::IR::IROps::OP_F80BCDLOAD ||
-        Op->Op == FEXCore::IR::IROps::OP_F80BCDSTORE || Op->Op == FEXCore::IR::IROps::OP_F64SIN || Op->Op == FEXCore::IR::IROps::OP_F64COS ||
+        Op->Op == FEXCore::IR::IROps::OP_F80BCDSTORE ||
+        Op->Op == FEXCore::IR::IROps::OP_WASMX87EXTRACT || Op->Op == FEXCore::IR::IROps::OP_WASMX87REMAINDER ||
+        Op->Op == FEXCore::IR::IROps::OP_WASMX87EXAMINE || Op->Op == FEXCore::IR::IROps::OP_WASMX87WAIT ||
+        Op->Op == FEXCore::IR::IROps::OP_WASMX87INTEGERSTORE || Op->Op == FEXCore::IR::IROps::OP_WASMX87SQRT ||
+        Op->Op == FEXCore::IR::IROps::OP_WASMX87BINARYSTACK || Op->Op == FEXCore::IR::IROps::OP_WASMX87TRIG ||
+        Op->Op == FEXCore::IR::IROps::OP_F64SIN || Op->Op == FEXCore::IR::IROps::OP_F64COS ||
         Op->Op == FEXCore::IR::IROps::OP_F64TAN || Op->Op == FEXCore::IR::IROps::OP_F64F2XM1 || Op->Op == FEXCore::IR::IROps::OP_F64SINCOS;
       NeedsSoftFloatBinary |=
         Op->Op == FEXCore::IR::IROps::OP_F80ADD || Op->Op == FEXCore::IR::IROps::OP_F80SUB || Op->Op == FEXCore::IR::IROps::OP_F80MUL ||
@@ -178,7 +186,8 @@ std::optional<FEXCore::CPU::WasmSystemImports> AddSystemImports(CodeEmitter::Mod
         Op->Op == FEXCore::IR::IROps::OP_F80FYL2X || Op->Op == FEXCore::IR::IROps::OP_F80FYL2XP1 ||
         Op->Op == FEXCore::IR::IROps::OP_F64ATAN || Op->Op == FEXCore::IR::IROps::OP_F64FPREM || Op->Op == FEXCore::IR::IROps::OP_F64FPREM1 ||
         Op->Op == FEXCore::IR::IROps::OP_F64SCALE || Op->Op == FEXCore::IR::IROps::OP_F64FYL2X || Op->Op == FEXCore::IR::IROps::OP_F64FYL2XP1;
-      NeedsSoftFloatConvert |= Op->Op == FEXCore::IR::IROps::OP_F80CVT || Op->Op == FEXCore::IR::IROps::OP_F80CVTTO;
+      NeedsSoftFloatConvert |= Op->Op == FEXCore::IR::IROps::OP_F80CVT || Op->Op == FEXCore::IR::IROps::OP_F80CVTTO ||
+                               Op->Op == FEXCore::IR::IROps::OP_WASMX87LOADNARROW;
       NeedsSoftFloatConvert |= Op->Op == FEXCore::IR::IROps::OP_FLOAT_FTOF &&
                                !IR.GetOp<FEXCore::IR::IROp_Float_FToF>(CodeNode)->SSEInstruction;
       NeedsSoftFloatToInteger |= Op->Op == FEXCore::IR::IROps::OP_F80CVTINT;
