@@ -11,6 +11,8 @@ import {canReuseLinkedGuestPC} from '../runtime/linked-guest-pc.mjs';
 const compilerOptions = {dispatch:true, memoryProvider:'external', externalProfile:'general', sharedMemory:true};
 const compiler = createSnapshotCompiler(new WebAssembly.Module(readFileSync(process.argv[2])), compilerOptions);
 const reference = createSnapshotCompiler(new WebAssembly.Module(readFileSync(process.argv[3])), compilerOptions);
+const linked = createSnapshotCompiler(new WebAssembly.Module(readFileSync(process.argv[2])),
+  {...compilerOptions, linkedBlockReuse:true, collectMarkers:false});
 const a = 0x400100n, b = 0x123450100n;
 const opts = {memoryPages:1, mem32Table32:false};
 const execute = (block, pc, budget, options = {}) => {
@@ -78,9 +80,18 @@ try {
     assert(canReuseLinkedGuestPC(first.relocatablePC, bytes, b, bytes, {memoryPages:1, ...flags}));
     assert(!canReuseLinkedGuestPC(first.relocatablePC, bytes, b, bytes, opts));
     const ordinary = reference.compile(b, bytes, 1, 1, flags);
+    const initial = linked.linkedReuseStats.hits;
+    linked.compile(a, bytes, 1, 1, {...flags, relocatablePC:true});
+    const replay = linked.compile(b, bytes, 1, 1, {...flags, relocatablePC:true});
+    assert.equal(linked.linkedReuseStats.hits, initial + 1);
+    assert.equal(replay.telemetry.linkedReuse, true);
+    assert.equal(replay.relocatablePC.entryPC, b);
+    assert.equal(linked.getLastDecodedBytes(), bytes.length);
+    assert.equal(linked.getUsedBranchPage(), 0n);
     for (const budget of [0, 1, 32]) {
       const actual = execute(first.block, b, budget, flags);
       assert.deepEqual(actual, execute(ordinary.block, b, budget, flags));
+      assert.deepEqual(execute(replay.block, b, budget, flags), actual);
       if (budget === 32) assert.deepEqual(actual.calls, [b + 3n]);
     }
   }
@@ -112,8 +123,43 @@ try {
     assert.notEqual(observed.linkedPCObservation, 'proven', hex);
     assert.deepEqual(observed.block, ordinary.block, 'observation changed: '+hex);
   }
-  console.log('SNAPSHOT_LINKED_PC_OK');
+  // Exercise the actual opt-in cache, not just the proof predicate. The
+  // ordinary compiler remains independent of both cached compilations.
+  {
+    const bytes = Buffer.from('4889d84889d1', 'hex');
+    const checkFrame = (result, pc, input, limit) => {
+      const ordinary = reference.compile(pc, input, limit, 1);
+      assert(result.block, 'linked compilation must produce a block');
+      for (const budget of [0, 1, 32]) {
+        assert.deepEqual(execute(result.block, pc, budget), execute(ordinary.block, pc, budget),
+          'linked frame differs at '+pc.toString(16)+' limit='+limit+' budget='+budget);
+      }
+    };
+    const initialHits = linked.linkedReuseStats.hits;
+    const first = linked.compile(a, bytes, 1, 1, {relocatablePC:true});
+    assert.equal(linked.linkedReuseStats.hits, initialHits, 'first request cannot hit');
+    checkFrame(first, a, bytes, 1);
+    const rebased = linked.compile(b, Buffer.from(bytes), 1, 1, {relocatablePC:true});
+    assert.equal(linked.linkedReuseStats.hits, initialHits + 1, 'different PC must actually replay');
+    checkFrame(rebased, b, bytes, 1);
+
+    const changed = Buffer.from('4889c84889d1', 'hex');
+    const beforeBytes = linked.linkedReuseStats.hits;
+    checkFrame(linked.compile(b, changed, 1, 1, {relocatablePC:true}), b, changed, 1);
+    assert.equal(linked.linkedReuseStats.hits, beforeBytes, 'changed bytes must not replay');
+
+    // Re-prime the original bytes so the limit check cannot pass just because
+    // the changed-byte request evicted the original entry.
+    checkFrame(linked.compile(a, bytes, 1, 1, {relocatablePC:true}), a, bytes, 1);
+    const beforeLimit = linked.linkedReuseStats.hits;
+    checkFrame(linked.compile(b, bytes, 2, 1, {relocatablePC:true}), b, bytes, 2);
+    assert.equal(linked.linkedReuseStats.hits, beforeLimit, 'changed limit must not replay');
+  }
+  console.log('SNAPSHOT_LINKED_PC_OK', JSON.stringify(linked.linkedReuseStats));
 } finally {
   compiler.close();
   reference.close();
+  linked.close();
+  assert.equal(linked.linkedReuseStats.bytes, 0);
+  assert.equal(linked.linkedReuseStats.entries, 0);
 }

@@ -12,6 +12,7 @@ function randomFillSync(target) {
   }
 }
 import {adaptRegisterBlock, adaptMemoryBlock} from './snapshot-block.mjs';
+import {createLinkedBlockReuse} from './linked-block-reuse.mjs';
 
 // Reject unknown operations before installation. Memory profiles admit
 // one memory op per instruction or an isolated, ordered pair (RMW,
@@ -51,7 +52,7 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
     memoryProvider=externalMM?'external':'none',sharedMemory=false,
     profile,externalProfile=profile??'strict',warmup=false,mem32Table32=false,
     hoistFastMem=false,elideStraightlineBudgetCheck=false,multiblock=false,inlineTlb=false,compat32=false,branchPage=false,
-    collectOperations,validateBlock,onReady,compilerMem32=false,collectMarkers=true}={}) {
+    collectOperations,validateBlock,onReady,compilerMem32=false,collectMarkers=true,linkedBlockReuse=false}={}) {
   assert(['external','software','none'].includes(memoryProvider));
   assert(['strict','general'].includes(externalProfile));
   assert(typeof mem32Table32 === 'boolean');
@@ -73,6 +74,10 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
   const checkBlockValid=validateBlock ?? !generalExternal;
   assert(typeof trackOperations === 'boolean');
   assert(typeof checkBlockValid === 'boolean');
+  assert(typeof linkedBlockReuse === 'boolean');
+  // No installed handles or authority survive a change of address space.
+  let linkedReuse = linkedBlockReuse ? createLinkedBlockReuse() : null, linkedReuseFinal = null;
+  let linkedDecodedBytes, branchPageStaged = false;
   assert(!generalExternal || memoryProvider==='external', 'general externalProfile requires external memoryProvider');
   assert(!hasMemory || dispatch);
   let markers, markerCountTotal=0, markerCallbacks=0, markerBatchExpected=false, markerBatchReceived=false,
@@ -267,6 +272,9 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       hoistFastMem: callHoist=hoistFastMem, elideStraightlineBudgetCheck: callElideBudget=elideStraightlineBudgetCheck,
       multiblock: callMultiblock=multiblock, inlineTlb: callInlineTlb=inlineTlb, compat32: callCompat32=compat32, branchPage: callBranchPage=branchPage, relocatablePC=false, observeLinkedPC=false}={}) {
       assert(!closed && !busy);
+      // Staged code can depend on a second executable mapping. Compile it
+      // normally and consume the staged bytes in the compiler itself.
+      if (linkedReuse && branchPageStaged) relocatablePC=false;
       assert(typeof coldProbe === 'boolean');
       assert(typeof coldReadOnly === 'boolean');
       assert(!coldProbe || coldTrial === true, 'coldProbe requires coldTrial:true');
@@ -325,11 +333,42 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       received=false;
       coldDecline=undefined;
       busy=true;
-      let inWasm = true;
+      // Authorization is supplied by the caller for this exact snapshot.
+      // Marker and operation observations must still execute the compiler.
+      const canLink = linkedReuse && relocatablePC === true &&
+        dispatch && memoryProvider === 'external' && generalExternal && !captureMarkers &&
+        !trackOperations && !checkBlockValid && !coldTrial && !coldProbe && !coldReadOnly &&
+        !observeLinkedPC &&
+        !callCompat32 && !callInlineTlb && !callElideBudget && !branchPageStaged &&
+        snapshot.buffer instanceof ArrayBuffer && snapshot.length <= remaining &&
+        typeof e.WafexGetLastDecodedBytes === 'function';
+      const linkOptions = canLink ? {memoryPages, mem32Table32:callMem32, tailChaining,
+        multiblock:callMultiblock, hoistFastMem:callHoist,
+        elideStraightlineBudgetCheck:callElideBudget, inlineTlb:callInlineTlb, branchPage:callBranchPage,
+        compat32:callCompat32, coldTrial, coldProbe, coldReadOnly, relocatablePC, observeLinkedPC,
+        stagedP2:branchPageStaged} : null;
+      let inWasm = false;
       try {
+        if (canLink) {
+          const hit = linkedReuse.lookup(address, snapshot, limit, linkOptions);
+          if (hit) {
+            // The helper returns owned bytes and a rebased proof. Restore the
+            // side channel and the per-request fields without touching Wasm.
+            const {decodedBytes, ...output} = hit;
+            linkedDecodedBytes=decodedBytes;
+            output.block=Buffer.from(output.block.buffer,output.block.byteOffset,output.block.byteLength);
+            output.telemetry={...output.telemetry, compilerLinearBytes:memory.buffer.byteLength, request:++requests,
+              reads:0, ops:0, markerCount:output.telemetry.decoded, markerCallbacks:0,
+              markerProtocol:'linked-reuse', accesses:0, accessPositions:[], linkedReuse:true};
+            return output;
+          }
+        }
+        linkedDecodedBytes=undefined;
+        inWasm=true;
         const status=coldTrial ? (coldProbe ? (coldReadOnly ? e.WafexProbeReadOnlyColdSnapshot() : e.WafexProbeColdSnapshot()) : e.WafexTryColdSnapshot()) : markerBatchExpected
           ? e.WafexCompileSnapshot(0x4d430001)
           : e.WafexCompileSnapshot();
+        if (!coldTrial && (status===0 || status===4 || status===5)) branchPageStaged=false;
         if (status===0 || status===4 || (coldTrial && status===6) || (coldProbe && status===7)) inWasm = false;
         if (status===0 && markerBatchExpected)
           assert(markerBatchReceived && markerCallbacks===1,
@@ -423,6 +462,12 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
           // Structural proof only: this does not enable code generation or authorize reuse.
           output.linkedPCObservation = names[status];
         }
+        if (canLink && output.relocatablePC) {
+          // remember() copies both inputs and output. Capture the native
+          // decoded-byte side channel before another compile can replace it.
+          linkedReuse.remember(address, snapshot, limit, linkOptions,
+            {...output, decodedBytes:e.WafexGetLastDecodedBytes() >>> 0});
+        }
         return output;
       } catch (err) {
         if (inWasm || err instanceof WebAssembly.RuntimeError) {
@@ -442,14 +487,25 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
     },
     close() {
       assert(!busy);
-      if (!closed) {
-        closed=true;
-        e.WafexCloseCompiler();
+      try {
+        if (!closed) {
+          closed=true;
+          e.WafexCloseCompiler();
+        }
+      } finally {
+        if (linkedReuse) {
+          linkedReuse.clear();
+          linkedReuseFinal={...linkedReuse.stats};
+          linkedReuse=null;
+        }
       }
+    },
+    get linkedReuseStats() {
+      return linkedReuse ? {...linkedReuse.stats} : linkedReuseFinal;
     },
     getLastDecodedBytes() {
       if (closed || typeof e.WafexGetLastDecodedBytes !== 'function') return 0;
-      return e.WafexGetLastDecodedBytes() >>> 0;
+      return linkedDecodedBytes ?? (e.WafexGetLastDecodedBytes() >>> 0);
     },
     stageBranchPage(pageBase, pageBytes) {
       assert(!closed && !busy && typeof e.WafexBranchPageControl === 'function');
@@ -457,19 +513,23 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       assert(pageBytes instanceof Uint8Array && pageBytes.length > 0 && pageBytes.length <= 4096);
       const ptr = Number(e.WafexBranchPageControl(1, pageBase, pageBytes.length));
       assert(ptr > 0, 'WafexBranchPageControl(stage) rejected page2');
+      branchPageStaged=true;
       bytes(ptr, pageBytes.length).set(pageBytes);
     },
     getUsedBranchPage() {
-      if (closed || typeof e.WafexBranchPageControl !== 'function') return 0n;
+      if (closed || linkedDecodedBytes !== undefined || typeof e.WafexBranchPageControl !== 'function') return 0n;
       return e.WafexBranchPageControl(2, 0n, 0);
     },
     getBranchPageSpan() {
-      if (closed || typeof e.WafexBranchPageControl !== 'function') return {minOffset:0,length:0};
+      if (closed || linkedDecodedBytes !== undefined || typeof e.WafexBranchPageControl !== 'function') return {minOffset:0,length:0};
       const packed = e.WafexBranchPageControl(3, 0n, 0);
       return {minOffset:Number(packed>>32n),length:Number(packed&0xffffffffn)};
     },
     clearBranchPage() {
-      if (!closed && typeof e.WafexBranchPageControl === 'function') e.WafexBranchPageControl(4, 0n, 0);
+      if (!closed && typeof e.WafexBranchPageControl === 'function') {
+        e.WafexBranchPageControl(4, 0n, 0);
+        branchPageStaged=false;
+      }
     },
     preRAColdControl(op, arg = 0n) {
       assert(!closed && !busy && typeof e.WafexPreRAColdControl === 'function');
