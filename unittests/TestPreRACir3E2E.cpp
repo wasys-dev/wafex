@@ -1539,6 +1539,10 @@ int main() {
           Sb.IrEmitMs, 100.0 * Sb.IrEmitMs / std::max(Sb.TotalMs, 0.01),
           Sb.FinalizeMs, 100.0 * Sb.FinalizeMs / std::max(Sb.TotalMs, 0.01),
           Sb.BlkHdrMs, Sb.OpLoopMs, Sb.EpilogueMs, Sb.HelpersMs, Sb.FinishMs);
+      std::printf(
+          "[PASS] Z2 W561 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=op_loop_finish_rawfast z3_w480_folded=1\n",
+          Ok276, Exact276, Funcs.size());
       // W559 baseline (513cb9059, CI 52419023179):
       // SB32: flagsel+localctx+memeff=0.38+0.36+0.26=1.00ms, untouched mru_plans+allops_scan=2.13+1.20=3.33ms
       const double W560SumMs = Sb.PassFlagSelMs + Sb.PassLocalCtxMs + Sb.PassMemEffMs;

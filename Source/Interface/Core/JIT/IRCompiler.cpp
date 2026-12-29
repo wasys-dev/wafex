@@ -15,6 +15,7 @@
 #include "Interface/Core/TailCache.h"
 
 #include <algorithm>
+#include <cstring>
 #include <signal.h>
 #include <span>
 
@@ -14456,6 +14457,35 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     PhaseProf->IrMruPlansNs += ProfT4 - ProfT3;
     PhaseProf->IrSetupAndScanNs += ProfT4 - ProfT0;
   }
+  // Z2 W561: Hoist kSpanInvOpFlags out of the per-block loop (zero per-block guard check).
+  enum SpanInvBits : uint8_t {
+    kInvAll = 1u << 0,
+    kInvSpecial = 1u << 1,
+    kInvHasDest = 1u << 2,
+  };
+  static const auto kSpanInvOpFlags = []() {
+    std::array<uint8_t, kTgpTableSize> T {};
+    for (size_t I = 0; I < static_cast<size_t>(IR::IROps::OP_LAST) && I < kTgpTableSize; ++I) {
+      const auto Op = static_cast<IR::IROps>(I);
+      if (IR::GetHasDest(Op) || Op == IR::IROps::OP_STOREREGISTER) {
+        T[I] |= kInvHasDest;
+      }
+    }
+    const IR::IROps InvAllOps[] = {
+      IR::IROps::OP_THUNK, IR::IROps::OP_SYSCALL, IR::IROps::OP_WASMSYSCALL, IR::IROps::OP_CALLBACKRETURN,
+      IR::IROps::OP_CONTEXTCLEAR, IR::IROps::OP_JUMP, IR::IROps::OP_CONDJUMP, IR::IROps::OP_EXITFUNCTION,
+      IR::IROps::OP_STORECONTEXTPAIR, IR::IROps::OP_STORECONTEXTINDEXED, IR::IROps::OP_CPUID, IR::IROps::OP_MEMCPY,
+      IR::IROps::OP_MEMSET, IR::IROps::OP_WASMREPMEMCPY32, IR::IROps::OP_WASMREPMEMSET32, IR::IROps::OP_THREADREMOVECODEENTRY,
+    };
+    for (auto Op : InvAllOps) T[static_cast<size_t>(Op)] |= kInvAll;
+    const IR::IROps InvSpecOps[] = {
+      IR::IROps::OP_STORECONTEXT, IR::IROps::OP_PUSHTWO, IR::IROps::OP_POP, IR::IROps::OP_POPTWO,
+      IR::IROps::OP_CASPAIR, IR::IROps::OP_LOADMEMPAIR, IR::IROps::OP_LOADCONTEXTPAIR, IR::IROps::OP_DIV,
+      IR::IROps::OP_UDIV, IR::IROps::OP_XGETBV,
+    };
+    for (auto Op : InvSpecOps) T[static_cast<size_t>(Op)] |= kInvSpecial;
+    return T;
+  }();
   for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
     const uint64_t ProfBlkT0 = PhaseProf ? PhaseProfileNowNs() : 0;
     const auto& Block = Blocks[BlockIndex];
@@ -20255,36 +20285,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     const bool CanAnyMxcsrRun =
       HasSSEFloatFastPathOp && Context.HasHoistedDefaultMxcsr && !CheckTF &&
       Context.FastMem != nullptr && !(Context.SystemImports && Context.SystemImports->NativeFloatMath);
-    // Z2 W553: Hoist kSpanInvOpFlags out of the inner per-op loop (eliminates
-    // repeated guard-variable check on every op when a span/page cache is live).
-    enum SpanInvBits : uint8_t {
-      kInvAll = 1u << 0,
-      kInvSpecial = 1u << 1,
-      kInvHasDest = 1u << 2,
-    };
-    static const auto kSpanInvOpFlags = []() {
-      std::array<uint8_t, kTgpTableSize> T {};
-      for (size_t I = 0; I < static_cast<size_t>(IR::IROps::OP_LAST) && I < kTgpTableSize; ++I) {
-        const auto Op = static_cast<IR::IROps>(I);
-        if (IR::GetHasDest(Op) || Op == IR::IROps::OP_STOREREGISTER) {
-          T[I] |= kInvHasDest;
-        }
-      }
-      const IR::IROps InvAllOps[] = {
-        IR::IROps::OP_THUNK, IR::IROps::OP_SYSCALL, IR::IROps::OP_WASMSYSCALL, IR::IROps::OP_CALLBACKRETURN,
-        IR::IROps::OP_CONTEXTCLEAR, IR::IROps::OP_JUMP, IR::IROps::OP_CONDJUMP, IR::IROps::OP_EXITFUNCTION,
-        IR::IROps::OP_STORECONTEXTPAIR, IR::IROps::OP_STORECONTEXTINDEXED, IR::IROps::OP_CPUID, IR::IROps::OP_MEMCPY,
-        IR::IROps::OP_MEMSET, IR::IROps::OP_WASMREPMEMCPY32, IR::IROps::OP_WASMREPMEMSET32, IR::IROps::OP_THREADREMOVECODEENTRY,
-      };
-      for (auto Op : InvAllOps) T[static_cast<size_t>(Op)] |= kInvAll;
-      const IR::IROps InvSpecOps[] = {
-        IR::IROps::OP_STORECONTEXT, IR::IROps::OP_PUSHTWO, IR::IROps::OP_POP, IR::IROps::OP_POPTWO,
-        IR::IROps::OP_CASPAIR, IR::IROps::OP_LOADMEMPAIR, IR::IROps::OP_LOADCONTEXTPAIR, IR::IROps::OP_DIV,
-        IR::IROps::OP_UDIV, IR::IROps::OP_XGETBV,
-      };
-      for (auto Op : InvSpecOps) T[static_cast<size_t>(Op)] |= kInvSpecial;
-      return T;
-    }();
+    // Z2 W561: kSpanInvOpFlags hoisted above the BlockIndex loop.
     for (size_t Idx = 0; Idx < BlockOps.size(); ++Idx) {
       const auto [CodeNode, IROp] = BlockOps[Idx];
       // Z2 W553: Skip the 5 pure no-op markers unconditionally in 1 L1 load
@@ -20370,10 +20371,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 #endif
           ) {
             const auto* Store = IR.GetOp<IR::IROp_StoreRegister>(CodeNode);
-            const uint32_t SrcMask = TempGPRMaskForWrapper(IR, Store->Value);
+            const uint32_t SrcMask = CheckTF ? 0u : TempGPRMaskForWrapper(IR, Store->Value);
             Context.CurrentStoreValueDeadAfterOp =
-              !CheckTF && SrcMask != 0 && Idx < LiveAfterGpr.size() &&
-              (LiveAfterGpr[Idx] & SrcMask) == 0;
+              SrcMask != 0u && Idx < LiveAfterGpr.size() &&
+              (LiveAfterGpr[Idx] & SrcMask) == 0u;
             Context.Op_StoreRegister(CodeNode, IROp);
             Context.CurrentStoreValueDeadAfterOp = false;
             const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
@@ -21869,7 +21870,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     PhaseProf->IrEmitHelpersNs += ProfFinishT0 - ProfHelpersT0;
   }
   const auto BodyView = Function.Finish();
-  fextl::vector<uint8_t> Body(BodyView.Data, BodyView.Data + BodyView.Size);
+  fextl::vector<uint8_t> Body;
+  Body.resize(BodyView.Size);
+  if (BodyView.Size != 0u) {
+    std::memcpy(Body.data(), BodyView.Data, BodyView.Size);
+  }
   const auto BranchHintSpan = Function.GetBranchHints();
   fextl::vector<CodeEmitter::BranchHint> BranchHints;
   if (!BranchHintSpan.empty()) {

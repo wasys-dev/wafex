@@ -6262,6 +6262,8 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
     RawBlobHTInsert(Id, Hash);
     return Id;
   };
+  LastExportAudit_ = {};
+  auto TEB0 = std::chrono::steady_clock::now();
   std::vector<std::pair<uint64_t, uint32_t>> Cand;
   Cand.reserve(ActiveCount_);
   for (uint32_t Idx = Tail_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Prev) {
@@ -6313,8 +6315,10 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
     // Deferred export-time LZ77 compression for raw cold-miss producer slots (Z3 W476/W477):
     //   MaxRatio (default): 2-way+lazy CompressLZ77Raw (3.57x wire_ratio).
     //   FastLZ:             1-way greedy CompressLZ77WireFast (3x-4x faster export).
-    //   HuffmanOnly:        skip LZ77 on raw IR slots (4-way Huffman only, fastest).
-    if (IsLZ == 0U && ExportWireMode_ != ExportWireMode::HuffmanOnly) {
+    //   HuffmanOnly:        skip LZ77 on raw IR slots (4-way Huffman only, fastest compressed).
+    //   RawFast:            skip LZ77 & Huffman on raw IR slots (in-RAM worker-to-worker transfer).
+    if (IsLZ == 0U && ExportWireMode_ != ExportWireMode::HuffmanOnly &&
+        ExportWireMode_ != ExportWireMode::RawFast) {
       const size_t RawLen = S.DataSize + S.ListSize;
       size_t CompLen = 0U;
       bool Ok = false;
@@ -6386,6 +6390,9 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
   const size_t BlobCompBytes = (ExportWireMode_ == ExportWireMode::MaxRatio)
       ? CompressLZ77Raw(BlobRawPtr, BlobRawBytes, BlobCompPtr)
       : CompressLZ77WireFast(BlobRawPtr, BlobRawBytes, BlobCompPtr);
+  LastExportAudit_.BlobDedupMs =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TEB0).count() / 1e6;
+  auto TEH0 = std::chrono::steady_clock::now();
 
   // Section 2: raw EntryHeaders (192B/entry) -> LZ77.
   constexpr size_t kHdrRecBytes = sizeof(PortableEntryHeader) + 16U;
@@ -6465,9 +6472,61 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
   const size_t HdrCompBytes = (ExportWireMode_ == ExportWireMode::MaxRatio)
       ? CompressLZ77Raw(HdrRawPtr, HdrRawBytes, HdrCompPtr)
       : CompressLZ77WireFast(HdrRawPtr, HdrRawBytes, HdrCompPtr);
+  LastExportAudit_.HdrSerMs =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TEH0).count() / 1e6;
+
+  // Section 3: RawFast skips intermediate gather, histogram, and Huffman completely (IRMode=0, Z3 W480)!
+  constexpr size_t kSecHdrBytes = 32U; // 7x uint32_t + IRMode + pad[3].
+  if (ExportWireMode_ == ExportWireMode::RawFast) {
+    auto TEG0 = std::chrono::steady_clock::now();
+    OutBlob.resize(sizeof(PortableBatchHeader) + kSecHdrBytes + BlobCompBytes + HdrCompBytes + IRRawBytes);
+    uint8_t* BasePtr = OutBlob.data() + sizeof(PortableBatchHeader);
+    uint8_t* OutPtr = BasePtr + kSecHdrBytes;
+    std::memcpy(OutPtr, BlobCompPtr, BlobCompBytes); OutPtr += BlobCompBytes;
+    std::memcpy(OutPtr, HdrCompPtr, HdrCompBytes); OutPtr += HdrCompBytes;
+    for (const auto& ER : Entries) {
+      const auto& S = Slots_[ER.SlotIdx].Data.Snapshot;
+      if (ER.IRIsLZ) {
+        std::memcpy(OutPtr, S.CompactStorage.get() + S.DataOffset, ER.IRWireLen);
+        OutPtr += ER.IRWireLen;
+      } else {
+        std::memcpy(OutPtr, S.DataPtr(), S.DataSize); OutPtr += S.DataSize;
+        std::memcpy(OutPtr, S.ListPtr(), S.ListSize); OutPtr += S.ListSize;
+      }
+    }
+    LastExportAudit_.IRGatherMs =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TEG0).count() / 1e6;
+    const uint32_t BCount32 = static_cast<uint32_t>(WireBlobs.size());
+    const uint32_t BRaw32 = static_cast<uint32_t>(BlobRawBytes);
+    const uint32_t BComp32 = static_cast<uint32_t>(BlobCompBytes);
+    const uint32_t HRaw32 = static_cast<uint32_t>(HdrRawBytes);
+    const uint32_t HComp32 = static_cast<uint32_t>(HdrCompBytes);
+    const uint32_t IRRaw32 = static_cast<uint32_t>(IRRawBytes);
+    const uint32_t IRComp32 = IRRaw32;
+    std::memcpy(BasePtr + 0U, &BCount32, 4U);
+    std::memcpy(BasePtr + 4U, &BRaw32, 4U);
+    std::memcpy(BasePtr + 8U, &BComp32, 4U);
+    std::memcpy(BasePtr + 12U, &HRaw32, 4U);
+    std::memcpy(BasePtr + 16U, &HComp32, 4U);
+    std::memcpy(BasePtr + 20U, &IRRaw32, 4U);
+    std::memcpy(BasePtr + 24U, &IRComp32, 4U);
+    BasePtr[28] = 0U; BasePtr[29] = 0U; BasePtr[30] = 0U; BasePtr[31] = 0U;
+    PortableBatchHeader BH {};
+    BH.Magic = kPortableBatchMagic;
+    BH.Version = kPortableBatchVersion;
+    BH.EntryCount = static_cast<uint32_t>(Entries.size());
+    BH.Flags = kPortableFlagBlobPoolLZ;
+    BH.TotalBytes = static_cast<uint64_t>(OutBlob.size() - sizeof(PortableBatchHeader));
+    BH.Checksum64 = ColdFrontendReuseCache::HashGuestBytes64(BasePtr, static_cast<size_t>(BH.TotalBytes));
+    std::memcpy(OutBlob.data(), &BH, sizeof(BH));
+    if (OutNextSeq) { *OutNextSeq = MaxSeq; }
+    if (OutHasMore) { *OutHasMore = HasMore; }
+    return true;
+  }
 
   // Section 3: fused copy + L1-hot 4-way byte histogram + branchless 4-way
   // MSB-aligned canonical Huffman (<=12-bit, contiguous quarters — Z3 W471).
+  auto TEG0 = std::chrono::steady_clock::now();
   uint8_t* IRRawPtr = EnsureExpBuf(ExportIRRawScratch_, ExportIRRawCap_, IRRawBytes);
   uint32_t Freq[256] {};
   {
@@ -6497,6 +6556,9 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
     }
     for (uint32_t S = 0U; S < 256U; ++S) { Freq[S] = F0[S] + F1[S] + F2[S] + F3[S]; }
   }
+  LastExportAudit_.IRGatherMs =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TEG0).count() / 1e6;
+  auto TEHE0 = std::chrono::steady_clock::now();
   uint8_t Lens[256] {};
   ComputeHuffLengths(Freq, Lens);
   uint16_t NumSyms = 0U;
@@ -6514,7 +6576,6 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
       : (HuffTableHdr + static_cast<size_t>((TotalBits + 31ULL) >> 3));
   const bool TryHuff = (IRRawBytes >= 64U) && (HuffMaxEst < IRRawBytes);
 
-  constexpr size_t kSecHdrBytes = 32U; // 7x uint32_t + IRMode + pad[3].
   const size_t ReserveIR = TryHuff ? (HuffMaxEst + 64U) : IRRawBytes;
   OutBlob.resize(sizeof(PortableBatchHeader) + kSecHdrBytes + BlobCompBytes + HdrCompBytes + ReserveIR);
   uint8_t* BasePtr = OutBlob.data() + sizeof(PortableBatchHeader);
@@ -6642,6 +6703,8 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
   BH.Checksum64 = ColdFrontendReuseCache::HashGuestBytes64(
       OutBlob.data() + sizeof(PortableBatchHeader), TotalPayload);
   std::memcpy(OutBlob.data(), &BH, sizeof(BH));
+  LastExportAudit_.HuffEncodeMs =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TEHE0).count() / 1e6;
   if (OutNextSeq) {
     *OutNextSeq = MaxSeq;
   }

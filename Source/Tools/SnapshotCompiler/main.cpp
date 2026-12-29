@@ -938,6 +938,8 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
       wm = WireMode::FastLZ;
     } else if (arg == 2u) {
       wm = WireMode::HuffmanOnly;
+    } else if (arg == 3u) {
+      wm = WireMode::RawFast;
     } else if (arg != 0u) {
       return UINT64_MAX;
     }

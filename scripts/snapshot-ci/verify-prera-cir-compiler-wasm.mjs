@@ -2989,6 +2989,59 @@ try {
           console.log(
             `PASS [REAL_ELF_WASM64_HUFF_WIRE] funcs=${verified500.length} rounds=3 max_bytes=${maxWire.bytes} huff_bytes=${huffWire.bytes} max_ser_ms=${maxWire.serMs.toFixed(2)} huff_ser_ms=${huffWire.serMs.toFixed(2)} max_deser_ms=${maxWire.deserMs.toFixed(2)} huff_deser_ms=${(sHuffDeser / 3).toFixed(2)} max_delta_ser_ms=${maxWire.deltaSer.toFixed(2)} huff_delta_ser_ms=${huffWire.deltaSer.toFixed(2)} ro_huff_exec_saved_pct=${roHuffExecSavedPct.toFixed(1)} ro_huff_net_saved_pct=${roHuffNetSavedPct.toFixed(1)} exact=${huffWire.exact}/${verified500.length}`
           );
+          // Z2 W561: Paired live Wasm64 RawFast (Z3 W480 ExportWireMode::RawFast = 3) worker-to-worker
+          // transfer benchmark (0 new Wasm exports, identical BlobPoolLZ wire decoder, 500/500 exact).
+          const rawFastWire = runWireMode(3n);
+          assert.equal(rawFastWire.exact, verified500.length);
+          let sRawJ = 0, sRawNet = 0, sRawExec = 0, sRawDeser = 0;
+          const rawOrders = [["J", "R"], ["R", "J"], ["J", "R"]];
+          for (const ord of rawOrders) {
+            for (const arm of ord) {
+              if (arm === "J") {
+                const ji = makeTrackedInst();
+                try {
+                  assert.equal(ji.inst.preRAColdControl(CTRL_SET_FLAGS, 0n), 0n);
+                  ji.inst.preRAColdControl(CTRL_RESET, 0n);
+                  const t0 = performance.now();
+                  for (let k = 0; k < verified500.length; ++k) {
+                    const { r } = compileCounted(ji.inst, BASE_D, verified500[k], elfOpts);
+                    assert(r && r.block);
+                  }
+                  sRawJ += performance.now() - t0;
+                } finally {
+                  ji.inst.close();
+                }
+              } else {
+                const ri = makeTrackedInst();
+                try {
+                  assert.equal(ri.inst.setFrontendInMemoryLZ(false), 0);
+                  assert.equal(ri.inst.preRAColdControl(CTRL_SET_FLAGS, CTRL_RO_CONSUMER), CTRL_RO_CONSUMER);
+                  ri.inst.preRAColdControl(CTRL_RESET, 0n);
+                  const t0 = performance.now();
+                  assert.equal(ri.inst.importFrontendBatch(rawFastWire.blob, 48n, false), rawFastWire.entries);
+                  const t1 = performance.now();
+                  for (let k = 0; k < verified500.length; ++k) {
+                    const { r } = compileCounted(ri.inst, BASE_D, verified500[k], elfOpts);
+                    assert(r && r.block);
+                  }
+                  const t2 = performance.now();
+                  sRawDeser += t1 - t0;
+                  sRawExec += t2 - t1;
+                  sRawNet += t2 - t0;
+                } finally {
+                  ri.inst.close();
+                }
+              }
+            }
+          }
+          const avgRawJ = sRawJ / 3;
+          const avgRawNet = sRawNet / 3;
+          const avgRawExec = sRawExec / 3;
+          const roRawNetSavedPct = avgRawJ > 0 ? ((avgRawJ - avgRawNet) / avgRawJ) * 100 : 0;
+          const roRawExecSavedPct = avgRawJ > 0 ? ((avgRawJ - avgRawExec) / avgRawJ) * 100 : 0;
+          console.log(
+            `PASS [REAL_ELF_WASM64_RAWFAST_WIRE] funcs=${verified500.length} rounds=3 max_bytes=${maxWire.bytes} huff_bytes=${huffWire.bytes} rawfast_bytes=${rawFastWire.bytes} rawfast_ser_ms=${rawFastWire.serMs.toFixed(2)} rawfast_deser_ms=${(sRawDeser / 3).toFixed(2)} rawfast_delta_ser_ms=${rawFastWire.deltaSer.toFixed(2)} ro_rawfast_exec_saved_pct=${roRawExecSavedPct.toFixed(1)} ro_rawfast_net_saved_pct=${roRawNetSavedPct.toFixed(1)} exact=${rawFastWire.exact}/${verified500.length}`
+          );
         }
       }
     } finally {
