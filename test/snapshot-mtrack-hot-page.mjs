@@ -163,8 +163,7 @@ function runHotPageCase(compilerModule, testCase) {
     vector: (name) => name === 'WafexMemoryStoreVector' || /^WafexFastMemStore/.test(name),
     atomic: (name) => name === 'WafexMemoryAtomic',
     memop: (name) => /^WafexMemoryBulk(Set|Copy)$/.test(name) ||
-      name === 'WafexMemoryStore' || name === 'WafexMemoryStoreVector' ||
-      /^WafexFastMemStore/.test(name),
+      name === 'WafexMemoryStore' || /^WafexFastMemStore/.test(name),
   }[testCase.access];
   assert(typeof hasStoreHelper === 'function' && imports.some(({name}) => hasStoreHelper(name)),
     `${testCase.name}: MTrack store must retain its access-class memory helper path`);
@@ -506,12 +505,12 @@ export async function runMTrackHotPageChecks(compilerModule) {
   const maskedVectorCases = [
     {
       name: 'MASKMOVDQU same-page active-lane span', marker: 'MASKMOVDQU_SPAN',
-      bytes: '660ff7c1', access: 'memop', address: GUEST_PAGE0 + 0x500n,
+      bytes: '660ff7c1', access: 'vector', address: GUEST_PAGE0 + 0x500n,
       reject: true, expectedBeginLength: 16,
     },
     {
       name: 'MASKMOVDQU cross-page active-lane span', marker: 'MASKMOVDQU_CROSS_PAGE',
-      bytes: '660ff7c1', access: 'memop', address: GUEST_PAGE0 + 0xff8n,
+      bytes: '660ff7c1', access: 'vector', address: GUEST_PAGE0 + 0xff8n,
       crossPage: true, reject: true, expectedBeginLength: 16,
     },
   ].map((testCase) => ({
