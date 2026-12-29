@@ -326,6 +326,16 @@ struct ExportSplitAudit {
   double ChecksumMs {0.0};
 };
 
+// Lightweight phase breakdown of TryRebindFrontendIRToPCInto /
+// TryReuseByContentBlindDifferentPCView (opt-in on session so default hot path
+// stays free of clock syscalls — Z3 W487).
+struct RebindSplitAudit {
+  double LookupMs {0.0};   // Bloom + Prefix4Index + guest-byte verification (0 for direct calls).
+  double CopyMs {0.0};     // EnsureAlignedCapacity + Data+List memcpy (or LZ77 split decode / HotTier copy).
+  double RelocMs {0.0};    // Policy/pre-verify check + BoundaryPC/CallSiteTarget relocation math.
+  double FinalizeMs {0.0}; // Metadata copy + OriginalRIP patch + OutMeta/MoveToFront.
+};
+
 // Policy controlling which structurally proven PC-relative shapes are allowed
 // during different-PC frontend IR rebinding. Defaults preserve strict W436
 // conservatism; PIE exact-mode callers may opt into RIP-relative data refs
@@ -412,7 +422,8 @@ struct FrontendPCRebindReport {
     uint64_t TargetEntryPC,
     const FrontendPCRebindPolicy& Policy,
     CapturedIRListSnapshot& OutRebound,
-    FrontendPCRebindReport* OutReport = nullptr);
+    FrontendPCRebindReport* OutReport = nullptr,
+    RebindSplitAudit* OutAudit = nullptr);
 
 // Producer/consumer helper coupling ColdFrontendReuseCache with deep-copied
 // CapturedIRListSnapshot for immediate cold-probe-decline -> JIT-fallback reuse.
@@ -698,6 +709,10 @@ public:
   // RawFast and HuffmanOnly enable kPortableFlagParallelHash4 automatically (Z3 W482).
   void SetEnableParallelChecksum(bool Enable) noexcept { EnableParallelChecksum_ = Enable; }
   [[nodiscard]] bool GetEnableParallelChecksum() const noexcept { return EnableParallelChecksum_; }
+  // Opt-in (default false) per-phase timing breakdown for TryReuseByContentBlindDifferentPCView (Z3 W487).
+  void SetEnableRebindAudit(bool Enable) noexcept { EnableRebindAudit_ = Enable; }
+  [[nodiscard]] bool GetEnableRebindAudit() const noexcept { return EnableRebindAudit_; }
+  [[nodiscard]] RebindSplitAudit GetLastRebindSplitAudit() const noexcept { return LastRebindAudit_; }
   // Toggle scan-resistant second-chance eviction (default true; false = strict plain LRU for A/B audits, Z3 W484).
   void SetScanResistantEviction(bool Enable) noexcept { ScanResistantEviction_ = Enable; }
   [[nodiscard]] bool GetScanResistantEviction() const noexcept { return ScanResistantEviction_; }
@@ -819,7 +834,8 @@ private:
                                         const SlotNode& Node,
                                         uint64_t TargetEntryPC,
                                         const FrontendPCRebindPolicy& Policy,
-                                        CapturedIRListSnapshot& OutRebound) const noexcept;
+                                        CapturedIRListSnapshot& OutRebound,
+                                        RebindSplitAudit* OutAudit = nullptr) const noexcept;
   void EvictHotForSlot(uint32_t SlotIdx) noexcept;
   void HotMoveToFront(uint32_t HIdx) const noexcept;
   void HotPromoteDecoded(uint32_t SlotIdx, const SlotNode& Node,
@@ -914,8 +930,10 @@ private:
   ExportWireMode ExportWireMode_ {ExportWireMode::MaxRatio};
   bool EnableParallelChecksum_ {false};
   bool ScanResistantEviction_ {true};
+  bool EnableRebindAudit_ {false};
   mutable ImportSplitAudit LastImportAudit_ {};
   mutable ExportSplitAudit LastExportAudit_ {};
+  mutable RebindSplitAudit LastRebindAudit_ {};
   mutable std::unique_ptr<uint8_t[]> InMemLZScratch_ {};
   mutable size_t InMemLZScratchCap_ {0};
   mutable std::unique_ptr<uint8_t[]> InMemLZRawScratch_ {};

@@ -16164,6 +16164,18 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
         return false;
       };
+      // Z2 W573: Hoist HasAnyDeferred and vector sizes out of the deadflag_rmw backward loop
+      // so non-deferred blocks short-circuit in a single branch (100% byte-exact).
+      const bool HasAnyDeferred =
+        DeferredTail.has_value() || DeferredCondTail.has_value() || DeferredReturnFlags.has_value();
+      auto IsOpDeferred = [&](size_t Idx) noexcept -> bool {
+        return HasAnyDeferred &&
+               ((DeferredTail && DeferredTail->ShouldSkip(Idx)) ||
+                (DeferredCondTail && (Idx == DeferredCondTail->TriggerIdx || DeferredCondTail->ShouldSkip(Idx))) ||
+                (DeferredReturnFlags && (Idx == DeferredReturnFlags->AluIdx || DeferredReturnFlags->ShouldSkip(Idx))));
+      };
+      const bool HasFlagsLiveIn = !FlagsLiveIn.empty();
+      const size_t IsRmwLoadSz = IsRmwPairedLoad.size();
       for (size_t Rev = BlockOps.size(); Rev-- > 0;) {
         const auto [Node, Header] = BlockOps[Rev];
         const uint8_t DfF = kDeadFlagInfo[static_cast<size_t>(Header->Op)];
@@ -16179,21 +16191,16 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           continue;
         }
         if ((DfF & kDfMainClearNzcv) != 0u) {
-          const bool IsDeferred = (DeferredTail && DeferredTail->ShouldSkip(Rev)) ||
-                                  (DeferredCondTail && (Rev == DeferredCondTail->TriggerIdx || DeferredCondTail->ShouldSkip(Rev))) ||
-                                  (DeferredReturnFlags && (Rev == DeferredReturnFlags->AluIdx || DeferredReturnFlags->ShouldSkip(Rev)));
-          if (!IsDeferred && (Live & FlagBit_NZCV) == 0) {
+          if (!IsOpDeferred(Rev) && (Live & FlagBit_NZCV) == 0) {
             DeadFlagSkip[Rev] = 1;
           }
           Live = static_cast<uint8_t>(Live & ~FlagBit_NZCV);
           continue;
         }
-        const bool IsDeferred = (DeferredTail && DeferredTail->ShouldSkip(Rev)) ||
-                                (DeferredCondTail && (Rev == DeferredCondTail->TriggerIdx || DeferredCondTail->ShouldSkip(Rev))) ||
-                                (DeferredReturnFlags && (Rev == DeferredReturnFlags->AluIdx || DeferredReturnFlags->ShouldSkip(Rev)));
+        const bool IsDeferred = IsOpDeferred(Rev);
         switch (Header->Op) {
         case IR::IROps::OP_WASMLOADMEMTSO:
-          if (Rev < IsRmwPairedLoad.size() && IsRmwPairedLoad[Rev]) {
+          if (Rev < IsRmwLoadSz && IsRmwPairedLoad[Rev]) {
             Live = FlagBit_All;
           } else if (Live != FlagBit_All) {
             if (auto R = TryMatchColdLoadFlagReplay(Rev)) {
@@ -16207,11 +16214,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
           break;
         case IR::IROps::OP_JUMP: {
-          if (!FlagsLiveIn.empty()) {
+          if (HasFlagsLiveIn) {
             const auto* Jump = IR.GetOp<IR::IROp_Jump>(Node);
             const int32_t Target = BlockIndexByNode.Find(Jump->TargetBlock.ID().Value);
             Live = (Target >= 0) ? FlagsLiveIn[Target] : FlagBit_All;
-            Live = static_cast<uint8_t>(Live | SuccEdgeMissingFaultFlags(Target, Live));
+            if (Live != FlagBit_All) {
+              Live = static_cast<uint8_t>(Live | SuccEdgeMissingFaultFlags(Target, Live));
+            }
           } else {
             Live = FlagBit_All;
           }
@@ -16219,13 +16228,17 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
         case IR::IROps::OP_CONDJUMP: {
           const auto* Jump = IR.GetOp<IR::IROp_CondJump>(Node);
-          if (!FlagsLiveIn.empty()) {
+          if (HasFlagsLiveIn) {
             const int32_t TIdx = BlockIndexByNode.Find(Jump->TrueBlock.ID().Value);
             const int32_t FIdx = BlockIndexByNode.Find(Jump->FalseBlock.ID().Value);
             uint8_t TLive = (TIdx >= 0) ? FlagsLiveIn[TIdx] : FlagBit_All;
             uint8_t FLive = (FIdx >= 0) ? FlagsLiveIn[FIdx] : FlagBit_All;
-            TLive = static_cast<uint8_t>(TLive | SuccEdgeMissingFaultFlags(TIdx, TLive));
-            FLive = static_cast<uint8_t>(FLive | SuccEdgeMissingFaultFlags(FIdx, FLive));
+            if (TLive != FlagBit_All) {
+              TLive = static_cast<uint8_t>(TLive | SuccEdgeMissingFaultFlags(TIdx, TLive));
+            }
+            if (FLive != FlagBit_All) {
+              FLive = static_cast<uint8_t>(FLive | SuccEdgeMissingFaultFlags(FIdx, FLive));
+            }
             Live = static_cast<uint8_t>(TLive | FLive);
           } else {
             Live = FlagBit_All;
@@ -16236,7 +16249,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           break;
         }
         case IR::IROps::OP_EXITFUNCTION:
-          if (!FlagsLiveIn.empty() && InternalExitTarget[BlockIndex] >= 0) {
+          if (HasFlagsLiveIn && InternalExitTarget[BlockIndex] >= 0) {
             Live = FlagsLiveIn[InternalExitTarget[BlockIndex]];
           } else {
             Live = FlagBit_All;

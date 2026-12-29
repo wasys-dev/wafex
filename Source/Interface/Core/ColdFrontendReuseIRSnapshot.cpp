@@ -1356,10 +1356,22 @@ bool TryRebindFrontendIRToPCInto(const CapturedIRListSnapshot& Source,
                                  uint64_t TargetEntryPC,
                                  const FrontendPCRebindPolicy& Policy,
                                  CapturedIRListSnapshot& OutRebound,
-                                 FrontendPCRebindReport* OutReport) {
+                                 FrontendPCRebindReport* OutReport,
+                                 RebindSplitAudit* OutAudit) {
   if (OutReport) {
     *OutReport = {};
   }
+  if (OutAudit) {
+    *OutAudit = {};
+  }
+  const auto AuditNow = [](bool On) noexcept {
+    return On ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point {};
+  };
+  const auto AuditMs = [](std::chrono::steady_clock::time_point A,
+                          std::chrono::steady_clock::time_point B) noexcept -> double {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(B - A).count() / 1e6;
+  };
+  const auto TReloc0 = AuditNow(OutAudit != nullptr);
   if (&Source == &OutRebound || !Source.IsValid() || Source.HasTrailingPartialInsn) {
     if (OutReport) {
       OutReport->RejectReason = FrontendPCRebindRejectReason::InvalidIR;
@@ -1455,6 +1467,10 @@ bool TryRebindFrontendIRToPCInto(const CapturedIRListSnapshot& Source,
 
   // Reuse existing aligned scratch buffers when capacity suffices (0 allocs
   // on steady-state calls; Source stays strictly immutable).
+  const auto TCopy0 = AuditNow(OutAudit != nullptr);
+  if (OutAudit) {
+    OutAudit->RelocMs += AuditMs(TReloc0, TCopy0);
+  }
   if (!EnsureAlignedCapacity(OutRebound.Data, OutRebound.DataCapacity, Source.DataSize) ||
       !EnsureAlignedCapacity(OutRebound.ListData, OutRebound.ListCapacity, Source.ListSize)) {
     return false;
@@ -1471,6 +1487,10 @@ bool TryRebindFrontendIRToPCInto(const CapturedIRListSnapshot& Source,
   OutRebound.ListOffset = 0U;
   std::memcpy(OutRebound.Data.get(), Source.DataPtr(), Source.DataSize);
   std::memcpy(OutRebound.ListData.get(), Source.ListPtr(), Source.ListSize);
+  const auto TFin0 = AuditNow(OutAudit != nullptr);
+  if (OutAudit) {
+    OutAudit->CopyMs += AuditMs(TCopy0, TFin0);
+  }
   OutRebound.DataSize = Source.DataSize;
   OutRebound.ListSize = Source.ListSize;
   OutRebound.WasPostRA = Source.WasPostRA;
@@ -1499,6 +1519,9 @@ bool TryRebindFrontendIRToPCInto(const CapturedIRListSnapshot& Source,
     return false;
   }
   NewHdr->OriginalRIP = TargetEntryPC;
+  if (OutAudit) {
+    OutAudit->FinalizeMs += AuditMs(TFin0, std::chrono::steady_clock::now());
+  }
   return true;
 }
 
@@ -3383,6 +3406,12 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
     ColdFrontendSnapshotMeta& OutMeta,
     ReuseRejectReason& OutReason,
     const FrontendPCRebindPolicy* PolicyPtr) {
+  const bool DoAudit = EnableRebindAudit_;
+  const auto TLook0 = DoAudit ? std::chrono::steady_clock::now()
+                              : std::chrono::steady_clock::time_point {};
+  if (DoAudit) {
+    LastRebindAudit_ = {};
+  }
   const FrontendPCRebindPolicy EffPolicy =
       PolicyPtr ? *PolicyPtr : FrontendPCRebindPolicy{false, false, false};
   OutReason = ReuseRejectReason::CacheMiss;
@@ -3493,10 +3522,19 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
     if (std::memcmp(QueryKey.GuestBytesPtr + QStart, StoredP1Ptr, StoredP1Len) != 0) {
       return false;
     }
-    if (!RebindSlotToPCInto(Idx, N, QueryKey.EntryPC, EffPolicy, OutRebound)) {
+    std::chrono::steady_clock::time_point TRebEnd {};
+    if (DoAudit) {
+      TRebEnd = std::chrono::steady_clock::now();
+      LastRebindAudit_.LookupMs =
+          std::chrono::duration_cast<std::chrono::nanoseconds>(TRebEnd - TLook0).count() / 1e6;
+    }
+    if (!RebindSlotToPCInto(Idx, N, QueryKey.EntryPC, EffPolicy, OutRebound,
+                            DoAudit ? &LastRebindAudit_ : nullptr)) {
       ++SessionStats_.DiffPCRejects;
       return false;
     }
+    const auto TPost0 = DoAudit ? std::chrono::steady_clock::now()
+                                : std::chrono::steady_clock::time_point {};
     OutMeta.DecodedInstructions = OutRebound.DecodedInstructions;
     OutMeta.DecodedBytes = OutRebound.DecodedBytes;
     OutMeta.ExactExceptionBoundaryPC = OutRebound.ExactExceptionBoundaryPC;
@@ -3518,6 +3556,13 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
     MoveToFront(Idx);
     ++SessionStats_.DiffPCHits;
     OutReason = ReuseRejectReason::None;
+    if (DoAudit) {
+      LastRebindAudit_.FinalizeMs +=
+          std::chrono::duration_cast<std::chrono::nanoseconds>(
+              std::chrono::steady_clock::now() - TPost0)
+              .count() /
+          1e6;
+    }
     return true;
   };
 
@@ -4834,8 +4879,14 @@ bool DecompressLZ77ToSplitRaw(const uint8_t* In, size_t InSize,
         OutPos += LitLen;
       } else {
         const size_t MatchLen = static_cast<size_t>(Tag & 0x7FU) + 4U;
-        const size_t Dist = static_cast<size_t>(InPtr[0]) |
-                            (static_cast<size_t>(InPtr[1]) << 8);
+        uint16_t Dist16 = 0U;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        std::memcpy(&Dist16, InPtr, 2U);
+#else
+        Dist16 = static_cast<uint16_t>(static_cast<uint16_t>(InPtr[0]) |
+                                       (static_cast<uint16_t>(InPtr[1]) << 8));
+#endif
+        const size_t Dist = static_cast<size_t>(Dist16);
         InPtr += 2U;
         if (Dist == 0U || Dist > OutPos) {
           return false;
@@ -4882,6 +4933,62 @@ bool DecompressLZ77ToSplitRaw(const uint8_t* In, size_t InSize,
       InPtr += 3U;
       CopyLZMatchFast16(DataDst + OutPos, Dist, MatchLen);
       OutPos += MatchLen;
+    }
+  }
+  // Phase 1c: fast unguarded interior loop wholly inside ListDst (Z3 W487).
+  // Eliminates 4 boundary/cross-buffer branches per token across ListDst.
+  if (OutPos >= DataLen && ListLen >= 132U && static_cast<size_t>(InEnd - InPtr) >= 130U) {
+    size_t ListOff = OutPos - DataLen;
+    const size_t SafeList = ListLen - 132U;
+    const uint8_t* const SafeIn = InEnd - 130U;
+    while (ListOff <= SafeList && InPtr <= SafeIn) {
+      const uint8_t Tag = *InPtr++;
+      uint8_t* const OutPtr = ListDst + ListOff;
+      if ((Tag & 0x80U) == 0U) {
+        const size_t LitLen = static_cast<size_t>(Tag) + 1U;
+        if (LitLen <= 8U) {
+          std::memcpy(OutPtr, InPtr, 8U);
+        } else if (LitLen <= 16U) {
+          std::memcpy(OutPtr, InPtr, 16U);
+        } else if (LitLen <= 32U) {
+          std::memcpy(OutPtr, InPtr, 16U);
+          std::memcpy(OutPtr + LitLen - 16U, InPtr + LitLen - 16U, 16U);
+        } else {
+          std::memcpy(OutPtr, InPtr, LitLen);
+        }
+        InPtr += LitLen;
+        ListOff += LitLen;
+        OutPos += LitLen;
+      } else {
+        const size_t MatchLen = static_cast<size_t>(Tag & 0x7FU) + 4U;
+        uint16_t Dist16 = 0U;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        std::memcpy(&Dist16, InPtr, 2U);
+#else
+        Dist16 = static_cast<uint16_t>(static_cast<uint16_t>(InPtr[0]) |
+                                       (static_cast<uint16_t>(InPtr[1]) << 8));
+#endif
+        const size_t Dist = static_cast<size_t>(Dist16);
+        InPtr += 2U;
+        if (Dist == 0U || Dist > OutPos) {
+          return false;
+        }
+        if (Dist <= ListOff) {
+          CopyLZMatchFast16(OutPtr, Dist, MatchLen);
+        } else {
+          const size_t SrcPos = OutPos - Dist;
+          if (SrcPos + MatchLen <= DataLen) {
+            std::memcpy(OutPtr, DataDst + SrcPos, MatchLen);
+          } else {
+            for (size_t K = 0U; K < MatchLen; ++K) {
+              const size_t SP = SrcPos + K;
+              OutPtr[K] = (SP < DataLen) ? DataDst[SP] : ListDst[SP - DataLen];
+            }
+          }
+        }
+        ListOff += MatchLen;
+        OutPos += MatchLen;
+      }
     }
   }
   // Phase 2: exact boundary-safe tail covering end of DataDst + ListDst.
@@ -5681,11 +5788,25 @@ bool ColdProbeFallbackReuseSession::RebindSlotToPCInto(
     const SlotNode& Node,
     uint64_t TargetEntryPC,
     const FrontendPCRebindPolicy& Policy,
-    CapturedIRListSnapshot& OutRebound) const noexcept {
+    CapturedIRListSnapshot& OutRebound,
+    RebindSplitAudit* OutAudit) const noexcept {
   if (Node.InMemLZBytes == 0U) {
-    return TryRebindFrontendIRToPCInto(
-        Node.Data.Snapshot, Node.Data.Key.EntryPC, TargetEntryPC, Policy, OutRebound, nullptr);
+    const double SavedLookupMs = OutAudit ? OutAudit->LookupMs : 0.0;
+    const bool Ok = TryRebindFrontendIRToPCInto(
+        Node.Data.Snapshot, Node.Data.Key.EntryPC, TargetEntryPC, Policy, OutRebound, nullptr, OutAudit);
+    if (OutAudit) {
+      OutAudit->LookupMs = SavedLookupMs;
+    }
+    return Ok;
   }
+  const auto AuditNow = [](bool On) noexcept {
+    return On ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point {};
+  };
+  const auto AuditMs = [](std::chrono::steady_clock::time_point A,
+                          std::chrono::steady_clock::time_point B) noexcept -> double {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(B - A).count() / 1e6;
+  };
+  const auto TReloc0 = AuditNow(OutAudit != nullptr);
   const auto& Source = Node.Data.Snapshot;
   const uint64_t SourceEntryPC = Node.Data.Key.EntryPC;
   const bool AllowInlinedCall =
@@ -5743,6 +5864,10 @@ bool ColdProbeFallbackReuseSession::RebindSlotToPCInto(
       NewCallTarget = TargetEntryPC - Rel;
     }
   }
+  const auto TCopy0 = AuditNow(OutAudit != nullptr);
+  if (OutAudit) {
+    OutAudit->RelocMs += AuditMs(TReloc0, TCopy0);
+  }
   if (!EnsureAlignedCapacity(OutRebound.Data, OutRebound.DataCapacity, Source.DataSize) ||
       !EnsureAlignedCapacity(OutRebound.ListData, OutRebound.ListCapacity, Source.ListSize)) {
     return false;
@@ -5789,6 +5914,10 @@ bool ColdProbeFallbackReuseSession::RebindSlotToPCInto(
                         OutRebound.ListData.get(), Source.ListSize);
     }
   }
+  const auto TChk0 = AuditNow(OutAudit != nullptr);
+  if (OutAudit) {
+    OutAudit->CopyMs += AuditMs(TCopy0, TChk0);
+  }
   if (!PreVerified) {
     FEXCore::IR::IRListView CheckView(
         OutRebound.Data.get(), OutRebound.ListData.get(), Source.DataSize, Source.ListSize);
@@ -5796,7 +5925,14 @@ bool ColdProbeFallbackReuseSession::RebindSlotToPCInto(
       return false;
     }
   }
-  OutRebound.CompactStorage.reset();
+  const auto TFin0 = AuditNow(OutAudit != nullptr);
+  if (OutAudit) {
+    OutAudit->RelocMs += AuditMs(TChk0, TFin0);
+  }
+  if (OutRebound.CompactStorage) {
+    OutRebound.CompactStorage.reset();
+  }
+  OutRebound.SlabBase = nullptr;
   OutRebound.CompactCapacity = 0U;
   OutRebound.CompactUsedBytes = 0U;
   OutRebound.GuestBytesSize = 0U;
@@ -5829,6 +5965,9 @@ bool ColdProbeFallbackReuseSession::RebindSlotToPCInto(
     return false;
   }
   NewHdr->OriginalRIP = TargetEntryPC;
+  if (OutAudit) {
+    OutAudit->FinalizeMs += AuditMs(TFin0, std::chrono::steady_clock::now());
+  }
   return true;
 }
 
@@ -6570,8 +6709,16 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
         std::memcpy(OutPtr, S.CompactStorage.get() + S.DataOffset, ER.IRWireLen);
         OutPtr += ER.IRWireLen;
       } else {
-        std::memcpy(OutPtr, S.DataPtr(), S.DataSize); OutPtr += S.DataSize;
-        std::memcpy(OutPtr, S.ListPtr(), S.ListSize); OutPtr += S.ListSize;
+        const uint8_t* DPtr = S.DataPtr();
+        const uint8_t* LPtr = S.ListPtr();
+        if (LPtr == DPtr + S.DataSize) {
+          const size_t Tot = S.DataSize + S.ListSize;
+          std::memcpy(OutPtr, DPtr, Tot);
+          OutPtr += Tot;
+        } else {
+          std::memcpy(OutPtr, DPtr, S.DataSize); OutPtr += S.DataSize;
+          std::memcpy(OutPtr, LPtr, S.ListSize); OutPtr += S.ListSize;
+        }
       }
     }
     LastExportAudit_.IRGatherMs =
@@ -6616,11 +6763,16 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
   {
     alignas(64) uint32_t F0[256] {}, F1[256] {}, F2[256] {}, F3[256] {};
     alignas(64) uint32_t F4[256] {}, F5[256] {}, F6[256] {}, F7[256] {};
+    uint64_t ZeroBytes = 0ULL;
     auto HistAdd64 = [&](const uint8_t* Src, size_t Len) noexcept {
       size_t I = 0U;
       for (; I + 8U <= Len; I += 8U) {
         uint64_t V = 0ULL;
         std::memcpy(&V, Src + I, 8U);
+        if (V == 0ULL) {
+          ZeroBytes += 8ULL;
+          continue;
+        }
         ++F0[V & 0xFFU]; ++F1[(V >> 8) & 0xFFU];
         ++F2[(V >> 16) & 0xFFU]; ++F3[(V >> 24) & 0xFFU];
         ++F4[(V >> 32) & 0xFFU]; ++F5[(V >> 40) & 0xFFU];
@@ -6641,15 +6793,23 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
       } else {
         const uint8_t* DPtr = S.DataPtr();
         const uint8_t* LPtr = S.ListPtr();
-        std::memcpy(W, DPtr, S.DataSize); W += S.DataSize;
-        HistAdd64(DPtr, S.DataSize);
-        std::memcpy(W, LPtr, S.ListSize); W += S.ListSize;
-        HistAdd64(LPtr, S.ListSize);
+        if (LPtr == DPtr + S.DataSize) {
+          const size_t Tot = S.DataSize + S.ListSize;
+          std::memcpy(W, DPtr, Tot);
+          W += Tot;
+          HistAdd64(DPtr, Tot);
+        } else {
+          std::memcpy(W, DPtr, S.DataSize); W += S.DataSize;
+          HistAdd64(DPtr, S.DataSize);
+          std::memcpy(W, LPtr, S.ListSize); W += S.ListSize;
+          HistAdd64(LPtr, S.ListSize);
+        }
       }
     }
     for (uint32_t S = 0U; S < 256U; ++S) {
       Freq[S] = F0[S] + F1[S] + F2[S] + F3[S] + F4[S] + F5[S] + F6[S] + F7[S];
     }
+    Freq[0] += static_cast<uint32_t>(ZeroBytes);
   }
   LastExportAudit_.IRGatherMs =
       std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TEG0).count() / 1e6;
