@@ -15663,7 +15663,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           break;
         }
         case IR::IROps::OP_STOREAF:
-          if (!IsDeferred && (Live & FlagBit_AF) == 0) {
+          if (!SystemImports.ExternalMMMTrackStage2 && !IsDeferred && (Live & FlagBit_AF) == 0) {
             DeadFlagSkip[Rev] = 1;
             const auto* StoreAF = IR.GetOp<IR::IROp_StoreAF>(Node);
             if (!StoreAF->Value.IsInvalid() && !StoreAF->Value.IsImmediate()) {
@@ -15697,13 +15697,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Live = static_cast<uint8_t>(Live & ~FlagBit_AF);
           break;
         case IR::IROps::OP_STOREPF:
-          if (!IsDeferred && (Live & FlagBit_PF) == 0) {
+          if (!SystemImports.ExternalMMMTrackStage2 && !IsDeferred && (Live & FlagBit_PF) == 0) {
             DeadFlagSkip[Rev] = 1;
           }
           Live = static_cast<uint8_t>(Live & ~FlagBit_PF);
           break;
         case IR::IROps::OP_SUBNZCV:
-          if (!IsDeferred && (Live & FlagBit_NZCV) == 0) {
+          if (!SystemImports.ExternalMMMTrackStage2 && !IsDeferred && (Live & FlagBit_NZCV) == 0) {
             DeadFlagSkip[Rev] = 1;
             const auto* Sub = IR.GetOp<IR::IROp_SubNZCV>(Node);
             auto TrySkipFlagArg = [&](IR::OrderedNodeWrapper Arg) {
@@ -15750,7 +15750,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         case IR::IROps::OP_TESTNZ:
         case IR::IROps::OP_TESTZ:
         case IR::IROps::OP_STORENZCV:
-          if (!IsDeferred && (Live & FlagBit_NZCV) == 0) {
+          if (!SystemImports.ExternalMMMTrackStage2 && !IsDeferred && (Live & FlagBit_NZCV) == 0) {
             DeadFlagSkip[Rev] = 1;
           }
           Live = static_cast<uint8_t>(Live & ~FlagBit_NZCV);
@@ -15761,7 +15761,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         case IR::IROps::OP_ADDWITHFLAGS:
         case IR::IROps::OP_SUBWITHFLAGS:
         case IR::IROps::OP_ANDWITHFLAGS:
-          if (!IsDeferred && (Live & FlagBit_NZCV) == 0) {
+          if (!SystemImports.ExternalMMMTrackStage2 && !IsDeferred && (Live & FlagBit_NZCV) == 0) {
             bool CanSkip = false;
             const IR::PhysicalRegister ResDest(Node);
             const bool SafeDest =
@@ -15817,7 +15817,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Live = static_cast<uint8_t>(Live & ~FlagBit_NZCV);
           break;
         case IR::IROps::OP_RMIFNZCV:
-          if (!IsDeferred && (Live & FlagBit_NZCV) == 0) {
+          if (!SystemImports.ExternalMMMTrackStage2 && !IsDeferred && (Live & FlagBit_NZCV) == 0) {
             DeadFlagSkip[Rev] = 1;
             const auto* Rmif = IR.GetOp<IR::IROp_RmifNZCV>(Node);
             if (!Rmif->Src.IsInvalid() && !Rmif->Src.IsImmediate()) {
@@ -15856,7 +15856,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         case IR::IROps::OP_CONDSUBNZCV:
         case IR::IROps::OP_CONDADDNZCV:
         case IR::IROps::OP_AXFLAG:
-          if (!IsDeferred && (Live & FlagBit_NZCV) == 0) {
+          if (!SystemImports.ExternalMMMTrackStage2 && !IsDeferred && (Live & FlagBit_NZCV) == 0) {
             DeadFlagSkip[Rev] = 1;
           } else {
             Live = static_cast<uint8_t>(Live | FlagBit_NZCV);
@@ -15873,7 +15873,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           // H2-w342: FusedNZCVSelect/RFCE can leave OP_LOADNZCV with zero live uses
           // (e.g. qsort cmp_u32 L93-97: `local.get 11; extend; and 0xf0000000; set 16`).
           // Skip emitting it and avoid spuriously keeping FlagBit_NZCV live upstream.
-          bool DeadLoadNZCV = (Node->GetUses() == 0);
+          bool DeadLoadNZCV = !SystemImports.ExternalMMMTrackStage2 && (Node->GetUses() == 0);
           if (!DeadLoadNZCV && Node->GetUses() == 1) {
             const size_t ScanEnd = std::min(BlockOps.size(), Rev + 16);
             for (size_t Scan = Rev + 1; Scan < ScanEnd; ++Scan) {
