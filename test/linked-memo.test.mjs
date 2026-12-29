@@ -920,3 +920,82 @@ for (const shortBlocks of [false, true]) {
   });
   assert.equal(snapshot.missBreakdownEnabled, true);
 }
+
+// A proven module hit may protect it from one-time traffic. Hints must remain
+// probationary, and the protected block must still recheck every staged byte.
+for (const protect of [false, true]) {
+  const m = new WebAssembly.Memory({initial:2, maximum:4});
+  const mock = mockImports(m, {twoPageCompilesHint:true});
+  const options = {twoPage:true, branchHints:true, ...(protect ? {protectHits:true} : {})};
+  const {imports, snapshot} = createLinkedMemo(mock.imports, () => m, options);
+  const pc = 0x2340n;
+  const bytes = Uint8Array.of(0xe2, 2, 3, 4);
+  const pageBytes = new Uint8Array(PAGE_BYTES).fill(0x42);
+  const args = {pc, bytes, pageBase:0x9000n, pageBytes};
+  const block = (page = pageBytes) => compileTwoPage(imports, {...args, pageBytes:page}, m);
+  const hint = () => compile(imports, {pc, bytes}, m);
+  const count = () => new DataView(m.buffer).getUint32(COUNT, true);
+
+  assert.equal(snapshot.protectHitsEnabled, protect);
+  assert.equal(block(), MODULE.byteLength);
+  assert.equal(hint(), 5);
+  assert.equal(imports.get_requested_branch_page(), 0x9000n);
+  assert.equal(hint(), 5);
+  assert.equal(snapshot.protectedPromotions, 0, 'a status-5 hint is never promoted');
+  assert.equal(block(), MODULE.byteLength);
+  assert.equal(snapshot.protectedPromotions, Number(protect));
+  assert.equal(snapshot.protectedEntries, Number(protect));
+  const blockCharge = bytes.length + MODULE.byteLength + PAGE_BYTES;
+  assert.equal(snapshot.protectedBytes, protect ? blockCharge : 0);
+  assert.equal(snapshot.sharedInputBytes, bytes.length);
+
+  // Insert enough unique, never-hit modules to evict both original entries
+  // under ordinary LRU. Only the opted-in, hit-proven module should survive.
+  for (let i = 0; i < snapshot.maxEntries; ++i) {
+    assert.equal(compile(imports, {pc:0x200000n + BigInt(i) * 4n}, m), MODULE.byteLength);
+  }
+  assert.equal(snapshot.entries, snapshot.maxEntries);
+  assert.equal(snapshot.branchHintEntries, 0);
+  assert.equal(snapshot.sharedInputBytes, 0);
+  assert.equal(snapshot.twoPageEntries, Number(protect));
+  assert.equal(snapshot.bytes, protect
+    ? (snapshot.maxEntries - 1) * (4 + MODULE.byteLength) + blockCharge
+    : snapshot.maxEntries * (4 + MODULE.byteLength));
+  assert.ok(snapshot.bytes <= snapshot.maxPayloadBytes);
+  assert.equal(block(), MODULE.byteLength);
+  assert.equal(mock.twoPageCalls, protect ? 1 : 2, 'only a promoted block survives the stream');
+  assert.equal(count(), 2);
+  assert.deepEqual(new Uint8Array(m.buffer, OUTPUT, MODULE.byteLength), MODULE);
+
+  const changed = pageBytes.slice();
+  changed[0] = 0xff;
+  changed[PAGE_BYTES - 1] ^= 1;
+  const calls = mock.twoPageCalls;
+  assert.equal(block(changed), MODULE.byteLength);
+  assert.equal(mock.twoPageCalls, calls + 1, 'changed staged bytes recompile even a protected block');
+  assert.equal(snapshot.jitMissTwoPageContentChanged, 1);
+  assert.equal(count(), 3, 'the new compilation supplies fresh decoded metadata');
+  assert.equal(snapshot.protectedEntries, 0, 'replacement releases the old protection');
+  assert.equal(snapshot.protectedBytes, 0);
+  assert.equal(block(changed), MODULE.byteLength);
+  assert.equal(mock.twoPageCalls, calls + 1);
+  assert.equal(count(), 3);
+  assert.equal(snapshot.protectedEntries, Number(protect));
+  assert.equal(hint(), 5);
+  assert.equal(snapshot.sharedInputBytes, bytes.length, 'the hint shares the live block input');
+
+  snapshot.clear();
+  assert.equal(snapshot.entries, 0);
+  assert.equal(snapshot.bytes, 0);
+  assert.equal(snapshot.twoPageEntries, 0);
+  assert.equal(snapshot.branchHintEntries, 0);
+  assert.equal(snapshot.protectedEntries, 0);
+  assert.equal(snapshot.protectedBytes, 0);
+  assert.equal(snapshot.sharedInputBytes, 0);
+  assert.equal(snapshot.sharedPageBytes, 0);
+  assert.equal(block(changed), MODULE.byteLength);
+  assert.equal(mock.twoPageCalls, calls + 2, 'clear releases even the protected block');
+  assert.equal(snapshot.protectedEntries, 0);
+  snapshot.clear();
+  assert.equal(snapshot.bytes, 0);
+}
