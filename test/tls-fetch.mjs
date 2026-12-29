@@ -57,6 +57,8 @@ const runtime = {
     return r.value;
   },
   WafexMemoryStore() { throw Error('unexpected store'); },
+  WafexMemoryLoadVector() { throw Error("unexpected vector load"); },
+  WafexMemoryStoreVector() { throw Error("unexpected vector store"); },
 };
 try {
   const result = compiler.compile(pc, code, 3, 32, {

@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: MIT
+name: Check an isolated compiler fixture against a pinned build
+on:
+  push:
+    branches: [codex/h3-tls-live]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compiler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 25.9.0
+      - name: Run the real compiler and instantiate generated code
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/wasys-dev/wafex/actions/artifacts/18187353616/zip > "$RUNNER_TEMP/bundle.zip"
+          unset GH_TOKEN
+          echo "87f60a203d82a7a60984b1ab36723538a442d1459bab29530170055851f81b51  $RUNNER_TEMP/bundle.zip" | sha256sum -c -
+          unzip -p "$RUNNER_TEMP/bundle.zip" cir-compiler.wasm > "$RUNNER_TEMP/exporter.wasm"
+          node test/tls-fetch.mjs "$RUNNER_TEMP/exporter.wasm"
