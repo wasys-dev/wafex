@@ -319,8 +319,9 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
   uint32_t WasmMaskALU = 0;
   uint32_t TotalOps = 0;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
-  // Track only the flag writers admitted by the straight-line memory
-  // profile. FEX normalizes carry at ordinary exits, after a possible miss.
+  // Mirror LoweringContext::PendingCarryInvert at each guest boundary so a
+  // Stage 2 committed-write exit can publish flags in the next prefix's
+  // polarity, including flag-producing XADD/ADC/ADDNZCV forms.
   bool NormalizeCarry = false;
   uint32_t EmittedMarkers = 0;
 #endif
@@ -336,8 +337,18 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
           switch (Op->Op) {
           case FEXCore::IR::OP_ANDWITHFLAGS:
           case FEXCore::IR::OP_TESTNZ:
-          case FEXCore::IR::OP_ADDWITHFLAGS: NormalizeCarry = true; break;
-          case FEXCore::IR::OP_SUBWITHFLAGS: NormalizeCarry = false; break;
+          case FEXCore::IR::OP_ADDWITHFLAGS:
+          case FEXCore::IR::OP_ADDNZCV: NormalizeCarry = true; break;
+          case FEXCore::IR::OP_SUBWITHFLAGS:
+          case FEXCore::IR::OP_SUBNZCV: NormalizeCarry = false; break;
+          case FEXCore::IR::OP_ADC:
+          case FEXCore::IR::OP_SBB:
+          case FEXCore::IR::OP_ADCZERO:
+          case FEXCore::IR::OP_ADCWITHFLAGS:
+          case FEXCore::IR::OP_SBBWITHFLAGS:
+          case FEXCore::IR::OP_ADCZEROWITHFLAGS:
+          case FEXCore::IR::OP_ADCNZCV:
+          case FEXCore::IR::OP_SBBNZCV:
           case FEXCore::IR::OP_CARRYINVERT: NormalizeCarry = !NormalizeCarry; break;
           case FEXCore::IR::OP_RMIFNZCV:
             if ((IR.GetOp<FEXCore::IR::IROp_RmifNZCV>(CodeNode)->Mask & 0x2u) != 0) {
