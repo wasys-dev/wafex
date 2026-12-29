@@ -48,6 +48,8 @@ struct CompilePhaseProfile {
   uint64_t IrEmitEpilogueNs {0};
   uint64_t IrEmitHelpersNs {0};
   uint64_t IrEmitFinishNs {0};
+  // Z2 W559: Total wall time inside GuestIRCompiler::CompileRegion (captures Builder/glue/teardown).
+  uint64_t CompileRegionNs {0};
 };
 
 CompilePhaseProfile* ActiveCompilePhaseProfile() noexcept;

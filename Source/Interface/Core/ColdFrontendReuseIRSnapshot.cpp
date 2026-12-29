@@ -7,6 +7,7 @@
 #include <Interface/IR/RegisterAllocationData.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -5142,17 +5143,18 @@ bool DecompressCanonicalHuffRaw(const uint8_t* In, size_t InSize,
   const uint8_t* const E3End = P3 + LaneCompLen[3];
   uint64_t B0 = 0ULL, B1 = 0ULL, B2 = 0ULL, B3 = 0ULL;
   uint32_t C0 = 0U, C1 = 0U, C2 = 0U, C3 = 0U;
-  uint8_t* O0 = Out[0];
-  uint8_t* O1 = Out[1];
-  uint8_t* O2 = Out[2];
-  uint8_t* O3 = Out[3];
-  // Register-pinned scalar 4-lane MSB-aligned 64-bit decode with per-lane refill
-  // and direct pointer writes (eliminates stack aliasing & index arithmetic — Z3 W470).
+  // Register-pinned scalar 4-lane MSB-aligned 64-bit 2-symbol decode (Z3 W478):
+  // 16 KiB L1-hot DecTable2 packs (SymA | SymB<<8 | TotalBits<<16 | Count<<24)
+  // so common <=6-bit FEX IR symbols decode 2 bytes per lookup with zero KeepMask!
+  uint8_t* const LaneStart[4] = {Dst, Dst + Q, Dst + 2U * Q, Dst + 3U * Q};
+  uint8_t* O0 = LaneStart[0];
+  uint8_t* O1 = LaneStart[1];
+  uint8_t* O2 = LaneStart[2];
+  uint8_t* O3 = LaneStart[3];
   auto RefillOne = [](uint64_t& B, uint32_t& C, const uint8_t*& P, const uint8_t* E) noexcept {
     if (C <= 56U && static_cast<size_t>(E - P) >= 8U) {
       const uint32_t AddBytes = (64U - C) >> 3;
-      const uint64_t KeepMask = (C == 0U) ? 0ULL : (~0ULL << (64U - C));
-      B = (B & KeepMask) | (ReadBE64(P) >> C);
+      B |= ReadBE64(P) >> C;
       P += AddBytes;
       C += AddBytes << 3;
     }
@@ -5161,32 +5163,81 @@ bool DecompressCanonicalHuffRaw(const uint8_t* In, size_t InSize,
   RefillOne(B1, C1, P1, E1End);
   RefillOne(B2, C2, P2, E2End);
   RefillOne(B3, C3, P3, E3End);
-  size_t Pos = 0U;
-  while (Pos + 4U <= Q) {
-    if (C0 < 48U) { RefillOne(B0, C0, P0, E0End); if (C0 < 48U) { break; } }
-    if (C1 < 48U) { RefillOne(B1, C1, P1, E1End); if (C1 < 48U) { break; } }
-    if (C2 < 48U) { RefillOne(B2, C2, P2, E2End); if (C2 < 48U) { break; } }
-    if (C3 < 48U) { RefillOne(B3, C3, P3, E3End); if (C3 < 48U) { break; } }
-    for (int S = 0; S < 4; ++S) {
-      const uint16_t T0 = DecTable[B0 >> 52];
-      const uint16_t T1 = DecTable[B1 >> 52];
-      const uint16_t T2 = DecTable[B2 >> 52];
-      const uint16_t T3 = DecTable[B3 >> 52];
-      *O0++ = static_cast<uint8_t>(T0);
-      *O1++ = static_cast<uint8_t>(T1);
-      *O2++ = static_cast<uint8_t>(T2);
-      *O3++ = static_cast<uint8_t>(T3);
-      const uint32_t N0 = static_cast<uint32_t>(T0 >> 8);
-      const uint32_t N1 = static_cast<uint32_t>(T1 >> 8);
-      const uint32_t N2 = static_cast<uint32_t>(T2 >> 8);
-      const uint32_t N3 = static_cast<uint32_t>(T3 >> 8);
-      B0 <<= N0; C0 -= N0;
-      B1 <<= N1; C1 -= N1;
-      B2 <<= N2; C2 -= N2;
-      B3 <<= N3; C3 -= N3;
+  if (Q >= 8U && NumSyms > 1U &&
+      LaneCompLen[0] >= 8U && LaneCompLen[1] >= 8U &&
+      LaneCompLen[2] >= 8U && LaneCompLen[3] >= 8U) {
+    thread_local uint32_t DecTable2[kHuffTableSize];
+    for (uint32_t Idx = 0U; Idx < kHuffTableSize; ++Idx) {
+      const uint16_t TA = DecTable[Idx];
+      const uint32_t LA = static_cast<uint32_t>(TA >> 8);
+      const uint32_t SA = static_cast<uint32_t>(TA & 0xFFU);
+      if (LA > 0U && LA <= 6U) {
+        const uint32_t Rem = (Idx << LA) & (kHuffTableSize - 1U);
+        const uint16_t TB = DecTable[Rem];
+        const uint32_t LB = static_cast<uint32_t>(TB >> 8);
+        if (LB > 0U && LA + LB <= kHuffMaxBits) {
+          const uint32_t SB = static_cast<uint32_t>(TB & 0xFFU);
+          DecTable2[Idx] = SA | (SB << 8) | ((LA + LB) << 16) | (2U << 24);
+          continue;
+        }
+      }
+      DecTable2[Idx] = SA | (LA << 16) | (1U << 24);
     }
-    Pos += 4U;
+    uint8_t* const O0Safe = LaneStart[0] + Q - 8U;
+    uint8_t* const O1Safe = LaneStart[1] + Q - 8U;
+    uint8_t* const O2Safe = LaneStart[2] + Q - 8U;
+    uint8_t* const O3Safe = LaneStart[3] + Q - 8U;
+    const uint8_t* const E0Safe = E0End - 8U;
+    const uint8_t* const E1Safe = E1End - 8U;
+    const uint8_t* const E2Safe = E2End - 8U;
+    const uint8_t* const E3Safe = E3End - 8U;
+    auto Step2 = [](uint64_t& B, uint32_t& C, uint8_t*& O, const uint32_t* T2) noexcept {
+      const uint32_t E = T2[B >> 52];
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+      std::memcpy(O, &E, 2U);
+#else
+      O[0] = static_cast<uint8_t>(E);
+      O[1] = static_cast<uint8_t>(E >> 8);
+#endif
+      O += (E >> 24);
+      const uint32_t N = (E >> 16) & 0xFFU;
+      B <<= N;
+      C -= N;
+    };
+    while (O0 <= O0Safe && O1 <= O1Safe && O2 <= O2Safe && O3 <= O3Safe &&
+           P0 <= E0Safe && P1 <= E1Safe && P2 <= E2Safe && P3 <= E3Safe) {
+      if (C0 <= 56U) { const uint32_t A0 = (64U - C0) >> 3; B0 |= ReadBE64(P0) >> C0; P0 += A0; C0 += A0 << 3; }
+      if (C1 <= 56U) { const uint32_t A1 = (64U - C1) >> 3; B1 |= ReadBE64(P1) >> C1; P1 += A1; C1 += A1 << 3; }
+      if (C2 <= 56U) { const uint32_t A2 = (64U - C2) >> 3; B2 |= ReadBE64(P2) >> C2; P2 += A2; C2 += A2 << 3; }
+      if (C3 <= 56U) { const uint32_t A3 = (64U - C3) >> 3; B3 |= ReadBE64(P3) >> C3; P3 += A3; C3 += A3 << 3; }
+      Step2(B0, C0, O0, DecTable2);
+      Step2(B1, C1, O1, DecTable2);
+      Step2(B2, C2, O2, DecTable2);
+      Step2(B3, C3, O3, DecTable2);
+      if (C0 < 48U) { RefillOne(B0, C0, P0, E0End); if (C0 < 48U) { break; } }
+      if (C1 < 48U) { RefillOne(B1, C1, P1, E1End); if (C1 < 48U) { break; } }
+      if (C2 < 48U) { RefillOne(B2, C2, P2, E2End); if (C2 < 48U) { break; } }
+      if (C3 < 48U) { RefillOne(B3, C3, P3, E3End); if (C3 < 48U) { break; } }
+      Step2(B0, C0, O0, DecTable2);
+      Step2(B1, C1, O1, DecTable2);
+      Step2(B2, C2, O2, DecTable2);
+      Step2(B3, C3, O3, DecTable2);
+      Step2(B0, C0, O0, DecTable2);
+      Step2(B1, C1, O1, DecTable2);
+      Step2(B2, C2, O2, DecTable2);
+      Step2(B3, C3, O3, DecTable2);
+      Step2(B0, C0, O0, DecTable2);
+      Step2(B1, C1, O1, DecTable2);
+      Step2(B2, C2, O2, DecTable2);
+      Step2(B3, C3, O3, DecTable2);
+    }
   }
+  const size_t LanePos[4] = {
+    static_cast<size_t>(O0 - LaneStart[0]),
+    static_cast<size_t>(O1 - LaneStart[1]),
+    static_cast<size_t>(O2 - LaneStart[2]),
+    static_cast<size_t>(O3 - LaneStart[3]),
+  };
   const uint8_t* Ptr[4] = {P0, P1, P2, P3};
   const uint8_t* End[4] = {E0End, E1End, E2End, E3End};
   uint64_t BitBuf[4] = {
@@ -5198,7 +5249,7 @@ bool DecompressCanonicalHuffRaw(const uint8_t* In, size_t InSize,
   uint32_t BitCnt[4] = {C0, C1, C2, C3};
   // Exact per-lane tail validation (bounds + trailing pad bits == 0).
   for (int L = 0; L < 4; ++L) {
-    size_t LP = Pos;
+    size_t LP = LanePos[L];
     while (LP < LaneRawLen[L]) {
       while (BitCnt[L] <= 56U && Ptr[L] < End[L]) {
         BitBuf[L] = (BitBuf[L] << 8) | static_cast<uint64_t>(*Ptr[L]++);
@@ -6716,6 +6767,8 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolLZ(
   const uint8_t* HdrCompPtr = BlobCompPtr + BlobCompBytes;
   const uint8_t* IRCompPtr = HdrCompPtr + HdrCompBytes;
 
+  LastImportAudit_ = {};
+  auto TD0 = std::chrono::steady_clock::now();
   uint64_t StoredBlobRaw = 0ULL, StoredHdrRaw = 0ULL;
   std::memcpy(&StoredBlobRaw, BlobCompPtr, 8U);
   std::memcpy(&StoredHdrRaw, HdrCompPtr, 8U);
@@ -6744,6 +6797,8 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolLZ(
     }
     IRPtr = IRDecomp.get();
   }
+  LastImportAudit_.HuffDecodeMs =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TD0).count() / 1e6;
 
   // Zero-Flat-copy direct section import into ImportBatchBlobPoolCore (Z3 W459).
   return ImportBatchBlobPoolCore(
@@ -6793,6 +6848,7 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
     uint32_t Len {0};
     uint64_t Hash {0};
   };
+  auto THash0 = std::chrono::steady_clock::now();
   std::vector<ParsedBlob> Blobs(BlobCount);
   for (uint32_t B = 0U; B < BlobCount; ++B) {
     if (BlobSize - BOff < sizeof(uint32_t) + sizeof(uint64_t)) {
@@ -6814,6 +6870,9 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
     }
     Blobs[B] = {Ptr, Len, Hash};
   }
+  LastImportAudit_.HashMs =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - THash0).count() / 1e6;
+  auto TP10 = std::chrono::steady_clock::now();
   const uint8_t* EntHdrBase = InlineIR ? (BlobData + BOff) : HdrData;
   const size_t EntHdrSize = InlineIR ? (BlobSize - BOff) : HdrSize;
   if (!InlineIR && BOff != BlobSize) {
@@ -6830,6 +6889,7 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
   size_t HeapDataCap = 0U;
   CapturedIRListSnapshot::AlignedBuffer HeapList;
   size_t HeapListCap = 0U;
+  bool NeedAnyBlobPool = false;
 
   // Pass 1: validate ALL entries atomically BEFORE mutating *this.
   for (uint32_t I = 0U; I < EntryCount; ++I) {
@@ -6917,6 +6977,11 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
     const uint8_t* RawD = nullptr;
     const uint8_t* RawL = nullptr;
     if (IRIsLZ) {
+      if (EnableInMemoryLZ_ && RawIRLen >= MinLZRawBytes_ &&
+          static_cast<uint64_t>(IRWireLen) * 100ULL <=
+              static_cast<uint64_t>(RawIRLen) * static_cast<uint64_t>(MaxLZCompPct_)) {
+        NeedAnyBlobPool = true;
+      }
       if (IRWireLen < sizeof(uint64_t)) {
         return false;
       }
@@ -6989,17 +7054,21 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
   if (Off != EntHdrSize || (!InlineIR && IROff != IRSize)) {
     return false;
   }
+  LastImportAudit_.Pass1ValidateMs =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TP10).count() / 1e6;
 
   // Pass 2: pre-size index/slot/pool capacity once (eliminates repeated 2x
   // rehash storms on 2K-6K imports — Z3 W470) and intern each unique blob ONCE
-  // in O(1) using reusable BlobHTScratch_ / LocalPoolScratch_.
+  // in O(1) using reusable BlobHTScratch_ / LocalPoolScratch_ — SKIPPING
+  // GuestBlobPool_ completely when no entry uses DirectLZ (Z3 W478)!
   ReserveIndexCapacityForBatch(EntryCount);
-  if (GuestBlobPool_.capacity() < GuestBlobPool_.size() + BlobCount) {
-    GuestBlobPool_.reserve(GuestBlobPool_.size() + BlobCount);
-  }
-  LocalPoolScratch_.assign(BlobCount, kInvalidSlotIdx);
+  auto TBI0 = std::chrono::steady_clock::now();
   auto& LocalPool = LocalPoolScratch_;
-  {
+  if (NeedAnyBlobPool) {
+    if (GuestBlobPool_.capacity() < GuestBlobPool_.size() + BlobCount) {
+      GuestBlobPool_.reserve(GuestBlobPool_.size() + BlobCount);
+    }
+    LocalPool.assign(BlobCount, kInvalidSlotIdx);
     const size_t NeedSlots = (GuestBlobPool_.size() + BlobCount + 16U) * 2U;
     size_t Cap = 64U;
     while (Cap < NeedSlots) { Cap <<= 1; }
@@ -7050,6 +7119,8 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
       LocalPool[B] = Found;
     }
   }
+  LastImportAudit_.BlobInternMs =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TBI0).count() / 1e6;
   Off = 0U;
   IROff = 0U;
   for (uint32_t I = 0U; I < EntryCount; ++I) {
@@ -7182,8 +7253,11 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
     EvictHotForSlot(Target);
     ReleaseGuestBlob(Slots_[Target].P1PoolIdx);
     ReleaseGuestBlob(Slots_[Target].P2PoolIdx);
+    auto TSC0 = std::chrono::steady_clock::now();
     if (!EnsureAlignedCapacity(S.CompactStorage, S.CompactCapacity, NeedBytes)) {
-      for (uint32_t B = 0U; B < BlobCount; ++B) { ReleaseGuestBlob(LocalPool[B]); }
+      if (NeedAnyBlobPool) {
+        for (uint32_t B = 0U; B < BlobCount; ++B) { ReleaseGuestBlob(LocalPool[B]); }
+      }
       ClearAndRecycle(Target, OldEntryPC);
       return false;
     }
@@ -7208,7 +7282,9 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
       if (IRIsLZ) {
         const size_t RawIRLen = static_cast<size_t>(EH.DataSize) + static_cast<size_t>(EH.ListSize);
         if (!DecompressLZ77Raw(IRWirePtr, IRWireLen, RawIRLen, InMemLZScratch_.get())) {
-          for (uint32_t B = 0U; B < BlobCount; ++B) { ReleaseGuestBlob(LocalPool[B]); }
+          if (NeedAnyBlobPool) {
+            for (uint32_t B = 0U; B < BlobCount; ++B) { ReleaseGuestBlob(LocalPool[B]); }
+          }
           ClearAndRecycle(Target, OldEntryPC);
           return false;
         }
@@ -7221,6 +7297,8 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
       Slots_[Target].InMemLZBytes = 0U;
       S.DataOffset = DataOff; S.ListOffset = ListOff;
     }
+    LastImportAudit_.SlotCopyMs +=
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TSC0).count() / 1e6;
     S.Data.reset(); S.DataCapacity = 0U;
     S.ListData.reset(); S.ListCapacity = 0U;
     S.GuestBytesSize = EH.Page1SpanBytes;
@@ -7358,6 +7436,7 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
     Dst.MetaView.ProducerMaxInstructions = S.ProducerMaxInstructions;
     Dst.MetaView.Payload.clear();
 
+    auto TII0 = std::chrono::steady_clock::now();
     EnsureIndexCapacity();
     if (!ReplacingExisting) {
       IndexInsert(Target);
@@ -7376,9 +7455,13 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
     }
     SetPcBloomBit(Dst.Key.EntryPC);
     SetPageBloomForKey(Dst.Key);
+    LastImportAudit_.IndexInsertMs +=
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TII0).count() / 1e6;
   }
-  for (uint32_t B = 0U; B < BlobCount; ++B) {
-    ReleaseGuestBlob(LocalPool[B]);
+  if (NeedAnyBlobPool) {
+    for (uint32_t B = 0U; B < BlobCount; ++B) {
+      ReleaseGuestBlob(LocalPool[B]);
+    }
   }
   if (OutImportedCount) {
     *OutImportedCount = static_cast<size_t>(EntryCount);

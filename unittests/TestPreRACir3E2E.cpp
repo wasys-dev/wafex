@@ -1118,6 +1118,7 @@ int main() {
         size_t Exact = 0;
         size_t TotalWasmBytes = 0;
         uint64_t TotalInsns = 0;
+        uint64_t FnvMixNs = 0;
         const uint64_t W0 = FEXCore::CPU::PhaseProfileNowNs();
         for (int Iter = 0; Iter < Iters; ++Iter) {
           for (size_t K = 0; K < OkIdx.size(); ++K) {
@@ -1127,7 +1128,9 @@ int main() {
                 MaxInsns, false, 4, /*EnableTailChaining=*/true, {},
                 Wafex::GuestIR::WasmAddressMode::Mem64Table64, false, false, EnableMB);
             if (R.Success && !R.WasmModuleBytes.empty()) {
+              const uint64_t FH0 = FEXCore::CPU::PhaseProfileNowNs();
               const uint64_t H = FnvMix(1469598103934665603ULL, R.WasmModuleBytes);
+              FnvMixNs += FEXCore::CPU::PhaseProfileNowNs() - FH0;
               if (Iter == 0) {
                 if (H == WarmHashes[K]) ++Exact;
                 Digest ^= H + 0x9e3779b97f4a7c15ULL + (Digest << 6) + (Digest >> 2);
@@ -1139,6 +1142,21 @@ int main() {
         }
         P.TotalNs = FEXCore::CPU::PhaseProfileNowNs() - W0;
         FEXCore::CPU::SetCompilePhaseProfile(nullptr);
+        const uint64_t TimedInnerNs =
+            P.SetupNs + P.BeforePreRAHookNs + P.AfterPreRAHookNs + P.PostIRChecksNs +
+            P.IrSetupAndScanNs + P.IrBlockPrePassNs + P.IrEmitLoopNs + P.FinalizeNs;
+        const double RegionGlueMs =
+            P.CompileRegionNs > TimedInnerNs ? (P.CompileRegionNs - TimedInnerNs) / 1e6 : 0.0;
+        const double FnvMixMs = FnvMixNs / 1e6;
+        const double CompileOnlyMs = P.CompileRegionNs / 1e6;
+        const double OuterResidMs = std::max(0.0, (P.TotalNs / 1e6) - CompileOnlyMs - FnvMixMs);
+        const double Accounted97Ms = (TimedInnerNs / 1e6) + RegionGlueMs + FnvMixMs;
+        std::printf(
+            "[AUDIT-W559-UNACCOUNTED] tag=%s total_ms=%.2f compile_only_ms=%.2f avg_compile_us=%.2f "
+            "accounted_ms=%.2f(%.1f%%) inner_ms=%.2f glue_build_ms=%.2f fnv_mix_ms=%.2f outer_resid_ms=%.2f\n",
+            Tag, P.TotalNs / 1e6, CompileOnlyMs, (CompileOnlyMs * 1e3) / std::max<size_t>(1, OkIdx.size() * Iters),
+            Accounted97Ms, 100.0 * Accounted97Ms / std::max(P.TotalNs / 1e6, 0.01),
+            TimedInnerNs / 1e6, RegionGlueMs, FnvMixMs, OuterResidMs);
 
         const double T = static_cast<double>(P.TotalNs);
         const uint64_t WP = P.PassX87Ns + P.PassVecNs + P.PassMemEffNs + P.PassSMCNs +
@@ -1521,6 +1539,10 @@ int main() {
           Sb.IrEmitMs, 100.0 * Sb.IrEmitMs / std::max(Sb.TotalMs, 0.01),
           Sb.FinalizeMs, 100.0 * Sb.FinalizeMs / std::max(Sb.TotalMs, 0.01),
           Sb.BlkHdrMs, Sb.OpLoopMs, Sb.EpilogueMs, Sb.HelpersMs, Sb.FinishMs);
+      std::printf(
+          "[PASS] Z2 W559 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=compile_region_glue z3_w478_folded=1 h3_w514_folded=1\n",
+          Ok276, Exact276, Funcs.size());
       // Z2 W558: Sub-profile ra_post (External/FEX) + ir_blkpre (wafex-owned deadflag_rmw + liveafter_ext).
       const double W558BlkPreOtherMs = std::max(0.0, Sb.IrBlkPreMs - (Sb.DeadFlagRmwMs + Sb.LiveAfterExtMs));
       std::printf(

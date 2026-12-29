@@ -291,6 +291,16 @@ struct DiffPCCollisionAudit {
   double AvgBucketAfter {0.0};
 };
 
+// Lightweight phase breakdown of the most recent ImportBatchBlobPoolLZ call (Z3 W478).
+struct ImportSplitAudit {
+  double HuffDecodeMs {0.0};
+  double HashMs {0.0};
+  double Pass1ValidateMs {0.0};
+  double BlobInternMs {0.0};
+  double SlotCopyMs {0.0};
+  double IndexInsertMs {0.0};
+};
+
 // Policy controlling which structurally proven PC-relative shapes are allowed
 // during different-PC frontend IR rebinding. Defaults preserve strict W436
 // conservatism; PIE exact-mode callers may opt into RIP-relative data refs
@@ -682,6 +692,7 @@ public:
     return R;
   }
   [[nodiscard]] DiffPCCollisionAudit GetDiffPCCollisionAudit() const;
+  [[nodiscard]] ImportSplitAudit GetLastImportSplitAudit() const noexcept { return LastImportAudit_; }
   void GetGuestBlobPoolStats(size_t& OutLiveBlobs, size_t& OutLiveBytes,
                              size_t& OutSlotCount) const noexcept;
   // Strict internal invariant check for leak audits & stress fuzzing (Z3 W462).
@@ -863,6 +874,7 @@ private:
   size_t MinLZRawBytes_ {0};
   uint8_t MaxLZCompPct_ {85};
   ExportWireMode ExportWireMode_ {ExportWireMode::MaxRatio};
+  mutable ImportSplitAudit LastImportAudit_ {};
   mutable std::unique_ptr<uint8_t[]> InMemLZScratch_ {};
   mutable size_t InMemLZScratchCap_ {0};
   mutable std::unique_ptr<uint8_t[]> InMemLZRawScratch_ {};

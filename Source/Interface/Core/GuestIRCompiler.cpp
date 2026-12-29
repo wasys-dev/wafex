@@ -1667,6 +1667,18 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     Result.Error = "FEXCore context initialization failed";
     return Result;
   }
+  struct CompileRegionProfGuard {
+    FEXCore::CPU::CompilePhaseProfile* Prof;
+    uint64_t T0;
+    ~CompileRegionProfGuard() {
+      if (Prof) {
+        Prof->CompileRegionNs += FEXCore::CPU::PhaseProfileNowNs() - T0;
+      }
+    }
+  };
+  FEXCore::CPU::CompilePhaseProfile* const RegionProf = FEXCore::CPU::ActiveCompilePhaseProfile();
+  const CompileRegionProfGuard RegionProfGuard {
+      RegionProf, RegionProf ? FEXCore::CPU::PhaseProfileNowNs() : 0};
 
   static const bool UseRelaxedFma = []() {
     const char* DisableFma = std::getenv("WAFEX_DISABLE_RELAXED_FMA");
@@ -1762,7 +1774,9 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       return Result;
     }
   }
-  const uint32_t BlockTypeIdx = Builder.GetOrAddType(CodeEmitter::BlockABIType());
+  // Z2 W559: Cache BlockABIType template instead of rebuilding FunctionType vectors per region.
+  static const CodeEmitter::FunctionType kBlockABIType = CodeEmitter::BlockABIType();
+  const uint32_t BlockTypeIdx = Builder.GetOrAddType(kBlockABIType);
 
   FEXCore::CPU::WasmSystemImports Imports {};
   Imports.DirectFlatGuestMemory = true;
@@ -1928,7 +1942,9 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   }
 
   GuestRegionSpec Spec {Code, CodeSize, BasePC, EntryPC, MaxInstructions, IsThumb};
-  Spec.LiveSpecGPRs.assign(LiveSpecGPRs.begin(), LiveSpecGPRs.end());
+  if (!LiveSpecGPRs.empty()) {
+    Spec.LiveSpecGPRs.assign(LiveSpecGPRs.begin(), LiveSpecGPRs.end());
+  }
   FEXCore::CPU::Wasm64IRCompileResult Compilation;
   Impl::DirectCallSite CallSite {};
   std::vector<uint8_t> PreRAPayload;
@@ -2517,7 +2533,10 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   // and TailCache.h, so hot MIC hit paths can drop the redundant `i64.eqz; br_if` epoch check.
   if (Compilation.PrivateGlobalCount == 0u) {
     const auto ModuleView = Builder.FinalizeWithGlobalsView({});
-    Result.WasmModuleBytes.assign(ModuleView.begin(), ModuleView.end());
+    Result.WasmModuleBytes.resize(ModuleView.size());
+    if (!ModuleView.empty()) {
+      std::memcpy(Result.WasmModuleBytes.data(), ModuleView.data(), ModuleView.size());
+    }
   } else {
     // Z2 W533: Grow-only PrivateGlobals template (every entry is identical sentinel 0x100000000).
     thread_local std::vector<CodeEmitter::ModuleBuilder::GlobalDef> PrivateGlobals;
@@ -2528,7 +2547,10 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     const auto ModuleView = Builder.FinalizeWithGlobalsView(
         std::span<const CodeEmitter::ModuleBuilder::GlobalDef>(
             PrivateGlobals.data(), Compilation.PrivateGlobalCount));
-    Result.WasmModuleBytes.assign(ModuleView.begin(), ModuleView.end());
+    Result.WasmModuleBytes.resize(ModuleView.size());
+    if (!ModuleView.empty()) {
+      std::memcpy(Result.WasmModuleBytes.data(), ModuleView.data(), ModuleView.size());
+    }
   }
   if (CacheActive) {
     (void)BlockCache.Store(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(Arch), Result.WasmModuleBytes);
@@ -2848,7 +2870,9 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
       return Result;
     }
   }
-  const uint32_t BlockTypeIdx = Builder.GetOrAddType(CodeEmitter::BlockABIType());
+  // Z2 W559: Cache BlockABIType template instead of rebuilding FunctionType vectors per region.
+  static const CodeEmitter::FunctionType kBlockABIType = CodeEmitter::BlockABIType();
+  const uint32_t BlockTypeIdx = Builder.GetOrAddType(kBlockABIType);
   if (EnableTailChaining) {
     if (!Builder.TryImportTable("env", "__indirect_function_table", 0)) {
       Result.Error = "Failed to import shared table";
