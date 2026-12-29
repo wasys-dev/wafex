@@ -467,6 +467,8 @@ struct GuestIRCompiler::Impl {
     uint64_t Lookups {0}, Hits {0}, Misses {0}, Skipped {0}, Decodes {0};
     uint64_t Recorded {0}, RecordRejects {0}, Imported {0}, ImportFailed {0};
     uint64_t VerifyExact {0}, VerifyMismatch {0};
+    uint64_t DiagMaskNonZero {0};
+    std::string DiagRejHist;
     double ImportMs {0.0}, LookupMs {0.0}, FrontendMs {0.0}, ExportMs {0.0};
     size_t WireBytes {0};
   } Reuse;
@@ -555,12 +557,17 @@ struct GuestIRCompiler::Impl {
       Reuse.ExportMs = ReuseMsSince(T0);
     }
     if (!Reuse.StatsPath.empty()) {
+      const auto Aud = Reuse.Session->GetDiffPCCollisionAudit();
+      const auto Sum = Reuse.Session->GetReuseVsInstallSummary();
       if (FILE* F = std::fopen(Reuse.StatsPath.c_str(), "a")) {
         std::fprintf(F,
                      "WAFEX_FRONTEND_REUSE pid=%ld lookups=%llu hits=%llu misses=%llu skipped=%llu decodes=%llu "
                      "recorded=%llu record_rejects=%llu imported=%llu import_failed=%llu import_ms=%.3f lookup_ms=%.3f "
                      "frontend_ms=%.3f export_ms=%.3f wire_bytes=%zu size=%zu cap=%zu evictions=%llu "
-                     "verify_exact=%llu verify_mismatch=%llu inv_ok=%d\n",
+                     "verify_exact=%llu verify_mismatch=%llu inv_ok=%d "
+                     "prefix_idx=%zu t0=%zu t1=%zu t2=%zu t3=%zu probes=%llu page_cross=%llu rebind_decl=%llu "
+                     "sum_lk=%llu sum_same=%llu sum_diff=%llu sum_miss=%llu sum_decl=%llu "
+                     "diag_mask_nz=%llu diag_rej_hist=%s\n",
                      static_cast<long>(::getpid()),
                      static_cast<unsigned long long>(Reuse.Lookups), static_cast<unsigned long long>(Reuse.Hits),
                      static_cast<unsigned long long>(Reuse.Misses), static_cast<unsigned long long>(Reuse.Skipped),
@@ -572,7 +579,18 @@ struct GuestIRCompiler::Impl {
                      static_cast<unsigned long long>(Reuse.Session->CacheStats().Evictions),
                      static_cast<unsigned long long>(Reuse.VerifyExact),
                      static_cast<unsigned long long>(Reuse.VerifyMismatch),
-                     Reuse.Session->VerifyInternalInvariants() ? 1 : 0);
+                     Reuse.Session->VerifyInternalInvariants() ? 1 : 0,
+                     Aud.PrefixIndexSize, Aud.TierCounts[0], Aud.TierCounts[1], Aud.TierCounts[2], Aud.TierCounts[3],
+                     static_cast<unsigned long long>(Aud.DiffPCProbes),
+                     static_cast<unsigned long long>(Aud.PageCrossRejects),
+                     static_cast<unsigned long long>(Aud.RebindDeclines),
+                     static_cast<unsigned long long>(Sum.LookupAttempts),
+                     static_cast<unsigned long long>(Sum.SamePCHits),
+                     static_cast<unsigned long long>(Sum.DiffPCHits),
+                     static_cast<unsigned long long>(Sum.ContentOrOptionMisses),
+                     static_cast<unsigned long long>(Sum.RebindDeclines),
+                     static_cast<unsigned long long>(Reuse.DiagMaskNonZero),
+                     Reuse.DiagRejHist.empty() ? "none" : Reuse.DiagRejHist.c_str());
         std::fclose(F);
       }
     }
@@ -943,6 +961,20 @@ struct GuestIRCompiler::Impl {
         ++Reuse.Decodes;
         Reuse.FrontendMs += ReuseMsSince(ReuseFe0);
         if (Reuse.Write && Thread->FrontendDecoder) {
+          if (!Reuse.StatsPath.empty()) {
+            const FrontendPCRebindPolicy DPol {true, EnableMultiblock, false};
+            const auto DRep = AnalyzeFrontendPCRebindabilityWithPolicy(*Generated.IRView, Region.EntryPC, DPol);
+            if (DRep.Rebindable) {
+              ++Reuse.DiagMaskNonZero;
+            }
+            if (!Reuse.DiagRejHist.empty()) { Reuse.DiagRejHist += ","; }
+            Reuse.DiagRejHist += std::to_string(static_cast<int>(DRep.RejectReason)) +
+                                 ":c" + std::to_string(DRep.NumCallExits) +
+                                 ":r" + std::to_string(DRep.NumReturnExits) +
+                                 ":i" + std::to_string(DRep.NumIndirectExits) +
+                                 ":d" + std::to_string(DRep.NumDirectExitTargets) +
+                                 ":e" + std::to_string(DRep.NumEntrypointOffsets);
+          }
           const auto Sp = ComputeExactDecodedPageSpans(
               Thread->FrontendDecoder.get(), ReuseP1, 4096U, ReuseHasP2,
               ReuseHasP2 ? (ReuseP1 + 4096ULL) : 0ULL, ReuseHasP2 ? 4096U : 0U, false);

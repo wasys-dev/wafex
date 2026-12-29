@@ -140,7 +140,10 @@ function launch(label, elf, reuseEnv) {
     `decodes=${n('decodes')} recorded=${n('recorded')} record_rejects=${n('record_rejects')} imported=${n('imported')} ` +
     `import_failed=${n('import_failed')} import_ms=${n('import_ms')} lookup_ms=${n('lookup_ms')} frontend_ms=${n('frontend_ms')} ` +
     `export_ms=${n('export_ms')} wire_bytes=${n('wire_bytes')} size=${n('size')} cap=${n('cap')} evictions=${n('evictions')} ` +
-    `verify_exact=${n('verify_exact')} verify_mismatch=${n('verify_mismatch')} inv_ok=${n('inv_ok')}`);
+    `verify_exact=${n('verify_exact')} verify_mismatch=${n('verify_mismatch')} inv_ok=${n('inv_ok')}` +
+    (reuse.prefix_idx !== undefined
+      ? ` prefix_idx=${reuse.prefix_idx} t=${reuse.t0}/${reuse.t1}/${reuse.t2}/${reuse.t3} probes=${reuse.probes} page_cross=${reuse.page_cross} rebind_decl=${reuse.rebind_decl} diag_mask_nz=${reuse.diag_mask_nz} diag=${reuse.diag_rej_hist}`
+      : ''));
   if (r.status !== 0) {
     process.stderr.write(r.stderr || '');
   }
