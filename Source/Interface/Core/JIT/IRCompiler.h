@@ -583,14 +583,14 @@ namespace Wasm64 {
     WasmPrivateGlobalMICTracker* PrivateGlobalMIC = nullptr;
     std::optional<uint64_t> LastConstantRIP {};
     std::optional<uint64_t> LastConstantArm64SyscallNr {};
-    std::array<uint64_t, Wasm64AllocatedGPRCount> KnownGPRConstants {};
-    std::array<uint64_t, Wasm64FixedGPRCount> KnownFixedGPRConstants {};
+    std::array<uint64_t, Wasm64AllocatedGPRCount> KnownGPRConstants;
+    std::array<uint64_t, Wasm64FixedGPRCount> KnownFixedGPRConstants;
     uint32_t KnownGPRConstMask = 0;
     uint32_t KnownFixedGPRConstMask = 0;
     WasmReadOnlyMemoryReader ReadOnlyMemory {};
     fextl::vector<uint64_t>* ExtraCodePages = nullptr;
-    std::array<uint64_t, Wasm64AllocatedGPRCount> KnownReadOnlyBasePage {};
-    std::array<uint64_t, Wasm64FixedGPRCount> KnownFixedReadOnlyBasePage {};
+    std::array<uint64_t, Wasm64AllocatedGPRCount> KnownReadOnlyBasePage;
+    std::array<uint64_t, Wasm64FixedGPRCount> KnownFixedReadOnlyBasePage;
     uint32_t KnownROBasePageMask = 0;
     uint32_t KnownFixedROBasePageMask = 0;
     // H2-w362: BB-local zero-extended i32 GPR tracking (strictly cleared on any
@@ -739,7 +739,7 @@ namespace Wasm64 {
     uint32_t BlockStoreBaseCount = 0;
     std::array<uint32_t, 8> BlockWriteSlot1Locals {};
     uint32_t BlockWriteSlot1Count = 0;
-    std::array<uint32_t, 64> RegBaseLocals {};
+    std::array<uint32_t, 64> RegBaseLocals;
 
     void ResetBlockMruHints() noexcept {
       VerifiedAlign16BaseKey = 0;
@@ -1013,8 +1013,8 @@ namespace Wasm64 {
         Fast = 1,
         Slow = 2,
       };
-      std::array<int32_t, 16> Offsets {};
-      std::array<IR::Ref, 16> ElidedAlignNodes {};
+      std::array<int32_t, 16> Offsets;
+      std::array<IR::Ref, 16> ElidedAlignNodes;
       uint32_t ElidedAlignCount {};
       uint32_t WriteMask {};
       uint32_t StreamMask {};

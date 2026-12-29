@@ -14,11 +14,112 @@
 #include "Interface/Core/TailCache.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <signal.h>
 #include <span>
+#include <type_traits>
 
 namespace FEXCore::CPU::Wasm64 {
 using OpPair = std::pair<IR::Ref, const IR::IROp_Header*>;
+
+template<typename T>
+struct RawPodBuf {
+  static_assert(std::is_trivially_copyable_v<T>);
+  T* Ptr = nullptr;
+  size_t Len = 0;
+  size_t Cap = 0;
+
+  RawPodBuf() = default;
+  ~RawPodBuf() {
+    std::free(Ptr);
+  }
+  RawPodBuf(const RawPodBuf& Other) {
+    assign_from(Other);
+  }
+  RawPodBuf& operator=(const RawPodBuf& Other) {
+    if (this != &Other) {
+      assign_from(Other);
+    }
+    return *this;
+  }
+  RawPodBuf(RawPodBuf&& Other) noexcept
+    : Ptr(Other.Ptr), Len(Other.Len), Cap(Other.Cap) {
+    Other.Ptr = nullptr;
+    Other.Len = 0;
+    Other.Cap = 0;
+  }
+  RawPodBuf& operator=(RawPodBuf&& Other) noexcept {
+    if (this != &Other) {
+      std::free(Ptr);
+      Ptr = Other.Ptr;
+      Len = Other.Len;
+      Cap = Other.Cap;
+      Other.Ptr = nullptr;
+      Other.Len = 0;
+      Other.Cap = 0;
+    }
+    return *this;
+  }
+
+  void reset_size(size_t N) {
+    if (__builtin_expect(N > Cap, 0)) {
+      std::free(Ptr);
+      Cap = std::max(N, size_t {64});
+      Ptr = static_cast<T*>(std::malloc(Cap * sizeof(T)));
+      if (Ptr == nullptr) {
+        std::abort();
+      }
+    }
+    Len = N;
+  }
+  void clear() noexcept {
+    Len = 0;
+  }
+  void assign_from(const RawPodBuf& Other) {
+    reset_size(Other.Len);
+    if (Other.Len != 0) {
+      std::memcpy(Ptr, Other.Ptr, Other.Len * sizeof(T));
+    }
+  }
+  void trim_or_clear(size_t MaxCap = 65536) noexcept {
+    if (Cap > MaxCap) {
+      std::free(Ptr);
+      Ptr = nullptr;
+      Cap = 0;
+    }
+    Len = 0;
+  }
+  void swap(RawPodBuf& Other) noexcept {
+    std::swap(Ptr, Other.Ptr);
+    std::swap(Len, Other.Len);
+    std::swap(Cap, Other.Cap);
+  }
+  size_t size() const noexcept {
+    return Len;
+  }
+  bool empty() const noexcept {
+    return Len == 0;
+  }
+  T& operator[](size_t I) noexcept {
+    return Ptr[I];
+  }
+  const T& operator[](size_t I) const noexcept {
+    return Ptr[I];
+  }
+  T* begin() noexcept {
+    return Ptr;
+  }
+  T* end() noexcept {
+    return Ptr + Len;
+  }
+  const T* begin() const noexcept {
+    return Ptr;
+  }
+  const T* end() const noexcept {
+    return Ptr + Len;
+  }
+};
 
 [[nodiscard]] inline bool IsBlockTerminator(IR::IROps Op) noexcept {
   return Op == IR::IROps::OP_JUMP || Op == IR::IROps::OP_CONDJUMP ||
@@ -113,6 +214,7 @@ struct CompileScratch {
   fextl::vector<uint32_t> BlockMemOpCount;
   // H2 W264b: pre-scan guard flags & hoisted IR_emit_blocks_and_ops vectors
   fextl::vector<uint32_t> BlockStoreOpCount;
+  fextl::vector<uint8_t> BlockHasTsoLoadStore;
   fextl::vector<uint8_t> BlockHasMaskedVecOp;
   fextl::vector<uint8_t> BlockHasNZCVSelect;
   fextl::vector<uint32_t> BlockPredCount;
@@ -121,7 +223,7 @@ struct CompileScratch {
   fextl::vector<size_t> TailProbeRelocs;
   fextl::vector<std::optional<LoweringContext::FusedNZCVSelectInfo>> FusedNZCVSelects;
   // H2 W268: hoist remaining per-block and per-region IR_emit_blocks_and_ops scratch vectors
-  fextl::vector<uint32_t> LiveAfterGpr;
+  RawPodBuf<uint32_t> LiveAfterGpr;
   fextl::vector<int8_t> ElideExtLoad;
   fextl::vector<GuestRegisterMask> BlockDirtyRegisters;
   fextl::vector<fextl::vector<LoweringContext::EntryPointTarget>> BlockReturnTargets;
@@ -182,6 +284,7 @@ struct CompileScratch {
     ResetVec(ExitConstRIPs);
     ResetVec(BlockMemOpCount);
     ResetVec(BlockStoreOpCount);
+    ResetVec(BlockHasTsoLoadStore);
     ResetVec(BlockHasMaskedVecOp);
     ResetVec(BlockHasNZCVSelect);
     ResetVec(BlockPredCount);
@@ -189,7 +292,7 @@ struct CompileScratch {
     ResetVec(SelfReturnCallRelocs);
     ResetVec(TailProbeRelocs);
     ResetVec(FusedNZCVSelects);
-    ResetVec(LiveAfterGpr);
+    LiveAfterGpr.trim_or_clear(kVecCapLimit);
     ResetVec(ElideExtLoad);
     ResetVec(BlockDirtyRegisters);
     if (BlockReturnTargets.capacity() > kVecCapLimit) {
@@ -9401,6 +9504,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   BlockMemOpCount.assign(Blocks.size(), 0);
   auto& BlockStoreOpCount = Scratch.BlockStoreOpCount;
   BlockStoreOpCount.assign(Blocks.size(), 0);
+  auto& BlockHasTsoLoadStore = Scratch.BlockHasTsoLoadStore;
+  BlockHasTsoLoadStore.assign(Blocks.size(), 0);
   auto& BlockHasMaskedVecOp = Scratch.BlockHasMaskedVecOp;
   BlockHasMaskedVecOp.assign(Blocks.size(), 0);
   auto& BlockHasNZCVSelect = Scratch.BlockHasNZCVSelect;
@@ -9516,14 +9621,20 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         break;
       }
       case IR::IROps::OP_LOADMEMTSO:
+        ++GuestMemOpCount;
+        ++BlockMemOpCount[BlockIdx];
+        RecordFastMemKind(false, IROp->Size);
+        break;
       case IR::IROps::OP_WASMLOADMEMTSO:
         ++GuestMemOpCount;
         ++BlockMemOpCount[BlockIdx];
+        BlockHasTsoLoadStore[BlockIdx] |= 1u;
         RecordFastMemKind(false, IROp->Size);
         break;
       case IR::IROps::OP_STOREMEMTSO:
         ++GuestMemOpCount;
         ++BlockMemOpCount[BlockIdx];
+        BlockHasTsoLoadStore[BlockIdx] |= 2u;
         RecordFastMemKind(true, IROp->Size);
         break;
       case IR::IROps::OP_STOREMEMPAIR:
@@ -14016,13 +14127,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   thread_local std::vector<uint8_t> MruB0SavedColdEdgeReplayMasks;
   thread_local fextl::vector<int8_t> MruB0SavedElideExtLoad;
   thread_local fextl::vector<std::optional<Wasm64::LoweringContext::FusedNZCVSelectInfo>> MruB0SavedFusedNZCVSelects;
-  thread_local fextl::vector<uint32_t> MruB0SavedLiveAfterGpr;
+  thread_local RawPodBuf<uint32_t> MruB0SavedLiveAfterGpr;
   CompileScratch::ResetVec(MruB0SavedDeadFlagDowngrade);
   CompileScratch::ResetVec(MruB0SavedColdLoadFlagReplays);
   CompileScratch::ResetVec(MruB0SavedColdEdgeReplayMasks);
   CompileScratch::ResetVec(MruB0SavedElideExtLoad);
   CompileScratch::ResetVec(MruB0SavedFusedNZCVSelects);
-  CompileScratch::ResetVec(MruB0SavedLiveAfterGpr);
+  MruB0SavedLiveAfterGpr.trim_or_clear(CompileScratch::kVecCapLimit);
   uint32_t ActiveMruLoadBlockIndex = UINT32_MAX;
   uint64_t MruB1StartGuestRIP = 0;
   bool MruB1StartPendingRIP = false;
@@ -14063,6 +14174,37 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   thread_local fextl::vector<int8_t> SuccFaultFlagsCache;
   CompileScratch::ResetVec(SuccFaultFlagsCache);
   SuccFaultFlagsCache.assign(Blocks.size(), -1);
+  thread_local std::vector<std::optional<Wasm64::LoweringContext::ColdLoadFlagReplayState>> ColdLoadFlagReplays;
+  thread_local std::vector<uint8_t> ColdEdgeReplayMasks;
+  thread_local fextl::vector<uint8_t> IsRmwPairedLoad;
+  thread_local fextl::vector<uint8_t> IsRmwPairedStore;
+  thread_local std::vector<uint8_t> IsColdReplayProducer;
+  thread_local RawPodBuf<uint32_t> CachedOpReadMasks;
+  thread_local RawPodBuf<uint32_t> CachedOpDefMasks;
+  thread_local fextl::vector<uint32_t> BackwardTargets;
+  thread_local fextl::vector<int32_t> BackwardIdx;
+  thread_local fextl::vector<uint32_t> TableDepths;
+  thread_local fextl::vector<uint8_t> SlowAlignSkip;
+  thread_local fextl::vector<uint8_t> FastAlignSkip;
+  thread_local fextl::vector<uint8_t> SavedCurDeadFlagSkip;
+  CompileScratch::ResetVec(ColdLoadFlagReplays);
+  CompileScratch::ResetVec(ColdEdgeReplayMasks);
+  CompileScratch::ResetVec(IsRmwPairedLoad);
+  CompileScratch::ResetVec(IsRmwPairedStore);
+  CompileScratch::ResetVec(IsColdReplayProducer);
+  CachedOpReadMasks.trim_or_clear(CompileScratch::kVecCapLimit);
+  CachedOpDefMasks.trim_or_clear(CompileScratch::kVecCapLimit);
+  CompileScratch::ResetVec(BackwardTargets);
+  CompileScratch::ResetVec(BackwardIdx);
+  CompileScratch::ResetVec(TableDepths);
+  CompileScratch::ResetVec(SlowAlignSkip);
+  CompileScratch::ResetVec(FastAlignSkip);
+  CompileScratch::ResetVec(SavedCurDeadFlagSkip);
+  bool ColdLoadFlagReplaysDirty = false;
+  bool ColdEdgeReplayMasksDirty = false;
+  bool IsRmwPairedLoadDirty = false;
+  bool IsRmwPairedStoreDirty = false;
+  bool IsColdReplayProducerDirty = false;
   for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
     const auto& Block = Blocks[BlockIndex];
     const bool IsMruHeaderStart = MruPlans[BlockIndex].has_value();
@@ -14521,17 +14663,25 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
     std::optional<size_t> DeferredSyscallRipStoreIdx;
     auto& DeadFlagSkip = Scratch.DeadFlagSkip;
-    thread_local std::vector<std::optional<Wasm64::LoweringContext::ColdLoadFlagReplayState>> ColdLoadFlagReplays;
-    thread_local std::vector<uint8_t> ColdEdgeReplayMasks;
     auto& DeadFlagDowngrade = Scratch.DeadFlagDowngrade;
     DeadFlagSkip.clear();
     DeadFlagDowngrade.clear();
-    CompileScratch::ResetVec(ColdLoadFlagReplays);
-    CompileScratch::ResetVec(ColdEdgeReplayMasks);
-    thread_local fextl::vector<uint8_t> IsRmwPairedLoad;
-    thread_local fextl::vector<uint8_t> IsRmwPairedStore;
-    CompileScratch::ResetVec(IsRmwPairedLoad);
-    CompileScratch::ResetVec(IsRmwPairedStore);
+    if (__builtin_expect(ColdLoadFlagReplaysDirty, 0)) {
+      ColdLoadFlagReplays.clear();
+      ColdLoadFlagReplaysDirty = false;
+    }
+    if (__builtin_expect(ColdEdgeReplayMasksDirty, 0)) {
+      ColdEdgeReplayMasks.clear();
+      ColdEdgeReplayMasksDirty = false;
+    }
+    if (__builtin_expect(IsRmwPairedLoadDirty, 0)) {
+      IsRmwPairedLoad.clear();
+      IsRmwPairedLoadDirty = false;
+    }
+    if (__builtin_expect(IsRmwPairedStoreDirty, 0)) {
+      IsRmwPairedStore.clear();
+      IsRmwPairedStoreDirty = false;
+    }
 #if defined(WAFEX_SNAPSHOT_COMPILER)
     // H1-w239b: Pre-scan each guest instruction in this block for split
     // multi-store sequences sharing a base address (256-bit VMOVDQU/VMOVUPS
@@ -14585,7 +14735,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
         Groups.clear();
       };
-      for (auto [ScanNode, ScanOp] : IR.GetCode(Block.Node)) {
+      for (auto [ScanNode, ScanOp] : BlockFullOps(BlockIndex)) {
         if (ScanOp->Op == IR::IROps::OP_GUESTOPCODE) {
           FlushGroups();
           continue;
@@ -14723,7 +14873,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         PendingLoadPairSafe = false;
       };
 
-      for (auto [ScanNode, ScanOp] : IR.GetCode(Block.Node)) {
+      for (auto [ScanNode, ScanOp] : BlockFullOps(BlockIndex)) {
         if (ScanOp->Op == IR::IROps::OP_GUESTOPCODE) {
           ResetMaskedWindow();
           continue;
@@ -15062,7 +15212,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       // scalar GPR RMW pairs (OP_WASMLOADMEMTSO + OP_STOREMEMTSO). Keep prior
       // flags live across RMW loads so #PF at RMW_PC commits exact prefix flags.
 #if defined(WAFEX_SNAPSHOT_COMPILER)
-      if (memory_snapshot() && !isolated_rmw()) {
+      if (memory_snapshot() && !isolated_rmw() && (BlockHasTsoLoadStore[BlockIndex] & 3u) == 3u) {
         std::optional<size_t> PendingLoadIdx;
         IR::OpSize PendingLoadSize = IR::OpSize::i8Bit;
         bool InsnHasOtherMem = false;
@@ -15105,10 +15255,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                 KOp->Size == PendingLoadSize) {
               if (IsRmwPairedLoad.size() <= *PendingLoadIdx) {
                 IsRmwPairedLoad.resize(BlockOps.size(), 0);
+                IsRmwPairedLoadDirty = true;
               }
               IsRmwPairedLoad[*PendingLoadIdx] = 1;
               if (IsRmwPairedStore.size() <= K) {
                 IsRmwPairedStore.resize(BlockOps.size(), 0);
+                IsRmwPairedStoreDirty = true;
               }
               IsRmwPairedStore[K] = 1;
             }
@@ -15128,6 +15280,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       if (memory_snapshot() && BlockIndex < BlockColdEdgeFlagReplays.size() &&
           BlockColdEdgeFlagReplays[BlockIndex].has_value()) {
         ColdEdgeReplayMasks.assign(BlockOps.size(), 0);
+        ColdEdgeReplayMasksDirty = true;
         uint8_t M = BlockColdEdgeFlagReplays[BlockIndex]->MissingMask;
         for (size_t Fwd = 0; Fwd < BlockOps.size() && M != 0; ++Fwd) {
           const auto* H = BlockOps[Fwd].second;
@@ -15176,8 +15329,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
       }
 #endif
-      thread_local std::vector<uint8_t> IsColdReplayProducer;
-      CompileScratch::ResetVec(IsColdReplayProducer);
+      if (__builtin_expect(IsColdReplayProducerDirty, 0)) {
+        IsColdReplayProducer.clear();
+        IsColdReplayProducerDirty = false;
+      }
       auto TryMatchColdLoadFlagReplay = [&](size_t LoadIdx) -> std::optional<Wasm64::LoweringContext::ColdLoadFlagReplayState> {
 #if defined(WAFEX_SNAPSHOT_COMPILER)
         if (!memory_snapshot() || isolated_rmw()) {
@@ -15318,6 +15473,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             }
             if (IsColdReplayProducer.size() <= Scan) {
               IsColdReplayProducer.resize(BlockOps.size(), 0);
+              IsColdReplayProducerDirty = true;
             }
             IsColdReplayProducer[Scan] = 1;
             return St;
@@ -15617,6 +15773,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             if (auto R = TryMatchColdLoadFlagReplay(Rev)) {
               if (ColdLoadFlagReplays.size() <= Rev) {
                 ColdLoadFlagReplays.resize(BlockOps.size());
+                ColdLoadFlagReplaysDirty = true;
               }
               ColdLoadFlagReplays[Rev] = *R;
             } else {
@@ -15670,6 +15827,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             if (auto R = TryMatchColdLoadFlagReplay(Rev)) {
               if (ColdLoadFlagReplays.size() <= Rev) {
                 ColdLoadFlagReplays.resize(BlockOps.size());
+                ColdLoadFlagReplaysDirty = true;
               }
               ColdLoadFlagReplays[Rev] = *R;
             } else {
@@ -16116,15 +16274,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         DeferredReadGprMask |= MruColdLiveIn;
       }
 
-      LiveAfterGpr.assign(BlockOps.size(), ~0u);
+      LiveAfterGpr.reset_size(BlockOps.size());
       const bool RunElideExtLoad = CacheExtGPR && BlockHasGprLoadContext[BlockIndex] != 0;
-      thread_local fextl::vector<uint32_t> CachedOpReadMasks;
-      thread_local fextl::vector<uint32_t> CachedOpDefMasks;
       if (RunElideExtLoad) {
-        CompileScratch::ResetVec(CachedOpReadMasks);
-        CompileScratch::ResetVec(CachedOpDefMasks);
-        CachedOpReadMasks.resize(BlockOps.size());
-        CachedOpDefMasks.resize(BlockOps.size());
+        CachedOpReadMasks.reset_size(BlockOps.size());
+        CachedOpDefMasks.reset_size(BlockOps.size());
       }
       uint32_t Live = (BlockIndex < TempGPRLiveOut.size() ? TempGPRLiveOut[BlockIndex] : ~0u) | DeferredReadGprMask;
       for (size_t Rev = BlockOps.size(); Rev-- > 0;) {
@@ -16921,20 +17075,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
           }
         };
-        thread_local fextl::vector<uint32_t> BackwardTargets;
-        if (BackwardTargets.capacity() > CompileScratch::kVecCapLimit) {
-          fextl::vector<uint32_t>().swap(BackwardTargets);
-        }
         BackwardTargets.clear();
-        thread_local fextl::vector<int32_t> BackwardIdx;
-        if (BackwardIdx.capacity() > CompileScratch::kVecCapLimit) {
-          fextl::vector<int32_t>().swap(BackwardIdx);
-        }
         BackwardIdx.assign(*Context.NextBlockIndex, -1);
-        thread_local fextl::vector<uint32_t> TableDepths;
-        if (TableDepths.capacity() > CompileScratch::kVecCapLimit) {
-          fextl::vector<uint32_t>().swap(TableDepths);
-        }
         TableDepths.clear();
         bool HasMiss = false;
         for (const uint32_t TargetBlock : DirectJumpTable->TargetBlocks) {
@@ -20309,10 +20451,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                   }
                 }
               };
-              thread_local fextl::vector<uint8_t> SlowAlignSkip;
-              thread_local fextl::vector<uint8_t> FastAlignSkip;
-              CompileScratch::ResetVec(SlowAlignSkip);
-              CompileScratch::ResetVec(FastAlignSkip);
+              SlowAlignSkip.clear();
+              FastAlignSkip.clear();
               BuildSpanAlignSkipMask(false, SlowAlignSkip);
               BuildSpanAlignSkipMask(true, FastAlignSkip);
 
@@ -20706,7 +20846,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       MruB0SavedColdEdgeReplayMasks.assign(ColdEdgeReplayMasks.begin(), ColdEdgeReplayMasks.end());
       MruB0SavedElideExtLoad.assign(ElideExtLoad.begin(), ElideExtLoad.end());
       MruB0SavedFusedNZCVSelects.assign(FusedNZCVSelects.begin(), FusedNZCVSelects.end());
-      MruB0SavedLiveAfterGpr.assign(LiveAfterGpr.begin(), LiveAfterGpr.end());
+      MruB0SavedLiveAfterGpr.assign_from(LiveAfterGpr);
     }
     if (ActiveMruPlan.has_value() && BlockIndex == ActiveMruPlan->LastBlock) {
       const ZeroCallMruLoopPlan Plan = *ActiveMruPlan;
@@ -20751,8 +20891,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Context.VerifiedSpan2BaseRaw = 0;
           Context.VerifiedSpan2DeltaLocal = UINT32_MAX;
           const auto SavedCurOps = BlockOps;
-          thread_local fextl::vector<uint8_t> SavedCurDeadFlagSkip;
-          CompileScratch::ResetVec(SavedCurDeadFlagSkip);
           SavedCurDeadFlagSkip.assign(DeadFlagSkip.begin(), DeadFlagSkip.end());
           const auto SavedCurCoalescedNTCount = CoalescedNTCount;
           DeadFlagSkip =
@@ -20767,6 +20905,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             std::swap(DeferredCondTail, MruB0SavedDeferredCondTail);
             std::swap(ColdLoadFlagReplays, MruB0SavedColdLoadFlagReplays);
             std::swap(ColdEdgeReplayMasks, MruB0SavedColdEdgeReplayMasks);
+            ColdLoadFlagReplaysDirty = true;
+            ColdEdgeReplayMasksDirty = true;
             std::swap(ElideExtLoad, MruB0SavedElideExtLoad);
             std::swap(FusedNZCVSelects, MruB0SavedFusedNZCVSelects);
             std::swap(LiveAfterGpr, MruB0SavedLiveAfterGpr);
@@ -20790,6 +20930,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             std::swap(DeferredCondTail, MruB0SavedDeferredCondTail);
             std::swap(ColdLoadFlagReplays, MruB0SavedColdLoadFlagReplays);
             std::swap(ColdEdgeReplayMasks, MruB0SavedColdEdgeReplayMasks);
+            ColdLoadFlagReplaysDirty = true;
+            ColdEdgeReplayMasksDirty = true;
             std::swap(ElideExtLoad, MruB0SavedElideExtLoad);
             std::swap(FusedNZCVSelects, MruB0SavedFusedNZCVSelects);
             std::swap(LiveAfterGpr, MruB0SavedLiveAfterGpr);

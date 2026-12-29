@@ -3,8 +3,8 @@
 $info$
 tags: backend|wasm64
 desc: Growable byte buffer with inline LEB128 emission. Hot path is append-only
-writes into a reserved vector, matching the low-branch/low-overhead philosophy
-of FEX's CodeEmitter Buffer.
+raw-pointer writes into a reserved buffer, avoiding std::vector resize/push_back
+overhead and zero-fills on hot Wasm emission.
 $end_info$
 */
 
@@ -12,41 +12,112 @@ $end_info$
 
 #include <FEXCore/fextl/vector.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <utility>
 
 namespace CodeEmitter {
 
 class CodeBuffer {
 public:
-  void Reserve(size_t Size) {
-    const size_t CurrentSize = Data.size();
-    const size_t MaxSize = Data.max_size();
-    if (Size > MaxSize - CurrentSize) {
-      Data.reserve(MaxSize);
-      return;
+  CodeBuffer() = default;
+
+  ~CodeBuffer() {
+    std::free(Buf);
+  }
+
+  CodeBuffer(const CodeBuffer& Other) {
+    if (Other.Len != 0) {
+      Buf = static_cast<uint8_t*>(std::malloc(Other.Len));
+      if (Buf == nullptr) {
+        std::abort();
+      }
+      std::memcpy(Buf, Other.Buf, Other.Len);
+      Len = Other.Len;
+      Cap = Other.Len;
     }
-    Data.reserve(CurrentSize + Size);
+  }
+
+  CodeBuffer& operator=(const CodeBuffer& Other) {
+    if (this == &Other) {
+      return *this;
+    }
+    Len = 0;
+    if (Other.Len != 0) {
+      if (Other.Len > Cap) {
+        std::free(Buf);
+        Buf = static_cast<uint8_t*>(std::malloc(Other.Len));
+        if (Buf == nullptr) {
+          std::abort();
+        }
+        Cap = Other.Len;
+      }
+      std::memcpy(Buf, Other.Buf, Other.Len);
+      Len = Other.Len;
+    }
+    return *this;
+  }
+
+  CodeBuffer(CodeBuffer&& Other) noexcept
+    : Buf(Other.Buf), Len(Other.Len), Cap(Other.Cap) {
+    Other.Buf = nullptr;
+    Other.Len = 0;
+    Other.Cap = 0;
+  }
+
+  CodeBuffer& operator=(CodeBuffer&& Other) noexcept {
+    if (this == &Other) {
+      return *this;
+    }
+    std::free(Buf);
+    Buf = Other.Buf;
+    Len = Other.Len;
+    Cap = Other.Cap;
+    Other.Buf = nullptr;
+    Other.Len = 0;
+    Other.Cap = 0;
+    return *this;
+  }
+
+  void Reserve(size_t Size) {
+    constexpr size_t MaxSize = std::numeric_limits<size_t>::max();
+    if (Size > MaxSize - Len) {
+      std::abort();
+    }
+    const size_t Needed = Len + Size;
+    if (Needed > Cap) {
+      GrowTo(Needed);
+    }
   }
 
   void Emit8(uint8_t V) {
-    Data.push_back(V);
+    if (__builtin_expect(Len < Cap, 1)) {
+      Buf[Len++] = V;
+      return;
+    }
+    GrowForAppend(1);
+    Buf[Len++] = V;
   }
 
   void Emit16(uint16_t V) {
-    Data.resize(Data.size() + 2);
-    memcpy(&Data[Data.size() - 2], &V, 2);
+    EnsureFree(2);
+    std::memcpy(Buf + Len, &V, 2);
+    Len += 2;
   }
 
   void Emit32(uint32_t V) {
-    Data.resize(Data.size() + 4);
-    memcpy(&Data[Data.size() - 4], &V, 4);
+    EnsureFree(4);
+    std::memcpy(Buf + Len, &V, 4);
+    Len += 4;
   }
 
   void Emit64(uint64_t V) {
-    Data.resize(Data.size() + 8);
-    memcpy(&Data[Data.size() - 8], &V, 8);
+    EnsureFree(8);
+    std::memcpy(Buf + Len, &V, 8);
+    Len += 8;
   }
 
   static size_t ULEB128Size(uint64_t V) noexcept {
@@ -62,114 +133,185 @@ public:
   }
 
   void EmitULEB128(uint64_t V) {
-    if (__builtin_expect(V < 0x80, 1)) {
-      Data.push_back(static_cast<uint8_t>(V));
+    if (__builtin_expect(V < 0x80 && Len < Cap, 1)) {
+      Buf[Len++] = static_cast<uint8_t>(V);
       return;
     }
-    uint8_t Tmp[10];
-    size_t N = 0;
-    do {
-      uint8_t Byte = V & 0x7F;
-      V >>= 7;
-      if (V != 0) {
-        Byte |= 0x80;
-      }
-      Tmp[N++] = Byte;
-    } while (V != 0);
-    Append(Tmp, N);
+    EmitULEB128Slow(V);
   }
 
   void EmitOpcodeAndULEB128(uint8_t Op, uint64_t V) {
-    if (__builtin_expect(V < 0x80, 1)) {
-      const size_t Old = Data.size();
-      if (__builtin_expect(Old + 2 <= Data.capacity(), 1)) {
-        Data.resize(Old + 2);
-        Data[Old] = Op;
-        Data[Old + 1] = static_cast<uint8_t>(V);
-      } else {
-        const uint8_t Pair[2] = {Op, static_cast<uint8_t>(V)};
-        Append(Pair, 2);
-      }
+    if (__builtin_expect(V < 0x80 && Len + 2 <= Cap, 1)) {
+      Buf[Len] = Op;
+      Buf[Len + 1] = static_cast<uint8_t>(V);
+      Len += 2;
       return;
     }
-    uint8_t Tmp[11];
-    Tmp[0] = Op;
-    size_t N = 1;
+    EmitOpcodeAndULEB128Slow(Op, V);
+  }
+
+  void EmitSLEB128(int64_t V) {
+    if (__builtin_expect(V >= -64 && V <= 63 && Len < Cap, 1)) {
+      Buf[Len++] = static_cast<uint8_t>(V & 0x7F);
+      return;
+    }
+    EmitSLEB128Slow(V);
+  }
+
+  void EmitOpcodeAndSLEB128(uint8_t Op, int64_t V) {
+    if (__builtin_expect(V >= -64 && V <= 63 && Len + 2 <= Cap, 1)) {
+      Buf[Len] = Op;
+      Buf[Len + 1] = static_cast<uint8_t>(V & 0x7F);
+      Len += 2;
+      return;
+    }
+    EmitOpcodeAndSLEB128Slow(Op, V);
+  }
+
+  void Append(void const* Ptr, size_t Size) {
+    if (__builtin_expect(Size == 0 || Ptr == nullptr, 0)) {
+      return;
+    }
+    EnsureFree(Size);
+    std::memcpy(Buf + Len, Ptr, Size);
+    Len += Size;
+  }
+
+  void Append(CodeBuffer const& Other) {
+    Append(Other.Buf, Other.Len);
+  }
+
+  size_t Size() const noexcept {
+    return Len;
+  }
+
+  uint8_t const* Ptr() const noexcept {
+    return Buf;
+  }
+
+  void PatchByte(size_t Offset, uint8_t V) noexcept {
+    if (Offset < Len) {
+      Buf[Offset] = V;
+    }
+  }
+
+  void Truncate(size_t NewSize) noexcept {
+    if (NewSize < Len) {
+      Len = NewSize;
+    }
+  }
+
+  void Clear() noexcept {
+    Len = 0;
+  }
+
+  fextl::vector<uint8_t> TakeData() {
+    fextl::vector<uint8_t> Out;
+    if (Len != 0) {
+      Out.assign(Buf, Buf + Len);
+      Len = 0;
+    }
+    return Out;
+  }
+
+private:
+  void EnsureFree(size_t N) {
+    if (__builtin_expect(N <= Cap - Len, 1)) {
+      return;
+    }
+    GrowForAppend(N);
+  }
+
+  __attribute__((noinline)) void GrowForAppend(size_t Extra) {
+    constexpr size_t MaxSize = std::numeric_limits<size_t>::max();
+    if (Extra > MaxSize - Len) {
+      std::abort();
+    }
+    GrowTo(Len + Extra);
+  }
+
+  __attribute__((noinline)) void GrowTo(size_t MinCap) {
+    size_t NewCap = Cap == 0 ? size_t {256} : Cap;
+    while (NewCap < MinCap) {
+      if (NewCap > std::numeric_limits<size_t>::max() / 2) {
+        NewCap = MinCap;
+        break;
+      }
+      NewCap *= 2;
+    }
+    uint8_t* NewBuf = static_cast<uint8_t*>(std::realloc(Buf, NewCap));
+    if (NewBuf == nullptr) {
+      std::abort();
+    }
+    Buf = NewBuf;
+    Cap = NewCap;
+  }
+
+  __attribute__((noinline)) void EmitULEB128Slow(uint64_t V) {
+    EnsureFree(10);
+    uint8_t* Out = Buf + Len;
     do {
-      uint8_t Byte = V & 0x7F;
+      uint8_t Byte = static_cast<uint8_t>(V & 0x7F);
       V >>= 7;
       if (V != 0) {
         Byte |= 0x80;
       }
-      Tmp[N++] = Byte;
+      *Out++ = Byte;
     } while (V != 0);
-    Append(Tmp, N);
+    Len = static_cast<size_t>(Out - Buf);
   }
 
-  void EmitSLEB128(int64_t V) {
-    if (__builtin_expect(V >= -64 && V <= 63, 1)) {
-      Data.push_back(static_cast<uint8_t>(V & 0x7F));
-      return;
-    }
-    uint8_t Tmp[10];
-    size_t N = 0;
-    // Canonical signed LEB128 (fits in 64 bits, loop terminates on sign bits).
+  __attribute__((noinline)) void EmitOpcodeAndULEB128Slow(uint8_t Op, uint64_t V) {
+    EnsureFree(11);
+    uint8_t* Out = Buf + Len;
+    *Out++ = Op;
+    do {
+      uint8_t Byte = static_cast<uint8_t>(V & 0x7F);
+      V >>= 7;
+      if (V != 0) {
+        Byte |= 0x80;
+      }
+      *Out++ = Byte;
+    } while (V != 0);
+    Len = static_cast<size_t>(Out - Buf);
+  }
+
+  __attribute__((noinline)) void EmitSLEB128Slow(int64_t V) {
+    EnsureFree(10);
+    uint8_t* Out = Buf + Len;
     for (;;) {
-      uint8_t Byte = V & 0x7F;
-      V >>= 7; // Arithmetic shift; implementation-defined pre-C++20 but fine on our targets.
-      bool SignBitSet = (Byte & 0x40) != 0;
+      uint8_t Byte = static_cast<uint8_t>(V & 0x7F);
+      V >>= 7;
+      const bool SignBitSet = (Byte & 0x40) != 0;
       if ((V == 0 && !SignBitSet) || (V == -1 && SignBitSet)) {
-        Tmp[N++] = Byte;
-        Append(Tmp, N);
+        *Out++ = Byte;
+        Len = static_cast<size_t>(Out - Buf);
         return;
       }
-      Tmp[N++] = Byte | 0x80;
+      *Out++ = static_cast<uint8_t>(Byte | 0x80);
     }
   }
 
-  void Append(void const* Ptr, size_t Size) {
-    if (Size == 0 || Ptr == nullptr) {
-      return;
-    }
-    const size_t Old = Data.size();
-    Data.resize(Old + Size);
-    memcpy(Data.data() + Old, Ptr, Size);
-  }
-
-  void Append(CodeBuffer const& Other) {
-    Append(Other.Data.data(), Other.Data.size());
-  }
-
-  size_t Size() const {
-    return Data.size();
-  }
-
-  uint8_t const* Ptr() const {
-    return Data.data();
-  }
-
-  void PatchByte(size_t Offset, uint8_t V) {
-    if (Offset < Data.size()) {
-      Data[Offset] = V;
+  __attribute__((noinline)) void EmitOpcodeAndSLEB128Slow(uint8_t Op, int64_t V) {
+    EnsureFree(11);
+    uint8_t* Out = Buf + Len;
+    *Out++ = Op;
+    for (;;) {
+      uint8_t Byte = static_cast<uint8_t>(V & 0x7F);
+      V >>= 7;
+      const bool SignBitSet = (Byte & 0x40) != 0;
+      if ((V == 0 && !SignBitSet) || (V == -1 && SignBitSet)) {
+        *Out++ = Byte;
+        Len = static_cast<size_t>(Out - Buf);
+        return;
+      }
+      *Out++ = static_cast<uint8_t>(Byte | 0x80);
     }
   }
 
-  void Truncate(size_t NewSize) {
-    if (NewSize < Data.size()) {
-      Data.resize(NewSize);
-    }
-  }
-
-  void Clear() {
-    Data.clear();
-  }
-
-  fextl::vector<uint8_t> TakeData() {
-    return std::move(Data);
-  }
-
-private:
-  fextl::vector<uint8_t> Data;
+  uint8_t* Buf = nullptr;
+  size_t Len = 0;
+  size_t Cap = 0;
 };
 
 } // namespace CodeEmitter
