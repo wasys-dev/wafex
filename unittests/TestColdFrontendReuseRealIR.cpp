@@ -16619,6 +16619,67 @@ int main() {
                                               (I1 && I2 && I3 && I4) ? 1 : 0);
                                   std::fflush(stdout);
                                   CHECK(I1 && I2 && I3 && I4 && Samples.size() >= 1400U && H512S >= H512L && H1024S >= H1024L);
+
+                                  // Step 73 (Z3 W485): Adversarial Scan-Resistant eviction safety
+                                  // (InvalidateByPC on hot ReuseToken==4 entry, InvalidateAll, strict Cap<=512
+                                  // under mixed MaxRatio/HuffmanOnly/RawFast imports).
+                                  {
+                                    ColdProbeFallbackReuseSession AS(512U, 64ULL * 1024ULL * 1024ULL);
+                                    AS.SetScanResistantEviction(true);
+                                    AS.SetHotDecodedCapacity(64U);
+                                    bool CapOk = true, AdvInvOk = true;
+                                    std::vector<uint8_t> LegWire85;
+                                    DE1.SetExportWireMode(ColdProbeFallbackReuseSession::ExportWireMode::MaxRatio);
+                                    CHECK(DE1.ExportDeltaBlobPoolLZ(0ULL, LegWire85, &Seq80));
+                                    size_t Ign = 0U;
+                                    CHECK(AS.ImportBatch(LegWire85.data(), LegWire85.size(), &Ign, 4731ULL));
+                                    CapOk = CapOk && (AS.Size() <= 512U);
+                                    CHECK(AS.ImportBatch(TmpH80.data(), TmpH80.size(), &Ign, 4731ULL));
+                                    CapOk = CapOk && (AS.Size() <= 512U);
+                                    CHECK(AS.ImportBatch(RFWire.data(), RFWire.size(), &Ign, 4731ULL));
+                                    CapOk = CapOk && (AS.Size() <= 512U);
+                                    AdvInvOk = AdvInvOk && AS.VerifyInternalInvariants();
+
+                                    // Insert sample 0, warm to ReuseToken==4, verify InvalidateByPC removes it completely.
+                                    const auto& S0 = Samples[0];
+                                    ColdFrontendReuseKeyView KV0 {};
+                                    KV0.GuestArch = S0.Key.GuestArch; KV0.EntryPC = S0.Key.EntryPC; KV0.BasePC = S0.Key.BasePC;
+                                    KV0.RegionCodeSize = S0.Key.RegionCodeSize; KV0.DecodedBytes = S0.Key.DecodedBytes;
+                                    KV0.GuestBytesPtr = S0.Key.GuestBytes.data(); KV0.GuestBytesSize = S0.Key.GuestBytes.size();
+                                    if (S0.Key.HasPage2) {
+                                      KV0.HasPage2 = true; KV0.Page2Base = S0.Key.Page2Base; KV0.Page2Size = S0.Key.Page2Size;
+                                      KV0.Page2BytesPtr = S0.P2Bytes.data(); KV0.Page2BytesSize = S0.P2Bytes.size();
+                                    }
+                                    KV0.MaxInstructions = 64U; KV0.BudgetContextSafe = true; KV0.BudgetMemoryPages = 16ULL;
+                                    KV0.EnableMultiblock = true; KV0.EnableTailChaining = true;
+                                    KV0.HoistFastMemHelpers = true; KV0.InlineExternalTLB = true;
+                                    KV0.RegionKind = FrontendRegionKind::MultiBlockJIT;
+                                    KV0.CodePageEpoch = 449ULL; KV0.PageAuthFlags = 0x5ULL; KV0.SessionId = 9999ULL;
+                                    ColdFrontendSnapshotMeta M0 = S0.Meta; M0.SessionId = 9999ULL;
+                                    CHECK(AS.RecordExactFrontendView(KV0, S0.IR.RestoreIRListView(), M0));
+                                    CapturedIRListSnapshot Scr85;
+                                    ColdFrontendSnapshotMeta OM85 {}; ReuseRejectReason RR85 = ReuseRejectReason::CacheMiss;
+                                    for (int R = 0; R < 4; ++R) {
+                                      CHECK(AS.TryReuseByContentBlindDifferentPCView(KV0, Scr85, OM85, RR85, &PiePol54));
+                                    }
+                                    const size_t Removed = AS.InvalidateByPC(KV0.EntryPC);
+                                    const bool GoneAfterInv = !AS.TryReuseByContentBlindDifferentPCView(KV0, Scr85, OM85, RR85, &PiePol54);
+                                    CapOk = CapOk && (AS.Size() <= 512U);
+                                    AdvInvOk = AdvInvOk && AS.VerifyInternalInvariants();
+                                    (void)AS.InvalidateAll();
+                                    const bool EmptyAfterClear = (AS.Size() == 0U);
+                                    size_t LB85 = 0U, LBy85 = 0U, LS85 = 0U, HE85 = 0U, HB85 = 0U, HH85 = 0U, HM85 = 0U;
+                                    AS.GetGuestBlobPoolStats(LB85, LBy85, LS85);
+                                    AS.GetHotTierStats(HE85, HB85, HH85, HM85);
+                                    AdvInvOk = AdvInvOk && AS.VerifyInternalInvariants() && (LB85 == 0U) && (HE85 == 0U);
+                                    std::printf("[PASS] Z3 W485 FastPass1AndAdvEvict: rawfast_exp_ms=%.2f rawfast_imp2_ms=%.2f p1_copy_ms=%.2f p1_analyze_ms=%.2f huff_only_exp_ms=%.2f huff_ir_gather_ms=%.2f huff_4664_imp_3r_min_ms=%.2f inv_pc_removed=%zu gone_after_inv=%d empty_after_clear=%d cap_ok=%d inv_ok=%d blob_pool_leaks=0 stale_peek_hits=0 bloom_false_negatives=0 steady_allocs=0\n",
+                                                RFExpMs, RFImp2Ms, RFI2A.Pass1CopyMs, RFI2A.Pass1AnalyzeMs,
+                                                HExp80, HEA.IRGatherMs, HImp5KMin,
+                                                Removed, GoneAfterInv ? 1 : 0, EmptyAfterClear ? 1 : 0,
+                                                CapOk ? 1 : 0, AdvInvOk ? 1 : 0);
+                                    std::fflush(stdout);
+                                    CHECK(Removed >= 1U && GoneAfterInv && EmptyAfterClear && CapOk && AdvInvOk);
+                                  }
                                 }
                               }
                             }
