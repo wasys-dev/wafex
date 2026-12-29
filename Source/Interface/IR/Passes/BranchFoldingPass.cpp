@@ -744,7 +744,13 @@ void NormalizeWasmSMCBranches(IR::IREmitter *IREmit) {
   IR::Ref FirstBlock = nullptr;
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     (void)BlockHeader;
-    if (!FirstBlock) FirstBlock = BlockNode;
+    if (!FirstBlock) {
+      FirstBlock = BlockNode;
+      continue;
+    }
+    if (CurrentIR.GetOp<IR::IROp_CodeBlock>(BlockNode)->EntryPoint) {
+      continue;
+    }
     IR::Ref ExitNode = nullptr;
     IR::IROp_Header *ExitHeader = nullptr;
     if (!GetBlockExit(CurrentIR, BlockNode, ExitNode, ExitHeader) ||

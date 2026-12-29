@@ -26,7 +26,8 @@ void NormalizeWasmMemoryEffects(IR::IREmitter *IREmit);
 void NormalizeWasmMemoryEffectsFromSpans(IR::IREmitter *IREmit,
                                          const IR::Ref *LoadNodes, size_t LoadCount,
                                          const IR::Ref *VecElemNodes, size_t VecElemCount,
-                                         const IR::Ref *VecBcastNodes, size_t VecBcastCount);
+                                         const IR::Ref *VecBcastNodes, size_t VecBcastCount,
+                                         bool MayHaveFormCtx = true);
 void NormalizeWasmX87ControlWords(IR::IREmitter *IREmit);
 void NormalizeWasmX87ControlWordsFromSpan(IR::IREmitter *IREmit, const IR::Ref *Nodes, size_t Count);
 // Preserve full-SMC state while folding flags branches on their unique success

@@ -1495,6 +1495,7 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
   }
   } // if (RegionMask & RegHasWalk3)
   CurrentIR = IREmit->ViewIR();
+  uint32_t LiveConstLeft = 0U;
   auto TryInlineConstArg = [&](IR::Ref TargetNode, uint8_t ArgIdx, IR::OrderedNodeWrapper Arg) {
     if (Arg.IsInvalid() || !Arg.IsPointer()) {
       return;
@@ -1511,12 +1512,24 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
     IREmit->SetWriteCursorBefore(TargetNode);
     auto Inline = IREmit->_InlineConstant(Val);
     IREmit->ReplaceNodeArgument(TargetNode, ArgIdx, Inline.Node);
+    if (ConstRef->GetUses() == 0 && LiveConstLeft > 0U) {
+      --LiveConstLeft;
+    }
     CurrentIR = IREmit->ViewIR();
   };
   if ((RegionMask & RegHasConst) && HasLiveConstCand) {
+    for (IR::Ref D : DeadConsts) {
+      if (D->GetUses() > 0 && CurrentIR.GetOp<IR::IROp_Header>(D)->Op == IR::OP_CONSTANT) {
+        ++LiveConstLeft;
+      }
+    }
+  }
+  if (LiveConstLeft > 0U) {
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
+    if (LiveConstLeft == 0U) break;
     (void)BlockHeader;
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
+      if (LiveConstLeft == 0U) break;
       switch (Header->Op) {
       case IR::OP_ADD:
       case IR::OP_SUB:
@@ -1598,7 +1611,7 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       }
     }
   }
-  } // if ((RegionMask & RegHasConst) && HasLiveConstCand)
+  } // if (LiveConstLeft > 0U)
   // Walk #5 eliminated: DeadConsts was collected directly during Walk #1 + EmitFoldedConst!
   for (IR::Ref Node : DeadConsts) {
     if (Node->GetUses() == 0) {

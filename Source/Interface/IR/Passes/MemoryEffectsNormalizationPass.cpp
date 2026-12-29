@@ -70,7 +70,8 @@ bool IsDirectHostContextAddress(const IR::IRListView& CurrentIR, IR::OrderedNode
 void NormalizeWasmMemoryEffectsFromSpans(IR::IREmitter* IREmit,
                                          const IR::Ref* LoadNodes, size_t LoadCount,
                                          const IR::Ref* VectorElementLoadNodes, size_t VectorElementLoadCount,
-                                         const IR::Ref* VectorBroadcastLoadNodes, size_t VectorBroadcastLoadCount) {
+                                         const IR::Ref* VectorBroadcastLoadNodes, size_t VectorBroadcastLoadCount,
+                                         bool MayHaveFormCtx) {
   if (IREmit == nullptr || (LoadCount == 0 && VectorElementLoadCount == 0 && VectorBroadcastLoadCount == 0)) {
     return;
   }
@@ -90,7 +91,7 @@ void NormalizeWasmMemoryEffectsFromSpans(IR::IREmitter* IREmit,
     const IR::Ref Addr = CurrentIR.GetNode(Load.Addr);
     const IR::Ref Offset = CurrentIR.GetNode(Load.Offset);
 
-    if (IsDirectHostContextAddress(CurrentIR, Load.Addr)) {
+    if (MayHaveFormCtx && IsDirectHostContextAddress(CurrentIR, Load.Addr)) {
       continue;
     }
 

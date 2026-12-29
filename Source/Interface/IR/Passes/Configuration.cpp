@@ -46,6 +46,7 @@ void NormalizeWasmIR(IR::IREmitter* IREmit) {
   TrimNormVec(VecElemNodes);
   TrimNormVec(VecBcastNodes);
 
+  bool SawFormCtx = false;
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     (void)BlockHeader;
     for (auto [CodeNode, Op] : CurrentIR.GetCode(BlockNode)) {
@@ -66,6 +67,7 @@ void NormalizeWasmIR(IR::IREmitter* IREmit) {
       case IR::OP_LOADMEMTSO: LoadNodes.push_back(CodeNode); break;
       case IR::OP_VLOADVECTORELEMENT: VecElemNodes.push_back(CodeNode); break;
       case IR::OP_VBROADCASTFROMMEM: VecBcastNodes.push_back(CodeNode); break;
+      case IR::OP_FORMCONTEXTADDRESS: SawFormCtx = true; break;
       default: break;
       }
     }
@@ -84,7 +86,8 @@ void NormalizeWasmIR(IR::IREmitter* IREmit) {
     NormalizeWasmMemoryEffectsFromSpans(IREmit,
                                         LoadNodes.data(), LoadNodes.size(),
                                         VecElemNodes.data(), VecElemNodes.size(),
-                                        VecBcastNodes.data(), VecBcastNodes.size());
+                                        VecBcastNodes.data(), VecBcastNodes.size(),
+                                        SawFormCtx);
   }
 }
 
@@ -108,6 +111,7 @@ void NormalizeWasmNonX86IR(IR::IREmitter* IREmit) {
   TrimNormVec(VecElemNodes);
   TrimNormVec(VecBcastNodes);
 
+  bool SawFormCtx = false;
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     (void)BlockHeader;
     for (auto [CodeNode, Op] : CurrentIR.GetCode(BlockNode)) {
@@ -118,6 +122,7 @@ void NormalizeWasmNonX86IR(IR::IREmitter* IREmit) {
       case IR::OP_LOADMEMTSO: LoadNodes.push_back(CodeNode); break;
       case IR::OP_VLOADVECTORELEMENT: VecElemNodes.push_back(CodeNode); break;
       case IR::OP_VBROADCASTFROMMEM: VecBcastNodes.push_back(CodeNode); break;
+      case IR::OP_FORMCONTEXTADDRESS: SawFormCtx = true; break;
       default: break;
       }
     }
@@ -133,7 +138,8 @@ void NormalizeWasmNonX86IR(IR::IREmitter* IREmit) {
     NormalizeWasmMemoryEffectsFromSpans(IREmit,
                                         LoadNodes.data(), LoadNodes.size(),
                                         VecElemNodes.data(), VecElemNodes.size(),
-                                        VecBcastNodes.data(), VecBcastNodes.size());
+                                        VecBcastNodes.data(), VecBcastNodes.size(),
+                                        SawFormCtx);
   }
 }
 
