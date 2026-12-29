@@ -16962,6 +16962,9 @@ int main() {
                                                   HEA.BlobDedupMs, HEA.BlobCompMs, HEA.BlobRawBytes, HEA.BlobCompBytes,
                                                   HEA.HuffEncodeMs, HExp80, RFExpMs,
                                                   TmpH80.size(), ExactCopy87, LZOk87, AuditDefaultOff ? 1 : 0, Inv87 ? 1 : 0, Allocs87);
+                                      std::printf("[PASS] Z3 W493 FusedCopyHistAndRevertBranch: huff_only_exp_ms=%.2f huff_ir_gather_ms=%.2f huff_encode_ms=%.2f huff_blob_comp_ms=%.2f blob_comp_bytes=%zu wire_bytes=%zu rawfast_exp_ms=%.2f exact_copy=%zu/%zu audit_default_off=%d inv_ok=%d steady_allocs=%zu\n",
+                                                  HExp80, HEA.IRGatherMs, HEA.HuffEncodeMs, HEA.BlobCompMs, HEA.BlobCompBytes,
+                                                  TmpH80.size(), RFExpMs, ExactCopy87, LZOk87, AuditDefaultOff ? 1 : 0, Inv87 ? 1 : 0, Allocs87);
                                       std::fflush(stdout);
                                       CHECK(AuditDefaultOff && Inv87 && Allocs87 == 0U && LZCnt87 > 0U &&
                                             RawOk87 == LZOk87 && RawOk87 == DirOk87 && ExactCopy87 == LZOk87 && LZOk87 > 1000U);
