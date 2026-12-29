@@ -247,7 +247,14 @@ function runMode(label, baseFlags) {
 
   // Negative 2: corrupt 1 byte inside first reloc slot of wire (re-signed) -> rej=19
   const wDv = new DataView(wire.buffer, wire.byteOffset, wire.byteLength);
+  const wVer = wDv.getUint32(8, true);
   let off = 40;
+  if (wVer === 2) {
+    const pc = wDv.getUint32(off, true); off += 4;
+    for (let p = 0; p < pc; ++p) {
+      const pl = wDv.getUint32(off, true); off += 4 + pl;
+    }
+  }
   let checkedBadReloc = false;
   for (let i = 0; i < recCount; ++i) {
     const p1Len = wDv.getUint32(off + 72, true);
@@ -255,7 +262,9 @@ function runMode(label, baseFlags) {
     const wLen = wDv.getUint32(off + 80, true);
     const rCnt = wDv.getUint32(off + 84, true);
     const mCnt = wDv.getUint32(off + 88, true);
-    const wOff = off + 124 + p1Len + p2Len;
+    const wOff = wVer === 2
+        ? (off + 124 + 8 + (p2Len > 0 ? 8 : 0))
+        : (off + 124 + p1Len + p2Len);
     if (rCnt > 0) {
       const rModOff = wDv.getUint32(wOff + wLen, true);
       const bad = Uint8Array.from(wire);

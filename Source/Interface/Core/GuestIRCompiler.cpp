@@ -17,6 +17,7 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 #endif
 #endif
 #include <FEXCore/Core/GuestState.h>
+#include <algorithm>
 
 #include "Common/HostFeatures.h"
 #include "Interface/Context/Context.h"
@@ -698,16 +699,85 @@ uint64_t snapshot_template_export_wire() {
   g_snap_reuse.ExportWire.clear();
   if (!g_snap_reuse.Enabled || g_snap_reuse.TemplateLiveCount == 0U) return 0ULL;
   auto& W = g_snap_reuse.ExportWire;
+  // Z3 W502m: Z3TPL001 v2 — deduplicated guest P1/P2 page pool with suffix sharing
+  // (multiple functions on the same 4KiB page share trailing bytes; identical P2 pages
+  // are stored once). Importer stays 100% backward-compatible with v1.
+  struct SliceRef {
+    size_t Slot {0};
+    bool IsP2 {false};
+    const uint8_t* Data {nullptr};
+    uint32_t Len {0};
+  };
+  struct PoolEntry {
+    const uint8_t* Data {nullptr};
+    uint32_t Len {0};
+  };
+  struct PoolLoc {
+    uint32_t Id {0};
+    uint32_t Off {0};
+  };
+  std::vector<SliceRef> Refs;
+  Refs.reserve(g_snap_reuse.TemplateLiveCount * 2U);
+  for (size_t Slot = 0U; Slot < g_snap_reuse.Templates.size(); ++Slot) {
+    const auto& E = g_snap_reuse.Templates[Slot];
+    if (!E.Alive || E.WLen == 0U) continue;
+    if (E.P1Len > 0U) Refs.push_back({Slot, false, E.P1Data(), E.P1Len});
+    if (E.P2Len > 0U) Refs.push_back({Slot, true, E.P2Data(), E.P2Len});
+  }
+  std::sort(Refs.begin(), Refs.end(), [](const SliceRef& A, const SliceRef& B) {
+    return A.Len > B.Len;
+  });
+  std::vector<PoolEntry> Pool;
+  std::unordered_map<uint64_t, std::vector<uint32_t>> TailIdx;
+  std::vector<PoolLoc> P1Loc(g_snap_reuse.Templates.size());
+  std::vector<PoolLoc> P2Loc(g_snap_reuse.Templates.size());
+  for (const auto& R : Refs) {
+    const bool UseTail = R.Len >= 16U;
+    const uint64_t Key = UseTail
+        ? SnapshotTemplateFnv64(R.Data + (R.Len - 16U), 16U)
+        : SnapshotTemplateFnv64(R.Data, R.Len);
+    bool Found = false;
+    PoolLoc Loc {};
+    auto It = TailIdx.find(Key);
+    if (It != TailIdx.end()) {
+      for (uint32_t Pid : It->second) {
+        const auto& PE = Pool[Pid];
+        if (PE.Len >= R.Len) {
+          const uint32_t Off = PE.Len - R.Len;
+          if (std::memcmp(PE.Data + Off, R.Data, R.Len) == 0) {
+            Loc = {Pid, Off};
+            Found = true;
+            break;
+          }
+        }
+      }
+    }
+    if (!Found) {
+      const uint32_t Pid = static_cast<uint32_t>(Pool.size());
+      Pool.push_back({R.Data, R.Len});
+      TailIdx[Key].push_back(Pid);
+      Loc = {Pid, 0U};
+    }
+    if (R.IsP2) P2Loc[R.Slot] = Loc;
+    else P1Loc[R.Slot] = Loc;
+  }
+
   static constexpr uint8_t kMagic[8] = {'Z', '3', 'T', 'P', 'L', '0', '0', '1'};
   W.insert(W.end(), kMagic, kMagic + 8U);
-  TplWriteLE<uint32_t>(W, 1U);
+  TplWriteLE<uint32_t>(W, 2U);
   TplWriteLE<uint32_t>(W, static_cast<uint32_t>(g_snap_reuse.TemplateLiveCount));
   TplWriteLE<uint64_t>(W, g_snap_reuse.EpochKey);
   TplWriteLE<uint64_t>(W, g_snap_reuse.SessionId);
   const size_t ChecksumOff = W.size();
   TplWriteLE<uint64_t>(W, 0ULL);
+  TplWriteLE<uint32_t>(W, static_cast<uint32_t>(Pool.size()));
+  for (const auto& PE : Pool) {
+    TplWriteLE<uint32_t>(W, PE.Len);
+    W.insert(W.end(), PE.Data, PE.Data + PE.Len);
+  }
   uint32_t Written = 0U;
-  for (const auto& E : g_snap_reuse.Templates) {
+  for (size_t Slot = 0U; Slot < g_snap_reuse.Templates.size(); ++Slot) {
+    const auto& E = g_snap_reuse.Templates[Slot];
     if (!E.Alive || E.WLen == 0U) continue;
     TplWriteLE<uint64_t>(W, E.ModeHash);
     TplWriteLE<uint64_t>(W, E.EntryPageOff);
@@ -729,7 +799,14 @@ uint64_t snapshot_template_export_wire() {
     TplWriteLE<uint32_t>(W, static_cast<uint32_t>(E.Relocs.size()));
     TplWriteLE<uint32_t>(W, E.MarkerCount);
     W.insert(W.end(), E.MarkerNormBits, E.MarkerNormBits + 32U);
-    W.insert(W.end(), E.Blob.begin(), E.Blob.end());
+    TplWriteLE<uint32_t>(W, P1Loc[Slot].Id);
+    TplWriteLE<uint32_t>(W, P1Loc[Slot].Off);
+    if (E.P2Len > 0U) {
+      TplWriteLE<uint32_t>(W, P2Loc[Slot].Id);
+      TplWriteLE<uint32_t>(W, P2Loc[Slot].Off);
+    }
+    const uint8_t* WP = E.WasmData();
+    W.insert(W.end(), WP, WP + E.WLen);
     for (const auto& R : E.Relocs) {
       TplWriteLE<uint32_t>(W, R.ModuleOffset);
       TplWriteLE<uint64_t>(W, std::bit_cast<uint64_t>(R.DeltaFromEntry));
@@ -777,12 +854,26 @@ uint64_t snapshot_template_import_commit() {
   size_t Pos = 8U;
   uint32_t Ver = 0U, Count = 0U;
   uint64_t Epoch = 0ULL, Sess = 0ULL, WantSum = 0ULL;
-  if (!TplReadLE(Data, Len, Pos, Ver) || Ver != 1U) return Fail(3U);
+  if (!TplReadLE(Data, Len, Pos, Ver) || (Ver != 1U && Ver != 2U)) return Fail(3U);
   if (!TplReadLE(Data, Len, Pos, Count) || Count == 0U || Count > g_snap_reuse.TemplateCap) return Fail(4U);
   if (!TplReadLE(Data, Len, Pos, Epoch) || Epoch != g_snap_reuse.EpochKey) return Fail(5U);
   if (!TplReadLE(Data, Len, Pos, Sess) || Sess != g_snap_reuse.SessionId) return Fail(6U);
   if (!TplReadLE(Data, Len, Pos, WantSum)) return Fail(7U);
   if (SnapshotTemplateFnv64(Data + 40U, Len - 40U) != WantSum) return Fail(8U);
+  struct PoolSpan { const uint8_t* Ptr {nullptr}; uint32_t Len {0}; };
+  std::vector<PoolSpan> Pool;
+  if (Ver == 2U) {
+    uint32_t PoolCount = 0U;
+    if (!TplReadLE(Data, Len, Pos, PoolCount) || PoolCount > 65536U) return Fail(24U);
+    Pool.reserve(PoolCount);
+    for (uint32_t P = 0U; P < PoolCount; ++P) {
+      uint32_t PLen = 0U;
+      const uint8_t* PPtr = nullptr;
+      if (!TplReadLE(Data, Len, Pos, PLen) || PLen == 0U || PLen > 65536U ||
+          !TplReadBytes(Data, Len, Pos, PLen, PPtr)) return Fail(24U);
+      Pool.push_back({PPtr, PLen});
+    }
+  }
   std::vector<SnapshotReuseState::WasmTemplateEntry> Staged;
   Staged.reserve(Count);
   size_t TotalBytes = 0U;
@@ -835,10 +926,23 @@ uint64_t snapshot_template_import_commit() {
     const uint8_t* P1P = nullptr;
     const uint8_t* P2P = nullptr;
     const uint8_t* WP = nullptr;
-    if (!TplReadBytes(Data, Len, Pos, 32U, NormP) ||
-        !TplReadBytes(Data, Len, Pos, P1Len, P1P) ||
-        !TplReadBytes(Data, Len, Pos, P2Len, P2P) ||
-        !TplReadBytes(Data, Len, Pos, WLen, WP)) return Fail(15U);
+    if (!TplReadBytes(Data, Len, Pos, 32U, NormP)) return Fail(15U);
+    if (Ver == 2U) {
+      uint32_t Pid = 0U, Poff = 0U;
+      if (!TplReadLE(Data, Len, Pos, Pid) || !TplReadLE(Data, Len, Pos, Poff)) return Fail(25U);
+      if (Pid >= Pool.size() || Poff > Pool[Pid].Len || P1Len > Pool[Pid].Len - Poff) return Fail(25U);
+      P1P = Pool[Pid].Ptr + Poff;
+      if (P2Len > 0U) {
+        if (!TplReadLE(Data, Len, Pos, Pid) || !TplReadLE(Data, Len, Pos, Poff)) return Fail(25U);
+        if (Pid >= Pool.size() || Poff > Pool[Pid].Len || P2Len > Pool[Pid].Len - Poff) return Fail(25U);
+        P2P = Pool[Pid].Ptr + Poff;
+      }
+      if (!TplReadBytes(Data, Len, Pos, WLen, WP)) return Fail(15U);
+    } else {
+      if (!TplReadBytes(Data, Len, Pos, P1Len, P1P) ||
+          !TplReadBytes(Data, Len, Pos, P2Len, P2P) ||
+          !TplReadBytes(Data, Len, Pos, WLen, WP)) return Fail(15U);
+    }
     static constexpr uint8_t kWasmHdr[8] = {0x00, 'a', 's', 'm', 0x01, 0x00, 0x00, 0x00};
     if (std::memcmp(WP, kWasmHdr, 8U) != 0) return Fail(16U);
     std::memcpy(E.MarkerNormBits, NormP, 32U);

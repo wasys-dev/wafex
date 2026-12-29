@@ -613,11 +613,22 @@ console.log(`[PASS] Z3 W501 SnapshotDynPythonHasPage2Reuse: modules=${JSON.strin
     return `${label}:${st.tpl_imp_rej}`;
   }
   const e0Dv = new DataView(tplWire.buffer, tplWire.byteOffset, tplWire.byteLength);
-  const e0P1Len = e0Dv.getUint32(40 + 72, true);
-  const e0P2Len = e0Dv.getUint32(40 + 76, true);
-  const e0WLen = e0Dv.getUint32(40 + 80, true);
-  const e0RCount = e0Dv.getUint32(40 + 84, true);
-  const e0WOff = 40 + 124 + e0P1Len + e0P2Len;
+  const wVer = e0Dv.getUint32(8, true);
+  let e0Off = 40;
+  let wPoolCount = 0;
+  if (wVer === 2) {
+    wPoolCount = e0Dv.getUint32(e0Off, true); e0Off += 4;
+    for (let p = 0; p < wPoolCount; ++p) {
+      const pl = e0Dv.getUint32(e0Off, true); e0Off += 4 + pl;
+    }
+  }
+  const e0P1Len = e0Dv.getUint32(e0Off + 72, true);
+  const e0P2Len = e0Dv.getUint32(e0Off + 76, true);
+  const e0WLen = e0Dv.getUint32(e0Off + 80, true);
+  const e0RCount = e0Dv.getUint32(e0Off + 84, true);
+  const e0WOff = wVer === 2
+      ? (e0Off + 124 + 8 + (e0P2Len > 0 ? 8 : 0))
+      : (e0Off + 124 + e0P1Len + e0P2Len);
   const negPassed = [];
   // 1. Truncated
   negPassed.push(checkRejectWire('trunc', tplWire.subarray(0, tplWire.length - 1)));
@@ -633,24 +644,30 @@ console.log(`[PASS] Z3 W501 SnapshotDynPythonHasPage2Reuse: modules=${JSON.strin
   negPassed.push(checkRejectWire('bad_wasm_hdr', reSignTplWire(wHdr)));
   // 5. Unknown SnapshotMarkerFlags bit (re-signed)
   const wMFlags = Uint8Array.from(tplWire);
-  new DataView(wMFlags.buffer).setUint32(40 + 60, 0x80, true);
+  new DataView(wMFlags.buffer).setUint32(e0Off + 60, 0x80, true);
   negPassed.push(checkRejectWire('bad_marker_flags', reSignTplWire(wMFlags)));
   // 6. Out-of-bounds VerP2Span (re-signed)
   const wP2Span = Uint8Array.from(tplWire);
-  new DataView(wP2Span.buffer).setUint32(40 + 68, 0xffff, true);
+  new DataView(wP2Span.buffer).setUint32(e0Off + 68, 0xffff, true);
   negPassed.push(checkRejectWire('bad_p2span', reSignTplWire(wP2Span)));
   // 7. Corrupt EntryPageOff (re-signed)
   const wEOff = Uint8Array.from(tplWire);
-  new DataView(wEOff.buffer).setBigUint64(40 + 8, e0Dv.getBigUint64(40 + 8, true) ^ 1n, true);
+  new DataView(wEOff.buffer).setBigUint64(e0Off + 8, e0Dv.getBigUint64(e0Off + 8, true) ^ 1n, true);
   negPassed.push(checkRejectWire('bad_entry_off', reSignTplWire(wEOff)));
-  // 8. Corrupt 10-byte reloc slot inside entry 0 (re-signed) if RCount > 0
+  // 8. Bad pool ref (v2, re-signed)
+  if (wVer === 2) {
+    const wPoolRef = Uint8Array.from(tplWire);
+    new DataView(wPoolRef.buffer).setUint32(e0Off + 124, wPoolCount + 1, true);
+    negPassed.push(checkRejectWire('bad_pool_ref', reSignTplWire(wPoolRef)));
+  }
+  // 9. Corrupt 10-byte reloc slot inside entry 0 (re-signed) if RCount > 0
   if (e0RCount > 0) {
     const r0ModOff = e0Dv.getUint32(e0WOff + e0WLen, true);
     const wRel = Uint8Array.from(tplWire);
     wRel[e0WOff + r0ModOff] ^= 0x01;
     negPassed.push(checkRejectWire('bad_reloc_slot', reSignTplWire(wRel)));
   }
-  console.log(`[Z3-W502H-NEG] rejected=${negPassed.length} cases=${JSON.stringify(negPassed)}`);
+  console.log(`[Z3-W502H-NEG] ver=${wVer} pool=${wPoolCount} rejected=${negPassed.length} cases=${JSON.stringify(negPassed)}`);
   assert(xiOn.impOk && xiOn.st.imported === tplCold.d.tpl_recorded && xiOn.st.tpl_hits === tplCold.d.tpl_recorded &&
     xiOn.st.tpl_p2_peeks > 0 && xiOn.st.codegen_saved === xiOn.st.tpl_hits, 'xinst_on must import and reuse 100% of templates');
   assert(xiVer.impOk && xiVer.st.tpl_hits === tplCold.d.tpl_recorded && xiVer.st.tpl_verify_exact === xiVer.st.tpl_hits && xiVer.st.tpl_verify_mismatch === 0,
