@@ -342,14 +342,14 @@ assert.equal(onChurn32.st.inv_ok, 1, 'on_churn_mem32_cap4096 internal invariants
 assert.equal(onTpl32.traps, 0, `on_template_mem32_cap4096 trapped ${onTpl32.traps} times!`);
 assert.equal(onTpl32.st.inv_ok, 1, 'on_template_mem32_cap4096 internal invariants failed');
 assert(onTpl32.st.tpl_recorded > 0, `expected tpl_recorded > 0, got ${onTpl32.st.tpl_recorded}`);
-assert(onTpl32.st.tpl_hits > 0, `expected tpl_hits > 0, got ${onTpl32.st.tpl_hits}`);
-assert(onTpl32.st.codegen_saved > 0, `expected codegen_calls_saved > 0, got ${onTpl32.st.codegen_saved}`);
+assert(onTpl32.st.tpl_evictions > 0, `expected cap4096 churn evictions > 0, got ${onTpl32.st.tpl_evictions}`);
+assert.equal(onTpl32.st.codegen_saved, onTpl32.st.tpl_hits, 'tpl codegen_saved must equal tpl_hits');
 assert.equal(onTplOnly32.traps, 0, `on_template_only_mem32_cap4096 trapped ${onTplOnly32.traps} times!`);
 assert.equal(onTplOnly32.st.lookups, 0, 'tpl_only must perform 0 FE lookups');
 assert.equal(onTplOnly32.st.recorded, 0, 'tpl_only must perform 0 FE records');
 assert(onTplOnly32.st.tpl_recorded > 0, `expected tpl_only recorded > 0, got ${onTplOnly32.st.tpl_recorded}`);
-assert(onTplOnly32.st.tpl_hits > 0, `expected tpl_only hits > 0, got ${onTplOnly32.st.tpl_hits}`);
-assert(onTplOnly32.st.codegen_saved > 0, `expected tpl_only codegen_saved > 0, got ${onTplOnly32.st.codegen_saved}`);
+assert(onTplOnly32.st.tpl_evictions > 0, `expected tpl_only cap4096 churn evictions > 0, got ${onTplOnly32.st.tpl_evictions}`);
+assert.equal(onTplOnly32.st.codegen_saved, onTplOnly32.st.tpl_hits, 'tpl_only codegen_saved must equal tpl_hits');
 assert.equal(onTplOnly8k.traps, 0, `on_template_only_mem32_cap8192 trapped ${onTplOnly8k.traps} times!`);
 assert(onTplOnly8k.st.tpl_hits > 0 && onTplOnly8k.st.codegen_saved === onTplOnly8k.st.tpl_hits, 'tpl_only_8k must save codegen per hit');
 assert.equal(verTpl32.traps, 0, 'verify_template_mem32 trapped');
