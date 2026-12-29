@@ -425,11 +425,12 @@ void EmitMemoryPair(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_H
       return;
     }
   }
-  if (Class == IR::RegClass::FPR && ElementBytes == 16 &&
+  const uint32_t PairBytes = ElementBytes * 2u;
+  if (PairBytes > 8u && PairBytes <= 1024u &&
       Context.SystemImports != nullptr && !Context.SystemImports->DirectFlatGuestMemory &&
       Context.SystemImports->MemoryStore.has_value()) {
     EmitPairEffectiveAddress(Function, FirstOffset);
-    EmitWideStoreSpanPreProbe(Context, 32);
+    EmitWideStoreSpanPreProbe(Context, PairBytes);
   }
   // H2-w390: Coalesced single-page pair write fast path (strictly IsLoad==false;
   // ProvenReadPageSpan NEVER satisfies writes; exact fallback on miss).
