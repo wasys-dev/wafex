@@ -9318,8 +9318,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               uint32_t Nat512FirstMeta = 0u;
               uint32_t Nat512DecFailHist[512]{};
 #if defined(__x86_64__)
-              struct RipRel513 { size_t DispOff; size_t InsnEnd; uint8_t Op; uint8_t Op2; };
-              struct RipSlot513 { uint64_t Base; size_t PoolOff; uint8_t Data[32]; };
+              struct RipRel513 { size_t DispOff; size_t InsnStart; size_t InsnEnd; uint8_t Op; uint8_t Op2; uint8_t Reg; bool IsLea; bool RexW; };
+              struct RipSlot513 { uint64_t Base; size_t PoolOff; uint8_t Data[16]; };
               auto CheckSafeX64Leaf512 = [&](const uint8_t* Code, size_t Len,
                                             std::vector<std::pair<size_t, uint8_t>>& OutExtJmp,
                                             std::vector<size_t>& OutExtCall,
@@ -9329,6 +9329,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 OutRipRel.clear();
                 if (!Code || Len == 0u || Len > 512u) return false;
                 size_t CurRipDisp = SIZE_MAX;
+                uint8_t CurRipReg = 0u;
                 auto HasModRm = [&](uint8_t Mrm, size_t& Pos, bool Addr32) -> bool {
                   if (Pos >= Len) return false;
                   const uint8_t Mod = (Mrm >> 6) & 3u;
@@ -9337,6 +9338,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   if (Mod == 0u && Rm == 5u) {
                     if (Pos + 4u > Len) return false;
                     CurRipDisp = Pos;
+                    CurRipReg = (Mrm >> 3) & 7u;
                     Pos += 4u;
                     return true;
                   }
@@ -9355,8 +9357,10 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 size_t i = 0u;
                 while (i < Len) {
                   CurRipDisp = SIZE_MAX;
+                  CurRipReg = 0u;
                   uint8_t LastOp2 = 0u;
-                  bool P66 = false, P67 = false, PF2 = false, PF3 = false, RexW = false;
+                  const size_t InsnStart = i;
+                  bool P66 = false, P67 = false, PF2 = false, PF3 = false, RexW = false, RexR = false;
                   bool AnyRex = false;
                   while (i < Len) {
                     const uint8_t b = Code[i];
@@ -9364,7 +9368,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     else if (b == 0x67u) { P67 = true; ++i; }
                     else if (b == 0xf2u) { PF2 = true; ++i; }
                     else if (b == 0xf3u) { PF3 = true; ++i; }
-                    else if (b >= 0x40u && b <= 0x4fu) { AnyRex = true; RexW = (b & 0x08u) != 0; ++i; }
+                    else if (b >= 0x40u && b <= 0x4fu) { AnyRex = true; RexW = (b & 0x08u) != 0; RexR = (b & 0x04u) != 0; ++i; }
                     else if (b == 0x2eu || b == 0x3eu) { ++i; } // cs/ds branch hint or multi-byte cs nop
                     else if (b == 0x64u || b == 0x65u || b == 0x26u || b == 0x36u || b == 0xf0u) {
                       return false; // segment overrides / lock prefix
@@ -9376,7 +9380,12 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   const size_t ImmSz = P66 ? 2u : 4u;
                   auto CommitRip = [&]() -> bool {
                     if (CurRipDisp == SIZE_MAX) return true;
-                    if (Op == 0x8du) { ++Nat512DecFailHist[0x1fd]; return false; } // lea [rip+disp]
+                    if (Op == 0x8du) {
+                      if (P66 || (i - InsnStart) < 5u) { ++Nat512DecFailHist[0x1fd]; return false; }
+                      OutRipRel.push_back(RipRel513{CurRipDisp, InsnStart, i, Op, LastOp2,
+                                                    static_cast<uint8_t>(CurRipReg | (RexR ? 8u : 0u)), true, RexW});
+                      return true;
+                    }
                     if (Op == 0x88u || Op == 0x89u || Op == 0xc6u || Op == 0xc7u) {
                       ++Nat512DecFailHist[0x1fc]; return false; // RIP-rel GPR store
                     }
@@ -9384,7 +9393,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                                         LastOp2 == 0x29u || LastOp2 == 0x7fu)) {
                       ++Nat512DecFailHist[0x1fb]; return false; // RIP-rel SSE store
                     }
-                    OutRipRel.push_back(RipRel513{CurRipDisp, i, Op, LastOp2});
+                    OutRipRel.push_back(RipRel513{CurRipDisp, InsnStart, i, Op, LastOp2, 0u, false, false});
                     return true;
                   };
                   if (Op == 0xc3u || Op == 0xc9u || Op == 0x90u || Op == 0x98u || Op == 0x99u || Op == 0xfcu || Op == 0xfdu || Op == 0xf8u || Op == 0xf9u || Op == 0xf5u) {
@@ -9585,11 +9594,22 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   if (Ea >= D->MemBase && Ea + W <= D->MemBase + 4096u) {
                     uint64_t V = 0u; std::memcpy(&V, D->Mem + (Ea - D->MemBase), W); *Out = V; return 0;
                   }
-                  for (size_t ri = 0u; ri < D->NumRip; ++ri) {
-                    const RipSlot513& RS = D->Rip[ri];
-                    if (Ea >= RS.Base && Ea + W <= RS.Base + 32u) {
-                      uint64_t V = 0u; std::memcpy(&V, RS.Data + (Ea - RS.Base), W); *Out = V; return 0;
+                  if (D->NumRip > 0u) {
+                    uint64_t V = 0u;
+                    bool AllHit = true;
+                    for (uint8_t bi = 0u; bi < W; ++bi) {
+                      const uint64_t A = Ea + bi;
+                      const uint64_t B = A & ~15ULL;
+                      bool Hit = false;
+                      for (size_t ri = 0u; ri < D->NumRip; ++ri) {
+                        if (D->Rip[ri].Base == B) {
+                          V |= static_cast<uint64_t>(D->Rip[ri].Data[A & 15ULL]) << (bi * 8u);
+                          Hit = true; break;
+                        }
+                      }
+                      if (!Hit) { AllHit = false; break; }
                     }
+                    if (AllHit) { *Out = V; return 0; }
                   }
                   return -1;
                 };
@@ -9782,7 +9802,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     const uint8_t Op = Rec[0];
                     if (Op == WAFEX_CIR3_OP_LOAD_CTX_FIELD || Op == WAFEX_CIR3_OP_LOAD_TLS ||
                         Op == WAFEX_CIR3_OP_ATOMIC_RMW || Op == WAFEX_CIR3_OP_CAS ||
-                        Op == WAFEX_CIR3_OP_CAS_PAIR || Op == WAFEX_CIR3_OP_CHECK_ALIGN) {
+                        Op == WAFEX_CIR3_OP_CAS_PAIR) {
                       SkipOp = true; break;
                     }
                     if (Op == WAFEX_CIR3_OP_LOAD || Op == WAFEX_CIR3_OP_STORE ||
@@ -9852,35 +9872,77 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     std::memcpy(static_cast<uint8_t*>(Rwx512) + DispOff, &Patch, 4u);
                   }
                   std::vector<RipSlot513> RipSlots;
+                  std::vector<uint64_t> ReqBases;
                   bool RipOk = true;
+                  size_t LeaStubPos = 2560u;
+                  auto* Pg512 = static_cast<uint8_t*>(Rwx512);
                   for (const auto& RR : RipRels) {
                     int32_t OrigRel = 0;
                     std::memcpy(&OrigRel, P.GuestCode.data() + RR.DispOff, 4u);
                     const int64_t OrigTgtS = static_cast<int64_t>(P.EntryPC + RR.InsnEnd) + static_cast<int64_t>(OrigRel);
                     if (OrigTgtS < 16 || OrigTgtS >= static_cast<int64_t>((1ULL << 47) - 32ULL)) { RipOk = false; break; }
                     const uint64_t OrigTgt = static_cast<uint64_t>(OrigTgtS);
-                    const uint64_t Base = OrigTgt & ~15ULL;
-                    size_t SlotIdx = SIZE_MAX;
-                    for (size_t si = 0u; si < RipSlots.size(); ++si) {
-                      if (RipSlots[si].Base == Base) { SlotIdx = si; break; }
-                      if (Base < RipSlots[si].Base + 32ULL && RipSlots[si].Base < Base + 32ULL) {
-                        ++Nat512DecFailHist[0x1fa]; RipOk = false; break;
+                    if (RR.IsLea) {
+                      if (LeaStubPos + 16u > 4096u) { RipOk = false; break; }
+                      const size_t StubStart = LeaStubPos;
+                      if (RR.RexW) {
+                        Pg512[LeaStubPos++] = static_cast<uint8_t>(0x48u | ((RR.Reg >> 3) & 1u));
+                        Pg512[LeaStubPos++] = static_cast<uint8_t>(0xb8u | (RR.Reg & 7u));
+                        std::memcpy(Pg512 + LeaStubPos, &OrigTgt, 8u);
+                        LeaStubPos += 8u;
+                      } else {
+                        if (RR.Reg >= 8u) Pg512[LeaStubPos++] = 0x41u;
+                        Pg512[LeaStubPos++] = static_cast<uint8_t>(0xb8u | (RR.Reg & 7u));
+                        const uint32_t T32 = static_cast<uint32_t>(OrigTgt);
+                        std::memcpy(Pg512 + LeaStubPos, &T32, 4u);
+                        LeaStubPos += 4u;
                       }
+                      Pg512[LeaStubPos++] = 0xe9u;
+                      const int32_t Back = static_cast<int32_t>(static_cast<int64_t>(RR.InsnEnd) - static_cast<int64_t>(LeaStubPos + 4u));
+                      std::memcpy(Pg512 + LeaStubPos, &Back, 4u);
+                      LeaStubPos += 4u;
+                      Pg512[RR.InsnStart] = 0xe9u;
+                      const int32_t Fwd = static_cast<int32_t>(static_cast<int64_t>(StubStart) - static_cast<int64_t>(RR.InsnStart + 5u));
+                      std::memcpy(Pg512 + RR.InsnStart + 1u, &Fwd, 4u);
+                      for (size_t np = RR.InsnStart + 5u; np < RR.InsnEnd; ++np) Pg512[np] = 0x90u;
+                      continue;
                     }
-                    if (!RipOk) break;
-                    if (SlotIdx == SIZE_MAX) {
-                      if (RipSlots.size() >= 128u) { RipOk = false; break; }
-                      SlotIdx = RipSlots.size();
-                      RipSlots.push_back(RipSlot513{Base, SlotIdx * 32u, {}});
+                    const uint64_t Base = OrigTgt & ~15ULL;
+                    ReqBases.push_back(Base);
+                    if ((OrigTgt & 15ULL) != 0ULL) ReqBases.push_back(Base + 16ULL);
+                  }
+                  std::sort(ReqBases.begin(), ReqBases.end());
+                  ReqBases.erase(std::unique(ReqBases.begin(), ReqBases.end()), ReqBases.end());
+                  size_t CurPoolOff = 0u;
+                  for (size_t bi = 0u; bi < ReqBases.size(); ++bi) {
+                    if (bi > 0u) {
+                      if (ReqBases[bi] == ReqBases[bi - 1u] + 16ULL) CurPoolOff += 16u;
+                      else CurPoolOff = ((CurPoolOff + 16u + 31u) & ~size_t{31u});
                     }
-                    const int64_t NewDisp = static_cast<int64_t>(4096u + RipSlots[SlotIdx].PoolOff + (OrigTgt & 15ULL)) -
-                                            static_cast<int64_t>(RR.InsnEnd);
-                    if (NewDisp < INT32_MIN || NewDisp > INT32_MAX) { RipOk = false; break; }
-                    const int32_t D32 = static_cast<int32_t>(NewDisp);
-                    std::memcpy(static_cast<uint8_t*>(Rwx512) + RR.DispOff, &D32, 4u);
+                    if (CurPoolOff + 16u > 4096u) { RipOk = false; break; }
+                    RipSlots.push_back(RipSlot513{ReqBases[bi], CurPoolOff, {}});
+                  }
+                  if (RipOk) {
+                    for (const auto& RR : RipRels) {
+                      if (RR.IsLea) continue;
+                      int32_t OrigRel = 0;
+                      std::memcpy(&OrigRel, P.GuestCode.data() + RR.DispOff, 4u);
+                      const uint64_t OrigTgt = static_cast<uint64_t>(static_cast<int64_t>(P.EntryPC + RR.InsnEnd) + static_cast<int64_t>(OrigRel));
+                      const uint64_t Base = OrigTgt & ~15ULL;
+                      size_t SlotIdx = SIZE_MAX;
+                      for (size_t si = 0u; si < RipSlots.size(); ++si) {
+                        if (RipSlots[si].Base == Base) { SlotIdx = si; break; }
+                      }
+                      if (SlotIdx == SIZE_MAX) { RipOk = false; break; }
+                      const int64_t NewDisp = static_cast<int64_t>(4096u + RipSlots[SlotIdx].PoolOff + (OrigTgt & 15ULL)) -
+                                              static_cast<int64_t>(RR.InsnEnd);
+                      if (NewDisp < INT32_MIN || NewDisp > INT32_MAX) { RipOk = false; break; }
+                      const int32_t D32 = static_cast<int32_t>(NewDisp);
+                      std::memcpy(Pg512 + RR.DispOff, &D32, 4u);
+                    }
                   }
                   if (!RipOk) { ++Nat512SkipDec; continue; }
-                  const bool HasRip = !RipSlots.empty();
+                  const bool HasRip = !RipSlots.empty() || (LeaStubPos > 2560u);
                   gW506NatCodePtr = Rwx512;
 
                   uint32_t FnOk = 0u;
@@ -9893,24 +9955,24 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                       const uint64_t Wv = Rng * 2685821657736338717ULL;
                       std::memcpy(CirMem + b, &Wv, 8u);
                     }
-                    if (HasRip && NatRip512) {
+                    if (!RipSlots.empty() && NatRip512) {
                       mprotect(NatRip512, 4096u, PROT_READ | PROT_WRITE);
                       for (auto& RS : RipSlots) {
                         if (k == 1u) {
-                          const uint64_t Fv[4] = {0x3ff8000000000000ULL, 0xc002000000000000ULL, 0x400921fb54442d18ULL, 0x3fe0000000000000ULL};
-                          std::memcpy(RS.Data, Fv, 32u);
+                          const uint64_t Fv[2] = {0x3ff8000000000000ULL, 0xc002000000000000ULL};
+                          std::memcpy(RS.Data, Fv, 16u);
                         } else if (k == 2u) {
-                          const uint64_t Mv[4] = {0x7fffffffffffffffULL, 0x8000000000000000ULL, 0x7fffffff7fffffffULL, 0x8000000080000000ULL};
-                          std::memcpy(RS.Data, Mv, 32u);
+                          const uint64_t Mv[2] = {0x7fffffffffffffffULL, 0x8000000000000000ULL};
+                          std::memcpy(RS.Data, Mv, 16u);
                         } else {
                           uint64_t Rr = 0x51300000cafe0001ULL ^ (P.EntryPC * 0x9e3779b97f4a7c15ULL) ^ RS.Base;
-                          for (size_t b = 0u; b < 32u; b += 8u) {
+                          for (size_t b = 0u; b < 16u; b += 8u) {
                             Rr ^= Rr >> 12; Rr ^= Rr << 25; Rr ^= Rr >> 27;
                             const uint64_t Wv = Rr * 2685821657736338717ULL;
                             std::memcpy(RS.Data + b, &Wv, 8u);
                           }
                         }
-                        std::memcpy(NatRip512 + RS.PoolOff, RS.Data, 32u);
+                        std::memcpy(NatRip512 + RS.PoolOff, RS.Data, 16u);
                       }
                       mprotect(NatRip512, 4096u, PROT_READ);
                     }
