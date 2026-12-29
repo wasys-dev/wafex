@@ -1543,10 +1543,22 @@ struct GuestIRCompiler::Impl {
               MS.SnapshotMarkerFlags =
                   (isolated_rmw() ? kSnapshotMarkerIsolatedRmw : kSnapshotMarkerNone) |
                   (isolated_split_store() ? kSnapshotMarkerIsolatedSplitStore : kSnapshotMarkerNone);
-              if (CallSite && CallSite->Instructions != 0U) {
-                MS.CallSiteInsns = CallSite->Instructions;
-                MS.CallSiteBytes = CallSite->Bytes;
-                MS.CallSiteTarget = CallSite->Target;
+              if (CallSite && CallSite->Instructions != 0U && CallSite->Bytes > 0U &&
+                  CallSite->Bytes <= UINT64_MAX - CallSite->Target) {
+                const uint64_t Tgt = CallSite->Target;
+                const uint64_t End = Tgt + static_cast<uint64_t>(CallSite->Bytes);
+                const bool InP1 =
+                    Tgt >= Region.BasePC + Sp.Page1Offset &&
+                    End <= Region.BasePC + Sp.Page1Offset + Sp.Page1SpanBytes;
+                const bool InP2 =
+                    SnapHasP2 && Sp.Page2SpanBytes > 0U &&
+                    Tgt >= SnapP2Base + Sp.Page2Offset &&
+                    End <= SnapP2Base + Sp.Page2Offset + Sp.Page2SpanBytes;
+                if (InP1 || InP2) {
+                  MS.CallSiteInsns = CallSite->Instructions;
+                  MS.CallSiteBytes = CallSite->Bytes;
+                  MS.CallSiteTarget = CallSite->Target;
+                }
               }
               Stored = g_snap_reuse.Session->RecordExactFrontendView(SnapReuseKQ, *Generated.IRView, MS);
             }
