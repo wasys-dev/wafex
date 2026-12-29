@@ -205,6 +205,10 @@ static uint32_t verify_vector_move(uint64_t pc, uint32_t blob_length, uint32_t i
                                    uint32_t store, uint32_t aligned) {
   const uint32_t shape = validate_alignment_blob(pc, blob_length, store, aligned);
   if (shape) return shape;
+  // A one-instruction prefix can encode fallthrough as an explicit exit.
+  // Check the branch bit against the actual terminator, and the target below.
+  const uint32_t direct = Blob[32] == WAFEX_CIR3_TERM_DIRECT_JMP;
+  if (!direct && Blob[32] != WAFEX_CIR3_TERM_STRAIGHTLINE) return ALIGNMENT_ERR_ALIGNED_STATE;
   const WafexColdIRMemOps mem_ops = {&Stack, memory_read, memory_probe_write, memory_write};
   const uint64_t base = STACK_BASE + (uint64_t)ALIGNMENT_DATA_OFFSET;
   const uint64_t rsp = STACK_BASE + (uint64_t)STACK_BYTES - 8u;
@@ -226,7 +230,7 @@ static uint32_t verify_vector_move(uint64_t pc, uint32_t blob_length, uint32_t i
     if (Result.status != expected || !!ok != (expected == WAFEX_CIR3_OK)) return ALIGNMENT_ERR_ALIGNED_EXEC;
     FrameUnchanged = (uint32_t)frames_equal(GuestFrame, GuestFrameBefore);
     if (expected == WAFEX_CIR3_OK) {
-      if (Result.completed_insns != 1u || Result.next_rip != pc + insn_bytes || Result.taken ||
+      if (Result.completed_insns != 1u || Result.next_rip != pc + insn_bytes || Result.taken != direct ||
           read_u64(GuestFrame + SnapshotRip) != pc + insn_bytes ||
           read_u64(GuestFrame + SnapshotGpr + GPR_RSP * 8u) != rsp ||
           read_u64(GuestFrame + SnapshotGpr + GPR_RDI * 8u) != addr || FrameUnchanged)
