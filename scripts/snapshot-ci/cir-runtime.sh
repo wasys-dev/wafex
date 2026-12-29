@@ -6,8 +6,10 @@ dest=${1:?new output directory}
 core=Source/Interface/Core
 cc=${WAFEX_FREESTANDING_CC:-clang-22}
 mkdir -p "$dest"/{Dispatcher,Interpreter,Runtime}
+cir_cap=${WAFEX_CIR_SIDECAR_CAP:-1024}
 flags=(--target=wasm64-unknown-unknown -O2 -mbulk-memory -ffreestanding
        -Wall -Wextra -Werror -DWAFEX_EXPERIMENTAL_CIR_SIDECAR=1
+       "-DWAFEX_CIR_SIDECAR_CAP=${cir_cap}u"
        -ISource -I"$core/Runtime" -I"$core/Dispatcher")
 "$cc" "${flags[@]}" -c "$core/Dispatcher/SnapshotDispatch.c" -o "$dest/dispatch.o"
 "$cc" "${flags[@]}" -c "$core/Interpreter/ColdIR2BExecute.c" -o "$dest/cold.o"
@@ -19,4 +21,5 @@ cp "$core/Dispatcher/WafexCirSidecar.h" "$dest/Dispatcher/"
 cp "$core/Interpreter/ColdIR2BExecute.h" "$dest/Interpreter/"
 cp "$core/Runtime/SnapshotFrame.h" "$dest/Runtime/"
 cp runtime/snapshot-compiler.mjs "$dest/"
+echo "$cir_cap" > "$dest/sidecar_cap.txt"
 git rev-parse HEAD > "$dest/revision.txt"
