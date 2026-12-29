@@ -294,6 +294,28 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
                 else:
                     trial_objects[trial_objects.index(str(output / Path(obj).name))] = obj
             subprocess.run([*link, *trial_objects, *libs, "-o", str(dest)], cwd=root, check=True)
+    # Z3 W500: optional separate frontend-reuse compiler.wasm link (default OFF;
+    # stock compiler.wasm is completely untouched).
+    reuse_trial = os.environ.get("WAFEX_FRONTEND_REUSE_COMPILER_OUTPUT")
+    if reuse_trial:
+        rdest = Path(reuse_trial).resolve()
+        if rdest.is_relative_to(output.resolve()):
+            raise ValueError("Frontend reuse compiler output must be outside the snapshot package")
+        with tempfile.TemporaryDirectory(dir=rdest.parent) as rscratch:
+            r_objects = list(objects)
+            for src in (core / "GuestIRCompiler.cpp", tool / "main.cpp",
+                        core / "ColdFrontendReuseCache.cpp",
+                        core / "ColdFrontendReuseIRSnapshot.cpp"):
+                obj = str(Path(rscratch) / src.with_suffix(".o").name)
+                subprocess.run([*compile_jobs[0][:-4], "-DWAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE=1",
+                                "-c", str(src), "-o", obj],
+                               cwd=root, check=True)
+                if src.name in ("ColdFrontendReuseCache.cpp", "ColdFrontendReuseIRSnapshot.cpp"):
+                    r_objects.append(obj)
+                else:
+                    r_objects[r_objects.index(str(output / Path(obj).name))] = obj
+            rlink = [*link, "-Wl,--export-if-defined=WafexFrontendReuseControl"]
+            subprocess.run([*rlink, *r_objects, *libs, "-o", str(rdest)], cwd=root, check=True)
     # Pure-Python post-link strip of unused exports and name section (H1 W214/W235).
     # Needed because Nix clang wrapper can re-inject --export-dynamic after
     # -Wl,--no-export-dynamic, leaving 11,327 exports & 1.47 MiB name section.

@@ -20,6 +20,51 @@ static bool need_page;
 #ifndef WAFEX_SNAPSHOT_FLAG_BRANCH_PAGE
 #define WAFEX_SNAPSHOT_FLAG_BRANCH_PAGE 0x01000000u
 #endif
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+#ifndef WAFEX_SNAPSHOT_FLAG_FRONTEND_REUSE
+#define WAFEX_SNAPSHOT_FLAG_FRONTEND_REUSE 0x04000000u
+#endif
+namespace Wafex::GuestIR {
+void snapshot_reuse_configure(uint64_t Epoch, uint32_t Cap);
+void snapshot_reuse_set_flags(bool Write, bool Verify, bool AllowSyscall);
+void snapshot_reuse_set_request(bool Active, uint32_t MemoryPages, bool Mem32,
+                                bool TailChaining, bool Hoist, bool Elide, bool InlineTLB);
+bool snapshot_reuse_last_hit();
+uint64_t snapshot_reuse_export_wire();
+uint64_t snapshot_reuse_export_ptr();
+uint64_t snapshot_reuse_import_stage(uint32_t Len);
+uint64_t snapshot_reuse_import_commit();
+uint64_t snapshot_reuse_invalidate(uint64_t Base, uint32_t Size);
+uint64_t snapshot_reuse_stat(uint32_t Idx);
+uint64_t snapshot_reuse_rej_count(uint32_t Reason);
+} // namespace Wafex::GuestIR
+static bool g_snap_reuse_write = true;
+static bool g_snap_reuse_verify = false;
+static bool g_snap_reuse_allow_syscall = false;
+extern "C" __attribute__((export_name("WafexFrontendReuseControl")))
+uint64_t frontend_reuse_control(uint32_t op, uint64_t arg0, uint32_t arg1) {
+  switch (op) {
+  case 0u: Wafex::GuestIR::snapshot_reuse_configure(arg0, arg1); return 1ULL;
+  case 1u: return Wafex::GuestIR::snapshot_reuse_stat(arg1);
+  case 2u:
+    g_snap_reuse_verify = (arg1 & 1u) != 0u;
+    g_snap_reuse_write = (arg1 & 2u) == 0u;
+    Wafex::GuestIR::snapshot_reuse_set_flags(g_snap_reuse_write, g_snap_reuse_verify, g_snap_reuse_allow_syscall);
+    return 1ULL;
+  case 3u: return Wafex::GuestIR::snapshot_reuse_invalidate(arg0, arg1);
+  case 5u: return Wafex::GuestIR::snapshot_reuse_export_wire();
+  case 6u: return Wafex::GuestIR::snapshot_reuse_export_ptr();
+  case 7u: return Wafex::GuestIR::snapshot_reuse_import_stage(arg1);
+  case 8u: return Wafex::GuestIR::snapshot_reuse_import_commit();
+  case 9u: return Wafex::GuestIR::snapshot_reuse_rej_count(arg1);
+  case 10u:
+    g_snap_reuse_allow_syscall = arg1 != 0u;
+    Wafex::GuestIR::snapshot_reuse_set_flags(g_snap_reuse_write, g_snap_reuse_verify, g_snap_reuse_allow_syscall);
+    return 1ULL;
+  default: return 0ULL;
+  }
+}
+#endif
 static bool branch_page_allowed;
 static bool need_branch_page;
 static uint64_t requested_branch_page;
@@ -397,6 +442,9 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
       WAFEX_SNAPSHOT_FLAG_COMPAT32 |
       WAFEX_SNAPSHOT_FLAG_SKIP_OPERATIONS |
       WAFEX_SNAPSHOT_FLAG_BRANCH_PAGE |
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+      WAFEX_SNAPSHOT_FLAG_FRONTEND_REUSE |
+#endif
       (WAFEX_SNAPSHOT_ISA_MASK << WAFEX_SNAPSHOT_ISA_SHIFT);
   if ((r.dispatch & ~allowed_mask) != 0) return 2;
   const uint32_t isa = WafexSnapshotUnpackIsa(r.dispatch);
@@ -466,8 +514,20 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   const auto addr_mode = mem32_table32
       ? Wafex::GuestIR::WasmAddressMode::Mem32Table32
       : Wafex::GuestIR::WasmAddressMode::Mem64Table64;
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+  Wafex::GuestIR::snapshot_reuse_set_request(
+      (r.dispatch & WAFEX_SNAPSHOT_FLAG_FRONTEND_REUSE) != 0u,
+      r.pages, mem32_table32, tail_chaining, hoist_fastmem,
+      elide_straightline_budget, inline_tlb);
+#endif
   const auto out = compiler->CompileRegion(guest_arch, r.bytes, r.length, r.pc,
                                           r.pc, r.count, false, r.pages, tail_chaining, {}, addr_mode, hoist_fastmem, elide_straightline_budget, multiblock, inline_tlb, compat32);
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+  const bool reuse_hit = Wafex::GuestIR::snapshot_reuse_last_hit();
+  Wafex::GuestIR::snapshot_reuse_set_request(false, 0u, false, false, false, false, false);
+#else
+  const bool reuse_hit = false;
+#endif
   code = nullptr;
   size = 0;
   page2_staged = false;
@@ -495,7 +555,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
 #endif
   const auto& t = out.Telemetry;
   const bool need_x86_markers = isa == WafexGuestIsaX86_64 && memory_snapshot() && !multiblock;
-  const bool missing_reads = isa == WafexGuestIsaX86_64 && !reads;
+  const bool missing_reads = isa == WafexGuestIsaX86_64 && !reads && !reuse_hit;
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
   if (cold_destination && !cold_destination->empty()) {
     if (!out.Success || !out.WasmModuleBytes.empty() || !t.PostRA || !t.PostTotalOps ||

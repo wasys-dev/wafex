@@ -49,6 +49,17 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 #include <utility>
 #include <vector>
 
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+// Z3 W500: opt-in (default OFF) cross-ASLR / cross-instance frontend reuse for
+// WAFEX_SNAPSHOT_COMPILER (compiler.wasm, ARCHITECTURE_wasm64). Separate link
+// target only; stock compiler.wasm is completely untouched.
+#include "Interface/Core/ColdFrontendReuseIRSnapshot.h"
+#include <chrono>
+#include <memory>
+#include <string>
+#include <vector>
+#endif
+
 #if !defined(WAFEX_SNAPSHOT_COMPILER) && !defined(ARCHITECTURE_wasm64)
 // Z3 W497: opt-in (default OFF) cross-process frontend reuse hook. Native
 // WafexGuestIR builds only; snapshot/wasm64 compilers are untouched.
@@ -88,6 +99,160 @@ bool snapshot_try_request_branch_page(uint64_t target_pc);
 void snapshot_begin_leaf_batch();
 void snapshot_end_leaf_batch();
 void snapshot_reset_batch_region(uint64_t entry_pc);
+#endif
+
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+namespace Wafex::GuestIR {
+// Z3 W500: Snapshot-compiler opt-in reuse state (strictly default OFF per request).
+struct SnapshotReuseState {
+  bool Enabled {false};
+  bool ActiveForRequest {false};
+  bool Write {false};
+  bool Verify {false};
+  bool AllowSyscall {false};
+  bool LastHit {false};
+  bool Mem32 {false};
+  bool TailChaining {false};
+  bool Hoist {false};
+  bool Elide {false};
+  bool InlineTLB {false};
+  uint32_t MemoryPages {0};
+  uint64_t EpochKey {1ULL};
+  uint64_t SessionId {0x5A350001ULL};
+  std::unique_ptr<Wafex::GuestIR::ColdProbeFallbackReuseSession> Session;
+  Wafex::GuestIR::CapturedIRListSnapshot Scratch;
+  std::vector<uint8_t> ExportWire;
+  std::vector<uint8_t> ImportStage;
+  uint64_t Lookups {0}, Hits {0}, Misses {0}, Skipped {0}, P2Skips {0};
+  uint64_t Decodes {0}, Recorded {0}, RecordRejects {0};
+  uint64_t VerifyExact {0}, VerifyMismatch {0};
+  uint64_t Imported {0}, ImportFailed {0};
+  uint64_t DiagRejCounts[32] {};
+};
+static SnapshotReuseState g_snap_reuse;
+
+static uint64_t SnapshotReuseMixEpoch(uint64_t Epoch) {
+  uint64_t H = 0xCBF29CE484222325ULL;
+  const char* const Tag = "z3-w500-snap-reuse-v1";
+  for (const char* P = Tag; *P; ++P) {
+    H ^= static_cast<uint8_t>(*P);
+    H *= 0x100000001B3ULL;
+  }
+  H ^= Epoch;
+  H *= 0x100000001B3ULL;
+  return H | 1ULL;
+}
+
+void snapshot_reuse_configure(uint64_t Epoch, uint32_t Cap) {
+  const size_t UseCap = Cap == 0U ? 4096U : static_cast<size_t>(Cap);
+  g_snap_reuse = SnapshotReuseState {};
+  g_snap_reuse.Enabled = true;
+  g_snap_reuse.Write = true;
+  g_snap_reuse.EpochKey = SnapshotReuseMixEpoch(Epoch == 0ULL ? 1ULL : Epoch);
+  g_snap_reuse.Session = std::make_unique<Wafex::GuestIR::ColdProbeFallbackReuseSession>(
+      UseCap, 32ULL * 1024ULL * 1024ULL);
+  g_snap_reuse.Session->SetExportWireMode(
+      Wafex::GuestIR::ColdProbeFallbackReuseSession::ExportWireMode::RawFast);
+}
+
+void snapshot_reuse_set_flags(bool Write, bool Verify, bool AllowSyscall) {
+  g_snap_reuse.Write = Write;
+  g_snap_reuse.Verify = Verify;
+  g_snap_reuse.AllowSyscall = AllowSyscall;
+  if (g_snap_reuse.Session) {
+    g_snap_reuse.Session->SetEnablePieSyscallRebind(AllowSyscall);
+  }
+}
+
+void snapshot_reuse_set_request(bool Active, uint32_t MemoryPages, bool Mem32,
+                                bool TailChaining, bool Hoist, bool Elide, bool InlineTLB) {
+  g_snap_reuse.ActiveForRequest = Active && g_snap_reuse.Enabled && g_snap_reuse.Session != nullptr;
+  g_snap_reuse.LastHit = false;
+  g_snap_reuse.MemoryPages = MemoryPages;
+  g_snap_reuse.Mem32 = Mem32;
+  g_snap_reuse.TailChaining = TailChaining;
+  g_snap_reuse.Hoist = Hoist;
+  g_snap_reuse.Elide = Elide;
+  g_snap_reuse.InlineTLB = InlineTLB;
+}
+
+bool snapshot_reuse_last_hit() { return g_snap_reuse.LastHit; }
+
+uint64_t snapshot_reuse_export_wire() {
+  g_snap_reuse.ExportWire.clear();
+  if (!g_snap_reuse.Session) return 0ULL;
+  uint64_t Seq = 0ULL;
+  if (!g_snap_reuse.Session->ExportDeltaBlobPoolLZ(0ULL, g_snap_reuse.ExportWire, &Seq)) {
+    g_snap_reuse.ExportWire.clear();
+    return 0ULL;
+  }
+  return static_cast<uint64_t>(g_snap_reuse.ExportWire.size());
+}
+
+uint64_t snapshot_reuse_export_ptr() {
+  return g_snap_reuse.ExportWire.empty()
+      ? 0ULL
+      : static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g_snap_reuse.ExportWire.data()));
+}
+
+uint64_t snapshot_reuse_import_stage(uint32_t Len) {
+  if (Len == 0U || Len > 32U * 1024U * 1024U) return 0ULL;
+  g_snap_reuse.ImportStage.resize(Len);
+  return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g_snap_reuse.ImportStage.data()));
+}
+
+uint64_t snapshot_reuse_import_commit() {
+  if (!g_snap_reuse.Session || g_snap_reuse.ImportStage.empty()) {
+    ++g_snap_reuse.ImportFailed;
+    return 0ULL;
+  }
+  size_t Imp = 0U;
+  const bool Ok = g_snap_reuse.Session->ImportBatch(
+      g_snap_reuse.ImportStage.data(), g_snap_reuse.ImportStage.size(), &Imp, g_snap_reuse.SessionId);
+  g_snap_reuse.ImportStage.clear();
+  g_snap_reuse.ImportStage.shrink_to_fit();
+  if (!Ok) {
+    ++g_snap_reuse.ImportFailed;
+    return 0ULL;
+  }
+  g_snap_reuse.Imported = static_cast<uint64_t>(Imp);
+  return 1ULL;
+}
+
+uint64_t snapshot_reuse_invalidate(uint64_t Base, uint32_t Size) {
+  if (!g_snap_reuse.Session) return 0ULL;
+  if (Size == 0U) {
+    return static_cast<uint64_t>(g_snap_reuse.Session->InvalidateAll());
+  }
+  return static_cast<uint64_t>(g_snap_reuse.Session->InvalidateByPageRange(Base, Size));
+}
+
+uint64_t snapshot_reuse_stat(uint32_t Idx) {
+  switch (Idx) {
+  case 0U: return g_snap_reuse.Lookups;
+  case 1U: return g_snap_reuse.Hits;
+  case 2U: return g_snap_reuse.Misses;
+  case 3U: return g_snap_reuse.Skipped;
+  case 4U: return g_snap_reuse.Decodes;
+  case 5U: return g_snap_reuse.Recorded;
+  case 6U: return g_snap_reuse.RecordRejects;
+  case 7U: return g_snap_reuse.Session ? static_cast<uint64_t>(g_snap_reuse.Session->Size()) : 0ULL;
+  case 8U: return g_snap_reuse.Session ? g_snap_reuse.Session->CacheStats().Evictions : 0ULL;
+  case 9U: return g_snap_reuse.VerifyExact;
+  case 10U: return g_snap_reuse.VerifyMismatch;
+  case 11U: return g_snap_reuse.Imported;
+  case 12U: return g_snap_reuse.ImportFailed;
+  case 13U: return static_cast<uint64_t>(g_snap_reuse.ExportWire.size());
+  case 14U: return (g_snap_reuse.Session && g_snap_reuse.Session->VerifyInternalInvariants()) ? 1ULL : 0ULL;
+  case 15U: return g_snap_reuse.P2Skips;
+  default: return 0ULL;
+  }
+}
+
+uint64_t snapshot_reuse_rej_count(uint32_t Reason) {
+  return Reason < 32U ? g_snap_reuse.DiagRejCounts[Reason] : 0ULL;
+}
+} // namespace Wafex::GuestIR
 #endif
 
 namespace Wafex::GuestIR {
@@ -944,6 +1109,87 @@ struct GuestIRCompiler::Impl {
       }
       const auto ReuseFe0 = std::chrono::steady_clock::now();
 #endif
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+      ColdFrontendReuseKeyView SnapReuseKQ {};
+      bool SnapReuseEligible = false;
+      bool SnapReuseVerifyPending = false;
+      decltype(OutCompilation.FunctionBody) SnapReuseVerifyBody {};
+      if (g_snap_reuse.ActiveForRequest && g_snap_reuse.Session &&
+          !Compat32 && EnableMultiblock && memory_snapshot() &&
+          !Region.IsThumb && Region.LiveSpecGPRs.empty() &&
+          Region.AllowedIndirectTargets.empty() && Region.AllowedReturnTargets.empty() &&
+          Region.Code && Region.CodeSize > 0U && Region.EntryPC == Region.BasePC) {
+        if (snapshot_has_page2()) {
+          ++g_snap_reuse.P2Skips;
+          ++g_snap_reuse.Skipped;
+        } else {
+          SnapReuseKQ = ColdFrontendReuseKeyView {};
+          SnapReuseKQ.GuestArch = static_cast<uint8_t>(FEXCore::GuestArch::X86_64);
+          SnapReuseKQ.EntryPC = Region.EntryPC;
+          SnapReuseKQ.BasePC = Region.BasePC;
+          SnapReuseKQ.RegionCodeSize = static_cast<uint32_t>(Region.CodeSize);
+          SnapReuseKQ.DecodedBytes = static_cast<uint32_t>(Region.CodeSize);
+          SnapReuseKQ.GuestBytesPtr = Region.Code;
+          SnapReuseKQ.GuestBytesSize = Region.CodeSize;
+          SnapReuseKQ.MaxInstructions = Region.MaxInstructions;
+          SnapReuseKQ.BudgetContextSafe = true;
+          SnapReuseKQ.BudgetMemoryPages = g_snap_reuse.MemoryPages;
+          SnapReuseKQ.AddressMode = g_snap_reuse.Mem32 ? 1U : 0U;
+          SnapReuseKQ.EnableMultiblock = EnableMultiblock;
+          SnapReuseKQ.EnableTailChaining = g_snap_reuse.TailChaining;
+          SnapReuseKQ.HoistFastMemHelpers = g_snap_reuse.Hoist;
+          SnapReuseKQ.ElideStraightlineBudgetCheck = g_snap_reuse.Elide;
+          SnapReuseKQ.InlineExternalTLB = g_snap_reuse.InlineTLB;
+          SnapReuseKQ.RegionKind = FrontendRegionKind::MultiBlockJIT;
+          SnapReuseKQ.CodePageEpoch = g_snap_reuse.EpochKey;
+          SnapReuseKQ.PageAuthFlags = 0x5ULL;
+          SnapReuseKQ.SessionId = g_snap_reuse.SessionId;
+          SnapReuseEligible = true;
+        }
+      } else if (g_snap_reuse.ActiveForRequest) {
+        ++g_snap_reuse.Skipped;
+      }
+      if (SnapReuseEligible) {
+        ++g_snap_reuse.Lookups;
+        ColdFrontendSnapshotMeta SnapMeta {};
+        ReuseRejectReason SnapReason = ReuseRejectReason::CacheMiss;
+        const FrontendPCRebindPolicy SnapPol {true, true, g_snap_reuse.AllowSyscall};
+        if (g_snap_reuse.Session->TryReuseByContentBlindDifferentPCView(
+                SnapReuseKQ, g_snap_reuse.Scratch, SnapMeta, SnapReason, &SnapPol)) {
+          ++g_snap_reuse.Hits;
+          const auto ReusedView = g_snap_reuse.Scratch.RestoreIRListView();
+          OutDecodedInsns = SnapMeta.DecodedInstructions;
+          uint32_t ReusedSpan = 0U;
+          if (SnapMeta.ExactExceptionBoundaryPC > Region.EntryPC) {
+            const uint64_t Diff = SnapMeta.ExactExceptionBoundaryPC - Region.EntryPC;
+            if (Diff <= Region.CodeSize && Diff <= 0xffffULL) {
+              ReusedSpan = static_cast<uint32_t>(Diff);
+            }
+          }
+          if (OutDecodedBytes) {
+            *OutDecodedBytes = ReusedSpan;
+            set_snapshot_decoded_end(ReusedSpan);
+          }
+          if (OutTelemetry) {
+            CollectIRTelemetry(ReusedView, *OutTelemetry, true, OutDecodedInsns, true);
+          }
+          auto HitImports = Imports;
+          if (memory_snapshot() && Thread && Thread->CurrentFrame) {
+            HitImports.NamedVectorConstants = Thread->CurrentFrame->Pointers.NamedVectorConstants;
+          }
+          OutCompilation = FEXCore::CPU::CompileWasm64IR(
+              ReusedView, Region.EntryPC, false, std::nullopt, HitImports, FEXCore::IR::OpSize::i64Bit);
+          if (!g_snap_reuse.Verify) {
+            g_snap_reuse.LastHit = true;
+            return true;
+          }
+          SnapReuseVerifyBody = OutCompilation.FunctionBody;
+          SnapReuseVerifyPending = true;
+        } else {
+          ++g_snap_reuse.Misses;
+        }
+      }
+#endif
       Thread->CurrentFrame->State.rip = Region.EntryPC;
       Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, Region.EntryPC, Region.MaxInstructions);
       auto Generated = CtxImpl->GenerateIR(Thread, Region.EntryPC, false, Region.MaxInstructions);
@@ -1119,6 +1365,38 @@ struct GuestIRCompiler::Impl {
         CollectIRTelemetry(*Generated.IRView, *OutTelemetry, true, OutDecodedInsns,
                            Arch == FEXCore::GuestArch::X86_64);
       }
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+      if (SnapReuseEligible && !SnapReuseVerifyPending) {
+        ++g_snap_reuse.Decodes;
+        if (g_snap_reuse.Write && Thread->FrontendDecoder && !snapshot_has_page2()) {
+          const FrontendPCRebindPolicy DPol {true, true, g_snap_reuse.AllowSyscall};
+          const auto DRep = AnalyzeFrontendPCRebindabilityWithPolicy(*Generated.IRView, Region.EntryPC, DPol);
+          const uint32_t RCode = static_cast<uint32_t>(DRep.RejectReason);
+          if (RCode < 32U) ++g_snap_reuse.DiagRejCounts[RCode];
+          if (!DRep.Rebindable) {
+            ++g_snap_reuse.RecordRejects;
+          } else {
+            const auto Sp = ComputeExactDecodedPageSpans(
+                Thread->FrontendDecoder.get(), Region.BasePC, Region.CodeSize, false, 0ULL, 0U, false);
+            bool Stored = false;
+            if (Sp.Sound) {
+              SnapReuseKQ.ProvenPage1Offset = Sp.Page1Offset;
+              SnapReuseKQ.ProvenPage1SpanBytes = Sp.Page1SpanBytes;
+              ColdFrontendSnapshotMeta MS {};
+              MS.DecodedInstructions = OutDecodedInsns;
+              MS.DecodedBytes = SnapReuseKQ.DecodedBytes;
+              MS.ExactExceptionBoundaryPC = Region.EntryPC + Sp.Page1Offset + Sp.Page1SpanBytes;
+              MS.PageAuthFlags = SnapReuseKQ.PageAuthFlags;
+              MS.CodePageEpoch = SnapReuseKQ.CodePageEpoch;
+              MS.SessionId = SnapReuseKQ.SessionId;
+              Stored = g_snap_reuse.Session->RecordExactFrontendView(SnapReuseKQ, *Generated.IRView, MS);
+            }
+            if (Stored) ++g_snap_reuse.Recorded;
+            else ++g_snap_reuse.RecordRejects;
+          }
+        }
+      }
+#endif
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
       // Export while the post-allocation IR is alive. On rejection the very
       // same IR continues to the Wasm emitter, without a second decode.
@@ -1187,6 +1465,18 @@ struct GuestIRCompiler::Impl {
         } else {
           ++Reuse.VerifyMismatch;
         }
+      }
+#endif
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+      if (SnapReuseVerifyPending) {
+        if (SnapReuseVerifyBody.size() == OutCompilation.FunctionBody.size() &&
+            (SnapReuseVerifyBody.empty() ||
+             std::memcmp(SnapReuseVerifyBody.data(), OutCompilation.FunctionBody.data(), SnapReuseVerifyBody.size()) == 0)) {
+          ++g_snap_reuse.VerifyExact;
+        } else {
+          ++g_snap_reuse.VerifyMismatch;
+        }
+        g_snap_reuse.LastHit = true;
       }
 #endif
       return true;

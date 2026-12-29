@@ -519,6 +519,7 @@ jobs:
           WAFEX_SNAPSHOT_JOBS: '3'
           WAFEX_SNAPSHOT_CCACHE: '1'
           WAFEX_CIR_TRIAL_OUTPUT: ${{ runner.temp }}/cir-compiler.wasm
+          WAFEX_FRONTEND_REUSE_COMPILER_OUTPUT: ${{ runner.temp }}/reuse-compiler.wasm
         run: |
           set -euo pipefail
           cmake --build /tmp/wafex-wasm64-build --parallel 3 --target FEXOfflineCompiler
@@ -543,6 +544,9 @@ jobs:
           node test/cir-wasm/bench.mjs "$RUNNER_TEMP/cir-compiler.wasm" \
             "$RUNNER_TEMP/snapshot/compiler.wasm" "$RUNNER_TEMP/cir-execute.wasm" \
             --rounds 12 --steady 128 | tee "$RUNNER_TEMP/checks/cold-pairs.log"
+          node test/z3-snapshot-dyn-python-reuse.mjs \
+            "$RUNNER_TEMP/snapshot/compiler.wasm" "$RUNNER_TEMP/reuse-compiler.wasm" \
+            | tee "$RUNNER_TEMP/checks/z3-w500-dyn-python.log"
       - name: Save experimental compiler separately from runtime snapshots
         if: always() && needs.plan.outputs.snapshot == 'true'
         uses: actions/upload-artifact@v4
