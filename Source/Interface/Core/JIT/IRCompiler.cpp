@@ -19574,7 +19574,48 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_PEXT:
       case IR::IROps::OP_MASKGENERATEFROMBITWIDTH: EmitBitManipulation(Context, CodeNode, IROp); break;
       case IR::IROps::OP_PARITY: Context.Op_Parity(CodeNode, IROp); break;
-      case IR::IROps::OP_EXITFUNCTION: Context.Op_ExitFunction(CodeNode, IROp); break;
+      case IR::IROps::OP_EXITFUNCTION: {
+        // A terminal indirect load can feed the exit's scratch local directly.
+        // Only consume its last local.set when no path back to this sole block
+        // needs the old temporary. The load and all fault handling still run.
+        bool ConsumeTarget = false;
+        if (!CheckTF && Blocks.size() == 1 && CurOpIndex < LiveAfterGpr.size()) {
+          const auto* Exit = IR.GetOp<IR::IROp_ExitFunction>(CodeNode);
+          if (!Exit->NewRIP.IsInvalid() && !Exit->NewRIP.IsImmediate()) {
+            const auto TargetNode = IR.GetNode(Exit->NewRIP);
+            const auto* TargetHeader = IR.GetOp<IR::IROp_Header>(Exit->NewRIP);
+            const auto Op = TargetHeader->Op;
+            const bool IsLoad = Op == IR::IROps::OP_LOADMEM || Op == IR::IROps::OP_LOADMEMTSO ||
+                                Op == IR::IROps::OP_WASMLOADMEM || Op == IR::IROps::OP_WASMLOADMEMTSO;
+            const uint32_t TargetMask = TempGPRMaskForWrapper(IR, Exit->NewRIP);
+            uint64_t ConstantTarget = 0;
+            if (IsLoad && TargetHeader->Size == IR::OpSize::i64Bit && TargetNode->GetUses() == 1 &&
+                TargetMask != 0 && (LiveAfterGpr[CurOpIndex] & TargetMask) == 0 &&
+                !Context.TryResolveConstantValue(Exit->NewRIP, ConstantTarget)) {
+              // Dynamic entry dispatch may loop back to the block. Reject an
+              // upward-exposed read of this physical temporary on that path.
+              bool Defined = false;
+              for (size_t K = 0; K < CurOpIndex; ++K) {
+                const auto [Node, Header] = BlockOps[K];
+                if (!Defined && (ReadTempGPRMask(IR, Node, Header) & TargetMask) != 0) {
+                  break;
+                }
+                Defined |= (DefTempGPRMask(IR, Node, Header) & TargetMask) != 0;
+                if (Header == TargetHeader) {
+                  ConsumeTarget = Defined;
+                  break;
+                }
+              }
+            }
+            if (ConsumeTarget) {
+              Function.SetConsumeDeadLocal(LocalForRegister(IR::PhysicalRegister(TargetNode)));
+            }
+          }
+        }
+        Context.Op_ExitFunction(CodeNode, IROp);
+        Function.ClearConsumeDeadLocal();
+        break;
+      }
       case IR::IROps::OP_VSSHLL:
       case IR::IROps::OP_VSSHLL2: EmitVectorSignedWidenShift(Context, CodeNode, IROp); break;
       case IR::IROps::OP_VSRSHR:

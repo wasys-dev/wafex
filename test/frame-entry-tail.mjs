@@ -173,6 +173,98 @@ try {
   console.log('frame-entry-tail: two-page retry and moved chain passed');
   table.set(2, null);
   table.set(3, null);
+
+  // Exercise terminal memory targets with live values, relocated code, a
+  // denied read, and a budget yield. Neither a previously read target nor
+  // the compile-time RIP may be substituted for the runtime load.
+  const jumpCases = [
+    {hex: 'ff2520000000', disp: 0x20n},
+    {hex: 'ff25e0ffffff', disp: -0x20n},
+  ].map(({hex, disp}) => {
+    const x = compile(base0 + 0x400n, hex, 1);
+    const y = compile(base1 + 0x400n, hex, 1);
+    assert.deepEqual(x.body, y.body, 'RIP-relative load must bind at runtime');
+    return {module: x.module, disp};
+  });
+  const ret0 = compile(base0 + 0x600n, 'c3', 1);
+  const ret1 = compile(base1 + 0x600n, 'c3', 1);
+  assert.deepEqual(ret0.body, ret1.body, 'return body must bind at runtime');
+
+  let expectedAddress = 0n, target = 0n, failRead = false, reads = 0;
+  const leafRuntime = {
+    __indirect_function_table: table,
+    WafexResolveTailTarget(arg) {
+      assert.equal(Number(arg), frame);
+      assert.equal(get64(frame + 24), target);
+      return 0n;
+    },
+    WafexMemoryLoad(address, arg, width) {
+      assert.equal(Number(arg), frame);
+      assert.equal(address, expectedAddress);
+      assert.equal(width, 8);
+      reads++;
+      if (failRead) {
+        view.setUint8(frame + 1808, 1);
+      }
+      return target;
+    },
+  };
+  const leafInstantiate = createMemoryBlockInstantiator(memory, leafRuntime,
+    {general: true, tailChaining: true, mem32Table32: true});
+  const runJumps = jumpCases.map(({module}) => leafInstantiate(module).exports.run);
+  const runRet = leafInstantiate(ret0.module).exports.run;
+  const rsp = frame + 32 + 4 * 8;
+  for (base of [base0, base1]) {
+    for (let i = 0; i < jumpCases.length; i++) {
+      const pc = base + 0x400n;
+      expectedAddress = pc + 6n + jumpCases[i].disp;
+      for (const delta of [0x800n, 0x900n]) {
+        target = base + delta;
+        failRead = false;
+        reads = 0;
+        reset(pc, 64);
+        assert.equal(runJumps[i](BigInt(frame)), 0n);
+        assert.equal(reads, 1, 'one live target read');
+        assert.equal(get64(frame + 24), target);
+        assert.equal(get32(frame + 4112), 63);
+      }
+      failRead = true;
+      reads = 0;
+      reset(pc, 64);
+      assert.equal(runJumps[i](BigInt(frame)), 0x57465801n);
+      assert.equal(reads, 1);
+      assert.equal(get64(frame + 24), pc, 'faulting jump RIP');
+      assert.equal(get64(frame + 4160), pc, 'fault access PC');
+
+      failRead = false;
+      reads = 0;
+      reset(pc, 0);
+      assert.equal(runJumps[i](BigInt(frame)), 0n);
+      assert.equal(reads, 0, 'no load on budget yield');
+      assert.equal(get64(frame + 24), pc);
+      assert.equal(get32(frame + 4112), 0);
+    }
+
+    const pc = base + 0x600n;
+    expectedAddress = 0xabc000n;
+    target = base + 0xa00n;
+    for (const fail of [false, true]) {
+      failRead = fail;
+      reads = 0;
+      reset(pc, 64);
+      set64(rsp, expectedAddress);
+      assert.equal(runRet(BigInt(frame)), fail ? 0x57465801n : 0n);
+      assert.equal(reads, 1);
+      assert.equal(get64(rsp), expectedAddress + (fail ? 0n : 8n),
+        'RET must only advance RSP after a successful read');
+      assert.equal(get64(frame + 24), fail ? pc : target);
+      if (fail) {
+        assert.equal(get64(frame + 4160), pc);
+      } else {
+        assert.equal(get32(frame + 4112), 63);
+      }
+    }
+  }
   console.log('frame-entry-tail: direct, indirect, dispatcher, budget and fault passed');
 } finally {
   compiler.close();
