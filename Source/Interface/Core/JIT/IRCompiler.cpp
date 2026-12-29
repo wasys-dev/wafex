@@ -7015,7 +7015,7 @@ template<typename BlockVec>
 void ComputeFlagsLiveIn(
   const IR::IRListView& IR, const BlockVec& Blocks, const FastBlockMap& BlockIndexByNode,
   const fextl::vector<int32_t>& InternalExitTarget, std::span<const OpPair> AllOps,
-  fextl::vector<uint8_t>& LiveIn,
+  bool PreserveGuestBoundaryFlags, fextl::vector<uint8_t>& LiveIn,
   const fextl::vector<fextl::vector<LoweringContext::EntryPointTarget>>* ReturnTargetsByBlock = nullptr) {
   const size_t N = Blocks.size();
   struct FlagsLiveScratch {
@@ -7054,6 +7054,32 @@ void ComputeFlagsLiveIn(
       uint8_t ReadMask = 0;
       uint8_t DefMask = 0;
       switch (Header->Op) {
+      case IR::IROps::OP_GUESTOPCODE:
+        if (PreserveGuestBoundaryFlags) {
+          // A guarded Stage 2 write can leave at every completed guest
+          // instruction. Make the boundary visible to the CFG fixed point so
+          // predecessors in other IR blocks keep the exact flag state too.
+          ReadMask = FlagBit_All;
+        }
+        break;
+      case IR::IROps::OP_STOREMEM:
+      case IR::IROps::OP_STOREMEMPAIR:
+      case IR::IROps::OP_STOREMEMTSO:
+      case IR::IROps::OP_VSTOREVECTORELEMENT:
+      case IR::IROps::OP_VSTORENONTEMPORAL:
+      case IR::IROps::OP_VSTORENONTEMPORALPAIR:
+      case IR::IROps::OP_VSTOREVECTORMASKED:
+      case IR::IROps::OP_PUSH:
+      case IR::IROps::OP_PUSHTWO:
+      case IR::IROps::OP_CACHELINEZERO:
+      case IR::IROps::OP_CACHELINECLEAR:
+      case IR::IROps::OP_CACHELINECLEAN:
+        if (PreserveGuestBoundaryFlags) {
+          // Keep pre-writer flags live for a rejecting/faulting pre-store
+          // barrier. Committed-writer flags are made live at the next marker.
+          ReadMask = FlagBit_All;
+        }
+        break;
       case IR::IROps::OP_JUMP: {
         const auto* Jump = IR.GetOp<IR::IROp_Jump>(Node);
         int32_t Target = LookupBlock(Jump->TargetBlock);
@@ -11760,7 +11786,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   auto& FlagsLiveInIgnoringReturnExit = Scratch.FlagsLiveInIgnoringReturnExit;
   FlagsLiveInIgnoringReturnExit.clear();
   if (!CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit && EntryPointTargets.size() <= 96) {
-    ComputeFlagsLiveIn(IR, Blocks, BlockIndexByNode, InternalExitTarget, Scratch.AllOps, FlagsLiveIn);
+    ComputeFlagsLiveIn(IR, Blocks, BlockIndexByNode, InternalExitTarget, Scratch.AllOps,
+                       SystemImports.ExternalMMMTrackStage2, FlagsLiveIn);
     bool AnyReturnTarget = false;
     for (size_t Bi = 0; Bi < Blocks.size(); ++Bi) {
       if (!BlockReturnTargets[Bi].empty() && InternalExitTarget[Bi] < 0) {
@@ -11769,7 +11796,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
     }
     if (AnyReturnTarget) {
-      ComputeFlagsLiveIn(IR, Blocks, BlockIndexByNode, InternalExitTarget, Scratch.AllOps, FlagsLiveInIgnoringReturnExit, &BlockReturnTargets);
+      ComputeFlagsLiveIn(IR, Blocks, BlockIndexByNode, InternalExitTarget, Scratch.AllOps,
+                         SystemImports.ExternalMMMTrackStage2, FlagsLiveInIgnoringReturnExit,
+                         &BlockReturnTargets);
     }
   }
   constexpr uint32_t MaxTableBlocks = 512;
