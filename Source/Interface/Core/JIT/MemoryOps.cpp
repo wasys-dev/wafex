@@ -3203,11 +3203,20 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     Function.I64Const(2 * ValueBytes);
     Function.I64Sub();
     NormalizeIntegerTop(Function, AddrSize);
-    Function.LocalTee(WasmArithmeticResultLocal);
+    if (SystemImports != nullptr && SystemImports->ExternalMMMTrackEnabled) {
+      Function.LocalSet(WasmArithmeticResultLocal);
+      Function.LocalGet(WasmArithmeticResultLocal);
+      EmitWideStoreSpanPreProbe(*this, 2 * ValueBytes);
+      Function.LocalGet(WasmArithmeticResultLocal);
+    } else {
+      Function.LocalTee(WasmArithmeticResultLocal);
+    }
 
     // The earlier push writes first at the higher address; the later push is
     // then stored at the final stack pointer.
-    if (GuestAddressSize == IR::OpSize::i64Bit && FastMem && HasHoistedPageCache && (ValueBytes == 4 || ValueBytes == 8)) {
+    if (GuestAddressSize == IR::OpSize::i64Bit && FastMem && HasHoistedPageCache &&
+        (ValueBytes == 4 || ValueBytes == 8) &&
+        (SystemImports == nullptr || !SystemImports->ExternalMMMTrackEnabled)) {
       if (HasHoistedStackPage) {
         Function.LocalGet(WasmStackGuestPageLocal);
         Function.I64Sub();

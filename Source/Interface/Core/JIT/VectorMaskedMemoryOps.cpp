@@ -210,19 +210,16 @@ void EmitVectorMaskedStoreProbeAccum(LoweringContext& Context, IR::Ref CodeNode,
 
 void EmitVectorMaskedStoreProbeCheck(LoweringContext& Context) {
   auto& F = Context.Function;
-  // Only invoke StoreSlow zero-write span pre-probe when active lanes span a 4 KiB page boundary.
+  const bool MTrack = Context.SystemImports != nullptr &&
+                      Context.SystemImports->ExternalMMMTrackEnabled;
   F.LocalGet(WasmScratchLocal0);
   F.I64Eqz();
   F.I32Eqz();
   F.If();
-    F.LocalGet(WasmScratchLocal1); // minAddr
-    F.LocalGet(WasmScratchLocal2); // maxLast
-    F.I64Xor();
-    F.I64Const(~4095LL);
-    F.I64And();
-    F.I64Eqz();
-    F.I32Eqz();
-    F.IfUnlikely();
+    if (MTrack) {
+      // A masked instruction can commit several lanes. Preflight their full
+      // active-lane envelope before the first lane store, including same-page
+      // envelopes, so a guarded RETRY/REJECT cannot leave a partial vector.
       F.LocalGet(WasmScratchLocal2);
       F.LocalGet(WasmScratchLocal1);
       F.I64Sub();
@@ -232,15 +229,67 @@ void EmitVectorMaskedStoreProbeCheck(LoweringContext& Context) {
       F.I64Const(9);
       F.I64LtU();
       F.If();
-        // StoreSlow treats Width in (8, 512] as a zero-write span permission probe.
-        // For e.g. [0xffc, 0x1004) (span 8), widening to 9 stays strictly within P0 U P1.
         F.I64Const(9);
         F.LocalSet(WasmScratchLocal0);
+        // StoreSlow's zero-write probe accepts widths above 8. If the actual
+        // envelope is same-page, move the 9-byte probe left so it still covers
+        // every active byte without spuriously probing the next page.
+        F.LocalGet(WasmScratchLocal1);
+        F.I64Const(~4095LL);
+        F.I64And();
+        F.LocalGet(WasmScratchLocal2);
+        F.I64Const(~4095LL);
+        F.I64And();
+        F.I64Eq();
+        F.If();
+          F.LocalGet(WasmScratchLocal2);
+          F.I64Const(4095);
+          F.I64And();
+          F.I64Const(8);
+          F.I64LtU();
+          F.If();
+            F.LocalGet(WasmScratchLocal2);
+            F.I64Const(~4095LL);
+            F.I64And();
+          F.Else();
+            F.LocalGet(WasmScratchLocal2);
+            F.I64Const(8);
+            F.I64Sub();
+          F.End();
+          F.LocalSet(WasmScratchLocal1);
+        F.End();
       F.End();
       F.LocalGet(WasmScratchLocal1);
       F.LocalGet(WasmScratchLocal0);
       EmitWideStoreSpanPreProbeDynamic(Context);
-    F.End();
+    } else {
+      // Keep the default-off path byte-identical: only pre-probe the active
+      // lane envelope when it crosses a 4 KiB page boundary.
+      F.LocalGet(WasmScratchLocal1); // minAddr
+      F.LocalGet(WasmScratchLocal2); // maxLast
+      F.I64Xor();
+      F.I64Const(~4095LL);
+      F.I64And();
+      F.I64Eqz();
+      F.I32Eqz();
+      F.IfUnlikely();
+        F.LocalGet(WasmScratchLocal2);
+        F.LocalGet(WasmScratchLocal1);
+        F.I64Sub();
+        F.I64Const(1);
+        F.I64Add();
+        F.LocalTee(WasmScratchLocal0);
+        F.I64Const(9);
+        F.I64LtU();
+        F.If();
+          F.I64Const(9);
+          F.LocalSet(WasmScratchLocal0);
+        F.End();
+        F.LocalGet(WasmScratchLocal1);
+        F.LocalGet(WasmScratchLocal0);
+        EmitWideStoreSpanPreProbeDynamic(Context);
+      F.End();
+    }
   F.End();
 }
 

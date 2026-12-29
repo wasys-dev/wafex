@@ -11,6 +11,8 @@ struct MockGlueState {
   uint64_t next_handle;
   uint64_t next_slot;
   uint64_t live_count;
+  uint64_t install_calls;
+  uint64_t last_install_checksum;
   uint64_t released_count;
   uint64_t release_batches;
   uint64_t release_all_calls;
@@ -54,8 +56,12 @@ static int mock_install(void *user_data, const uint8_t *bytes, uint32_t len,
                         uint64_t *out_handle, uint64_t *out_table_slot,
                         WafexSnapshotBlock *out_fn) {
   struct MockGlueState *st = (struct MockGlueState *)user_data;
-  (void)bytes;
-  (void)len;
+  uint64_t checksum = UINT64_C(1469598103934665603);
+  for (uint32_t i = 0; i < len; ++i) {
+    checksum = (checksum ^ bytes[i]) * UINT64_C(1099511628211);
+  }
+  st->install_calls += 1u;
+  st->last_install_checksum = checksum;
   uint64_t h = st->next_handle++;
   uint64_t s = st->next_slot++;
   *out_handle = h;
@@ -314,6 +320,28 @@ int main(void) {
   assert(WafexExtCacheInvalidatePhysRange(cache, 7100u, 7101u) == 2u);
   assert(cache->active == 0u && st.live_count == 0u);
   fprintf(stderr, "MTrack cache test: aliases retired by PFN\n");
+
+  // Re-entry at the same PC after a guarded write invalidation must install
+  // the new bytes, then a second PFN invalidation must release that slot too.
+  const uint64_t old_checksum = st.last_install_checksum;
+  const uint64_t installs_before_reentry = st.install_calls;
+  const unsigned char rewritten_bytes[4] = {0x00, 0x61, 0x73, 0x6e};
+  mtrack.pages[0].va_page = 0x610000ull;
+  mtrack.pages[0].mapping_gen = 20u;
+  mtrack.pages[0].content_gen += 1u;
+  assert(WafexExtCachePrepareBlockMTrackV1(cache, &mtrack, 0x610000ull,
+                                           1u) == 1);
+  assert(hooks.install_block(hooks.opaque, 0x610000ull, rewritten_bytes,
+                             sizeof(rewritten_bytes), 1u, 0u, &h, &slot, &fn,
+                             &cnt, &pers) == WafexPersistentBlockReady);
+  assert(st.install_calls == installs_before_reentry + 1u);
+  assert(pers == 1u && cache->active == 1u && st.live_count == 1u);
+  assert(st.last_install_checksum != old_checksum);
+  fprintf(stderr,
+          "MTRACK_WRITE_INVALIDATE_REINSTALL=PASS pc=0x610000 bytes=changed active=1\n");
+  assert(WafexExtCacheInvalidatePhysRange(cache, 7100u, 7101u) == 1u);
+  assert(cache->active == 0u && st.live_count == 0u);
+  fprintf(stderr, "MTRACK_WRITE_INVALIDATE_RELEASE=PASS active=0 released=balanced\n");
   WafexExtCacheSetMTrackEnabled(cache, 0u);
 
   // 3. Duplicate (as_id, pc) stale-retire.

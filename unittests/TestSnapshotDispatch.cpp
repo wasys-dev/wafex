@@ -960,6 +960,7 @@ void TestMTrackGuardedPersistentReuse() {
 
   CHECK(WafexPersistentDispatchReleaseAll(&Hooks) == 1);
   CHECK(H.ActiveSlots == 0);
+  std::puts("MTRACK_GUARDED_PERSISTENT_REUSE=PASS compiles=1 installs=1 second_lookup=hit active=0");
   ActiveHarness = nullptr;
 }
 

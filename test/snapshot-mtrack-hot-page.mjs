@@ -168,7 +168,7 @@ function runHotPageCase(compilerModule, testCase) {
   assert(typeof hasStoreHelper === 'function' && imports.some(({name}) => hasStoreHelper(name)),
     `${testCase.name}: MTrack store must retain its access-class memory helper path`);
 
-  const stats = {begin: 0, commit: 0, reject: 0, kinds: [], tokens: 0};
+  const stats = {begin: 0, commit: 0, reject: 0, kinds: [], beginLengths: [], tokens: 0};
   let guardActive = false;
   let pageFlags = 0;
   let rejectGuard = false;
@@ -186,7 +186,8 @@ function runHotPageCase(compilerModule, testCase) {
   const markFault = (state) => view.setUint8(frameNumber(state) + OFF_FAULT, 1);
 
   function kwfex_code_write_begin_v1(
-      _cpu, asid, address, pfn, mappingGen, contentGen, storeLen, accessKind) {
+      cpu, asid, address, pfn, mappingGen, contentGen, storeLen, accessKind) {
+    assert.equal(cpu, FRAME, `${testCase.name}: barrier must receive the active frame`);
     assert.equal(pageFlags & PAGE_FLAG_CODE_GUARD, PAGE_FLAG_CODE_GUARD,
       `${testCase.name}: write barrier requires CODE_GUARD descriptor state`);
     assert.equal(asid, 1n);
@@ -196,6 +197,7 @@ function runHotPageCase(compilerModule, testCase) {
     assert(storeLen > 0);
     stats.begin++;
     stats.kinds.push(accessKind);
+    stats.beginLengths.push(storeLen);
     const offset = hostOffset(address, storeLen) - DATA_BASE;
     if (guardBaseline) {
       assert.deepEqual(
@@ -219,11 +221,33 @@ function runHotPageCase(compilerModule, testCase) {
     assert(address >= GUEST_PAGE0 && address < GUEST_PAGE0 + 0x2000n);
     assert.equal(pfn, 0x55n);
     assert.equal(mappingGen, 1n);
-    assert(writtenLen > 0);
     assert.equal(accessKind, stats.kinds.at(-1));
     assert.equal(stats.tokens, Number(token));
+    if (writtenLen === 0) {
+      stats.cancelled = (stats.cancelled ?? 0) + 1;
+      return WIRE_RETRY_ONCE;
+    }
+    assert(writtenLen > 0);
     stats.commit++;
     return WIRE_RETRY_ONCE;
+  }
+
+  function preflightGuest(address, width, state) {
+    if (!guardActive) return true;
+    const begin = kwfex_code_write_begin_v1(
+      FRAME, 1n, BigInt(address), 0x55n, 1n, 1n, width,
+      ACCESS_KIND.memop);
+    if (begin.result === WIRE_REJECT) {
+      markFault(state);
+      return false;
+    }
+    assert.equal(begin.result, WIRE_RETRY_ONCE,
+      `${testCase.name}: bulk preflight accepts only retry or reject`);
+    kwfex_code_write_commit_v1(
+      FRAME, begin.token, 1n, BigInt(address), 0x55n, 1n, 0,
+      ACCESS_KIND.memop);
+    markFault(state);
+    return false;
   }
 
   function writeGuest(address, payload, accessKind, state) {
@@ -262,7 +286,12 @@ function runHotPageCase(compilerModule, testCase) {
       return result;
     },
     WafexMemoryStore(address, value, state, width) {
-      if (!writeGuest(address, toBytes(value, Number(width)), 'scalar', state)) markFault(state);
+      const byteWidth = Number(width);
+      if (byteWidth > 8) {
+        if (!preflightGuest(address, byteWidth, state)) markFault(state);
+        return;
+      }
+      if (!writeGuest(address, toBytes(value, byteWidth), 'scalar', state)) markFault(state);
     },
     WafexMemoryLoadVector: vector.load_vec,
     WafexMemoryStoreVector: vector.store_vec,
@@ -315,11 +344,26 @@ function runHotPageCase(compilerModule, testCase) {
 
   initPageEntries(false);
   const warmPayload = setFrame('warm');
+  if (testCase.skipWarmPayloadCheck) {
+    guestSpan(testCase.address, testCase.warmCheckLength).fill(0xcc);
+  }
+  const warmBaseline = guestSpan(
+    testCase.address,
+    testCase.warmCheckLength ?? warmPayload.length,
+  ).slice();
   instance.exports.run(FRAME);
   assert.equal(view.getUint8(Number(FRAME) + OFF_FAULT), 0,
     `${testCase.name}: writable hot-page store must complete`);
-  assert.deepEqual(Array.from(guestSpan(testCase.address, warmPayload.length)),
-    Array.from(warmPayload), `${testCase.name}: writable setPageEntry must route the store`);
+  if (!testCase.skipWarmPayloadCheck) {
+    assert.deepEqual(Array.from(guestSpan(testCase.address, warmPayload.length)),
+      Array.from(warmPayload), `${testCase.name}: writable setPageEntry must route the store`);
+  } else {
+    assert.notDeepEqual(
+      Array.from(guestSpan(testCase.address, testCase.warmCheckLength)),
+      Array.from(warmBaseline),
+      `${testCase.name}: writable setPageEntry must mutate guest memory`,
+    );
+  }
 
   const guardedPayload = setFrame('guarded');
   guardBaseline = new Uint8Array(memory.buffer, DATA_BASE, 0x2000).slice();
@@ -331,8 +375,12 @@ function runHotPageCase(compilerModule, testCase) {
   instance.exports.run(FRAME);
   assert.equal(stats.begin - beginBefore, 1,
     `${testCase.name}: guarded hot-page store must enter begin_v1 before mutation`);
-  assert.equal(stats.kinds.at(-1), ACCESS_KIND[testCase.access],
+  assert.equal(stats.kinds.at(-1), ACCESS_KIND[testCase.expectedAccess ?? testCase.access],
     `${testCase.name}: write access kind must be preserved`);
+  if (testCase.expectedBeginLength !== undefined) {
+    assert.equal(stats.beginLengths.at(-1), testCase.expectedBeginLength,
+      `${testCase.name}: complete store span must be preflighted before mutation`);
+  }
   assert.equal(view.getUint8(Number(FRAME) + OFF_FAULT), testCase.reject ? 1 : 0,
     `${testCase.name}: reject must set the guest fault before returning`);
   if (testCase.reject) {
@@ -354,6 +402,19 @@ function runHotPageCase(compilerModule, testCase) {
 
 export async function runMTrackHotPageChecks(compilerModule) {
   const scalarCases = [
+    ...[
+      ['scalar byte store', '8807', 'SCALAR_1B', 1, GUEST_PAGE0 + 0x111n],
+      ['scalar unaligned word store', '668907', 'SCALAR_2B_UNALIGNED', 2, GUEST_PAGE0 + 0x123n],
+      ['scalar dword store', '8907', 'SCALAR_4B', 4, GUEST_PAGE0 + 0x134n],
+    ].map(([name, bytes, marker, width, address]) => ({
+      name, marker, bytes, access: 'scalar', address,
+      expectedBeginLength: width,
+      setInputs(view, phase) {
+        const value = phase === 'warm' ? 0x2122232425262728n : 0x9192939495969798n;
+        view.setBigUint64(Number(FRAME) + OFF_GPR, value, true);
+        return toBytes(value, width);
+      },
+    })),
     {
       name: 'scalar hot page', marker: 'SCALAR', bytes: '488937', access: 'scalar',
       address: GUEST_PAGE0 + 0x123n,
@@ -372,11 +433,47 @@ export async function runMTrackHotPageChecks(compilerModule) {
         return toBytes(value, 8);
       },
     },
+    {
+      name: 'ENTER two-push stack span', marker: 'STACK_ENTER_SPAN',
+      bytes: 'c8100001', access: 'scalar', address: GUEST_PAGE0 + 0x900n,
+      reject: true, expectedAccess: 'memop', expectedBeginLength: 16,
+      setInputs(view) {
+        const stackTop = this.address + 16n;
+        const oldFrame = 0x1122334455667788n;
+        view.setBigUint64(Number(FRAME) + OFF_GPR + 4 * 8, stackTop, true);
+        view.setBigUint64(Number(FRAME) + OFF_GPR + 5 * 8, oldFrame, true);
+        return new Uint8Array([
+          ...toBytes(stackTop - 8n, 8), ...toBytes(oldFrame, 8),
+        ]);
+      },
+    },
+    {
+      name: 'FXSAVE same-page 512-byte span', marker: 'FXSAVE_512B_SPAN',
+      bytes: '480fae07', access: 'memop', address: GUEST_PAGE0 + 0x200n,
+      reject: true, expectedBeginLength: 512, skipWarmPayloadCheck: true,
+      warmCheckLength: 512,
+      setInputs(view) {
+        const xmm = new Uint8Array(view.buffer, Number(FRAME) + OFF_XMM, 16);
+        xmm.set(new Uint8Array(16).fill(0x5a));
+        return new Uint8Array(512);
+      },
+    },
+    {
+      name: 'unaligned AVX 32-byte store span', marker: 'VECTOR_32B_SPAN',
+      bytes: 'c5fe7f07', access: 'memop', address: GUEST_PAGE0 + 0x203n,
+      reject: true, expectedAccess: 'memop', expectedBeginLength: 32,
+      skipWarmPayloadCheck: true, warmCheckLength: 32,
+      setInputs(view, phase) {
+        new Uint8Array(view.buffer, Number(FRAME) + OFF_XMM, 16)
+          .fill(phase === 'warm' ? 0x4c : 0x8d);
+        return new Uint8Array(32);
+      },
+    },
   ];
   const vectorCases = [
     {
-      name: 'vector 16-byte hot page', marker: 'VECTOR_16B', bytes: '0f1107', access: 'vector',
-      address: GUEST_PAGE0 + 0x180n,
+      name: 'unaligned vector 16-byte hot page', marker: 'VECTOR_16B_UNALIGNED', bytes: '0f1107', access: 'vector',
+      address: GUEST_PAGE0 + 0x183n,
       setInputs(view, phase) {
         const payload = new Uint8Array(16).fill(phase === 'warm' ? 0x31 : 0x72);
         new Uint8Array(view.buffer, Number(FRAME) + OFF_XMM, 16).set(payload);
@@ -393,15 +490,52 @@ export async function runMTrackHotPageChecks(compilerModule) {
       },
     },
   ];
+  const narrowVectorCases = [
+    ['unaligned narrow vector dword store', '660f7e07', 'VECTOR_4B_UNALIGNED', 4],
+    ['unaligned narrow vector qword store', '660fd607', 'VECTOR_8B_UNALIGNED', 8],
+  ].map(([name, bytes, marker, width]) => ({
+    name, marker, bytes, access: 'scalar', address: GUEST_PAGE0 + BigInt(0x281 + width),
+    expectedBeginLength: width,
+    setInputs(view, phase) {
+      const payload = new Uint8Array(16).fill(phase === 'warm' ? 0x36 : 0x79);
+      new Uint8Array(view.buffer, Number(FRAME) + OFF_XMM, 16).set(payload);
+      return payload.subarray(0, width);
+    },
+  }));
+  const maskedVectorCases = [
+    {
+      name: 'MASKMOVDQU same-page active-lane span', marker: 'MASKMOVDQU_SPAN',
+      bytes: '660ff7c1', access: 'memop', address: GUEST_PAGE0 + 0x500n,
+      reject: true, expectedBeginLength: 16,
+    },
+    {
+      name: 'MASKMOVDQU cross-page active-lane span', marker: 'MASKMOVDQU_CROSS_PAGE',
+      bytes: '660ff7c1', access: 'memop', address: GUEST_PAGE0 + 0xff8n,
+      crossPage: true, reject: true, expectedBeginLength: 16,
+    },
+  ].map((testCase) => ({
+    ...testCase,
+    setInputs(view, phase) {
+      const data = new Uint8Array(16).map((_, index) =>
+        (phase === 'warm' ? 0x30 : 0x80) + index);
+      const mask = new Uint8Array(16).fill(0x80);
+      new Uint8Array(view.buffer, Number(FRAME) + OFF_XMM, 16).set(data);
+      new Uint8Array(view.buffer, Number(FRAME) + OFF_XMM + 16, 16).set(mask);
+      return data;
+    },
+  }));
   const atomicCases = [
-    ['atomic LOCK CMPXCHG', 'f0480fb10f', 'ATOMIC_CMPXCHG'],
-    ['atomic LOCK XADD', 'f0480fc10f', 'ATOMIC_XADD'],
-  ].map(([name, bytes, marker]) => ({
-    name, marker, bytes, access: 'atomic', address: GUEST_PAGE0 + 0x200n, reject: true,
+    ['atomic LOCK CMPXCHG reject', 'f0480fb10f', 'ATOMIC_CMPXCHG_REJECT', true],
+    ['atomic LOCK XADD reject', 'f0480fc10f', 'ATOMIC_XADD_REJECT', true],
+    ['atomic LOCK CMPXCHG commit', 'f0480fb10f', 'ATOMIC_CMPXCHG_COMMIT', false],
+  ].map(([name, bytes, marker, reject]) => ({
+    name, marker, bytes, access: 'atomic', address: GUEST_PAGE0 + 0x200n, reject,
     setInputs(view, phase) {
       const value = phase === 'warm' ? 0x35363738393a3b3cn : 0x95969798999a9b9cn;
       view.setBigUint64(Number(FRAME) + OFF_GPR + 1 * 8, value, true);
-      view.setBigUint64(Number(FRAME) + OFF_GPR + 0 * 8, 0n, true);
+      const expected = marker === 'ATOMIC_CMPXCHG_COMMIT' && phase === 'guarded'
+        ? 0x35363738393a3b3cn : 0n;
+      view.setBigUint64(Number(FRAME) + OFF_GPR + 0 * 8, expected, true);
       return toBytes(value, 8);
     },
   }));
@@ -432,7 +566,10 @@ export async function runMTrackHotPageChecks(compilerModule) {
     },
   ];
 
-  for (const testCase of [...scalarCases, ...vectorCases, ...atomicCases, ...memopCases]) {
+  for (const testCase of [
+    ...scalarCases, ...vectorCases, ...narrowVectorCases, ...maskedVectorCases,
+    ...atomicCases, ...memopCases,
+  ]) {
     runHotPageCase(compilerModule, testCase);
   }
 

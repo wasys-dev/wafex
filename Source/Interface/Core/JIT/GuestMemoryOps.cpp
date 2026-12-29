@@ -1142,7 +1142,9 @@ void EmitGuestMemoryVectorStore(LoweringContext& Context, IR::OpSize Size, uint3
 
 void EmitWideStoreSpanPreProbe(LoweringContext& Context, uint32_t SpanWidth) {
 #if defined(WAFEX_SNAPSHOT_COMPILER)
-  if (SpanWidth <= 8 || SpanWidth > 1024 ||
+  const bool MTrack = Context.SystemImports != nullptr &&
+                      Context.SystemImports->ExternalMMMTrackEnabled;
+  if ((SpanWidth <= 8 && !MTrack) || SpanWidth > 1024 ||
       Context.SystemImports == nullptr ||
       Context.SystemImports->DirectFlatGuestMemory ||
       !Context.SystemImports->MemoryStore.has_value()) {
@@ -1150,14 +1152,47 @@ void EmitWideStoreSpanPreProbe(LoweringContext& Context, uint32_t SpanWidth) {
     return;
   }
   auto& F = Context.Function;
-  // Stack holds [EffectiveStartAddr]. Only call into StoreSlow when the
-  // [addr, addr + SpanWidth) span crosses a 4 KiB page boundary.
-  F.LocalTee(WasmMemFastAddrLocal);
-  F.I64Const(4095);
-  F.I64And();
-  F.I64Const(static_cast<int64_t>(4096u - SpanWidth));
-  F.I64GtU();
-  F.IfUnlikely();
+  // In MTrack codegen, a guest instruction may lower to several host stores.
+  // Preflight the complete span even when it stays on one page so a guarded
+  // write cannot commit its first fragment and exit before the remaining ones.
+  if (MTrack) {
+    F.LocalSet(WasmMemFastAddrLocal);
+    if (SpanWidth <= 8) {
+      // StoreSlow recognizes widths above 8 as zero-write probes. Widen a
+      // short span to 9 bytes and shift the probe left when it fits on the
+      // same page, avoiding an unnecessary next-page lookup.
+      const uint32_t Padding = 9u - SpanWidth;
+      F.LocalGet(WasmMemFastAddrLocal);
+      F.I64Const(4095);
+      F.I64And();
+      F.I64Const(static_cast<int64_t>(Padding));
+      F.I64LtU();
+      F.If();
+        F.LocalGet(WasmMemFastAddrLocal);
+        F.I64Const(~4095LL);
+        F.I64And();
+      F.Else();
+        F.LocalGet(WasmMemFastAddrLocal);
+        F.I64Const(static_cast<int64_t>(Padding));
+        F.I64Sub();
+      F.End();
+      F.I64Const(9);
+    } else {
+      F.LocalGet(WasmMemFastAddrLocal);
+      F.I64Const(static_cast<int64_t>(SpanWidth));
+    }
+    EmitWideStoreSpanPreProbeDynamic(Context);
+    return;
+  } else {
+    // The ordinary path only needs the extra check when the span crosses a
+    // 4 KiB boundary. Keep its emitted bytes unchanged while MTrack is off.
+    F.LocalTee(WasmMemFastAddrLocal);
+    F.I64Const(4095);
+    F.I64And();
+    F.I64Const(static_cast<int64_t>(4096u - SpanWidth));
+    F.I64GtU();
+    F.IfUnlikely();
+  }
   EmitSnapshotLocation(Context, false);
   F.LocalGet(WasmMemFastAddrLocal);
   F.I64Const(0);
@@ -1295,7 +1330,8 @@ void EmitGuestMemoryAtomic(LoweringContext& Context, IR::OpSize Size, WasmGuestA
   const uint32_t Import = RequireImport(Context.SystemImports, &WasmSystemImports::MemoryAtomic, "guest scalar atomic");
 
   if (Context.GuestAddressSize == IR::OpSize::i64Bit && Context.HasHoistedPageCache &&
-      Context.FastMem != nullptr && Operation != WasmGuestAtomicOperation::Negate) {
+      Context.FastMem != nullptr && Operation != WasmGuestAtomicOperation::Negate &&
+      !(Context.SystemImports != nullptr && Context.SystemImports->ExternalMMMTrackEnabled)) {
     auto& Function = Context.Function;
     // The stack holds (address, value, expected). Save into scratch locals so
     // the inline PageCache fast path can execute native Wasm atomics directly.
