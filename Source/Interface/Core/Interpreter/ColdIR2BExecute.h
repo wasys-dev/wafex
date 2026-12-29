@@ -43,7 +43,7 @@ enum WafexColdIR2BConstants {
   WAFEX_CIR3_NZCV_BYTE_OFFSET = 27u, // RFLAG_NZCV_3_LOC inside SnapshotFlags
   WAFEX_CIR4_HEADER_BYTES = 24u,
   WAFEX_CIR4_BLOCK_BYTES = 24u,
-  WAFEX_CIR4_MAX_BLOCKS = 16u,
+  WAFEX_CIR4_MAX_BLOCKS = 32u,
   WAFEX_CIR4_MAX_STEPS = 32u,
 };
 
@@ -108,7 +108,7 @@ enum WafexColdIR2BOp {
   WAFEX_CIR3_OP_MULH = 30u,       // UMULH/SMULH: w=4|8, fm=SIGNED(0x20)|IMM(0x01), zero flags
   WAFEX_CIR3_OP_BITCOUNT = 31u,   // POPCNT(0x00)/CTZ(0x20)/BSWAP(0x40): w=2|4|8, fm|0x04=POPCNT ZF
   WAFEX_CIR3_OP_LOAD_CTX_FIELD = 32u, // Read frame field: w=8, fm=0(DF 0|1)|1(FSBase)|2(GSBase), zero flags
-  WAFEX_CIR3_OP_DIV_REM = 33u,    // UDIV/SDIV/UREM/SREM: w=4|8 (1|2|4|8 w/ HAS_UPPER=0x80,!SIGNED,rsv=up), fm=HAS_UPPER(0x80)|REM(0x40)|SIGNED(0x20)|IMM(0x01)
+  WAFEX_CIR3_OP_DIV_REM = 33u,    // UDIV/SDIV/UREM/SREM: w=4|8 (1|2|4|8 w/ HAS_UPPER=0x80, rsv=up), fm=HAS_UPPER(0x80)|REM(0x40)|SIGNED(0x20)|IMM(0x01)
   WAFEX_CIR3_OP_STORE_DF = 34u,   // Set/clear DF (cld/std): w=1, fm=0x01 (IMM), imm=0|1, writes SnapshotFlags+10 (0x01|0xff)
   WAFEX_CIR3_OP_ROTATE_NZCV = 35u, // x86 ROL/ROR w/ CF+OF: w=1|2|4|8, fm=ROR(0x20)|DISCARD(0x10)|IMM(0x01)
   WAFEX_CIR3_OP_STACK_PUSH_POP = 36u, // PUSH/POP w/ Phase-2 rollback: w=2|4|8, fm=POP(0x20)|IMM(0x01, PUSH only), zero flags
@@ -154,6 +154,11 @@ enum WafexColdIR2BOp {
   WAFEX_CIR3_OP_CRC32 = 75u,            // fm=0: CRC32C(w=1|2|4|8,dst,src,src2); fm=1: OP_RBIT(w=4|8,dst,src,src2=0); zero flags
   WAFEX_CIR3_OP_CAS_PAIR = 76u,         // FEX OP_CASPAIR: 2-rec protocol; fm=0 stage(dst=0,src=desLo,src2=desHi,rsv=0), fm=1 exec(dst=outLo,src=addr,src2=outHi,rsv=(expLo<<8)|expHi); zero flags
   WAFEX_CIR3_OP_CHECK_ALIGN = 77u,      // Read-only alignment check: w=4|8, fm=0, dst=src2=rsv=0, imm=align(pow2>=2); misaligned -> ERR_MEM_PROBE_FAULT
+  WAFEX_CIR3_OP_SCALAR_FCMP = 78u,      // FEX OP_FCMP: w=4|8, dst=0, src=vec1(0..23), src2=vec2(0..23), fm=0, rsv=0, imm=0; writes NZCV only (N=lt,Z=eq,!C=!lt,V=unord)
+  WAFEX_CIR3_OP_SCALAR_FALU_INSERT = 79u, // FEX OP_VF{ADD,SUB,MUL,DIV,MIN,MAX}SCALARINSERT: w=4|8, dst/src/src2=vec(0..23), fm=0(add)|1(sub)|2(mul)|3(div)|4(min)|5(max), rsv=0, imm=0; preserves upper XMM bytes
+  WAFEX_CIR3_OP_AXFLAG = 80u,           // FEX OP_AXFLAG: w=4, dst=src=src2=fm=rsv=imm=0; converts FCMP NZCV (N'=0,Z'=Z|V,C'=C&~V,V'=0), PF/AF untouched
+  WAFEX_CIR3_OP_SCALAR_FCONVERT_CMP = 81u, // fm=0: Float_ToGPR_ZS(dst=gpr,src=vec,rsv=srcW), fm=1: VFToF(dst/src/src2=vec,rsv=srcW), fm=2: VSToF(dst/src=vec,src2=gpr,rsv=srcW), fm=3: VFCMP(dst/src/src2=vec,rsv=pred 0..7), fm=4: VFSqrt(dst/src/src2=vec,rsv=0)
+  WAFEX_CIR3_OP_PACKED_FALU_CMP = 82u,     // width=4|8 (4xf32|2xf64, rsv=1 -> 64b 2xf32|1xf64 w/ upper 64b=0), dst/src/src2=vec, imm=0; fm=0..3 ADD/SUB/MUL/DIV, 4..11 CMPEQ/NEQ/LT/LE/GT/ORD/UNO/GE, 12..13 MIN/MAX
 };
 
 enum WafexColdIR2BStatus {
@@ -204,6 +209,31 @@ typedef struct WafexColdIR2BResult {
   uint32_t taken;           // 1 if JMP / taken Jcc / CallRel / Ret, else 0
   uint32_t committed_store; // number of stores committed in Phase 3 (0..WAFEX_CIR3_MAX_STORES)
 } WafexColdIR2BResult;
+
+enum WafexColdIR2BMetaFlags {
+  WAFEX_CIR3_META_VALIDATED = 0x01u,
+  WAFEX_CIR3_META_NEEDS_READ = 0x02u,
+  WAFEX_CIR3_META_NEEDS_WRITE = 0x04u,
+  WAFEX_CIR3_META_MULTI_STORE = 0x08u,
+  WAFEX_CIR3_META_IS_CIR4 = 0x10u,
+};
+
+/* Validates an untrusted CIR3/CIR4 blob statically (zero frame/mem_ops access).
+ * Returns 1 on success and writes WAFEX_CIR3_META_* bits into *out_meta_flags;
+ * returns 0 on failure and writes WafexColdIR2BStatus into *out_status. */
+int WafexColdIR2BValidateBlob(const uint8_t *buf, size_t buf_len,
+                              uint8_t *out_meta_flags, uint32_t *out_status);
+
+/* Fast execution path for IMMUTABLE blobs already accepted by
+ * WafexColdIR2BValidateBlob() (e.g. WafexCirSidecar's validated pool).
+ * Untrusted callers MUST use WafexColdIR2BExecute(). Still enforces frame size,
+ * VALIDATED flag, entry RIP match, budget, mem_ops contracts, max_steps,
+ * canonical/same-page EA, probe_write, store cap, forwarding, and rollback. */
+int WafexColdIR2BExecuteValidated(uint8_t *frame, size_t frame_size,
+                                  const uint8_t *buf, size_t buf_len,
+                                  uint8_t meta_flags, uint32_t budget,
+                                  const WafexColdIRMemOps *mem_ops,
+                                  WafexColdIR2BResult *out_result);
 
 int WafexColdIR2BExecute(uint8_t *frame, size_t frame_size,
                          const uint8_t *buf, size_t buf_len,

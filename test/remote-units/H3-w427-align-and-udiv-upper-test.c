@@ -291,8 +291,16 @@ int main(void) {
     emit_rec3(buf, 0u, (uint8_t)WAFEX_CIR3_OP_CHECK_ALIGN, 8u, 0u, 6u, 0u, 0u, 1u, 16ULL);
     assert(run_one(buf, len, frame, &mem, &res, 1) == (uint32_t)WAFEX_CIR3_ERR_BAD_RESERVED);
 
-    // DivRem HAS_UPPER + SIGNED rejected.
+    // DivRem HAS_UPPER + SIGNED (0xa0) now supported in H3 W511 (128/64 IDIVQ).
     emit_rec3(buf, 0u, (uint8_t)WAFEX_CIR3_OP_DIV_REM, 8u, 0u, 0u, 1u, 0xa0u, 2u, 0u);
+    seed_frame(frame, kEntry);
+    wr64(frame + SnapshotGpr + 0u * 8u, (uint64_t)-100LL);
+    wr64(frame + SnapshotGpr + 1u * 8u, 7ULL);
+    wr64(frame + SnapshotGpr + 2u * 8u, UINT64_MAX);
+    assert(run_one(buf, len, frame, &mem, &res, 1) == (uint32_t)WAFEX_CIR3_OK);
+    assert(rd64(frame + SnapshotGpr + 0u * 8u) == (uint64_t)-14LL);
+    // DivRem invalid reserved flags bit (bit 1) still rejected.
+    emit_rec3(buf, 0u, (uint8_t)WAFEX_CIR3_OP_DIV_REM, 8u, 0u, 0u, 1u, 0x82u, 2u, 0u);
     assert(run_one(buf, len, frame, &mem, &res, 1) == (uint32_t)WAFEX_CIR3_ERR_BAD_FLAGS_MODE);
     // DivRem without HAS_UPPER + nonzero reserved rejected.
     emit_rec3(buf, 0u, (uint8_t)WAFEX_CIR3_OP_DIV_REM, 8u, 0u, 0u, 1u, 0x00u, 2u, 0u);

@@ -26,14 +26,14 @@ inline constexpr uint8_t kCir3TempSlotBase = 16u;
 inline constexpr uint8_t kCir3MaxTempSlot = 63u;
 inline constexpr uint8_t kCir3VecSlots = 24u; // 0..15 architectural XMM, 16..23 internal temp scratch
 
-// Backward-compatible "CIR4" multi-block container (fits CIR3_STRIDE = 2088 B,
-// reuses exact 16 B CIR3 records; matches C1 W177@35c618b8).
+// Backward-compatible "CIR4" multi-block container (24 B hdr + <=32*24 B blocks +
+// <=128*16 B records = 2840 B max; reuses exact 16 B CIR3 records).
 inline constexpr uint8_t kCir4Magic[4] = {'C', 'I', 'R', '4'};
 inline constexpr size_t kCir4HeaderBytes = 24u;
 inline constexpr size_t kCir4BlockBytes = 24u;
-inline constexpr uint8_t kCir4MaxBlocks = 16u;
+inline constexpr uint8_t kCir4MaxBlocks = 32u;
 inline constexpr uint8_t kCir4MaxSteps = 32u;
-inline constexpr size_t kCir4MaxBytes = 2088u;
+inline constexpr size_t kCir4MaxBytes = 2840u;
 inline constexpr uint8_t kCir4EdgeFtInternal = 0x01u;
 inline constexpr uint8_t kCir4EdgeTkInternal = 0x02u;
 inline constexpr uint8_t kCir4EdgeTempPred = 0x04u;
@@ -123,6 +123,11 @@ enum class Cir3Op : uint8_t {
   Crc32 = 75u,
   CasPair = 76u,
   CheckAlign = 77u,
+  ScalarFCmp = 78u,
+  ScalarFAluInsert = 79u,
+  AxFlag = 80u,
+  ScalarFConvertCmp = 81u,
+  PackedFAluCmp = 82u,
 };
 
 inline constexpr uint8_t kCir3FlagImmMode = 0x01u;

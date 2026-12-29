@@ -3921,9 +3921,18 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
             Rec.Op == static_cast<uint8_t>(Cir3Op::Sub) ||
             Rec.Op == static_cast<uint8_t>(Cir3Op::AdcSbb)) {
           if (PendingAfHelper && ValSlot && *ValSlot == PendingAfHelper->Slot) {
-            PendingAfHelper.reset();
-            Rec.FlagsMode |= kCir3FlagWriteAF;
-            break;
+            const auto& H = *PendingAfHelper;
+            // FEX lowers `cmp reg, -1` to Add(reg, 1) + CarryInvert + Not(slot17, reg) + StoreAF.
+            // Fusing IsNot onto an Add/Sub/AdcSbb is only exact when (Imm & 0x10) != 0 and Src matches.
+            const bool NotFusionSafe = !H.IsNot ||
+                (H.Src1 == Rec.Src &&
+                 (Rec.FlagsMode & kCir3FlagImmMode) != 0u &&
+                 (Rec.Imm & 0x10u) != 0u);
+            if (NotFusionSafe) {
+              PendingAfHelper.reset();
+              Rec.FlagsMode |= kCir3FlagWriteAF;
+              break;
+            }
           }
           if (!PendingAfHelper && ValSlot && *ValSlot == Rec.Src &&
               (Rec.FlagsMode & kCir3FlagImmMode) != 0u && (Rec.Imm & 0x10u) == 0u) {
