@@ -458,7 +458,9 @@ function prepareCompiler(module, asynchronous, {dispatch=false,externalMM=false,
   }
 }
 
-export function createSnapshotImports(compiler, getMemory, {traceBranches=true}={}) {
+export function createSnapshotImports(compiler, getMemory, {traceBranches=true, branchPolicy}={}) {
+  if (branchPolicy !== undefined && typeof branchPolicy?.allow !== 'function')
+    throw new TypeError('Expected a branch-page admission policy');
   // The memory32 artifact retains i64 pointer parameters in its host ABI.
   const offset = value => typeof value === 'bigint' ? Number(value) : value >>> 0;
   const branchFlag = 0x01000000;
@@ -492,7 +494,10 @@ export function createSnapshotImports(compiler, getMemory, {traceBranches=true}=
       requested = 0n;
       const mem = getMemory();
       if (!mem) return 0;
-      return compile(mem, pc, ptr, length, countPtr, output, capacity, limit, traceBranches && limit > 1);
+      // This hint affects speculative branch targets only. A real instruction
+      // spanning two pages always follows the existing needPage protocol.
+      return compile(mem, pc, ptr, length, countPtr, output, capacity, limit,
+        traceBranches && limit > 1 && (branchPolicy === undefined || branchPolicy.allow(pc)));
     },
     compile_snapshot_2page(pc, ptr, length, pageBase, pagePtr, pageLen, countPtr, output, capacity, limit, flags) {
       requested = 0n;
