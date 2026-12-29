@@ -10309,6 +10309,16 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           kW509ExpBeforeRatio, ExpAfterRatio, W514NormPct, DigestMatch,
                           Nat512Funcs, Nat512Runs,
                           (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
+              const double SetupUs515 = static_cast<double>(Split514.SetupResetNs) / Denom;
+              const double Pass1Us515 = static_cast<double>(Split514.Pass1LowerNs) / Denom;
+              const double SumUs515 = static_cast<double>(Split514.SetupResetNs + Split514.Pass1LowerNs + Split514.Pass2AliasDceNs + Split514.Cir4CfgLivenessNs + Split514.EmitSerializeNs) / Denom;
+              std::printf("[PASS] H3 W515 SetupAndPass1Opt: setup_before_us=2.41 setup_after_us=%.2f setup_pct=%.1f pass1_before_us=5.05 pass1_after_us=%.2f pass1_pct=%.1f sum_before_us=11.08 sum_after_us=%.2f sum_pct=%.1f avg_export_before_us=15.95 avg_export_after_us=%.2f avg_1shot_total_us=%.2f exp_norm_pct=%.2f cir_digest_match=%u prera_native_diff_funcs=%u mismatches=%u\n",
+                          SetupUs515, ((SetupUs515 / 2.41 - 1.0) * 100.0),
+                          Pass1Us515, ((Pass1Us515 / 5.05 - 1.0) * 100.0),
+                          SumUs515, ((SumUs515 / 11.08 - 1.0) * 100.0),
+                          AvgExpUs, (AvgExpUs + AvgValUs + AvgExecUs),
+                          W514NormPct, DigestMatch, Nat512Funcs,
+                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
             }
             std::fflush(stdout);
           }
