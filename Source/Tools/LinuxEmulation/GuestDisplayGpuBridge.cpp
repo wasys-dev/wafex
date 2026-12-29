@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <limits>
 #include <linux/fb.h>
 #include <linux/input.h>
 #include <mutex>
@@ -218,6 +219,43 @@ struct GpuBridgeState {
 };
 std::unordered_map<int32_t, GpuBridgeState> g_gpu_contexts;
 
+int32_t AllocateDeviceHandle() noexcept {
+  constexpr int32_t MinDeviceHandle = 0x10000;
+  constexpr int32_t MaxDeviceHandle = std::numeric_limits<int32_t>::max();
+  int32_t Candidate = (g_next_device_handle >= MinDeviceHandle) ? g_next_device_handle : MinDeviceHandle;
+  while (g_disp_surfaces.find(Candidate) != g_disp_surfaces.end() ||
+         g_gpu_contexts.find(Candidate) != g_gpu_contexts.end()) {
+    Candidate = (Candidate == MaxDeviceHandle) ? MinDeviceHandle : (Candidate + 1);
+    if (Candidate == g_next_device_handle) {
+      return -EMFILE;
+    }
+  }
+  g_next_device_handle = (Candidate == MaxDeviceHandle) ? MinDeviceHandle : (Candidate + 1);
+  return Candidate;
+}
+
+int32_t SaturatingAddI32(int32_t A, int32_t B) noexcept {
+  const int64_t Sum = static_cast<int64_t>(A) + static_cast<int64_t>(B);
+  if (Sum > std::numeric_limits<int32_t>::max()) {
+    return std::numeric_limits<int32_t>::max();
+  }
+  if (Sum < std::numeric_limits<int32_t>::min()) {
+    return std::numeric_limits<int32_t>::min();
+  }
+  return static_cast<int32_t>(Sum);
+}
+
+int32_t SaturatingSubI32(int32_t A, int32_t B) noexcept {
+  const int64_t Diff = static_cast<int64_t>(A) - static_cast<int64_t>(B);
+  if (Diff > std::numeric_limits<int32_t>::max()) {
+    return std::numeric_limits<int32_t>::max();
+  }
+  if (Diff < std::numeric_limits<int32_t>::min()) {
+    return std::numeric_limits<int32_t>::min();
+  }
+  return static_cast<int32_t>(Diff);
+}
+
 enum class GpuBackendMode {
   Auto,
   HostOnly,
@@ -256,9 +294,13 @@ int32_t CreateLinuxGpuContext(GpuBridgeState&& State) noexcept {
   if (Fd < 0) {
     return -errno;
   }
+  const int32_t Handle = AllocateDeviceHandle();
+  if (Handle < 0) {
+    ::close(Fd);
+    return Handle;
+  }
   State.IsLinuxDevice = true;
   State.DrmFd = Fd;
-  const int32_t Handle = g_next_device_handle++;
   g_gpu_contexts.emplace(Handle, std::move(State));
   return Handle;
 }
@@ -531,7 +573,11 @@ int32_t CreateLinuxDisplaySurface(uint32_t Width, uint32_t Height, uint32_t Form
 
   OpenLinuxEvdevDevices(Surface);
 
-  const int32_t Handle = g_next_device_handle++;
+  const int32_t Handle = AllocateDeviceHandle();
+  if (Handle < 0) {
+    DestroyLinuxDisplaySurface(Surface);
+    return Handle;
+  }
   g_disp_surfaces.emplace(Handle, std::move(Surface));
   return Handle;
 }
@@ -749,11 +795,11 @@ int32_t PollLinuxDisplayEvents(DisplaySurfaceState& Surface, FexDispEventRing* R
             PendingMotion.type = FEX_DISP_EVENT_MOUSE_MOTION;
           }
           if (Ev.code == REL_X) {
-            Surface.CursorX += Ev.value;
-            PendingMotion.dx += Ev.value;
+            Surface.CursorX = SaturatingAddI32(Surface.CursorX, Ev.value);
+            PendingMotion.dx = SaturatingAddI32(PendingMotion.dx, Ev.value);
           } else {
-            Surface.CursorY += Ev.value;
-            PendingMotion.dy += Ev.value;
+            Surface.CursorY = SaturatingAddI32(Surface.CursorY, Ev.value);
+            PendingMotion.dy = SaturatingAddI32(PendingMotion.dy, Ev.value);
           }
           PendingMotion.timestamp_ms = TimestampMs;
           PendingMotion.modifiers = ComputeDispModifiers(Surface.ModKeyMask);
@@ -769,10 +815,10 @@ int32_t PollLinuxDisplayEvents(DisplaySurfaceState& Surface, FexDispEventRing* R
             PendingMotion.type = FEX_DISP_EVENT_MOUSE_MOTION;
           }
           if (Ev.code == ABS_X) {
-            PendingMotion.dx += Ev.value - Surface.CursorX;
+            PendingMotion.dx = SaturatingAddI32(PendingMotion.dx, SaturatingSubI32(Ev.value, Surface.CursorX));
             Surface.CursorX = Ev.value;
           } else {
-            PendingMotion.dy += Ev.value - Surface.CursorY;
+            PendingMotion.dy = SaturatingAddI32(PendingMotion.dy, SaturatingSubI32(Ev.value, Surface.CursorY));
             Surface.CursorY = Ev.value;
           }
           PendingMotion.timestamp_ms = TimestampMs;
@@ -968,7 +1014,7 @@ bool TryHandleGuiBridgeSyscall(FEXCore::Core::CpuStateFrame* Frame) noexcept {
 
   int64_t Result = -ENOSYS;
   if (Nr == FEX_SYS_DISP_SURFACE_CREATE) {
-    if (Arg0 > UINT32_MAX || Arg1 > UINT32_MAX || Arg4 > UINT32_MAX) {
+    if (Arg0 > UINT32_MAX || Arg1 > UINT32_MAX || Arg2 > UINT32_MAX || Arg4 > UINT32_MAX) {
       Frame->State.gregs[FEXCore::X86State::REG_RAX] = NegErrno(EINVAL);
       return true;
     }
@@ -985,7 +1031,14 @@ bool TryHandleGuiBridgeSyscall(FEXCore::Core::CpuStateFrame* Frame) noexcept {
       Frame->State.gregs[FEXCore::X86State::REG_RAX] = NegErrno(EFAULT);
       return true;
     }
+  } else if (Arg0 > UINT32_MAX) {
+    Frame->State.gregs[FEXCore::X86State::REG_RAX] = NegErrno(EINVAL);
+    return true;
   } else if (Nr == FEX_SYS_DISP_POLL_EVENTS) {
+    if (Arg2 > UINT32_MAX) {
+      Frame->State.gregs[FEXCore::X86State::REG_RAX] = NegErrno(EINVAL);
+      return true;
+    }
     if (Arg1 == 0) {
       Frame->State.gregs[FEXCore::X86State::REG_RAX] = NegErrno(EFAULT);
       return true;
@@ -1155,7 +1208,7 @@ bool TryHandleGuiBridgeSyscall(FEXCore::Core::CpuStateFrame* Frame) noexcept {
       break;
     }
     case FEX_SYS_GPU_SUBMIT: {
-      if (Arg1 > UINT32_MAX) {
+      if (Arg1 > UINT32_MAX || Arg2 > UINT32_MAX) {
         Result = -EINVAL;
         break;
       }
@@ -1164,7 +1217,9 @@ bool TryHandleGuiBridgeSyscall(FEXCore::Core::CpuStateFrame* Frame) noexcept {
       const uint32_t Flags = static_cast<uint32_t>(Arg2);
       auto It = g_gpu_contexts.find(Ctx);
       if (It != g_gpu_contexts.end()) {
-        if (WriteOffset > It->second.CmdRing.Bytes) {
+        constexpr size_t RingHdrBytes = sizeof(FexGpuCmdRingHeader);
+        if (It->second.CmdRing.Bytes <= RingHdrBytes ||
+            WriteOffset >= It->second.CmdRing.Bytes - RingHdrBytes) {
           Result = -EINVAL;
           break;
         }
@@ -1198,8 +1253,7 @@ bool TryHandleGuiBridgeSyscall(FEXCore::Core::CpuStateFrame* Frame) noexcept {
       break;
   }
 
-  Frame->State.gregs[FEXCore::X86State::REG_RAX] =
-    Result < 0 ? NegErrno(static_cast<int>(-Result)) : static_cast<uint64_t>(Result);
+  Frame->State.gregs[FEXCore::X86State::REG_RAX] = static_cast<uint64_t>(Result);
   return true;
 }
 

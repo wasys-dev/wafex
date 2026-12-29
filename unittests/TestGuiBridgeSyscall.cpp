@@ -9,10 +9,12 @@
 
 #include <cassert>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <linux/input.h>
 #include <string>
 #include <unistd.h>
@@ -71,6 +73,17 @@ int32_t MockGpuSubmit(int32_t ctx, uint32_t write_offset, uint32_t, void* ud) {
   s->submits++;
   s->last_write_offset = write_offset;
   return 0;
+}
+
+int32_t MockDispPresentInt32Min(int32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, void*) {
+  return std::numeric_limits<int32_t>::min();
+}
+
+void RequireTrue(bool Cond, const char* Msg) {
+  if (!Cond) {
+    std::fprintf(stderr, "FAIL: %s\n", Msg);
+    std::exit(1);
+  }
 }
 
 } // namespace
@@ -790,6 +803,175 @@ int main() {
     ::unsetenv("WAFEX_GPU_BACKEND");
     ::unsetenv("WAFEX_DRM_RENDER_PATH");
     std::filesystem::remove_all(TempDir);
+  }
+
+  // W458 regressions: GPU ring DataCap bound (no silent modulo wrap/drop),
+  // 64-bit arg truncation guards, INT32_MIN sign preservation, and evdev
+  // saturating cursor/delta tracking (no signed int32_t overflow UB).
+  {
+    MockState Mock2 {};
+    FEX::HLE::GuiBridgeHostDispatch Dispatch2 {
+      .disp_surface_create = MockDispCreate,
+      .disp_surface_destroy = MockDispDestroy,
+      .disp_surface_present = MockDispPresentInt32Min,
+      .disp_poll_events = MockDispPoll,
+      .gpu_context_create = MockGpuCreate,
+      .gpu_context_destroy = MockGpuDestroy,
+      .gpu_submit = MockGpuSubmit,
+      .userdata = &Mock2,
+    };
+    FEX::HLE::SetGuiBridgeHostDispatch(&Dispatch2);
+    FEXCore::Core::CpuStateFrame Frame {};
+
+    // INT32_MIN return stays negative instead of flipping sign in NegErrno.
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_DISP_SURFACE_PRESENT;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = 1;
+    RequireTrue(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame), "present int32_min handled");
+    RequireTrue(Frame.State.gregs[FEXCore::X86State::REG_RAX] == 0xFFFFFFFF80000000ULL,
+                "INT32_MIN sign preserved");
+
+    // 64-bit high-bit truncation rejected on format, max_events, handle, and flags.
+    std::vector<uint32_t> FB2(16, 0);
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_DISP_SURFACE_CREATE;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = 4;
+    Frame.State.gregs[FEXCore::X86State::REG_RSI] = 4;
+    Frame.State.gregs[FEXCore::X86State::REG_RDX] = (1ULL << 32) | FEX_DISP_FORMAT_ABGR8888;
+    Frame.State.gregs[FEXCore::X86State::REG_R10] = reinterpret_cast<uint64_t>(FB2.data());
+    Frame.State.gregs[FEXCore::X86State::REG_R8] = 16;
+    RequireTrue(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame), "create bad format handled");
+    RequireTrue(Frame.State.gregs[FEXCore::X86State::REG_RAX] == static_cast<uint64_t>(-22),
+                "high bits in format rejected");
+
+    FexDispEventRing Ring2 {};
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_DISP_POLL_EVENTS;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = 1;
+    Frame.State.gregs[FEXCore::X86State::REG_RSI] = reinterpret_cast<uint64_t>(&Ring2);
+    Frame.State.gregs[FEXCore::X86State::REG_RDX] = (1ULL << 32);
+    RequireTrue(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame), "poll bad max_events handled");
+    RequireTrue(Frame.State.gregs[FEXCore::X86State::REG_RAX] == static_cast<uint64_t>(-22),
+                "high bits in max_events rejected");
+
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_DISP_SURFACE_DESTROY;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = (1ULL << 32) | 1ULL;
+    RequireTrue(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame), "destroy aliased handle handled");
+    RequireTrue(Frame.State.gregs[FEXCore::X86State::REG_RAX] == static_cast<uint64_t>(-22),
+                "high bits in handle rejected");
+
+    // GPU ring WriteOffset must be strictly < DataCap (= CmdRingBytes - sizeof(FexGpuCmdRingHeader)).
+    alignas(16) uint8_t RingBuf[sizeof(FexGpuCmdRingHeader) + 32] {};
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_GPU_CONTEXT_CREATE;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = 1;
+    Frame.State.gregs[FEXCore::X86State::REG_RSI] = reinterpret_cast<uint64_t>(RingBuf);
+    Frame.State.gregs[FEXCore::X86State::REG_RDX] = sizeof(RingBuf);
+    Frame.State.gregs[FEXCore::X86State::REG_R10] = 0;
+    Frame.State.gregs[FEXCore::X86State::REG_R8] = 0;
+    RequireTrue(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame) &&
+                Frame.State.gregs[FEXCore::X86State::REG_RAX] == 2, "gpu ctx create");
+
+    for (uint64_t BadOff : {uint64_t {32}, uint64_t {36}, uint64_t {sizeof(RingBuf)}}) {
+      Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_GPU_SUBMIT;
+      Frame.State.gregs[FEXCore::X86State::REG_RDI] = 2;
+      Frame.State.gregs[FEXCore::X86State::REG_RSI] = BadOff;
+      Frame.State.gregs[FEXCore::X86State::REG_RDX] = 0;
+      RequireTrue(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame), "gpu submit bad off handled");
+      RequireTrue(Frame.State.gregs[FEXCore::X86State::REG_RAX] == static_cast<uint64_t>(-22),
+                  "write_offset >= DataCap rejected");
+    }
+
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_GPU_SUBMIT;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = 2;
+    Frame.State.gregs[FEXCore::X86State::REG_RSI] = 8;
+    Frame.State.gregs[FEXCore::X86State::REG_RDX] = (1ULL << 32);
+    RequireTrue(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame), "gpu submit bad flags handled");
+    RequireTrue(Frame.State.gregs[FEXCore::X86State::REG_RAX] == static_cast<uint64_t>(-22),
+                "high bits in submit flags rejected");
+
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_GPU_CONTEXT_DESTROY;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = 2;
+    RequireTrue(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame) &&
+                Frame.State.gregs[FEXCore::X86State::REG_RAX] == 0, "gpu ctx destroy");
+
+    // Zero-data-capacity ring (Bytes == sizeof(FexGpuCmdRingHeader)) rejects WriteOffset=0.
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_GPU_CONTEXT_CREATE;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = 1;
+    Frame.State.gregs[FEXCore::X86State::REG_RSI] = reinterpret_cast<uint64_t>(RingBuf);
+    Frame.State.gregs[FEXCore::X86State::REG_RDX] = sizeof(FexGpuCmdRingHeader);
+    Frame.State.gregs[FEXCore::X86State::REG_R10] = 0;
+    Frame.State.gregs[FEXCore::X86State::REG_R8] = 0;
+    RequireTrue(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame) &&
+                Frame.State.gregs[FEXCore::X86State::REG_RAX] == 2, "zero-data gpu ctx create");
+
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_GPU_SUBMIT;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = 2;
+    Frame.State.gregs[FEXCore::X86State::REG_RSI] = 0;
+    Frame.State.gregs[FEXCore::X86State::REG_RDX] = 0;
+    RequireTrue(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame) &&
+                Frame.State.gregs[FEXCore::X86State::REG_RAX] == static_cast<uint64_t>(-22),
+                "zero-data ring submit rejected");
+
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_GPU_CONTEXT_DESTROY;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = 2;
+    RequireTrue(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame) &&
+                Frame.State.gregs[FEXCore::X86State::REG_RAX] == 0, "zero-data gpu ctx destroy");
+
+    FEX::HLE::SetGuiBridgeHostDispatch(nullptr);
+
+    // Extreme evdev REL/ABS motion values saturate without signed overflow UB.
+    const auto TempDir = std::filesystem::temp_directory_path() /
+                         ("wafex_evdev_sat_test_" + std::to_string(static_cast<long>(::getpid())));
+    std::filesystem::create_directories(TempDir);
+    const auto FbPath = TempDir / "fb0";
+    const auto EvPath = TempDir / "event0";
+    {
+      std::ofstream FbOut(FbPath, std::ios::binary | std::ios::trunc);
+      std::vector<uint8_t> Zeros(64, 0);
+      FbOut.write(reinterpret_cast<const char*>(Zeros.data()), static_cast<std::streamsize>(Zeros.size()));
+    }
+    {
+      struct input_event Evs[5] {};
+      Evs[0].type = EV_REL; Evs[0].code = REL_X; Evs[0].value = std::numeric_limits<int32_t>::max();
+      Evs[1].type = EV_REL; Evs[1].code = REL_X; Evs[1].value = 10;
+      Evs[2].type = EV_SYN; Evs[2].code = SYN_REPORT; Evs[2].value = 0;
+      Evs[3].type = EV_ABS; Evs[3].code = ABS_X; Evs[3].value = std::numeric_limits<int32_t>::min();
+      Evs[4].type = EV_SYN; Evs[4].code = SYN_REPORT; Evs[4].value = 0;
+      std::ofstream EvOut(EvPath, std::ios::binary | std::ios::trunc);
+      EvOut.write(reinterpret_cast<const char*>(Evs), sizeof(Evs));
+    }
+    ::setenv("WAFEX_DISPLAY_BACKEND", "fbdev", 1);
+    ::setenv("WAFEX_FBDEV_PATH", FbPath.c_str(), 1);
+    ::setenv("WAFEX_EVDEV_PATH", EvPath.c_str(), 1);
+
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_DISP_SURFACE_CREATE;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = 4;
+    Frame.State.gregs[FEXCore::X86State::REG_RSI] = 4;
+    Frame.State.gregs[FEXCore::X86State::REG_RDX] = FEX_DISP_FORMAT_ARGB8888;
+    Frame.State.gregs[FEXCore::X86State::REG_R10] = reinterpret_cast<uint64_t>(FB2.data());
+    Frame.State.gregs[FEXCore::X86State::REG_R8] = 16;
+    RequireTrue(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame), "sat surf create");
+    const int64_t Handle = static_cast<int64_t>(Frame.State.gregs[FEXCore::X86State::REG_RAX]);
+    RequireTrue(Handle >= 0x10000, "sat surf handle");
+
+    FexDispEventRing EvRing {};
+    fex_disp_event_ring_init(&EvRing, FEX_DISP_EVENT_RING_CAPACITY);
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_DISP_POLL_EVENTS;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = static_cast<uint64_t>(Handle);
+    Frame.State.gregs[FEXCore::X86State::REG_RSI] = reinterpret_cast<uint64_t>(&EvRing);
+    Frame.State.gregs[FEXCore::X86State::REG_RDX] = 8;
+    RequireTrue(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame), "sat poll");
+    RequireTrue(Frame.State.gregs[FEXCore::X86State::REG_RAX] == 2, "sat poll count == 2");
+    RequireTrue(EvRing.events[0].x == std::numeric_limits<int32_t>::max(), "REL_X saturated");
+    RequireTrue(EvRing.events[1].x == std::numeric_limits<int32_t>::min(), "ABS_X saturated");
+
+    Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_DISP_SURFACE_DESTROY;
+    Frame.State.gregs[FEXCore::X86State::REG_RDI] = static_cast<uint64_t>(Handle);
+    RequireTrue(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame) &&
+                Frame.State.gregs[FEXCore::X86State::REG_RAX] == 0, "sat surf destroy");
+
+    ::unsetenv("WAFEX_DISPLAY_BACKEND");
+    ::unsetenv("WAFEX_FBDEV_PATH");
+    ::unsetenv("WAFEX_EVDEV_PATH");
+    std::filesystem::remove_all(TempDir);
+    std::printf("GUI_BRIDGE_W458_REGRESSIONS_PASS\n");
   }
 
   return 0;

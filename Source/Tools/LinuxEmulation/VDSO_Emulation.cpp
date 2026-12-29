@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "VDSO_Emulation.h"
+#include "VDSOParserHelpers.h"
 
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/x32/Types.h"
@@ -140,6 +141,10 @@ namespace x64 {
       }* args = reinterpret_cast<ArgsRV_t*>(ArgsRV);
 
       if (args->buffer == nullptr && args->len == 0 && args->flags == 0 && args->opaque_len == ~0ULL) [[unlikely]] {
+        if (args->opaque_state == nullptr) {
+          args->rv = -EFAULT;
+          return;
+        }
         // Special case querying for flags
         // Since this is the syscall implementation, we need to return valid but unused data.
         // This will cause glibc to allocate a page of memory, but it ends up being unused.
@@ -150,7 +155,7 @@ namespace x64 {
         return;
       }
 
-      int Result = ::syscall(SYS_getrandom, args->buffer, args->len, args->flags);
+      ssize_t Result = ::syscall(SYS_getrandom, args->buffer, args->len, args->flags);
       args->rv = SyscallRet(Result);
     }
   } // namespace glibc
@@ -449,6 +454,11 @@ private:
 VDSOParser::VDSOParser(const uint8_t* HeaderBase) {
   // Minimal ELF parser that only knows how to scan for dynamic symbols from VDSO.
   auto Header = reinterpret_cast<const Elf64_Ehdr*>(HeaderBase);
+  if (Header->e_ehsize < sizeof(Elf64_Ehdr) || Header->e_shentsize < sizeof(Elf64_Shdr) ||
+      Header->e_shoff == 0 || Header->e_shnum == 0) {
+    LogMan::Msg::DFmt("Couldn't parse host VDSO headers. Falling back to glibc implementations.");
+    return;
+  }
   auto SectionHeaderOffset = Header->e_shoff;
   auto SectionHeaderCount = Header->e_shnum;
   auto SectionHeaders = reinterpret_cast<const Elf64_Shdr*>(&HeaderBase[SectionHeaderOffset]);
@@ -465,9 +475,13 @@ VDSOParser::VDSOParser(const uint8_t* HeaderBase) {
     if (SectionHeaders[i].sh_type == SHT_DYNSYM) {
       // Dynamic symbol header found.
       DynamicSymbolHeader = &SectionHeaders[i];
+      if (DynamicSymbolHeader->sh_link < SectionHeaderCount &&
+          SectionHeaders[DynamicSymbolHeader->sh_link].sh_type == SHT_STRTAB) {
+        DynamicStringHeader = &SectionHeaders[DynamicSymbolHeader->sh_link];
+      }
     }
 
-    if (SectionHeaders[i].sh_type == SHT_STRTAB && SectionHeaders[i].sh_addr) {
+    if (!DynamicStringHeader && SectionHeaders[i].sh_type == SHT_STRTAB && SectionHeaders[i].sh_addr) {
       // Dynamic string header found.
       DynamicStringHeader = &SectionHeaders[i];
     }
@@ -480,6 +494,10 @@ VDSOParser::VDSOParser(const uint8_t* HeaderBase) {
 
   if (DynamicSymbolHeader->sh_entsize == 0) {
     LogMan::Msg::DFmt("Couldn't parse host VDSO symbols (zero sh_entsize). Falling back to glibc implementations.");
+    return;
+  }
+  if (DynamicSymbolHeader->sh_entsize < sizeof(Elf64_Sym)) {
+    LogMan::Msg::DFmt("Couldn't parse host VDSO symbols (undersized sh_entsize). Falling back to glibc implementations.");
     return;
   }
   auto NumberOfDynamicSymbols = DynamicSymbolHeader->sh_size / DynamicSymbolHeader->sh_entsize;
@@ -626,77 +644,25 @@ static std::array<FEXCore::IR::ThunkDefinition, 7> VDSODefinitions = {{
 }};
 
 template<bool Is64Bit>
-static void LoadGuestVDSOSymbols(char* VDSOBase) {
-  using ELFHeaderType = std::conditional_t<Is64Bit, Elf64_Ehdr, Elf32_Ehdr>;
-  using ELFSHeaderType = std::conditional_t<Is64Bit, Elf64_Shdr, Elf32_Shdr>;
-  using ELFSymbolType = std::conditional_t<Is64Bit, Elf64_Sym, Elf32_Sym>;
-  constexpr auto ELFClass = Is64Bit ? ELFCLASS64 : ELFCLASS32;
-  constexpr auto ELFMachine = Is64Bit ? EM_X86_64 : EM_386;
-
-  // We need to load symbols we care about.
-  auto Header = reinterpret_cast<const ELFHeaderType*>(VDSOBase);
-
-  // Check ELF magic.
-  if (Header->e_ident[EI_MAG0] != ELFMAG0 || Header->e_ident[EI_MAG1] != ELFMAG1 || Header->e_ident[EI_MAG2] != ELFMAG2 ||
-      Header->e_ident[EI_MAG3] != ELFMAG3) {
+static void LoadGuestVDSOSymbols(char* VDSOBase, size_t VDSOSize) {
+  if (!VDSOBase || VDSOSize == 0) {
     return;
   }
 
-  // Check ELF class and Machine.
-  if (Header->e_ident[EI_CLASS] != ELFClass || Header->e_machine != ELFMachine) {
+  GuestVDSOSymbolOffsets Symbols {};
+  const std::span<const std::byte> Image {reinterpret_cast<const std::byte*>(VDSOBase), VDSOSize};
+  if (!ParseGuestVDSOSymbolsBounded<Is64Bit>(Image, VDSOSize, Symbols)) {
     return;
   }
 
-  // First walk the section headers to find the symbol table.
-  auto RawShdrs = reinterpret_cast<const ELFSHeaderType*>(VDSOBase + Header->e_shoff);
-
-  const auto StrHeader = &RawShdrs[Header->e_shstrndx];
-  const char* SHStrings = VDSOBase + StrHeader->sh_offset;
-
-  struct SymbolTypes {
-    const char* name;
-    int sh_type;
-  };
-
-  constexpr std::array<SymbolTypes, 2> symbol_table_names = {{{".dynsym", SHT_DYNSYM}, {".symtab", SHT_SYMTAB}}};
-
-  for (auto sym_table : symbol_table_names) {
-    const ELFSHeaderType* SymTableHeader {};
-    const ELFSHeaderType* StringTableHeader {};
-
-    for (size_t i = 0; i < Header->e_shnum; ++i) {
-      const auto& Header = RawShdrs[i];
-      if (Header.sh_type == sym_table.sh_type && strcmp(&SHStrings[Header.sh_name], sym_table.name) == 0) {
-        SymTableHeader = &Header;
-        StringTableHeader = &RawShdrs[SymTableHeader->sh_link];
-        break;
-      }
-    }
-
-    if (!SymTableHeader) {
-      // Couldn't find symbol table
-      continue;
-    }
-
-    const char* StrTab = VDSOBase + StringTableHeader->sh_offset;
-    size_t NumSymbols = SymTableHeader->sh_size / SymTableHeader->sh_entsize;
-
-    for (size_t i = 0; i < NumSymbols; ++i) {
-      uint64_t offset = SymTableHeader->sh_offset + i * SymTableHeader->sh_entsize;
-      auto Symbol = reinterpret_cast<const ELFSymbolType*>(VDSOBase + offset);
-      if (ELF32_ST_VISIBILITY(Symbol->st_other) != STV_HIDDEN && Symbol->st_value != 0) {
-        const char* Name = &StrTab[Symbol->st_name];
-        if (Name[0] != '\0') {
-          if (strcmp(Name, "__kernel_sigreturn") == 0) {
-            VDSOPointers.VDSO_kernel_sigreturn = VDSOBase + Symbol->st_value;
-          } else if (strcmp(Name, "__kernel_rt_sigreturn") == 0) {
-            VDSOPointers.VDSO_kernel_rt_sigreturn = VDSOBase + Symbol->st_value;
-          } else if (strcmp(Name, "__fex_callback_ret") == 0) {
-            VDSOPointers.VDSO_FEX_CallbackRET = VDSOBase + Symbol->st_value;
-          }
-        }
-      }
-    }
+  if (Symbols.Sigreturn != 0) {
+    VDSOPointers.VDSO_kernel_sigreturn = VDSOBase + Symbols.Sigreturn;
+  }
+  if (Symbols.RTSigreturn != 0) {
+    VDSOPointers.VDSO_kernel_rt_sigreturn = VDSOBase + Symbols.RTSigreturn;
+  }
+  if (Symbols.CallbackReturn != 0) {
+    VDSOPointers.VDSO_FEX_CallbackRET = VDSOBase + Symbols.CallbackReturn;
   }
 }
 
@@ -910,25 +876,21 @@ VDSOMapping LoadVDSOThunks(FEXCore::Core::InternalThreadState* Thread, bool Is64
     // Get file size
     const off_t VDSOFileSize = lseek(VDSOFD, 0, SEEK_END);
 
-    if (VDSOFileSize >= static_cast<off_t>(std::min(sizeof(Elf32_Ehdr), sizeof(Elf64_Ehdr)))) {
+    const off_t MinHeaderSize = static_cast<off_t>(Is64Bit ? sizeof(Elf64_Ehdr) : sizeof(Elf32_Ehdr));
+    if (VDSOFileSize >= MinHeaderSize) {
       const std::uint64_t RawVDSOImageSize = static_cast<std::uint64_t>(VDSOFileSize);
       // Reset to beginning
       lseek(VDSOFD, 0, SEEK_SET);
-      Mapping.VDSOSize = FEXCore::AlignUp(RawVDSOImageSize, FEXCore::Utils::FEX_PAGE_SIZE);
-
-      auto VABits = FEXCore::Allocator::GetHostVABits();
+      uint64_t MappingSize {};
       uint64_t VDSOHint {};
-      if (Is64Bit) {
-        if (VABits > 47) {
-          // If VA size is at least as large as minimum x86 specification, then set to max.
-          VABits = 47;
-        }
-
-        // Calculate the highest point the vdso could go.
-        VDSOHint = (1ULL << VABits) - Mapping.VDSOSize;
-      } else {
-        VDSOHint = 0x1'0000'0000ULL - Mapping.VDSOSize;
+      const auto VABits = FEXCore::Allocator::GetHostVABits();
+      if (!ComputeVDSOMappingSize(RawVDSOImageSize, FEXCore::Utils::FEX_PAGE_SIZE, MappingSize) ||
+          !ComputeVDSOHint(Is64Bit, static_cast<uint32_t>(VABits), MappingSize, VDSOHint)) {
+        LogMan::Msg::EFmt("Invalid VDSO mapping size");
+        close(VDSOFD);
+        return {};
       }
+      Mapping.VDSOSize = MappingSize;
 
       auto PageSize = sysconf(_SC_PAGESIZE);
       PageSize = PageSize > 0 ? PageSize : FEXCore::Utils::FEX_PAGE_SIZE;
@@ -988,9 +950,9 @@ VDSOMapping LoadVDSOThunks(FEXCore::Core::InternalThreadState* Thread, bool Is64
 
 #if !defined(ARCHITECTURE_wasm64)
     if (Is64Bit) {
-      LoadGuestVDSOSymbols<true>(reinterpret_cast<char*>(Mapping.VDSOBase));
+      LoadGuestVDSOSymbols<true>(reinterpret_cast<char*>(Mapping.VDSOBase), Mapping.VDSOSize);
     } else {
-      LoadGuestVDSOSymbols<false>(reinterpret_cast<char*>(Mapping.VDSOBase));
+      LoadGuestVDSOSymbols<false>(reinterpret_cast<char*>(Mapping.VDSOBase), Mapping.VDSOSize);
     }
 #endif
   }
@@ -1022,18 +984,7 @@ VDSOMapping LoadVDSOThunks(FEXCore::Core::InternalThreadState* Thread, bool Is64
 }
 
 uint64_t GetVSyscallEntry(const void* VDSOBase) {
-  if (!VDSOBase) {
-    return 0;
-  }
-
-  // Extract the vsyscall location from the VDSO header.
-  auto Header = reinterpret_cast<const Elf32_Ehdr*>(VDSOBase);
-
-  if (Header->e_entry) {
-    return reinterpret_cast<uint64_t>(VDSOBase) + Header->e_entry;
-  }
-
-  return 0;
+  return ResolveVSyscallEntry(VDSOBase);
 }
 
 const std::span<FEXCore::IR::ThunkDefinition> GetVDSOThunkDefinitions(bool Is64Bit) {
