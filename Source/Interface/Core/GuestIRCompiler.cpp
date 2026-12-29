@@ -1179,7 +1179,7 @@ struct GuestIRCompiler::Impl {
         ++g_snap_reuse.Lookups;
         ColdFrontendSnapshotMeta SnapMeta {};
         ReuseRejectReason SnapReason = ReuseRejectReason::CacheMiss;
-        const FrontendPCRebindPolicy SnapPol {true, true, g_snap_reuse.AllowSyscall};
+        const FrontendPCRebindPolicy SnapPol {true, true, g_snap_reuse.AllowSyscall, true};
         if (g_snap_reuse.Session->TryReuseByContentBlindDifferentPCView(
                 SnapReuseKQ, g_snap_reuse.Scratch, SnapMeta, SnapReason, &SnapPol)) {
           // Restore DirectCallSite metadata and defer to caller's branch-page
@@ -1515,7 +1515,7 @@ struct GuestIRCompiler::Impl {
       if (SnapReuseEligible && !SnapReuseVerifyPending) {
         ++g_snap_reuse.Decodes;
         if (g_snap_reuse.Write && Thread->FrontendDecoder) {
-          const FrontendPCRebindPolicy DPol {true, true, g_snap_reuse.AllowSyscall};
+          const FrontendPCRebindPolicy DPol {true, true, g_snap_reuse.AllowSyscall, true};
           const auto DRep = AnalyzeFrontendPCRebindabilityWithPolicy(*Generated.IRView, Region.EntryPC, DPol);
           const uint32_t RCode = static_cast<uint32_t>(DRep.RejectReason);
           if (RCode < 32U) ++g_snap_reuse.DiagRejCounts[RCode];
