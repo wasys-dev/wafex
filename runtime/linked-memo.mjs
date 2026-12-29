@@ -76,6 +76,7 @@ export function createLinkedMemo(imports, getMemory, {
   expanded = false,
   shortBlocks = false,
   singleStepExactBytes = false,
+  reuseOverlappingInputs = false,
   trackMissBreakdown = false,
   maxTrackedPcs = 65536,
 } = {}) {
@@ -90,6 +91,8 @@ export function createLinkedMemo(imports, getMemory, {
   if (typeof shortBlocks !== 'boolean') throw new TypeError('shortBlocks must be a boolean');
   if (typeof singleStepExactBytes !== 'boolean')
     throw new TypeError('singleStepExactBytes must be a boolean');
+  if (typeof reuseOverlappingInputs !== 'boolean')
+    throw new TypeError('reuseOverlappingInputs must be a boolean');
   if (typeof trackMissBreakdown !== 'boolean')
     throw new TypeError('trackMissBreakdown must be a boolean');
   if (!Number.isSafeInteger(maxTrackedPcs) || maxTrackedPcs < 1 || maxTrackedPcs > 1048576)
@@ -143,8 +146,14 @@ export function createLinkedMemo(imports, getMemory, {
   // Index only the most recently retained first span per PC. Older spans
   // remain charged to their owners until the last reference is removed.
   // Ordinary single-page entries keep their existing storage and hit path.
-  const sharedInputs = branchHints ? new Map() : null;
+  const sharedInputs = branchHints || reuseOverlappingInputs ? new Map() : null;
+  // Only live owned snapshots are indexed. A page may have several versions
+  // or overlapping spans; guest bytes are checked again before any reuse.
+  const inputPages = reuseOverlappingInputs ? new Map() : null;
   let sharedInputBytes = 0;
+  // Logical bytes of live views attached through a different PC. Backing
+  // storage is still charged in full until its final reference is released.
+  let sharedOverlappingInputBytes = 0;
   let cacheGeneration = 0;
   let hits = 0;
   let misses = 0;
@@ -361,7 +370,72 @@ export function createLinkedMemo(imports, getMemory, {
     return slot;
   }
 
-  function releaseInput(slot) {
+  function retainCoveredInput(context, bytes) {
+    let slot = sharedInputs.get(context.pc);
+    let view = bytes;
+    let overlap = false;
+    if (slot && slot.limit === context.limit && slot.pages === context.pages &&
+        equalViewToCopy(bytes, slot.bytes)) {
+      view = slot.bytes;
+    } else {
+      slot = null;
+      const page = context.pc & ~4095n;
+      const candidates = inputPages.get(page);
+      // Bound miss work on pages with many entry points or frequent edits.
+      let examined = 0;
+      if (candidates) for (const candidate of candidates) {
+        if (++examined > 8) break;
+        if (candidate.pc === context.pc || candidate.pc > context.pc ||
+            candidate.bytes.byteLength < bytes.byteLength) continue;
+        const delta = context.pc - candidate.pc;
+        if (delta > BigInt(candidate.bytes.byteLength - bytes.byteLength)) continue;
+        // A byte view works at any offset, including unaligned subspans.
+        const subview = new Uint8Array(candidate.bytes.buffer,
+          candidate.bytes.byteOffset + Number(delta), bytes.byteLength);
+        if (!equalViewToCopy(bytes, subview)) continue;
+        slot = candidate;
+        view = subview;
+        overlap = true;
+        break;
+      }
+    }
+    if (slot) {
+      const before = Math.max(0, slot.logicalBytes - slot.bytes.byteLength);
+      ++slot.refs;
+      slot.logicalBytes += bytes.byteLength;
+      sharedInputBytes += Math.max(0, slot.logicalBytes - slot.bytes.byteLength) - before;
+      if (overlap) sharedOverlappingInputBytes += bytes.byteLength;
+      return {slot, view, overlap};
+    }
+    const page = context.pc & ~4095n;
+    slot = {pc:context.pc, limit:context.limit, pages:context.pages, page,
+      bytes, refs:1, logicalBytes:bytes.byteLength};
+    sharedInputs.set(context.pc, slot);
+    if (bytes.byteLength > 1) {
+      let candidates = inputPages.get(page);
+      if (!candidates) inputPages.set(page, candidates = new Set());
+      candidates.add(slot);
+    }
+    payloadBytes += bytes.byteLength;
+    return {slot, view, overlap:false};
+  }
+
+  function releaseInput(slot, length, overlap) {
+    if (inputPages) {
+      const before = Math.max(0, slot.logicalBytes - slot.bytes.byteLength);
+      slot.logicalBytes -= length;
+      sharedInputBytes += Math.max(0, slot.logicalBytes - slot.bytes.byteLength) - before;
+      if (overlap) sharedOverlappingInputBytes -= length;
+      if (--slot.refs !== 0) return;
+      if (sharedInputs.get(slot.pc) === slot) sharedInputs.delete(slot.pc);
+      const candidates = inputPages.get(slot.page);
+      if (candidates) {
+        candidates.delete(slot);
+        if (!candidates.size) inputPages.delete(slot.page);
+      }
+      payloadBytes -= slot.bytes.byteLength;
+      return;
+    }
     if (slot.refs > 1) sharedInputBytes -= slot.bytes.byteLength;
     if (--slot.refs !== 0) return;
     // A newer span may already be indexed at this PC.
@@ -393,7 +467,7 @@ export function createLinkedMemo(imports, getMemory, {
     entry.prev = null;
     entry.next = null;
     payloadBytes -= entry.payloadBytes;
-    if (entry.inputSlot) releaseInput(entry.inputSlot);
+    if (entry.inputSlot) releaseInput(entry.inputSlot, entry.input.byteLength, entry.overlapShared);
     if (entry.kind === 'two-page') {
       --twoPageEntryCount;
       releaseTarget(entry.pageBase, entry.target);
@@ -485,7 +559,8 @@ export function createLinkedMemo(imports, getMemory, {
 
   function insertEntry(key, kind, context, inputCopy, wasmBytes, decoded, consumed,
                        twoPageContext = null, target = null, requestedPage = null) {
-    const shareInput = sharedInputs && (kind === 'branch-hint' || kind === 'two-page');
+    const shareInput = reuseOverlappingInputs ||
+      (sharedInputs && (kind === 'branch-hint' || kind === 'two-page'));
     const payload = (shareInput ? 0 : inputCopy.byteLength) + wasmBytes.byteLength +
       (requestedPage !== null ? 8 : 0);
     if (payload + (shareInput ? inputCopy.byteLength : 0) +
@@ -493,7 +568,9 @@ export function createLinkedMemo(imports, getMemory, {
 
     // Pin before replacement or eviction, which can remove the last other
     // reference. A failed compiler call never publishes or charges a slot.
-    const inputSlot = shareInput ? retainInput(context, inputCopy) : null;
+    const covered = reuseOverlappingInputs ? retainCoveredInput(context, inputCopy) : null;
+    const inputSlot = covered ? covered.slot : shareInput ? retainInput(context, inputCopy) : null;
+    const inputView = covered ? covered.view : inputSlot ? inputSlot.bytes : inputCopy;
     // A compiler may reenter and clear the cache after snapshotTarget.
     if (target && target.generation !== cacheGeneration) {
       target.refs = 0;
@@ -508,21 +585,23 @@ export function createLinkedMemo(imports, getMemory, {
     while (entries.size >= maxEntries || payloadBytes + payload > maxPayloadBytes) {
       if (!evictOldest()) {
         if (target) releaseTarget(twoPageContext.pageBase, target);
-        if (inputSlot) releaseInput(inputSlot);
+        if (inputSlot) releaseInput(inputSlot, inputView.byteLength, covered?.overlap);
         return;
       }
     }
     const entry = {
       key,
       kind,
-      input: inputSlot ? inputSlot.bytes : inputCopy,
-      inputWords: inputSlot ? inputSlot.words : comparisonView(inputCopy),
+      input: inputView,
+      inputWords: covered ? comparisonView(inputView) :
+        inputSlot ? inputSlot.words : comparisonView(inputCopy),
       wasm: wasmBytes,
       decoded,
       consumed,
       limit: context.limit,
       pages: context.pages,
       ...(inputSlot ? {inputSlot} : {}),
+      ...(covered?.overlap ? {overlapShared:true} : {}),
       ...(twoPageContext ? {
         pageBase: twoPageContext.pageBase,
         pageLength: twoPageContext.pageLength,
@@ -711,6 +790,8 @@ export function createLinkedMemo(imports, getMemory, {
     get twoPageEntries() { return twoPageEntryCount; },
     get sharedPageBytes() { return (twoPageEntryCount - ownedPages) * TWO_PAGE_BYTES; },
     get sharedInputBytes() { return sharedInputBytes; },
+    get sharedOverlappingInputBytes() { return sharedOverlappingInputBytes; },
+    get overlappingInputsEnabled() { return reuseOverlappingInputs; },
     get twoPageHits() { return twoPageHits; },
     get twoPageMisses() { return twoPageMisses; },
     get twoPageBypasses() { return twoPageBypasses; },
@@ -736,8 +817,10 @@ export function createLinkedMemo(imports, getMemory, {
       entries.clear();
       targetPages?.clear();
       sharedInputs?.clear();
+      inputPages?.clear();
       ++cacheGeneration;
       sharedInputBytes = 0;
+      sharedOverlappingInputBytes = 0;
       ownedPages = 0;
       branchHintBuckets = null;
       inputView = inputWords = outputView = countView = null;
