@@ -122,6 +122,10 @@ selfModRuntime.WafexMemoryStore = (address, value, state, width) => {
   assert.equal(Number(width), 1, 'self-modifying store must be a one-byte write');
   selfModCode[4] = Number(BigInt(value) & 0xffn);
   selfModView.setUint8(Number(state) + 1808, 1);
+  selfModView.setUint8(Number(state) + 1809, 0);
+  selfModView.setUint8(Number(state) + 1810, 0);
+  selfModView.setUint8(Number(state) + 1811, 0x53);
+  selfModView.setUint16(Number(state) + 1812, 0x5802, true);
 };
 const selfModInstance = instantiateMemoryBlock(selfModModule, selfModMemory,
   selfModRuntime, {general: true, hoistFastMem: true});
@@ -137,7 +141,9 @@ assert.equal(selfModView.getBigUint32(Number(selfModFrame) + 32, true), 0,
   'stale following instruction must not update EAX');
 assert.equal(selfModView.getBigUint32(Number(selfModFrame) + 32 + 1 * 8, true), 0,
   'following instruction must not execute before re-dispatch');
-selfModView.setUint8(Number(selfModFrame) + 1808, 0);
+for (let offset = 1808; offset < 1814; ++offset) {
+  selfModView.setUint8(Number(selfModFrame) + offset, 0);
+}
 const refreshedOutput = compile(selfModCode.subarray(3, 5).toString('hex'), true, {
   externalMMMTrackStage2: true,
   multiblock: true,
