@@ -12,7 +12,22 @@ const HARD_MAX_SINGLE_BYTES = 64 * 1024;
 function bucketKey(words, bytes, length) {
   let key = 0x811c9dc5 ^ length;
   const count = length >>> 2;
-  for (let i = 0; i < count; ++i)
+  // Break the multiply dependency chain on larger modules. These four
+  // accumulators cover every word, and the scalar tail covers any remainder.
+  let i = 0;
+  if (count >= 8) {
+    let a = key, b = 0x9e3779b9, c = 0x85ebca77, d = 0xc2b2ae3d;
+    for (; i + 4 <= count; i += 4) {
+      a = Math.imul(a ^ words[i], 0x01000193);
+      b = Math.imul(b ^ words[i + 1], 0x01000193);
+      c = Math.imul(c ^ words[i + 2], 0x01000193);
+      d = Math.imul(d ^ words[i + 3], 0x01000193);
+    }
+    key = Math.imul(a, 0x9e3779b1) ^ b;
+    key = Math.imul(key ^ c, 0x85ebca77);
+    key = Math.imul(key ^ d, 0xc2b2ae3d);
+  }
+  for (; i < count; ++i)
     key = Math.imul(key ^ words[i], 0x01000193);
   for (let i = count * 4; i < length; ++i)
     key = Math.imul(key ^ bytes[i], 0x01000193);
@@ -22,7 +37,12 @@ function bucketKey(words, bytes, length) {
 function matches(entry, words, bytes, length) {
   if (entry.bytes.length !== length) return false;
   const stored = entry.words;
-  for (let i = 0; i < stored.length; ++i)
+  let i = 0;
+  for (; i + 4 <= stored.length; i += 4) {
+    if ((stored[i] ^ words[i]) | (stored[i + 1] ^ words[i + 1]) |
+        (stored[i + 2] ^ words[i + 2]) | (stored[i + 3] ^ words[i + 3])) return false;
+  }
+  for (; i < stored.length; ++i)
     if (stored[i] !== words[i]) return false;
   for (let i = stored.length * 4; i < length; ++i)
     if (entry.bytes[i] !== bytes[i]) return false;
