@@ -5885,7 +5885,25 @@ static bool IsDeferredFlagFaultingOp(IR::IROps Op) noexcept {
   case IR::IROps::OP_CASPAIR:
   case IR::IROps::OP_MEMCPY:
   case IR::IROps::OP_MEMSET:
+  case IR::IROps::OP_WASMREPMEMSET32:
+  case IR::IROps::OP_WASMREPMEMCPY32:
+  case IR::IROps::OP_WASMVLOADVECTORELEMENT:
+  case IR::IROps::OP_WASMVLOADNONTEMPORAL:
+  case IR::IROps::OP_WASMLOADVECTORMASKED:
+  case IR::IROps::OP_WASMVBROADCASTFROMMEM:
   case IR::IROps::OP_WASMCHECKALIGNMENT:
+  case IR::IROps::OP_WASMCHECKMXCSR:
+  case IR::IROps::OP_WASMCHECKXSTATE:
+  case IR::IROps::OP_WASMCHECKX87PENDINGINVALID:
+  case IR::IROps::OP_WASMX87WAIT:
+  case IR::IROps::OP_VALIDATECODEBYTES:
+  case IR::IROps::OP_THREADREMOVECODEENTRY:
+  case IR::IROps::OP_XGETBV:
+  case IR::IROps::OP_CYCLECOUNTER:
+  case IR::IROps::OP_PROCESSORID:
+  case IR::IROps::OP_TELEMETRYSETVALUE:
+  case IR::IROps::OP_WASMLOADSEGMENTDESCRIPTOR:
+  case IR::IROps::OP_RDRAND:
   case IR::IROps::OP_DIV:
   case IR::IROps::OP_UDIV:
     return true;
@@ -7126,6 +7144,14 @@ void ComputeFlagsLiveIn(
       case IR::IROps::OP_WASMCHECKX87PENDINGINVALID:
       case IR::IROps::OP_WASMX87WAIT:
       case IR::IROps::OP_WASMCHECKMXCSR:
+      case IR::IROps::OP_VALIDATECODEBYTES:
+      case IR::IROps::OP_THREADREMOVECODEENTRY:
+      case IR::IROps::OP_XGETBV:
+      case IR::IROps::OP_CYCLECOUNTER:
+      case IR::IROps::OP_PROCESSORID:
+      case IR::IROps::OP_TELEMETRYSETVALUE:
+      case IR::IROps::OP_WASMLOADSEGMENTDESCRIPTOR:
+      case IR::IROps::OP_RDRAND:
         ReadMask = FlagBit_All;
         break;
       case IR::IROps::OP_SUBNZCV:
@@ -8176,6 +8202,21 @@ std::optional<DeferredReturnFlagsPlan> MatchDeferredReturnFlags(
     case IR::IROps::OP_BREAK:
     case IR::IROps::OP_CPUID:
     case IR::IROps::OP_CALLBACKRETURN:
+    case IR::IROps::OP_CAS:
+    case IR::IROps::OP_CASPAIR:
+    case IR::IROps::OP_WASMCHECKALIGNMENT:
+    case IR::IROps::OP_WASMCHECKMXCSR:
+    case IR::IROps::OP_WASMCHECKXSTATE:
+    case IR::IROps::OP_WASMCHECKX87PENDINGINVALID:
+    case IR::IROps::OP_WASMX87WAIT:
+    case IR::IROps::OP_VALIDATECODEBYTES:
+    case IR::IROps::OP_THREADREMOVECODEENTRY:
+    case IR::IROps::OP_XGETBV:
+    case IR::IROps::OP_CYCLECOUNTER:
+    case IR::IROps::OP_PROCESSORID:
+    case IR::IROps::OP_TELEMETRYSETVALUE:
+    case IR::IROps::OP_WASMLOADSEGMENTDESCRIPTOR:
+    case IR::IROps::OP_RDRAND:
     case IR::IROps::OP_JUMP:
     case IR::IROps::OP_CONDJUMP:
       return std::nullopt;
@@ -12962,6 +13003,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                   case IR::IROps::OP_WASMCHECKX87PENDINGINVALID:
                   case IR::IROps::OP_WASMX87WAIT:
                   case IR::IROps::OP_WASMCHECKMXCSR:
+                  case IR::IROps::OP_VALIDATECODEBYTES:
+                  case IR::IROps::OP_THREADREMOVECODEENTRY:
+                  case IR::IROps::OP_XGETBV:
+                  case IR::IROps::OP_CYCLECOUNTER:
+                  case IR::IROps::OP_PROCESSORID:
+                  case IR::IROps::OP_TELEMETRYSETVALUE:
+                  case IR::IROps::OP_WASMLOADSEGMENTDESCRIPTOR:
+                  case IR::IROps::OP_RDRAND:
                   case IR::IROps::OP_LOADCONTEXTINDEXED:
                   case IR::IROps::OP_STORECONTEXTINDEXED:
                   case IR::IROps::OP_CONTEXTCLEAR:
