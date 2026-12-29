@@ -912,7 +912,7 @@ struct GuestIRCompiler::Impl {
         ++Reuse.Lookups;
         ColdFrontendSnapshotMeta ReuseMeta {};
         ReuseRejectReason ReuseReason = ReuseRejectReason::CacheMiss;
-        const FrontendPCRebindPolicy ReusePolicy {true, true, false};
+        const FrontendPCRebindPolicy ReusePolicy {true, EnableMultiblock, EnableMultiblock};
         const auto TL0 = std::chrono::steady_clock::now();
         const bool Hit = Reuse.Session->TryReuseByContentBlindDifferentPCView(
             ReuseKQ, Reuse.Scratch, ReuseMeta, ReuseReason, &ReusePolicy);
@@ -978,7 +978,7 @@ struct GuestIRCompiler::Impl {
         ++Reuse.Decodes;
         Reuse.FrontendMs += ReuseMsSince(ReuseFe0);
         if (Reuse.Write && Thread->FrontendDecoder) {
-          const FrontendPCRebindPolicy DPol {true, EnableMultiblock, false};
+          const FrontendPCRebindPolicy DPol {true, EnableMultiblock, EnableMultiblock};
           const auto DRep = AnalyzeFrontendPCRebindabilityWithPolicy(*Generated.IRView, Region.EntryPC, DPol);
           if (DRep.Rebindable) {
             ++Reuse.DiagMaskNonZero;

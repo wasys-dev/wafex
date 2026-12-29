@@ -1035,6 +1035,7 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
         case FEXCore::IR::IROps::OP_BREAK:
           return Reject(FrontendPCRebindRejectReason::BreakOrFaultPC);
         case FEXCore::IR::IROps::OP_WASMSYSCALL:
+          ++Rep.NumWasmSyscalls;
           if (!Policy.AllowSyscall) {
             return Reject(FrontendPCRebindRejectReason::SyscallOrThunk);
           }
@@ -1320,7 +1321,9 @@ bool TryRebindFrontendIRToPCInto(const CapturedIRListSnapshot& Source,
   }
   const uint8_t RequiredBit =
       Policy.AllowSyscall
-          ? 0U
+          ? ((Policy.AllowRipRelativeData && Policy.AllowExact64Call)
+                 ? CapturedIRListSnapshot::kRebindMaskPieExact64Syscall
+                 : 0U)
           : (!Policy.AllowRipRelativeData && !Policy.AllowExact64Call)
                 ? CapturedIRListSnapshot::kRebindMaskStrict
                 : (Policy.AllowRipRelativeData && !Policy.AllowExact64Call)
@@ -1456,7 +1459,10 @@ uint8_t CapturedIRListSnapshot::ComputeRebindPolicyMaskFromView(
     bool HasPage2) noexcept {
   // Single IR walk using the widest allowed policy for this entry kind; exact
   // sub-tier eligibility is derived directly from provenance counts.
-  const FrontendPCRebindPolicy WidestPol{true, AllowExact64Call, false};
+  // AllowSyscall unlocks ONLY PC-independent OP_WASMSYSCALL (i1:$IsSyscallInst)
+  // under its dedicated kRebindMaskPieExact64Syscall bit (Z3 W499); OP_SYSCALL,
+  // OP_THUNK, and BudgetProof remain strictly fail-closed.
+  const FrontendPCRebindPolicy WidestPol{true, AllowExact64Call, AllowExact64Call};
   const auto Rep = AnalyzeFrontendPCRebindabilityWithPolicy(IRView, ExpectedEntryPC, WidestPol);
   if (!Rep.Rebindable) {
     return kRebindMaskNone;
@@ -1464,7 +1470,13 @@ uint8_t CapturedIRListSnapshot::ComputeRebindPolicyMaskFromView(
   if (!AllowExact64Call && Rep.NumCallExits > 0U) {
     return kRebindMaskNone;
   }
+  if (Rep.NumWasmSyscalls > 0U) {
+    return AllowExact64Call ? kRebindMaskPieExact64Syscall : kRebindMaskNone;
+  }
   uint8_t Mask = kRebindMaskPieExact64;
+  if (AllowExact64Call) {
+    Mask |= kRebindMaskPieExact64Syscall;
+  }
   if (Rep.NumCallExits == 0U) {
     Mask |= kRebindMaskPieRipRel;
     if (!HasPage2 && Rep.NumRipRelDataRefs == 0U && Rep.NumEntrypointOffsets == 0U) {
@@ -3214,6 +3226,11 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentDifferentPCView(
     if (NeedStrict ? !N.PCRebindable : !(N.PCRebindable || N.PCRebindablePIE)) {
       return false;
     }
+    if (!EffPolicy.AllowSyscall &&
+        N.Data.Snapshot.ProvenRebindPolicyMask ==
+            CapturedIRListSnapshot::kRebindMaskPieExact64Syscall) {
+      return false;
+    }
     if (!SameRebindModeAndBudget(N.Data.Key, QueryKey)) {
       return false;
     }
@@ -3382,6 +3399,11 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
     }
     if (NeedStrict ? (!N.PCRebindable || N.Data.Key.HasPage2)
                    : !(N.PCRebindable || N.PCRebindablePIE)) {
+      return false;
+    }
+    if (!EffPolicy.AllowSyscall &&
+        N.Data.Snapshot.ProvenRebindPolicyMask ==
+            CapturedIRListSnapshot::kRebindMaskPieExact64Syscall) {
       return false;
     }
     if (!SameRebindModeAndBudget(N.Data.Key, QueryKey)) {
@@ -5930,7 +5952,9 @@ bool ColdProbeFallbackReuseSession::RebindSlotToPCInto(
   }
   const uint8_t RequiredBit =
       Policy.AllowSyscall
-          ? 0U
+          ? ((Policy.AllowRipRelativeData && Policy.AllowExact64Call)
+                 ? CapturedIRListSnapshot::kRebindMaskPieExact64Syscall
+                 : 0U)
           : (!Policy.AllowRipRelativeData && !Policy.AllowExact64Call)
                 ? CapturedIRListSnapshot::kRebindMaskStrict
                 : (Policy.AllowRipRelativeData && !Policy.AllowExact64Call)

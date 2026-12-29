@@ -163,6 +163,7 @@ struct CapturedIRListSnapshot {
   static constexpr uint8_t kRebindMaskStrict = 1U << 0;
   static constexpr uint8_t kRebindMaskPieRipRel = 1U << 1;
   static constexpr uint8_t kRebindMaskPieExact64 = 1U << 2;
+  static constexpr uint8_t kRebindMaskPieExact64Syscall = 1U << 3;
   uint8_t ProvenRebindPolicyMask {0};
   uint64_t ProvenRebindSourcePC {0};
 
@@ -389,6 +390,7 @@ struct FrontendPCRebindReport {
   uint32_t NumIndirectExits {0};
   uint32_t NumDirectExitTargets {0};
   uint32_t NumConstantsKeptVerbatim {0};
+  uint32_t NumWasmSyscalls {0};
   uint64_t OriginalRIP {0};
 };
 
