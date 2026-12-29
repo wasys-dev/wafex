@@ -1007,6 +1007,40 @@ bool IsStage2GuestMemoryWriter(IR::IROps Op) noexcept {
     return false;
   }
 }
+
+bool IsStage2FlagWriter(IR::IROps Op) noexcept {
+  switch (Op) {
+  case IR::OP_ADDWITHFLAGS:
+  case IR::OP_SUBWITHFLAGS:
+  case IR::OP_ADCWITHFLAGS:
+  case IR::OP_ADCZEROWITHFLAGS:
+  case IR::OP_SBBWITHFLAGS:
+  case IR::OP_SHIFTFLAGS:
+  case IR::OP_ROTATEFLAGS:
+  case IR::OP_ADDNZCV:
+  case IR::OP_SUBNZCV:
+  case IR::OP_TESTNZ:
+  case IR::OP_TESTZ:
+  case IR::OP_ANDWITHFLAGS:
+  case IR::OP_STORENZCV:
+  case IR::OP_FCMP:
+  case IR::OP_AXFLAG:
+  case IR::OP_CMPPAIRZ:
+  case IR::OP_CARRYINVERT:
+  case IR::OP_SETSMALLNZV:
+  case IR::OP_ADCNZCV:
+  case IR::OP_SBBNZCV:
+  case IR::OP_CONDSUBNZCV:
+  case IR::OP_CONDADDNZCV:
+  case IR::OP_RMIFNZCV:
+  case IR::OP_STOREPF:
+  case IR::OP_STOREAF:
+  case IR::OP_RDRAND:
+    return true;
+  default:
+    return false;
+  }
+}
 } // namespace
 
 void PrepareWasmStage2FlagLiveness(IR::IREmitter* IREmit) {
@@ -1031,7 +1065,21 @@ void PrepareWasmStage2FlagLiveness(IR::IREmitter* IREmit) {
 
       if (IsStage2GuestMemoryWriter(Header->Op)) {
         SawGuestWriter = true;
+        // Preserve the flags from the preceding instruction for a rejected
+        // pre-store barrier. This use is placed at the writer itself, after
+        // the guest marker and before any memory effect.
+        Boundaries.push_back(Node);
         continue;
+      }
+
+      if (SawGuestWriter && IsStage2FlagWriter(Header->Op)) {
+        // Make every flag definition from the potentially committing guest
+        // instruction visible to FEX's dead-flag pass before a later guest
+        // instruction can overwrite it. The sink is removed before Wasm RA.
+        const IR::Ref Next = CurrentIR.GetNode(Node)->Header.Next;
+        if (Next) {
+          Boundaries.push_back(Next);
+        }
       }
 
       if (SawGuestWriter &&
