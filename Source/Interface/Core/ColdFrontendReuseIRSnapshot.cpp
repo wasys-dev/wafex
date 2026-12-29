@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -2417,6 +2418,32 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
     return false;
   }
 
+  const uintptr_t EntryData__ = IRView.GetData();
+  const uintptr_t EntryList__ = IRView.GetListData();
+  auto ChkIR__ = [&](const char* Stage, uint32_t Tgt, bool Rep, bool Ev) noexcept {
+    const auto* H = IRView.GetHeader();
+    if (!H || !H->PostRA) {
+      std::fprintf(
+          stderr,
+          "wafex-rec-bisect: %s tgt=%u rep=%u ev=%u act=%zu max=%zu tbytes=%zu need=%zu pc=0x%llx data=%p list=%p hdr=%p op=%u postra=%u blk=%u rip=0x%llx p1=%zu+%zu p2=%zu+%zu slots=%p pcidx=%p cidx=%p p4idx=%p cs=%p ccap=%zu\n",
+          Stage, Tgt, Rep ? 1U : 0U, Ev ? 1U : 0U, ActiveCount_, MaxEntries_,
+          TotalStorageBytes_, NeedBytes, static_cast<unsigned long long>(Key.EntryPC),
+          reinterpret_cast<const void*>(EntryData__), reinterpret_cast<const void*>(EntryList__),
+          static_cast<const void*>(H), H ? static_cast<unsigned>(H->Header.Op) : 0U,
+          H ? static_cast<unsigned>(H->PostRA) : 0U, H ? H->BlockCount : 0U,
+          static_cast<unsigned long long>(H ? H->OriginalRIP : 0ULL),
+          StorePage1Off, StorePage1Len, StorePage2Off, StorePage2Len,
+          static_cast<const void*>(Slots_.data()),
+          static_cast<const void*>(PcIndex_.data()),
+          static_cast<const void*>(ContentIndex_.data()),
+          static_cast<const void*>(Prefix4Index_.data()),
+          (Tgt < Slots_.size()) ? static_cast<const void*>(Slots_[Tgt].Data.Snapshot.CompactStorage.get()) : nullptr,
+          (Tgt < Slots_.size()) ? Slots_[Tgt].Data.Snapshot.CompactCapacity : 0U);
+      std::fflush(stderr);
+    }
+  };
+  ChkIR__("entry", 0xFFFFFFFFU, false, false);
+
   uint32_t Target = kInvalidSlotIdx;
   bool ReplacingExisting = false;
   uint64_t OldEntryPC = Key.EntryPC;
@@ -2530,6 +2557,7 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
     }
   }
 
+  ChkIR__("after_evict", Target, ReplacingExisting, Evicted);
   auto& Dst = Slots_[Target].Data;
   Slots_[Target].InMemLZBytes = 0U;
   EvictHotForSlot(Target);
@@ -2603,6 +2631,7 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
     return false;
   }
   TotalStorageBytes_ += Dst.Snapshot.CompactUsedBytes;
+  ChkIR__("after_capture", Target, ReplacingExisting, Evicted);
   Slots_[Target].Page1SpanSliced = Page1SpanSliced;
   Slots_[Target].Page2SpanSliced = Page2SpanSliced;
   Slots_[Target].Page1SpanOffset = static_cast<uint32_t>(StorePage1Off);
@@ -2687,6 +2716,7 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
       IsCallSiteFullyInVerifiedSpan(Dst.Key, Dst.Snapshot,
                                     Slots_[Target].Page1SpanOffset,
                                     Slots_[Target].Page2SpanOffset);
+  ChkIR__("before_mask", Target, ReplacingExisting, Evicted);
   if (EnableDiffPCIndex_ && !Key.Compat32 && !Dst.Snapshot.HasTrailingPartialInsn &&
       (Dst.Snapshot.CallSiteInsns == 0U || InSpanInlinedOk)) {
     // Use live IRView directly (skips RestoreIRListView() on cold Store!).
@@ -2773,6 +2803,7 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
       }
     }
   }
+  ChkIR__("after_insert", Target, ReplacingExisting, Evicted);
   if (Evicted) {
     SetPcBloomBit(Key.EntryPC);
     SetPageBloomForKey(Dst.Key);
@@ -2789,6 +2820,7 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
     SetPcBloomBit(Key.EntryPC);
     SetPageBloomForKey(Dst.Key);
   }
+  ChkIR__("after_bloom", Target, ReplacingExisting, Evicted);
   ++SessionStats_.ProducerStores;
   if (IsExactStore) {
     ++SessionStats_.ExactRepeatableStores;
