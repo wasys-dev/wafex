@@ -8,6 +8,19 @@
 #include <cstdio>
 #include <cstring>
 
+#include <ctime>
+namespace Z2Prof {
+inline uint64_t NowNs() noexcept {
+  struct timespec ts {};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return uint64_t(ts.tv_sec) * 1000000000ULL + uint64_t(ts.tv_nsec);
+}
+uint64_t n_calls = 0, n_prefix_retry = 0, n_limit_retry = 0, n_leaf_inline = 0, n_leaf_try = 0;
+uint64_t t_total = 0, t_setup = 0, t_gen_ir = 0, t_snap_lim = 0, t_find_call = 0, t_leaf = 0, t_compile_ir = 0, t_mod_build = 0;
+uint64_t t_p_smc = 0, t_p_lcf = 0, t_p_dfa = 0, t_p_alg = 0, t_p_flg = 0, t_p_ctx = 0;
+uint64_t t_ir_pre = 0, t_ir_emit = 0, t_ir_hlp = 0, t_ir_fin = 0;
+}
+
 static uint64_t base;
 static const uint8_t* code;
 static size_t size;
@@ -405,8 +418,11 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   const auto addr_mode = mem32_table32
       ? Wafex::GuestIR::WasmAddressMode::Mem32Table32
       : Wafex::GuestIR::WasmAddressMode::Mem64Table64;
+  ++Z2Prof::n_calls;
+  const uint64_t _z2_c0 = Z2Prof::NowNs();
   const auto out = compiler->CompileRegion(guest_arch, r.bytes, r.length, r.pc,
                                           r.pc, r.count, false, r.pages, tail_chaining, {}, addr_mode, hoist_fastmem, elide_straightline_budget, multiblock, inline_tlb, compat32);
+  Z2Prof::t_total += (Z2Prof::NowNs() - _z2_c0);
   code = nullptr;
   size = 0;
   page2_staged = false;
@@ -593,6 +609,19 @@ extern "C" __attribute__((export_name("WafexCompileRegionBatch"))) int compile_r
 }
 
 extern "C" __attribute__((export_name("WafexCloseCompiler"))) void close_compiler() {
+  std::fprintf(stderr,
+    "Z2_PROF calls=%llu total_ms=%.1f setup_ms=%.1f gen_ir_ms=%.1f snap_lim_ms=%.1f find_call_ms=%.1f "
+    "leaf_ms=%.1f compile_ir_ms=%.1f mod_build_ms=%.1f | retries prefix=%llu limit=%llu leaf_try=%llu leaf_ok=%llu | "
+    "passes smc=%.1f lcf=%.1f dfa=%.1f alg=%.1f flg=%.1f ctx=%.1f | "
+    "ir_split pre=%.1f emit=%.1f hlp=%.1f fin=%.1f\n",
+    (unsigned long long)Z2Prof::n_calls,
+    Z2Prof::t_total / 1e6, Z2Prof::t_setup / 1e6, Z2Prof::t_gen_ir / 1e6, Z2Prof::t_snap_lim / 1e6,
+    Z2Prof::t_find_call / 1e6, Z2Prof::t_leaf / 1e6, Z2Prof::t_compile_ir / 1e6, Z2Prof::t_mod_build / 1e6,
+    (unsigned long long)Z2Prof::n_prefix_retry, (unsigned long long)Z2Prof::n_limit_retry,
+    (unsigned long long)Z2Prof::n_leaf_try, (unsigned long long)Z2Prof::n_leaf_inline,
+    Z2Prof::t_p_smc / 1e6, Z2Prof::t_p_lcf / 1e6, Z2Prof::t_p_dfa / 1e6,
+    Z2Prof::t_p_alg / 1e6, Z2Prof::t_p_flg / 1e6, Z2Prof::t_p_ctx / 1e6,
+    Z2Prof::t_ir_pre / 1e6, Z2Prof::t_ir_emit / 1e6, Z2Prof::t_ir_hlp / 1e6, Z2Prof::t_ir_fin / 1e6);
   compiler.reset();
 }
 

@@ -35,6 +35,21 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 #include "Interface/IR/WasmPasses.h"
 
 #include <cstddef>
+
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+#include <ctime>
+namespace Z2Prof {
+inline uint64_t NowNs() noexcept {
+  struct timespec ts {};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return uint64_t(ts.tv_sec) * 1000000000ULL + uint64_t(ts.tv_nsec);
+}
+extern uint64_t n_calls, n_prefix_retry, n_limit_retry, n_leaf_inline, n_leaf_try;
+extern uint64_t t_total, t_setup, t_gen_ir, t_snap_lim, t_find_call, t_leaf, t_compile_ir, t_mod_build;
+extern uint64_t t_p_smc, t_p_lcf, t_p_dfa, t_p_alg, t_p_flg, t_p_ctx;
+extern uint64_t t_ir_pre, t_ir_emit, t_ir_hlp, t_ir_fin;
+}
+#endif
 #include <cstring>
 #include <optional>
 #include <sys/mman.h>
@@ -599,6 +614,7 @@ struct GuestIRCompiler::Impl {
     }
 
     if (Arch == FEXCore::GuestArch::X86_64) {
+      const uint64_t _z2_t0 = Z2Prof::NowNs();
       if (!EnsureMappedX86Region(Region.BasePC, Region.Code, Region.CodeSize, OutError)) {
         return false;
       }
@@ -655,7 +671,11 @@ struct GuestIRCompiler::Impl {
       } ModeGuard(CtxImpl, GDT[FEXCore::Core::CPUState::DEFAULT_USER_CS], Compat32);
       Thread->CurrentFrame->State.rip = Region.EntryPC;
       Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, Region.EntryPC, Region.MaxInstructions);
+      const uint64_t _z2_t1 = Z2Prof::NowNs();
+      Z2Prof::t_setup += (_z2_t1 - _z2_t0);
       auto Generated = CtxImpl->GenerateIR(Thread, Region.EntryPC, false, Region.MaxInstructions);
+      const uint64_t _z2_t2 = Z2Prof::NowNs();
+      Z2Prof::t_gen_ir += (_z2_t2 - _z2_t1);
 #if defined(WAFEX_SNAPSHOT_COMPILER)
       if (snapshot_has_branch_page_request()) {
         return false;
@@ -671,7 +691,9 @@ struct GuestIRCompiler::Impl {
           if (Count > 1 && Count <= Region.MaxInstructions) {
             auto Prefix = Region;
             Prefix.MaxInstructions = Count - 1;
-            return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes, Compat32, CallSite);
+            ++Z2Prof::n_prefix_retry;
+            ++Z2Prof::n_limit_retry;
+          return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes, Compat32, CallSite);
           }
           if (Count == 1 && Region.CodeSize < 15 && Region.CodeSize == 4096 - (Region.EntryPC & 4095)) {
             request_snapshot_page();
@@ -750,8 +772,10 @@ struct GuestIRCompiler::Impl {
         set_snapshot_decoded_end(*OutDecodedBytes);
       }
       if (memory_snapshot()) {
+        const uint64_t _z2_tl0 = Z2Prof::NowNs();
         const uint32_t Limit = SnapshotLimit(*Generated.IRView, OutDecodedInsns,
                                              EnableMultiblock && Arch == FEXCore::GuestArch::X86_64);
+        Z2Prof::t_snap_lim += (Z2Prof::NowNs() - _z2_tl0);
         if (!Limit || OutDecodedInsns > Region.MaxInstructions) {
           OutError = "Unsupported snapshot operand or instruction boundary";
           return false;
@@ -775,7 +799,9 @@ struct GuestIRCompiler::Impl {
 #endif
 #if defined(WAFEX_SNAPSHOT_COMPILER)
       if (CallSite && !Compat32 && EnableMultiblock && memory_snapshot() && snapshot_branch_page_allowed()) {
+        const uint64_t _z2_tf0 = Z2Prof::NowNs();
         FindDirectCall(Region, *Generated.IRView, *CallSite);
+        Z2Prof::t_find_call += (Z2Prof::NowNs() - _z2_tf0);
         if (CallSite->Instructions) {
           // An unstaged cross-page target needs Linux permission. Avoid
           // lowering a caller module that would be discarded on status 5.
@@ -783,8 +809,10 @@ struct GuestIRCompiler::Impl {
         }
       }
 #endif
+      const uint64_t _z2_tc0 = Z2Prof::NowNs();
       OutCompilation = FEXCore::CPU::CompileWasm64IR(
           *Generated.IRView, Region.EntryPC, false, std::nullopt, BlockImports, FEXCore::IR::OpSize::i64Bit);
+      Z2Prof::t_compile_ir += (Z2Prof::NowNs() - _z2_tc0);
       return true;
     }
 
@@ -1349,12 +1377,15 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
                   const bool PrevOmit = g_inline_leaf_omit_epoch;
                   g_inline_leaf_omit_epoch = true;
                   snapshot_begin_leaf_batch();
+                  ++Z2Prof::n_leaf_try;
+                  const uint64_t _z2_tlf0 = Z2Prof::NowNs();
                   const auto LeafMod = CompileBatchRegionsExternalMM(
                       Arch, std::span<const GuestRegionSpec>(LeafRegions, 3), MemoryPages,
                       /*EnableTailChaining=*/true, /*EnableDirectModuleCalls=*/true,
                       AddressMode, HoistFastMemHelpers, /*ElideStraightlineBudgetCheck=*/false,
                       /*EnableMultiblock=*/true, InlineExternalTLB, Compat32,
                       snapshot_reset_batch_region);
+                  Z2Prof::t_leaf += (Z2Prof::NowNs() - _z2_tlf0);
                   snapshot_end_leaf_batch();
                   g_inline_leaf_omit_epoch = PrevOmit;
                   if (LeafMod.Success && LeafMod.RegionCount == 3u &&
@@ -1429,6 +1460,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
                       Result.WasmModuleBytes = std::move(Bytes);
                       Result.DecodedInstructions =
                           CallerInsns + LeafMod.DecodedInstructions[1] + LeafMod.DecodedInstructions[2];
+                      ++Z2Prof::n_leaf_inline;
                       Result.DecodedBytes = CallerBytes + LeafMod.DecodedBytes[2];
                       return Result;
                     }
@@ -1516,6 +1548,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     }
   }
 #endif
+  const uint64_t _z2_tm0 = Z2Prof::NowNs();
   const uint32_t FuncIdx = Builder.AddFunction(BlockTypeIdx);
   if (!Builder.ExportFunction(FuncIdx, CodeEmitter::WasmName {"run"})) {
     Result.Error = "Failed to export run function";
@@ -1546,6 +1579,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       ? Builder.Finalize()
       : Builder.FinalizeWithGlobals(PrivateGlobals);
   Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
+  Z2Prof::t_mod_build += (Z2Prof::NowNs() - _z2_tm0);
   if (CacheActive) {
     (void)BlockCache.Store(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(Arch), Result.WasmModuleBytes);
   }

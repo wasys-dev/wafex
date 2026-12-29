@@ -15,6 +15,17 @@
 
 #include <algorithm>
 #include <signal.h>
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+#include <ctime>
+namespace Z2Prof {
+inline uint64_t NowNs() noexcept {
+  struct timespec ts {};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return uint64_t(ts.tv_sec) * 1000000000ULL + uint64_t(ts.tv_nsec);
+}
+extern uint64_t t_ir_pre, t_ir_emit, t_ir_hlp, t_ir_fin;
+}
+#endif
 #include <span>
 
 namespace FEXCore::CPU::Wasm64 {
@@ -8355,6 +8366,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   const uint32_t ExpectedBlockCount = IRHeader->BlockCount;
   Require(ExpectedBlockCount != 0, "Wasm64 JIT received no IR blocks");
 
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  const uint64_t _z2_ir0 = Z2Prof::NowNs();
+#endif
   thread_local CompileScratch Scratch;
   Scratch.BeginCompile();
   auto& Blocks = Scratch.Blocks;
@@ -12378,6 +12392,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   for (auto& E : BlockDeferredSelfLoopTails) {
     E.reset();
   }
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  const uint64_t _z2_ir1 = Z2Prof::NowNs();
+  Z2Prof::t_ir_pre += (_z2_ir1 - _z2_ir0);
+#endif
   for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
     const auto& Block = Blocks[BlockIndex];
     if (Block.SelfLoopBranch &&
@@ -21026,6 +21044,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               "Wasm64 could not patch self return_call at offset {}", PatchOffset);
     }
   }
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  const uint64_t _z2_ir2 = Z2Prof::NowNs();
+  Z2Prof::t_ir_emit += (_z2_ir2 - _z2_ir1);
+#endif
   fextl::vector<WasmCompiledInternalHelper> InternalHelpers;
   if (!FastMem.Specs.empty()) {
     const uint32_t BaseHelperIdx = BlockFuncIdx + 1u;
@@ -21156,7 +21178,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       ColdTailProbeIdx, ColdResolveImport, SystemImports.TailBlockType,
       SystemImports.UseMem32Table32));
   }
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  const uint64_t _z2_ir3 = Z2Prof::NowNs();
+  Z2Prof::t_ir_hlp += (_z2_ir3 - _z2_ir2);
+#endif
   auto Body = Function.FinishAndTake();
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  Z2Prof::t_ir_fin += (Z2Prof::NowNs() - _z2_ir3);
+#endif
   auto BranchHints = Function.TakeBranchHints();
   Require(!Body.empty(), "Wasm64 IR compilation produced an empty function body");
   return Wasm64IRCompileResult {
