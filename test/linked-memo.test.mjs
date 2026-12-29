@@ -526,6 +526,53 @@ assert.equal(branchImports.get_requested_branch_page(), 0x9000n);
 assert.equal(branchImports.get_requested_branch_page(), 0n);
 assert.equal(branchImports.take_consumed_bytes(), 0);
 
+// Colliding hint-filter buckets must survive replacement and LRU eviction.
+// A normal module and a hint at the same PC remain independently reusable.
+{
+  const hintMemory = new WebAssembly.Memory({initial:2, maximum:4});
+  const mock = mockImports(hintMemory);
+  const {imports, snapshot} = createLinkedMemo(mock.imports, () => hintMemory,
+    {twoPage:true, branchHints:true, singleStepExactBytes:true});
+  const pcA = 0x1000n, pcB = 1n; // Both fold to bucket 1.
+  const hint = Uint8Array.of(0xe2, 1, 2, 3);
+  const patchedHint = Uint8Array.of(0xe2, 1, 2, 4);
+  const normal = Uint8Array.of(1, 2, 3, 4);
+  const run = options => compile(imports, options, hintMemory);
+
+  assert.equal(run({pc:pcA, bytes:hint}), 5);
+  assert.equal(run({pc:pcB, bytes:hint}), 5);
+  assert.equal(run({pc:pcA, bytes:patchedHint}), 5);
+  assert.equal(snapshot.branchHintEntries, 2, 'replacement keeps both colliding hints');
+  assert.equal(run({pc:pcA, bytes:normal}), MODULE.byteLength);
+  const beforeHits = mock.compiles;
+  assert.equal(run({pc:pcA, bytes:normal}), MODULE.byteLength);
+  assert.equal(run({pc:pcA, bytes:patchedHint}), 5);
+  assert.equal(mock.compiles, beforeHits, 'normal and hint entries coexist at the same PC');
+
+  // B is oldest. Evict it while A still occupies the same filter bucket.
+  for (let i = 0; i < snapshot.maxEntries - 3; ++i)
+    assert.equal(run({pc:0x200000n + BigInt(i) * 4n, bytes:normal}), MODULE.byteLength);
+  assert.equal(snapshot.entries, snapshot.maxEntries);
+  assert.equal(run({pc:0x200000n + BigInt(snapshot.maxEntries - 3) * 4n, bytes:normal}), MODULE.byteLength);
+  assert.equal(snapshot.branchHintEntries, 1);
+  const beforeProbe = mock.compiles;
+  assert.equal(run({pc:pcA, bytes:patchedHint}), 5);
+  assert.equal(mock.compiles, beforeProbe, 'eviction does not hide the remaining colliding hint');
+  assert.equal(run({pc:pcB, bytes:hint}), 5);
+  assert.equal(mock.compiles, beforeProbe + 1, 'the evicted hint is recompiled');
+
+  snapshot.clear();
+  assert.equal(snapshot.branchHintEntries, 0);
+  const single = Uint8Array.of(0xe5, 2, 3, 4);
+  assert.equal(run({pc:pcA, bytes:single, limit:1}), MODULE.byteLength);
+  assert.equal(run({pc:pcA, bytes:patchedHint}), 5);
+  const beforeStep = mock.compiles;
+  const bypasses = snapshot.branchHintBypasses;
+  assert.equal(run({pc:pcA, bytes:single, limit:1}), MODULE.byteLength);
+  assert.equal(mock.compiles, beforeStep, 'single-step hit remains reusable alongside a hint');
+  assert.equal(snapshot.branchHintBypasses, bypasses + 1);
+}
+
 // Expanded mode raises the entry and byte ceilings for the same shared LRU,
 // including branch-hint snapshots.
 const expandedMemory = new WebAssembly.Memory({initial:2, maximum:4});

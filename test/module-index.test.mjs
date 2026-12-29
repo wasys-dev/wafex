@@ -65,3 +65,52 @@ test('byte pressure, duplicate lookups and clear match an exact LRU', () => {
     }
   }
 });
+
+test('sample collisions use a full key while retaining exact bytes and LRU', () => {
+  const cache = createBoundedModuleReuse({maxEntries:32, maxBytes:32768, maxSingleBytes:1024});
+  // Word 1 is between sampled words for a 1024-byte input.
+  const bytes = id => {
+    const block = new Uint8Array(1024);
+    new Uint32Array(block.buffer)[1] = id;
+    return block;
+  };
+  const keys = new Set();
+  for (let id = 1; id <= 32; ++id) {
+    const ticket = cache.lookup(bytes(id));
+    assert.equal(ticket.module, undefined);
+    keys.add(ticket.hash);
+    assert.equal(cache.publish(ticket, {id}), true);
+  }
+  assert.equal(keys.size, 1, 'the fixture exercises a sampled-key collision');
+  const before = cache.snapshot();
+  for (let id = 1; id <= 32; ++id)
+    assert.equal(cache.lookup(bytes(id)).module.id, id);
+  assert.equal(cache.snapshot().fullComparisons - before.fullComparisons, 32,
+    'the promoted group compares only the matching full key');
+  const ticket = cache.lookup(bytes(33));
+  assert.equal(cache.publish(ticket, {id:33}), true);
+  assert.equal(cache.lookup(bytes(1)).module, undefined);
+  assert.equal(cache.lookup(bytes(33)).module.id, 33);
+  assert.equal(cache.snapshot().evictions, 1);
+  cache.clear();
+  assert.equal(cache.lookup(bytes(33)).module, undefined);
+});
+
+test('unaligned and shared inputs retain private miss snapshots', () => {
+  const cache = createBoundedModuleReuse({maxSingleBytes:1027});
+  for (const buffer of [new ArrayBuffer(1030), new SharedArrayBuffer(1030)]) {
+    const input = new Uint8Array(buffer, 1, 1027);
+    input.fill(42);
+    const ticket = cache.lookup(input);
+    input[1026] = 9;
+    const changed = cache.lookup(input);
+    assert.equal(ticket.bytes[1026], 42);
+    assert.equal(changed.bytes[1026], 9);
+    assert.equal(cache.publish(ticket, {value:42}), true);
+    assert.equal(cache.publish(changed, {value:9}), true);
+    assert.equal(cache.lookup(input).module.value, 9);
+    input[1026] = 42;
+    assert.equal(cache.lookup(input).module.value, 42);
+    cache.clear();
+  }
+});

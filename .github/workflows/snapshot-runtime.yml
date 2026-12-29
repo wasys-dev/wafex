@@ -19,4 +19,4 @@ jobs:
           node-version: '24'
       - run: |
           node -e "Promise.all([import('./runtime/snapshot-compiler.mjs'), import('./runtime/snapshot-reuse.mjs')])"
-          node --test test/{same-bytes,linked-memo,segmented-cir,cir-memo,module-index,mic-batch}.test.mjs
+          node --test test/{same-bytes,linked-memo,segmented-cir,cir-memo,module-index,mic-batch,idle-mic}.test.mjs

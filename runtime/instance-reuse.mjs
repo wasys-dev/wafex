@@ -292,6 +292,22 @@ export function createBoundedInstanceReuse({maxEntries = 256, resetMIC = false, 
   let newest = null;
   let verdicts = new WeakMap();
   const resets = new WeakMap();
+  let hasResets = false;
+  // The most recent checkout can be returned without looking up either its
+  // module or its reset. Other concurrent checkouts still use the weak maps.
+  let checkoutModule = null, checkoutState = null;
+  let checkoutInstance = null, checkoutReset = null;
+
+  function forgetCheckout() {
+    checkoutModule = checkoutState = checkoutInstance = checkoutReset = null;
+  }
+
+  function rememberCheckout(module, state, instance, reset) {
+    checkoutModule = module;
+    checkoutState = state;
+    checkoutInstance = instance;
+    checkoutReset = reset;
+  }
   const stats = {
     deferredAudits: 0, micCandidates: 0, micPromotions: 0, micResetHits: 0, micFailures: 0,
     enabled: true, maxEntries, entries: 0, peakEntries: 0, hits: 0, misses: 0,
@@ -325,7 +341,7 @@ export function createBoundedInstanceReuse({maxEntries = 256, resetMIC = false, 
         state.mic = micPlan(bytes, module, state, sharedMemory, boundTailTable);
         if (state.mic) ++stats.micCandidates;
       }
-      state.prev = state.next = state.idle = null;
+      state.prev = state.next = state.idle = state.idleReset = null;
       verdicts.set(module, state);
       if (state.safe) ++stats.auditedSafe;
       else if (!state.mic) {
@@ -350,22 +366,26 @@ export function createBoundedInstanceReuse({maxEntries = 256, resetMIC = false, 
     else oldest = state.next;
     if (state.next) state.next.prev = state.prev;
     else newest = state.prev;
-    state.prev = state.next = state.idle = null;
+    state.prev = state.next = state.idle = state.idleReset = null;
     --stats.entries;
     return instance;
   }
 
   function acquire(module, bytes, sharedMemory, instantiate, owned = false) {
     if (typeof instantiate !== 'function') throw new TypeError('instantiate must be a function');
+    // A new checkout supersedes the fast slot. Older instances remain valid
+    // through the weak maps, including when the same module is in use twice.
+    if (checkoutState) forgetCheckout();
     const state = verdict(module, bytes, sharedMemory, owned);
     if (!state.safe && !state.mic) return instantiate(module);
     if (state.idle) {
+      const reset = state.idleReset;
       const instance = remove(state);
-      const reset = resets.get(instance);
       if (reset) {
         reset();
         ++stats.micResetHits;
       }
+      rememberCheckout(module, state, instance, reset);
       ++stats.hits;
       return instance;
     }
@@ -382,6 +402,8 @@ export function createBoundedInstanceReuse({maxEntries = 256, resetMIC = false, 
         const reset = instance.exports.r;
         if (typeof reset !== 'function' || reset.length !== 0) throw Error('invalid MIC reset');
         resets.set(instance, reset);
+        hasResets = true;
+        rememberCheckout(module, state, instance, reset);
         return instance;
       } catch {
         ++stats.micFailures;
@@ -392,13 +414,21 @@ export function createBoundedInstanceReuse({maxEntries = 256, resetMIC = false, 
   }
 
   function release(module, instance) {
-    const state = verdicts.get(module);
-    if (!state || state.idle || (!state.safe && (!state.mic || !resets.has(instance)))) return false;
+    const recent = checkoutState !== null && checkoutInstance === instance;
+    const state = recent && checkoutModule === module ? checkoutState : verdicts.get(module);
+    if (!state || state.idle || (!state.safe && !state.mic)) return false;
+    // Keep the exact verified reset with the idle instance. The fallback
+    // also preserves the old behavior for older or externally supplied
+    // instances, including a MIC instance returned under a safe verdict.
+    const reset = recent ? checkoutReset : hasResets ? resets.get(instance) : null;
+    if (!state.safe && !reset) return false;
+    if (recent) forgetCheckout();
     if (stats.entries >= maxEntries) {
       remove(oldest);
       ++stats.evictions;
     }
     state.idle = instance;
+    state.idleReset = reset;
     state.prev = newest;
     if (newest) newest.next = state;
     else oldest = state;
@@ -412,6 +442,7 @@ export function createBoundedInstanceReuse({maxEntries = 256, resetMIC = false, 
     stats.clearedEntries += stats.entries;
     ++stats.clears;
     oldest = newest = null;
+    forgetCheckout();
     verdicts = new WeakMap();
     stats.entries = 0;
   }
