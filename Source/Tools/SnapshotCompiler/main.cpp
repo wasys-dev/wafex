@@ -604,6 +604,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
       r.pages, mem32_table32, tail_chaining, hoist_fastmem,
       elide_straightline_budget, inline_tlb);
 #endif
+  if (!bind_snapshot(r.pc, r.bytes, r.length)) return 2;
   const auto out = compiler->CompileRegion(guest_arch, r.bytes, r.length, r.pc,
                                           r.pc, r.count, false, r.pages, tail_chaining, {}, addr_mode, hoist_fastmem, elide_straightline_budget, multiblock, inline_tlb, compat32);
 #if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
