@@ -145,9 +145,11 @@ export function createBoundedModuleReuse({
   }
 
   function promote(hash) {
-    const group = {byHash: new Map()};
-    for (let entry = buckets[index(hash)]; entry; entry = entry.chain)
-      if (entry.hash === hash) addSecondary(group, entry);
+    const group = {byHash: new Map(), recent: null, armed: false};
+    for (let entry = buckets[index(hash)]; entry; entry = entry.chain) {
+      if (entry.hash !== hash) continue;
+      addSecondary(group, entry);
+    }
     return group;
   }
 
@@ -158,7 +160,7 @@ export function createBoundedModuleReuse({
   }
 
   function find(hash, words, bytes, length) {
-    let group;
+    let group, checked = null;
     for (let entry = buckets[index(hash)]; entry; entry = entry.chain) {
       if (entry.hash !== hash) continue;
       if (entry.group) {
@@ -169,16 +171,33 @@ export function createBoundedModuleReuse({
       // Short keys already hash every word. Promote a sampled collision so
       // many modules differing between probes do not form a linear scan.
       if (length > SAMPLE_THRESHOLD || entry.bytes.length > SAMPLE_THRESHOLD) {
+        checked = entry;
         group = promote(hash);
         break;
       }
     }
     if (!group) return null;
+    // Only try the recent member when two consecutive hits in this group
+    // identified it. Rotating members should go straight to the full key.
+    if (group.armed && group.recent !== checked) {
+      checked = group.recent;
+      if (compareEntry(checked, words, bytes, length)) return checked;
+      group.armed = false;
+    }
     const entries = group.byHash.get(fullKey(words, bytes, length));
     if (entries)
       for (const entry of entries)
-        if (compareEntry(entry, words, bytes, length)) return entry;
+        if (entry !== checked && compareEntry(entry, words, bytes, length)) return entry;
+    group.recent = null;
+    group.armed = false;
     return null;
+  }
+
+  function recordGroupHit(entry) {
+    const group = entry.group;
+    if (!group) return;
+    group.armed = group.recent === entry;
+    group.recent = entry;
   }
 
   function lookup(input) {
@@ -202,6 +221,7 @@ export function createBoundedModuleReuse({
     const entry = find(hash, words, scratch, length);
     if (entry) {
       ++stats.hits;
+      recordGroupHit(entry);
       touch(entry);
       return {module: entry.module, cacheable: false, bytes: null};
     }
@@ -232,6 +252,10 @@ export function createBoundedModuleReuse({
       const entries = entry.group.byHash.get(entry.secondaryHash);
       entries.delete(entry);
       if (!entries.size) entry.group.byHash.delete(entry.secondaryHash);
+      if (entry.group.recent === entry) {
+        entry.group.recent = null;
+        entry.group.armed = false;
+      }
     }
     --stats.entries;
     stats.bytes -= entry.bytes.byteLength;
@@ -260,7 +284,9 @@ export function createBoundedModuleReuse({
       words: byteWords, secondaryHash: null, group: null};
     for (let peer = buckets[i]; peer; peer = peer.chain) {
       if (peer.hash === hash) {
-        if (peer.group) addSecondary(peer.group, entry);
+        if (peer.group) {
+          addSecondary(peer.group, entry);
+        }
         break;
       }
     }
