@@ -568,11 +568,9 @@ void EmitMemoryFaultIfOnStack(LoweringContext& Context, bool MaterializeGuestSta
   // The helper has already recorded the precise signal, trap, and faulting
   // address. Materialize guest state and return that record without replacing it.
   // A thunk call enters here with its frame already materialized at the call RIP.
-  if (MaterializeGuestState && !EmitFaultState && Context.SharedColdExitDepth != 0) {
-    auto& F = Context.Function;
-    F.I64Const(static_cast<int64_t>(Context.CurrentGuestRIP));
-    F.LocalSet(WasmActiveGuestRIPLocal);
-  }
+  // With no marker pending, WasmActiveGuestRIPLocal already carries the RIP
+  // inherited along the executed path. Keep it: an internal block's static
+  // owner is not a path-sensitive replacement for the active instruction.
   if (MaterializeGuestState && !EmitFaultState && Context.SharedColdExitDepth != 0 && Context.EntryColdReloadGPRMask != 0u) {
     EmitRestoreGuestRegisters(Context.Function, GuestRegisterMask {Context.EntryColdReloadGPRMask, false, false, false, 0u});
   }
