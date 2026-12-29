@@ -140,6 +140,12 @@ export function createLinkedMemo(imports, getMemory, {
   // until the last such block is removed. Never retain a guest memory view.
   const targetPages = twoPage ? new Map() : null;
   let ownedPages = 0;
+  // Index only the most recently retained first span per PC. Older spans
+  // remain charged to their owners until the last reference is removed.
+  // Ordinary single-page entries keep their existing storage and hit path.
+  const sharedInputs = branchHints ? new Map() : null;
+  let sharedInputBytes = 0;
+  let cacheGeneration = 0;
   let hits = 0;
   let misses = 0;
   let bypasses = 0;
@@ -338,10 +344,35 @@ export function createLinkedMemo(imports, getMemory, {
     lruTail = entry;
   }
 
+  function retainInput(context, bytes) {
+    const current = sharedInputs.get(context.pc);
+    if (current && current.limit === context.limit && current.pages === context.pages &&
+        equalViewToCopy(bytes, current.bytes)) {
+      ++current.refs;
+      sharedInputBytes += current.bytes.byteLength;
+      return current;
+    }
+    const slot = {
+      pc:context.pc, limit:context.limit, pages:context.pages,
+      bytes, words:comparisonView(bytes), refs:1,
+    };
+    sharedInputs.set(context.pc, slot);
+    payloadBytes += bytes.byteLength;
+    return slot;
+  }
+
+  function releaseInput(slot) {
+    if (slot.refs > 1) sharedInputBytes -= slot.bytes.byteLength;
+    if (--slot.refs !== 0) return;
+    // A newer span may already be indexed at this PC.
+    if (sharedInputs.get(slot.pc) === slot) sharedInputs.delete(slot.pc);
+    payloadBytes -= slot.bytes.byteLength;
+  }
+
   function snapshotTarget(context) {
     const slot = targetPages.get(context.pageBase);
     if (slot && equalViewToCopy(context.page, slot.bytes)) return slot;
-    return {bytes:context.page.slice(), refs:0};
+    return {bytes:context.page.slice(), refs:0, generation:cacheGeneration};
   }
 
   function releaseTarget(base, slot) {
@@ -362,6 +393,7 @@ export function createLinkedMemo(imports, getMemory, {
     entry.prev = null;
     entry.next = null;
     payloadBytes -= entry.payloadBytes;
+    if (entry.inputSlot) releaseInput(entry.inputSlot);
     if (entry.kind === 'two-page') {
       --twoPageEntryCount;
       releaseTarget(entry.pageBase, entry.target);
@@ -453,12 +485,20 @@ export function createLinkedMemo(imports, getMemory, {
 
   function insertEntry(key, kind, context, inputCopy, wasmBytes, decoded, consumed,
                        twoPageContext = null, target = null, requestedPage = null) {
-    const payload = inputCopy.byteLength + wasmBytes.byteLength +
+    const shareInput = sharedInputs && (kind === 'branch-hint' || kind === 'two-page');
+    const payload = (shareInput ? 0 : inputCopy.byteLength) + wasmBytes.byteLength +
       (requestedPage !== null ? 8 : 0);
-    if (payload + (target?.bytes.byteLength ?? 0) > maxPayloadBytes) return;
+    if (payload + (shareInput ? inputCopy.byteLength : 0) +
+        (target?.bytes.byteLength ?? 0) > maxPayloadBytes) return;
 
     // Pin before replacement or eviction, which can remove the last other
     // reference. A failed compiler call never publishes or charges a slot.
+    const inputSlot = shareInput ? retainInput(context, inputCopy) : null;
+    // A compiler may reenter and clear the cache after snapshotTarget.
+    if (target && target.generation !== cacheGeneration) {
+      target.refs = 0;
+      target.generation = cacheGeneration;
+    }
     if (target && target.refs++ === 0) {
       targetPages.set(twoPageContext.pageBase, target);
       payloadBytes += target.bytes.byteLength;
@@ -468,19 +508,21 @@ export function createLinkedMemo(imports, getMemory, {
     while (entries.size >= maxEntries || payloadBytes + payload > maxPayloadBytes) {
       if (!evictOldest()) {
         if (target) releaseTarget(twoPageContext.pageBase, target);
+        if (inputSlot) releaseInput(inputSlot);
         return;
       }
     }
     const entry = {
       key,
       kind,
-      input: inputCopy,
-      inputWords: comparisonView(inputCopy),
+      input: inputSlot ? inputSlot.bytes : inputCopy,
+      inputWords: inputSlot ? inputSlot.words : comparisonView(inputCopy),
       wasm: wasmBytes,
       decoded,
       consumed,
       limit: context.limit,
       pages: context.pages,
+      ...(inputSlot ? {inputSlot} : {}),
       ...(twoPageContext ? {
         pageBase: twoPageContext.pageBase,
         pageLength: twoPageContext.pageLength,
@@ -668,6 +710,7 @@ export function createLinkedMemo(imports, getMemory, {
     get singleStepExactBytesEnabled() { return singleStepExactBytes; },
     get twoPageEntries() { return twoPageEntryCount; },
     get sharedPageBytes() { return (twoPageEntryCount - ownedPages) * TWO_PAGE_BYTES; },
+    get sharedInputBytes() { return sharedInputBytes; },
     get twoPageHits() { return twoPageHits; },
     get twoPageMisses() { return twoPageMisses; },
     get twoPageBypasses() { return twoPageBypasses; },
@@ -692,6 +735,9 @@ export function createLinkedMemo(imports, getMemory, {
     clear() {
       entries.clear();
       targetPages?.clear();
+      sharedInputs?.clear();
+      ++cacheGeneration;
+      sharedInputBytes = 0;
       ownedPages = 0;
       branchHintBuckets = null;
       inputView = inputWords = outputView = countView = null;

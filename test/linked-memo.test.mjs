@@ -11,7 +11,7 @@ const PAGE_BYTES = 4096;
 const TWO_PAGE_BRANCH_FLAG = 0x01000000;
 const MODULE = Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0, 1, 2, 3, 4]);
 
-function mockImports(targetMemory = memory) {
+function mockImports(targetMemory = memory, {twoPageCompilesHint = false} = {}) {
   let compiles = 0;
   let twoPageCalls = 0;
   let lastConsumed = 0;
@@ -49,7 +49,7 @@ function mockImports(targetMemory = memory) {
       const page = new Uint8Array(targetMemory.buffer, pagePtr, pageLength);
       if (inputLength === 0 || pageLength !== PAGE_BYTES) return 0;
       if (bytes[0] === 0xe1) return -1;
-      if (bytes[0] === 0xe2) {
+      if (bytes[0] === 0xe2 && !twoPageCompilesHint) {
         branchPage = 0x9000n;
         return 5;
       }
@@ -608,6 +608,168 @@ assert.equal(branchImports.take_consumed_bytes(), 0);
   assert.equal(run({pc:pcA, bytes:single, limit:1}), MODULE.byteLength);
   assert.equal(mock.compiles, beforeStep, 'single-step hit remains reusable alongside a hint');
   assert.equal(snapshot.branchHintBypasses, bypasses + 1);
+}
+
+// A hint and a compiled two-page block can own the same exact first span.
+// Admission happens after compilation, but the saved bytes precede any
+// aliased output. Distinct versions, limits and memory sizes remain separate.
+for (const hintFirst of [false, true]) {
+  const m = new WebAssembly.Memory({initial:2, maximum:4});
+  const mock = mockImports(m, {twoPageCompilesHint:true});
+  const {imports, snapshot} = createLinkedMemo(mock.imports, () => m,
+    {twoPage:true, branchHints:true});
+  const bytes = new Uint8Array(512).fill(0x37);
+  bytes[0] = 0xe2;
+  const patched = bytes.slice();
+  patched[patched.length - 1] ^= 1;
+  const pageBytes = new Uint8Array(PAGE_BYTES).fill(0x42);
+  const pc = 0x2340n;
+  const hint = (input, limit = 8) => compile(imports, {pc, bytes:input, limit}, m);
+  const block = (input, extra = {}) => compileTwoPage(imports,
+    {pc, bytes:input, pageBytes, outputPtr:INPUT, ...extra}, m);
+  if (hintFirst) {
+    assert.equal(hint(bytes), 5);
+    assert.equal(block(bytes), MODULE.byteLength);
+  } else {
+    assert.equal(block(bytes), MODULE.byteLength);
+    assert.equal(hint(bytes), 5);
+  }
+  const combined = PAGE_BYTES + bytes.length + MODULE.byteLength + 8;
+  assert.equal(snapshot.bytes, combined);
+  assert.equal(snapshot.sharedInputBytes, bytes.length);
+  const beforeHits = [mock.compiles, mock.twoPageCalls];
+  assert.equal(hint(bytes), 5);
+  assert.equal(block(bytes), MODULE.byteLength);
+  assert.deepEqual([mock.compiles, mock.twoPageCalls], beforeHits);
+
+  assert.equal(block(bytes, {capacity:8}), 0);
+  const failed = patched.slice();
+  failed[0] = 0xe1;
+  assert.equal(hint(failed), -1);
+  assert.equal(snapshot.bytes, combined, 'failed compilations do not change ownership');
+  assert.equal(snapshot.sharedInputBytes, bytes.length);
+  assert.equal(hint(patched), 5);
+  assert.equal(snapshot.bytes, combined + bytes.length);
+  assert.equal(snapshot.sharedInputBytes, 0, 'patched bytes do not share');
+  assert.equal(block(patched), MODULE.byteLength);
+  assert.equal(snapshot.bytes, combined);
+  assert.equal(snapshot.sharedInputBytes, bytes.length, 'replacement shares the new version');
+
+  assert.equal(hint(patched, 9), 5);
+  assert.equal(snapshot.bytes, combined + bytes.length + 8, 'limits retain separate copies');
+  assert.equal(block(patched, {limit:9}), MODULE.byteLength);
+  assert.equal(snapshot.bytes, combined + bytes.length + 8);
+  assert.equal(snapshot.sharedInputBytes, bytes.length);
+  m.grow(1);
+  assert.equal(hint(patched, 9), 5);
+  assert.equal(snapshot.bytes, combined + 2 * (bytes.length + 8), 'memory sizes retain separate copies');
+  assert.equal(block(patched, {limit:9}), MODULE.byteLength);
+  assert.equal(snapshot.bytes, combined + 2 * (bytes.length + 8));
+  assert.equal(snapshot.sharedInputBytes, bytes.length);
+  snapshot.clear();
+  assert.equal(snapshot.bytes, 0);
+  assert.equal(snapshot.sharedInputBytes, 0);
+
+  // Older spans remain valid after leaving the one-per-PC index.
+  assert.equal(hint(bytes), 5);
+  assert.equal(block(bytes), MODULE.byteLength);
+  assert.equal(hint(patched), 5);
+  assert.equal(block(bytes, {pageBase:0xa000n}), MODULE.byteLength);
+  assert.equal(snapshot.sharedInputBytes, 0, 'an unindexed older span is not reused');
+  const beforeOldHit = mock.twoPageCalls;
+  assert.equal(block(bytes), MODULE.byteLength);
+  assert.equal(mock.twoPageCalls, beforeOldHit, 'the old entry still validates and hits');
+  assert.equal(block(patched), MODULE.byteLength);
+  assert.equal(block(patched, {pageBase:0xb000n}), MODULE.byteLength);
+  assert.equal(snapshot.sharedInputBytes, bytes.length, 'releasing an old span preserves the newer index');
+  snapshot.clear();
+}
+
+// Either owner may be evicted first; the remaining owner keeps the first span
+// charged until its own eviction. All other entries use the ordinary LRU.
+for (const hintFirst of [false, true]) {
+  const m = new WebAssembly.Memory({initial:2, maximum:4});
+  const mock = mockImports(m, {twoPageCompilesHint:true});
+  const {imports, snapshot} = createLinkedMemo(mock.imports, () => m,
+    {twoPage:true, branchHints:true});
+  const bytes = new Uint8Array(64).fill(0xe2);
+  const hint = () => compile(imports, {pc:0x2340n, bytes}, m);
+  const block = () => compileTwoPage(imports, {pc:0x2340n, bytes}, m);
+  if (hintFirst) {
+    assert.equal(hint(), 5);
+    assert.equal(block(), MODULE.byteLength);
+  } else {
+    assert.equal(block(), MODULE.byteLength);
+    assert.equal(hint(), 5);
+  }
+  const ordinaryBytes = 4 + MODULE.byteLength;
+  const insert = i => compile(imports, {pc:0x200000n + BigInt(i) * 4n}, m);
+  for (let i = 0; i < snapshot.maxEntries - 1; ++i)
+    assert.equal(insert(i), MODULE.byteLength);
+  assert.equal(snapshot.entries, snapshot.maxEntries);
+  assert.equal(snapshot.sharedInputBytes, 0);
+  const survivor = hintFirst ? PAGE_BYTES + MODULE.byteLength : 8;
+  assert.equal(snapshot.bytes, bytes.length + survivor + (snapshot.maxEntries - 1) * ordinaryBytes);
+  assert.equal(insert(snapshot.maxEntries - 1), MODULE.byteLength);
+  assert.equal(snapshot.bytes, snapshot.maxEntries * ordinaryBytes);
+  assert.equal(snapshot.twoPageEntries, 0);
+  assert.equal(snapshot.branchHintEntries, 0);
+  assert.equal(snapshot.sharedInputBytes, 0);
+}
+
+// Clearing from an import must detach old ownership even if a pending
+// two-page compilation held a target shared with the old cache.
+{
+  const m = new WebAssembly.Memory({initial:2, maximum:4});
+  const mock = mockImports(m, {twoPageCompilesHint:true});
+  const original = mock.imports.compile_snapshot_2page;
+  let memo, clearOnCall = false;
+  mock.imports.compile_snapshot_2page = function(...args) {
+    if (clearOnCall) {
+      clearOnCall = false;
+      memo.snapshot.clear();
+    }
+    return Reflect.apply(original, this, args);
+  };
+  memo = createLinkedMemo(mock.imports, () => m, {twoPage:true, branchHints:true});
+  const bytes = Uint8Array.of(0xe2, 2, 3, 4);
+  const pageBytes = new Uint8Array(PAGE_BYTES).fill(0x73);
+  const block = pc => compileTwoPage(memo.imports, {pc, bytes, pageBytes}, m);
+  assert.equal(block(0x2340n), MODULE.byteLength);
+  clearOnCall = true;
+  assert.equal(block(0x2344n), MODULE.byteLength);
+  assert.equal(memo.snapshot.bytes, PAGE_BYTES + bytes.length + MODULE.byteLength);
+  assert.equal(memo.snapshot.sharedPageBytes, 0);
+  assert.equal(compile(memo.imports, {pc:0x2344n, bytes}, m), 5);
+  assert.equal(memo.snapshot.sharedInputBytes, bytes.length);
+  assert.equal(memo.snapshot.bytes, PAGE_BYTES + bytes.length + MODULE.byteLength + 8);
+  memo.snapshot.clear();
+  assert.equal(memo.snapshot.bytes, 0);
+  assert.equal(memo.snapshot.sharedInputBytes, 0);
+}
+
+// Exercise the byte ceiling with distinct targets and shared first spans.
+// The remaining byte count must include exactly the live owners after eviction.
+{
+  const m = new WebAssembly.Memory({initial:2, maximum:4});
+  const mock = mockImports(m, {twoPageCompilesHint:true});
+  const {imports, snapshot} = createLinkedMemo(mock.imports, () => m,
+    {twoPage:true, branchHints:true});
+  const bytes = new Uint8Array(2048).fill(0xe2);
+  const pageBytes = new Uint8Array(PAGE_BYTES).fill(0x21);
+  for (let i = 0; i < 1400; ++i) {
+    const pc = 0x1000000n + BigInt(i) * 4096n;
+    const pageBase = 0x8000000n + BigInt(i) * 4096n;
+    assert.equal(compile(imports, {pc, bytes}, m), 5);
+    assert.equal(compileTwoPage(imports, {pc, bytes, pageBase, pageBytes}, m), MODULE.byteLength);
+  }
+  assert.ok(snapshot.capacityEvictions > 0);
+  assert.ok(snapshot.bytes <= snapshot.maxPayloadBytes);
+  assert.ok(snapshot.sharedInputBytes > 0);
+  const inputCopies = snapshot.twoPageEntries + snapshot.branchHintEntries -
+    snapshot.sharedInputBytes / bytes.length;
+  assert.equal(snapshot.bytes, snapshot.twoPageEntries * (PAGE_BYTES + MODULE.byteLength) +
+    snapshot.branchHintEntries * 8 + inputCopies * bytes.length);
 }
 
 // Expanded mode raises the entry and byte ceilings for the same shared LRU,
