@@ -45,6 +45,9 @@ struct MemState {
   uint64_t Base {0};
   std::vector<uint8_t> Data;
   bool AllowRead {true};
+  bool AllowWrite {false};
+  uint32_t ProbeCalls {0};
+  uint32_t WriteCalls {0};
 };
 
 int MemRead(void* Ctx, uint64_t Addr, uint8_t Width, uint64_t* OutVal) {
@@ -57,8 +60,25 @@ int MemRead(void* Ctx, uint64_t Addr, uint8_t Width, uint64_t* OutVal) {
   *OutVal = V;
   return 0;
 }
-int MemProbeWrite(void*, uint64_t, uint8_t) { return -1; }
-int MemWrite(void*, uint64_t, uint8_t, uint64_t) { return -1; }
+bool CanWrite(const MemState& M, uint64_t Addr, uint8_t Width) {
+  if (!M.AllowWrite || Addr < M.Base) return false;
+  const uint64_t Off = Addr - M.Base;
+  return Off <= M.Data.size() && Width <= M.Data.size() - Off;
+}
+int MemProbeWrite(void* Ctx, uint64_t Addr, uint8_t Width) {
+  auto* M = static_cast<MemState*>(Ctx);
+  if (!M) return -1;
+  ++M->ProbeCalls;
+  return CanWrite(*M, Addr, Width) ? 0 : -1;
+}
+int MemWrite(void* Ctx, uint64_t Addr, uint8_t Width, uint64_t Value) {
+  auto* M = static_cast<MemState*>(Ctx);
+  if (!M) return -1;
+  ++M->WriteCalls;
+  if (!CanWrite(*M, Addr, Width)) return -1;
+  std::memcpy(M->Data.data() + (Addr - M->Base), &Value, Width);
+  return 0;
+}
 
 WafexColdIR2BResult ExecCir3(const std::vector<uint8_t>& Bytes,
                              uint64_t EntryRIP,
@@ -213,6 +233,9 @@ int main() {
   // Use `mfence; ret` (OP_FENCE) instead of `rdtsc` because host GuestIRCompiler has no CycleCounter import.
   static constexpr uint8_t kRdtsc[]       = {0x48u, 0x89u, 0xf8u, 0x0fu, 0xaeu, 0xf0u, 0xc3u};
   static constexpr uint8_t kIndJmp[]      = {0xffu, 0xe0u};
+  static constexpr uint8_t kCallRel[]     = {0xe8u, 0x20u, 0x00u, 0x00u, 0x00u};
+  static constexpr uint8_t kNopCallRel[]  = {0x90u, 0xe8u, 0x20u, 0x00u, 0x00u, 0x00u};
+  static constexpr uint8_t kCallReg[]     = {0xffu, 0xd0u};
 
   GuestIRCompiler Compiler;
   PostRAOracle Oracle;
@@ -291,6 +314,57 @@ int main() {
     In[0] = 0xfeedfacecafebeefULL;
     RunPositive("LoadMemFault", kLoadMem, sizeof(kLoadMem), 0x51004000ULL, 2u, In, &Mem, WAFEX_CIR3_ERR_MEM_READ_FAULT, FaultOut);
     CHECK(FaultOut[0] == In[0]);
+  }
+
+  // A direct CALL must push the exact return address and update RSP once.
+  // Compare independently allocated memory and registers against Post-RA,
+  // including failed stack probes and page-crossing stack writes.
+  auto RunCall = [&](const uint8_t* Code, size_t Len, uint32_t Insns, uint64_t EntryPC,
+                     bool AllowWrite, bool CrossPage, uint32_t Status) {
+    Compiler.SetPreRACir3Mode({true, false, false, false});
+    const auto Res = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, Code, Len, EntryPC, EntryPC, 16u);
+    CHECK(Res.Success && Res.ShortCircuitedBeforeRA && Res.Telemetry.RARunCount == 0u);
+    CHECK(Res.PreRAPayloadBytes.size() >= Wafex::ColdIR::kCir3HeaderBytes);
+    const auto Term = static_cast<Wafex::ColdIR::Cir3TermKind>(Res.PreRAPayloadBytes[32]);
+    CHECK(Term == Wafex::ColdIR::Cir3TermKind::CallRel || Term == Wafex::ColdIR::Cir3TermKind::DirectJmp);
+    CHECK(Res.Telemetry.ColdExpandedHeaderRelocations == 7u ||
+          Res.Telemetry.ColdExpandedHeaderRelocations == 5u);
+    const auto PostCir = Oracle.ExportPostRA(EntryPC, static_cast<uint32_t>(Len), 16u);
+    MemState PreMem {0x60000000ULL, std::vector<uint8_t>(32u, 0xa5u), true, AllowWrite};
+    MemState PostMem = PreMem;
+    const auto OriginalMem = PreMem.Data;
+    std::array<uint64_t, 16> In{}, PreGpr{}, PostGpr{};
+    In[4] = PreMem.Base + (CrossPage ? 0x1004u : 16u);
+    int PreRc = -1, PostRc = -1;
+    const auto Pre = ExecCir3(Res.PreRAPayloadBytes, EntryPC, In, &PreMem, &PreRc, PreGpr);
+    const auto Post = ExecCir3(PostCir, EntryPC, In, &PostMem, &PostRc, PostGpr);
+    CHECK(PreRc == PostRc && Pre.status == Status && Post.status == Status);
+    CHECK(Pre.next_rip == Post.next_rip && Pre.completed_insns == Post.completed_insns);
+    CHECK(PreGpr == PostGpr && PreMem.Data == PostMem.Data);
+    if (Status == WAFEX_CIR3_OK) {
+      CHECK(PreRc == 1 && Pre.completed_insns == Insns && Pre.next_rip == EntryPC + Len + 0x20u);
+      CHECK(PreGpr[4] == In[4] - 8u);
+      uint64_t SavedRip = 0u;
+      std::memcpy(&SavedRip, PreMem.Data.data() + 8u, sizeof(SavedRip));
+      CHECK(SavedRip == EntryPC + Len);
+      CHECK(PreMem.ProbeCalls == 1u && PreMem.WriteCalls == 1u);
+    } else {
+      CHECK(PreRc == 0 && PreGpr == In && PreMem.Data == OriginalMem);
+      CHECK(PreMem.WriteCalls == 0u && PostMem.WriteCalls == 0u);
+    }
+  };
+  RunCall(kCallRel, sizeof(kCallRel), 1u, 0x51010000ULL, true, false, WAFEX_CIR3_OK);
+  RunCall(kNopCallRel, sizeof(kNopCallRel), 2u, 0x51011000ULL, true, false, WAFEX_CIR3_OK);
+  RunCall(kCallRel, sizeof(kCallRel), 1u, 0x51012000ULL, false, false, WAFEX_CIR3_ERR_MEM_PROBE_FAULT);
+  RunCall(kCallRel, sizeof(kCallRel), 1u, 0x51013000ULL, true, true, WAFEX_CIR3_ERR_BAD_EA);
+
+  // An indirect CALL cannot use the direct-target proof.
+  {
+    Compiler.SetPreRACir3Mode({true, false, false, false});
+    const auto Indirect = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, kCallReg, sizeof(kCallReg), 0x51014000ULL, 0x51014000ULL, 16u);
+    CHECK(Indirect.Success && !Indirect.ShortCircuitedBeforeRA && Indirect.Telemetry.PostRA);
   }
 
   // Part 2: Real Pre-RA Declines -> Same-IR Single-RA Fallback (RARunCount == 1, FrontendDecodeCount == 1)

@@ -919,6 +919,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   };
 
   uint32_t GuestInsns = 0u;
+  size_t LastGuestRecord = 0u;
   bool SawTerm = false;
   uint8_t TermKind = static_cast<uint8_t>(Cir3TermKind::StraightLine);
   uint8_t CondKind = 0u;
@@ -946,6 +947,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       break;
 
     case FEXCore::IR::IROps::OP_GUESTOPCODE:
+      LastGuestRecord = Records.size();
       if (++GuestInsns > kCir3MaxGuestInsns) {
         return Reject(Input.EntryRIP, "guest_insn_count_overflow", "GuestOpcode");
       }
@@ -3391,11 +3393,92 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         if (Input.ReadOnlyMemory) {
           return Reject(Input.EntryRIP, "memory_write_unavailable", "ExitFunction");
         }
-        const auto Target = TryResolveTrackedConst(IR, E->NewRIP, Input.EntryRIP);
+        auto Target = TryResolveTrackedConst(IR, E->NewRIP, Input.EntryRIP);
+        if (!Target) {
+          // A full-width SSA copy of an entry literal is still a direct
+          // target. No register or memory value is accepted here.
+          if (const auto Entry = LookupFullWidthEntry(E->NewRIP)) {
+            Target = ResolvedConst{*Entry, true, true};
+          }
+        }
+        // Some direct calls cannot use the compact CallRel fold. Keep the
+        // already lowered stack operations only after proving the final
+        // instruction's complete push and RSP update. DirectJmp itself has
+        // no implicit stack effect.
+        const auto TryUnfoldedDirectCall = [&]() -> bool {
+          if (!Target || !Target->IsEntrypointOffset || !Target->FullWidthEntry ||
+              !Target->Value || !IsCanonicalRIP(Target->Value) || !GuestInsns ||
+              LastGuestRecord > Records.size() || TotalStores != 1u || !Input.GuestCodeBytes ||
+              Input.EntryRIP > UINT64_MAX - Input.GuestCodeBytes) return false;
+          const uint64_t Ret = Input.EntryRIP + Input.GuestCodeBytes;
+          const auto ExplicitRet = LookupFullWidthEntry(E->CallReturnAddress);
+          if (!IsCanonicalRIP(Ret) || !ExplicitRet || *ExplicitRet != Ret ||
+              (PendingStoreRip && *PendingStoreRip != Target->Value)) return false;
+
+          // Track only three proven values through the emitted records:
+          // incoming RSP, incoming RSP-8, and the relocatable return address.
+          // Unknown values cannot satisfy the store or RSP-write checks.
+          uint64_t OldRsp = 1ULL << kGuestRspSlot;
+          uint64_t NewRsp = 0ULL;
+          uint64_t Return = 0ULL;
+          bool Stored = false, WroteRsp = false;
+          const auto Has = [](uint64_t Mask, uint8_t Slot) noexcept {
+            return Slot < 64u && (Mask & (1ULL << Slot)) != 0ULL;
+          };
+          const auto Set = [&](uint8_t Slot, bool Old, bool New, bool RetVal) noexcept {
+            const uint64_t Bit = 1ULL << Slot;
+            OldRsp = (OldRsp & ~Bit) | (Old ? Bit : 0ULL);
+            NewRsp = (NewRsp & ~Bit) | (New ? Bit : 0ULL);
+            Return = (Return & ~Bit) | (RetVal ? Bit : 0ULL);
+          };
+          for (size_t I = LastGuestRecord; I < Records.size(); ++I) {
+            const auto& R = Records[I];
+            if (R.Width != 8u || R.Dst >= 64u || R.Src >= 64u || R.Src2 >= 64u) return false;
+            const auto Op = static_cast<Cir3Op>(R.Op);
+            if (Op == Cir3Op::Store) {
+              if (Stored || R.Dst != 0u || !Has(Return, R.Src2) ||
+                  (R.FlagsMode != 0u && R.FlagsMode != kCir3FlagImmMode)) return false;
+              const uint64_t Disp = R.FlagsMode == kCir3FlagImmMode ? R.Imm : 0u;
+              if (!((Has(OldRsp, R.Src) && Disp == static_cast<uint64_t>(-8LL)) ||
+                    (Has(NewRsp, R.Src) && Disp == 0u))) return false;
+              Stored = true;
+              continue;
+            }
+            bool Old = false, New = false, RetVal = false;
+            if (Op == Cir3Op::Copy && R.FlagsMode == 0u && R.Src2 == 0u && R.Imm == 0u) {
+              Old = Has(OldRsp, R.Src);
+              New = Has(NewRsp, R.Src);
+              RetVal = Has(Return, R.Src);
+            } else if (Op == Cir3Op::Const && R.FlagsMode == kCir3FlagImmMode &&
+                       R.Src == 0u && R.Src2 == 0u) {
+              RetVal = RelocatableRecords[I] && R.Imm == Ret;
+            } else if (Op == Cir3Op::Sub && R.FlagsMode == kCir3FlagImmMode &&
+                       R.Src2 == 0u && R.Imm == 8u && Has(OldRsp, R.Src)) {
+              New = true;
+            } else {
+              return false;
+            }
+            if (R.Dst < kCir3TempSlotBase) {
+              if (R.Dst != kGuestRspSlot || !New || WroteRsp) return false;
+              WroteRsp = true;
+            }
+            Set(R.Dst, Old, New, RetVal);
+          }
+          if (!Stored || !WroteRsp || !Has(NewRsp, kGuestRspSlot)) return false;
+          if (PendingStoreRip) PendingStoreRip.reset();
+          HeaderRelocations = 5u;
+          CallRelocations = 5u;
+          TermKind = static_cast<uint8_t>(Cir3TermKind::DirectJmp);
+          FallthroughRIP = 0u;
+          TakenRIP = Target->Value;
+          SawTerm = true;
+          return true;
+        };
         if (!Target || !IsCanonicalRIP(Target->Value) || !LastPush || !LastPush->IsCallRetAddr ||
             LastPush->ValIsRsp || !IsCanonicalRIP(LastPush->RetAddr) ||
             TotalStores == 0u || TotalStores > kCir3MaxStores ||
             LastPush->StoreRecIdx >= Records.size() || LastPush->SubRecIdx >= Records.size()) {
+          if (TryUnfoldedDirectCall()) break;
           return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
         }
         bool ExactReturnEntry = false;
@@ -3449,7 +3532,10 @@ ColdIR2BExportResult ExportPreRAToCIR3(
           TailOk = false;
           break;
         }
-        if (!TailOk) return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
+        if (!TailOk) {
+          if (TryUnfoldedDirectCall()) break;
+          return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
+        }
         if (PendingStoreRip) {
           if (*PendingStoreRip != Target->Value) return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
           PendingStoreRip.reset();
