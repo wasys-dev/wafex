@@ -21,6 +21,22 @@ namespace {
     return Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < 8;
   }
 
+  // Match IRCompiler.cpp:NormalizeDeferredSelfLoopCond for odd CarryInvert parity.
+  // After SUB/CMP + odd CarryInvert, C encodes (a < b), so UGT (C && !Z) is ULT
+  // and ULE (!C || Z) is UGE.
+  IR::CondClass NormalizeUnsignedLoopCond(IR::CondClass Cond, uint32_t CarryInvertCount) {
+    if ((CarryInvertCount & 1U) == 0U) {
+      return Cond;
+    }
+    switch (Cond) {
+    case IR::CondClass::ULT: return IR::CondClass::UGE;
+    case IR::CondClass::UGE: return IR::CondClass::ULT;
+    case IR::CondClass::UGT: return IR::CondClass::ULT;
+    case IR::CondClass::ULE: return IR::CondClass::UGE;
+    default: return Cond;
+    }
+  }
+
   // Match the entire post-RA block, including all definitions of registers
   // that survive a back edge. Only skip metadata and inlined constants.
   struct LoopBody {
@@ -1771,7 +1787,7 @@ void EmitDualStreamVectorCopyLoopPrefix(LoweringContext& Context, IR::Ref Block)
           continue;
         }
       }
-      if (NumStores != NumLoads) {
+      if (Op->Op == IR::OP_SUB || NumStores != NumLoads) {
         return;
       }
       if (HasImm) {
@@ -1800,14 +1816,7 @@ void EmitDualStreamVectorCopyLoopPrefix(LoweringContext& Context, IR::Ref Block)
       if (!Branch || !Branch->FromNZCV) {
         return;
       }
-      IR::CondClass EffCond = Branch->Cond;
-      if ((CarryInvertCount & 1U) != 0U) {
-        if (EffCond == IR::CondClass::ULT) {
-          EffCond = IR::CondClass::UGE;
-        } else if (EffCond == IR::CondClass::UGE) {
-          EffCond = IR::CondClass::ULT;
-        }
-      }
+      const IR::CondClass EffCond = NormalizeUnsignedLoopCond(Branch->Cond, CarryInvertCount);
       const auto SelfID = IR.WrapNode(Block).ID().Value;
       if (Branch->TrueBlock.ID().Value == SelfID &&
           (EffCond == IR::CondClass::NEQ || EffCond == IR::CondClass::ULT || EffCond == IR::CondClass::UGT)) {
@@ -2774,6 +2783,9 @@ void EmitVectorFillBurstLoopPrefix(LoweringContext& Context, IR::Ref Block) {
         AddSize = Op->Size; SawAddUpdate = true; CarryInvertCount = 0;
         continue;
       }
+      if (Op->Op == IR::OP_SUB) {
+        return;
+      }
       if (HasImm) {
         SubImm = Imm; SubHasImm = true;
       } else {
@@ -2792,11 +2804,7 @@ void EmitVectorFillBurstLoopPrefix(LoweringContext& Context, IR::Ref Block) {
       if (SawCondJump || !SawSub || NumStores < 2U) return;
       const auto* Branch = IR.GetOp<IR::IROp_CondJump>(Node);
       if (!Branch || !Branch->FromNZCV) return;
-      IR::CondClass EffCond = Branch->Cond;
-      if ((CarryInvertCount & 1U) != 0U) {
-        if (EffCond == IR::CondClass::ULT) EffCond = IR::CondClass::UGE;
-        else if (EffCond == IR::CondClass::UGE) EffCond = IR::CondClass::ULT;
-      }
+      const IR::CondClass EffCond = NormalizeUnsignedLoopCond(Branch->Cond, CarryInvertCount);
       const auto SelfID = IR.WrapNode(Block).ID().Value;
       if (Branch->TrueBlock.ID().Value == SelfID &&
           (EffCond == IR::CondClass::NEQ || EffCond == IR::CondClass::ULT || EffCond == IR::CondClass::UGT)) {
@@ -3412,7 +3420,7 @@ void EmitVectorArithBurstLoopPrefix(LoweringContext& Context, IR::Ref Block) {
     case IR::OP_SUBNZCV:
     case IR::OP_SUBWITHFLAGS:
     case IR::OP_SUB: {
-      if (SawCondJump || SawSub || (Op->Size != IR::OpSize::i64Bit && Op->Size != IR::OpSize::i32Bit) ||
+      if (Op->Op == IR::OP_SUB || SawCondJump || SawSub || (Op->Size != IR::OpSize::i64Bit && Op->Size != IR::OpSize::i32Bit) ||
           NumAlus < 2U || NumStores != NumAlus) return;
       const Register Out(Node);
       const IR::OrderedNodeWrapper S1W = (Op->Op == IR::OP_SUBNZCV)
@@ -3435,11 +3443,7 @@ void EmitVectorArithBurstLoopPrefix(LoweringContext& Context, IR::Ref Block) {
       if (SawCondJump || !SawSub || NumAlus < 2U || NumStores != NumAlus) return;
       const auto* Branch = IR.GetOp<IR::IROp_CondJump>(Node);
       if (!Branch || !Branch->FromNZCV) return;
-      IR::CondClass EffCond = Branch->Cond;
-      if ((CarryInvertCount & 1U) != 0U) {
-        if (EffCond == IR::CondClass::ULT) EffCond = IR::CondClass::UGE;
-        else if (EffCond == IR::CondClass::UGE) EffCond = IR::CondClass::ULT;
-      }
+      const IR::CondClass EffCond = NormalizeUnsignedLoopCond(Branch->Cond, CarryInvertCount);
       const auto SelfID = IR.WrapNode(Block).ID().Value;
       if (Branch->TrueBlock.ID().Value == SelfID &&
           (EffCond == IR::CondClass::NEQ || EffCond == IR::CondClass::ULT)) {
