@@ -200,7 +200,7 @@ function makeCompiler(mod) {
       'wire_bytes', 'inv_ok', 'p2_skips', 'verify_p2_aborts', 'status5_aborts',
       'p1_hits', 'p2_hits', 'p2_recorded', 'p2_peek_hits',
       'tpl_hits', 'tpl_misses', 'tpl_recorded', 'tpl_declines',
-      'codegen_saved', 'tpl_verify_exact', 'tpl_verify_mismatch', 'tpl_evictions'];
+      'codegen_saved', 'tpl_verify_exact', 'tpl_verify_mismatch', 'tpl_evictions', 'tpl_imp_rej'];
     const o = {};
     names.forEach((k, i) => { o[k] = stat(i); });
     const rej = {};
@@ -569,7 +569,7 @@ console.log(`[PASS] Z3 W501 SnapshotDynPythonHasPage2Reuse: modules=${JSON.strin
     const st = ic.getStats();
     console.log(`[Z3-W502G-XINST] label=${label} imp_ok=${impOk ? 1 : 0} imp_ms=${impMs.toFixed(3)} wall_ms=${wallMs.toFixed(2)} ` +
       `compiled=${compiled} failed=${failed} tpl_hits=${st.tpl_hits} codegen_saved=${st.codegen_saved} ` +
-      `tpl_vex=${st.tpl_verify_exact} tpl_vmis=${st.tpl_verify_mismatch} imported=${st.imported} import_failed=${st.import_failed}`);
+      `tpl_vex=${st.tpl_verify_exact} tpl_vmis=${st.tpl_verify_mismatch} imported=${st.imported} import_failed=${st.import_failed} rej=${st.tpl_imp_rej}`);
     return { impOk, impMs, wallMs, compiled, failed, st };
   }
   const xiOn = runXInstTpl('xinst_on', tplWire, {});
@@ -601,8 +601,8 @@ console.log(`[PASS] Z3 W501 SnapshotDynPythonHasPage2Reuse: modules=${JSON.strin
     ic.ctrl(11, 0n, 1 | 4);
     const ok = ic.importTplWire(mutBuf);
     const st = ic.getStats();
-    assert(!ok && st.import_failed === 1 && st.imported === 0, `${label} must fail closed: ok=${ok} failed=${st.import_failed} imp=${st.imported}`);
-    return label;
+    assert(!ok && st.import_failed === 1 && st.imported === 0 && st.tpl_imp_rej > 0, `${label} must fail closed: ok=${ok} failed=${st.import_failed} imp=${st.imported} rej=${st.tpl_imp_rej}`);
+    return `${label}:${st.tpl_imp_rej}`;
   }
   const e0Dv = new DataView(tplWire.buffer, tplWire.byteOffset, tplWire.byteLength);
   const e0P1Len = e0Dv.getUint32(40 + 72, true);
