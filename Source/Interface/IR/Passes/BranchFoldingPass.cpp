@@ -81,9 +81,11 @@ bool IsFlagNeutralGap(const IR::IRListView& CurrentIR, IR::Ref Node) {
   case IR::OP_WASMMINMAX:
   case IR::OP_WASMABS:
   case IR::OP_WASMTHREEWAYCMP:
+    return true;
   case IR::OP_WASMFLOATMULADD:
   case IR::OP_WASMVECTORFLOATMULADD:
-    return true;
+    // Can raise unmasked #XM; must keep preceding NZCV live for signal-frame EFLAGS.
+    return false;
   case IR::OP_LOADMEM:
   case IR::OP_STOREMEM:
     // Faulting guest memory accesses must keep preceding NZCV live for
@@ -985,6 +987,52 @@ bool IsNZCVReaderOp(const IR::IRListView& CurrentIR, const IR::IROp_Header* Head
   case IR::OP_CYCLECOUNTER:
   case IR::OP_PROCESSORID:
   case IR::OP_TELEMETRYSETVALUE:
+  // Z2-w472: #XM-trapping SSE/FP/FMA/conversion/compare ops and code-invalidation
+  // exits can deliver a synchronous trap or exit before the next NZCV writer,
+  // so dead-flag elimination and NormalizeWasmFlagSelects must preserve prior NZCV.
+  case IR::OP_VFADD:
+  case IR::OP_VFSUB:
+  case IR::OP_VFMUL:
+  case IR::OP_VFDIV:
+  case IR::OP_VFSQRT:
+  case IR::OP_VFADDP:
+  case IR::OP_VFADDV:
+  case IR::OP_VFADDSCALARINSERT:
+  case IR::OP_VFSUBSCALARINSERT:
+  case IR::OP_VFMULSCALARINSERT:
+  case IR::OP_VFDIVSCALARINSERT:
+  case IR::OP_VFSQRTSCALARINSERT:
+  case IR::OP_WASMFLOATMULADD:
+  case IR::OP_WASMVECTORFLOATMULADD:
+  case IR::OP_VFMLA:
+  case IR::OP_VFMLS:
+  case IR::OP_VFNMLA:
+  case IR::OP_VFNMLS:
+  case IR::OP_VFMLASCALARINSERT:
+  case IR::OP_VFMLSSCALARINSERT:
+  case IR::OP_VFNMLASCALARINSERT:
+  case IR::OP_VFNMLSSCALARINSERT:
+  case IR::OP_VFMIN:
+  case IR::OP_VFMAX:
+  case IR::OP_VFMINSCALARINSERT:
+  case IR::OP_VFMAXSCALARINSERT:
+  case IR::OP_VFCMPEQ:
+  case IR::OP_VFCMPGT:
+  case IR::OP_VFCMPLE:
+  case IR::OP_VFCMPLT:
+  case IR::OP_VFCMPNEQ:
+  case IR::OP_VFCMPORD:
+  case IR::OP_VFCMPUNO:
+  case IR::OP_VFCMPSCALARINSERT:
+  case IR::OP_VECTOR_FTOF:
+  case IR::OP_VFTOFSCALARINSERT:
+  case IR::OP_FLOAT_FTOF:
+  case IR::OP_VFTOISCALARINSERT:
+  case IR::OP_VFCVTL2:
+  case IR::OP_FCMP:
+  case IR::OP_F80CMP:
+  case IR::OP_THREADREMOVECODEENTRY:
+  case IR::OP_VALIDATECODEBYTES:
     return true;
   case IR::OP_NEG:
     return reinterpret_cast<const IR::IROp_Neg*>(Header)->Cond != IR::CondClass::AL;
@@ -1195,8 +1243,8 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
             H->Op != IR::OP_WASMBITFIELDANDSHIFT && H->Op != IR::OP_WASMROTXOR &&
             H->Op != IR::OP_WASMXORMUL &&
             H->Op != IR::OP_WASMMASKALU &&
-            H->Op != IR::OP_WASMSHIFTALU && H->Op != IR::OP_WASMBITSELECT && H->Op != IR::OP_WASMEXTENDALU && H->Op != IR::OP_WASMMINMAX && H->Op != IR::OP_WASMABS && H->Op != IR::OP_WASMTHREEWAYCMP && H->Op != IR::OP_WASMFLOATMULADD &&
-            H->Op != IR::OP_WASMVECTORFLOATMULADD && H->Op != IR::OP_PARITY) {
+            H->Op != IR::OP_WASMSHIFTALU && H->Op != IR::OP_WASMBITSELECT && H->Op != IR::OP_WASMEXTENDALU && H->Op != IR::OP_WASMMINMAX && H->Op != IR::OP_WASMABS && H->Op != IR::OP_WASMTHREEWAYCMP &&
+            H->Op != IR::OP_PARITY) {
           break;
         }
       }
