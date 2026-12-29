@@ -147,6 +147,7 @@ for (let offset = 1808; offset < 1814; ++offset) {
 const refreshedOutput = compile(selfModCode.subarray(3, 5).toString('hex'), true, {
   externalMMMTrackStage2: true,
   multiblock: true,
+  sharedMemory: true,
 }, 1, pc + 3n);
 const refreshedModule = new WebAssembly.Module(refreshedOutput);
 const refreshedRuntime = Object.fromEntries(WebAssembly.Module.imports(refreshedModule)
