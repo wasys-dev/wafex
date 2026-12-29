@@ -361,6 +361,42 @@ sharedTwoPageMemory.grow(1);
 assert.equal(compileTwoPage(sharedTwoPageImports, twoPageArgs, sharedTwoPageMemory), MODULE.byteLength);
 assert.equal(sharedTwoPageMock.twoPageCalls, 2, 'shared memory growth invalidates old page-count keys');
 
+// Incoming edges can share storage, never the proof that a hit is current.
+{
+  const m = new WebAssembly.Memory({initial:2});
+  const mock = mockImports(m);
+  const {imports, snapshot} = createLinkedMemo(mock.imports, () => m, {twoPage:true});
+  const edge = (pc, pageBytes, extra) => compileTwoPage(imports, {pc, pageBytes, ...extra}, m);
+  const a = new Uint8Array(PAGE_BYTES);
+  const b = a.slice();
+  b[PAGE_BYTES - 1] = 1;
+  const block = 4 + MODULE.byteLength;
+  assert.equal(edge(1n, a), MODULE.byteLength);
+  assert.equal(edge(2n, a), MODULE.byteLength);
+  assert.equal(snapshot.bytes, PAGE_BYTES + 2 * block);
+  assert.equal(snapshot.sharedPageBytes, PAGE_BYTES);
+  assert.equal(edge(1n, b, {capacity:8}), 0);
+  assert.equal(snapshot.bytes, PAGE_BYTES + 2 * block);
+  assert.equal(edge(1n, b), MODULE.byteLength);
+  assert.equal(mock.twoPageCalls, 4, 'a change at the last byte forces compilation');
+  assert.equal(snapshot.bytes, 2 * PAGE_BYTES + 2 * block);
+  assert.equal(edge(2n, a), MODULE.byteLength);
+  assert.equal(mock.twoPageCalls, 4, 'another edge retains its original private snapshot');
+  assert.equal(edge(2n, b), MODULE.byteLength);
+  assert.equal(edge(3n, b), MODULE.byteLength);
+  assert.equal(snapshot.bytes, PAGE_BYTES + 3 * block, 'releasing old bytes preserves the new index');
+  assert.equal(snapshot.sharedPageBytes, 2 * PAGE_BYTES);
+  for (let i = 0; i < snapshot.maxEntries; ++i) compile(imports, {pc:BigInt(i)}, m);
+  assert.equal(snapshot.twoPageEntries, 0);
+  assert.equal(snapshot.bytes, snapshot.maxEntries * block);
+  assert.equal(snapshot.sharedPageBytes, 0);
+  assert.equal(edge(3n, b), MODULE.byteLength);
+  snapshot.clear();
+  assert.equal(edge(1n, b), MODULE.byteLength);
+  assert.equal(snapshot.bytes, PAGE_BYTES + block);
+  assert.equal(snapshot.sharedPageBytes, 0);
+}
+
 twoPageSnapshot.clear();
 const budgetPage = new Uint8Array(PAGE_BYTES);
 for (let i = 0; i < 2050; ++i) {
