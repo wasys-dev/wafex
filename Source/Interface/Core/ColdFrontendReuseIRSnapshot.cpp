@@ -1456,13 +1456,15 @@ uint8_t CapturedIRListSnapshot::ComputeRebindPolicyMaskFromView(
     const FEXCore::IR::IRListView& IRView,
     uint64_t ExpectedEntryPC,
     bool AllowExact64Call,
-    bool HasPage2) noexcept {
+    bool HasPage2,
+    bool AllowSyscall) noexcept {
   // Single IR walk using the widest allowed policy for this entry kind; exact
   // sub-tier eligibility is derived directly from provenance counts.
-  // AllowSyscall unlocks ONLY PC-independent OP_WASMSYSCALL/OP_SYSCALL
-  // under its dedicated kRebindMaskPieExact64Syscall bit (Z3 W499);
+  // AllowSyscall (default false) unlocks ONLY PC-independent OP_WASMSYSCALL/
+  // OP_SYSCALL under the dedicated kRebindMaskPieExact64Syscall bit (Z3 W499);
   // OP_THUNK, OP_CALLBACKRETURN, OP_THREADREMOVECODEENTRY, and BudgetProof remain fail-closed.
-  const FrontendPCRebindPolicy WidestPol{true, AllowExact64Call, AllowExact64Call};
+  const bool OptSyscall = AllowExact64Call && AllowSyscall;
+  const FrontendPCRebindPolicy WidestPol{true, AllowExact64Call, OptSyscall};
   const auto Rep = AnalyzeFrontendPCRebindabilityWithPolicy(IRView, ExpectedEntryPC, WidestPol);
   if (!Rep.Rebindable) {
     return kRebindMaskNone;
@@ -1471,10 +1473,10 @@ uint8_t CapturedIRListSnapshot::ComputeRebindPolicyMaskFromView(
     return kRebindMaskNone;
   }
   if (Rep.NumWasmSyscalls > 0U) {
-    return AllowExact64Call ? kRebindMaskPieExact64Syscall : kRebindMaskNone;
+    return OptSyscall ? kRebindMaskPieExact64Syscall : kRebindMaskNone;
   }
   uint8_t Mask = kRebindMaskPieExact64;
-  if (AllowExact64Call) {
+  if (OptSyscall) {
     Mask |= kRebindMaskPieExact64Syscall;
   }
   if (Rep.NumCallExits == 0U) {
@@ -1488,7 +1490,8 @@ uint8_t CapturedIRListSnapshot::ComputeRebindPolicyMaskFromView(
 
 uint8_t CapturedIRListSnapshot::PrecomputeRebindPolicyMask(uint64_t ExpectedEntryPC,
                                                            bool AllowExact64Call,
-                                                           bool HasPage2) noexcept {
+                                                           bool HasPage2,
+                                                           bool AllowSyscall) noexcept {
   ProvenRebindPolicyMask = kRebindMaskNone;
   ProvenRebindSourcePC = 0ULL;
   if (!IsValid() || HasTrailingPartialInsn || CallSiteInsns != 0U) {
@@ -1496,7 +1499,7 @@ uint8_t CapturedIRListSnapshot::PrecomputeRebindPolicyMask(uint64_t ExpectedEntr
   }
   const auto IRV = RestoreIRListView();
   const uint8_t Mask =
-      ComputeRebindPolicyMaskFromView(IRV, ExpectedEntryPC, AllowExact64Call, HasPage2);
+      ComputeRebindPolicyMaskFromView(IRV, ExpectedEntryPC, AllowExact64Call, HasPage2, AllowSyscall);
   ProvenRebindPolicyMask = Mask;
   if (Mask != kRebindMaskNone) {
     ProvenRebindSourcePC = ExpectedEntryPC;
@@ -2688,7 +2691,8 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
       (Dst.Snapshot.CallSiteInsns == 0U || InSpanInlinedOk)) {
     // Use live IRView directly (skips RestoreIRListView() on cold Store!).
     const uint8_t Mask = CapturedIRListSnapshot::ComputeRebindPolicyMaskFromView(
-        IRView, Key.EntryPC, Key.RegionKind == FrontendRegionKind::MultiBlockJIT, Key.HasPage2);
+        IRView, Key.EntryPC, Key.RegionKind == FrontendRegionKind::MultiBlockJIT, Key.HasPage2,
+        EnablePieSyscallRebind_);
     Dst.Snapshot.ProvenRebindPolicyMask = InSpanInlinedOk
         ? CapturedIRListSnapshot::kRebindMaskNone : Mask;
     if (!InSpanInlinedOk && Mask != CapturedIRListSnapshot::kRebindMaskNone) {
@@ -7799,7 +7803,8 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
     if (EnableDiffPCIndex_ && (EH.Flags & kPEFlagCompat32) == 0U &&
         !HasPartial && EH.CallSiteInsns == 0U) {
       Pass1Masks[I] = CapturedIRListSnapshot::ComputeRebindPolicyMaskFromView(
-          View, EH.EntryPC, Kind == FrontendRegionKind::MultiBlockJIT, HasPage2);
+          View, EH.EntryPC, Kind == FrontendRegionKind::MultiBlockJIT, HasPage2,
+          EnablePieSyscallRebind_);
     }
     LastImportAudit_.Pass1AnalyzeMs +=
         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TP1C1).count() / 1e6;
@@ -8854,7 +8859,8 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
         if (AlignD && AlignL) {
           FEXCore::IR::IRListView ViewU(AlignD, AlignL, EH.DataSize, EH.ListSize);
           Mask = CapturedIRListSnapshot::ComputeRebindPolicyMaskFromView(
-              ViewU, EH.EntryPC, Kind == FrontendRegionKind::MultiBlockJIT, HasPage2);
+              ViewU, EH.EntryPC, Kind == FrontendRegionKind::MultiBlockJIT, HasPage2,
+              EnablePieSyscallRebind_);
           S.ProvenRebindPolicyMask = Mask;
           if (Mask != CapturedIRListSnapshot::kRebindMaskNone) {
             S.ProvenRebindSourcePC = EH.EntryPC;
@@ -8862,7 +8868,8 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
         }
       } else {
         Mask = S.PrecomputeRebindPolicyMask(
-            EH.EntryPC, Kind == FrontendRegionKind::MultiBlockJIT, HasPage2);
+            EH.EntryPC, Kind == FrontendRegionKind::MultiBlockJIT, HasPage2,
+            EnablePieSyscallRebind_);
       }
       const bool StrictOk = (Mask & CapturedIRListSnapshot::kRebindMaskStrict) != 0U;
       const bool PieOk = Mask != CapturedIRListSnapshot::kRebindMaskNone;

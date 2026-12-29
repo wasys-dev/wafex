@@ -172,13 +172,15 @@ struct CapturedIRListSnapshot {
   // standalone TryRebindFrontendIRToPCInto callers (returns computed mask).
   uint8_t PrecomputeRebindPolicyMask(uint64_t ExpectedEntryPC,
                                      bool AllowExact64Call,
-                                     bool HasPage2 = false) noexcept;
+                                     bool HasPage2 = false,
+                                     bool AllowSyscall = false) noexcept;
   // Direct IRListView overload avoiding RestoreIRListView() on cold Store (Z3 W444).
   [[nodiscard]] static uint8_t ComputeRebindPolicyMaskFromView(
       const FEXCore::IR::IRListView& IRView,
       uint64_t ExpectedEntryPC,
       bool AllowExact64Call,
-      bool HasPage2 = false) noexcept;
+      bool HasPage2 = false,
+      bool AllowSyscall = false) noexcept;
 
   // Restore an IRListView backed strictly by this snapshot's owned buffers.
   // Caller must ensure IsValid() is true and keep *this alive while using the view.
@@ -542,6 +544,11 @@ public:
   // (e.g. mode=3) so cold stores pay zero diff-PC overhead (Z3 W444).
   void SetEnableDiffPCIndex(bool Enable) noexcept { EnableDiffPCIndex_ = Enable; }
   [[nodiscard]] bool EnableDiffPCIndex() const noexcept { return EnableDiffPCIndex_; }
+  // Opt-in toggle to index OP_WASMSYSCALL/OP_SYSCALL blocks under
+  // kRebindMaskPieExact64Syscall for exact-64 MultiBlockJIT PIE sessions (Z3 W499).
+  // Default false keeps all existing masks and negative traps strictly fail-closed.
+  void SetEnablePieSyscallRebind(bool Enable) noexcept { EnablePieSyscallRebind_ = Enable; }
+  [[nodiscard]] bool EnablePieSyscallRebind() const noexcept { return EnablePieSyscallRebind_; }
   [[nodiscard]] size_t ContentIndexTableSize() const noexcept { return ContentIndex_.size(); }
   [[nodiscard]] size_t PrefixIndexTableSize() const noexcept { return Prefix4Index_.size(); }
   [[nodiscard]] uint64_t BloomRefreshCount() const noexcept { return BloomRefreshCount_; }
@@ -970,6 +977,7 @@ private:
   uint8_t Page2ActiveLenClasses_ {0}; // HasPage2-only tier bitmask (Z3 W466).
   bool PageBloomSaturated_ {false};
   bool EnableDiffPCIndex_ {true};
+  bool EnablePieSyscallRebind_ {false};
   bool EnableInMemoryLZ_ {false};
   size_t MinLZRawBytes_ {0};
   uint8_t MaxLZCompPct_ {85};

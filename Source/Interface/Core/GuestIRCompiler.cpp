@@ -512,6 +512,9 @@ struct GuestIRCompiler::Impl {
     Reuse.EpochKey = H | 1ULL;
     Reuse.Session = std::make_unique<ColdProbeFallbackReuseSession>(Cap, 64ULL * 1024ULL * 1024ULL);
     Reuse.Session->SetExportWireMode(ColdProbeFallbackReuseSession::ExportWireMode::RawFast);
+    if (const char* MB = std::getenv("WAFEX_GUEST_ELF_MULTIBLOCK"); MB && MB[0] == '1') {
+      Reuse.Session->SetEnablePieSyscallRebind(true);
+    }
     Reuse.Enabled = true;
     if (FILE* F = std::fopen(Reuse.WirePath.c_str(), "rb")) {
       std::vector<uint8_t> Wire;
