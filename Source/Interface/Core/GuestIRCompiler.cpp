@@ -166,9 +166,13 @@ struct SnapshotReuseState {
     int64_t CallSiteTargetDelta {0};
     uint32_t P1Offset {0};
     uint32_t P2Offset {0};
-    std::vector<uint8_t> P1Bytes {};
-    std::vector<uint8_t> P2Bytes {};
-    std::vector<uint8_t> WasmBytes {};
+    uint32_t P1Len {0};
+    uint32_t P2Len {0};
+    uint32_t WLen {0};
+    std::vector<uint8_t> Blob {}; // Single allocation: [P1][P2][Wasm]
+    const uint8_t* P1Data() const noexcept { return Blob.data(); }
+    const uint8_t* P2Data() const noexcept { return Blob.data() + P1Len; }
+    const uint8_t* WasmData() const noexcept { return Blob.data() + P1Len + P2Len; }
     std::vector<WasmTemplateReloc> Relocs {};
     uint32_t DecodedInsns {0};
     uint32_t DecodedBytes {0};
@@ -212,6 +216,7 @@ struct SnapshotReuseState {
   size_t TemplateMaxBytes {64ULL * 1024ULL * 1024ULL};
   uint64_t TemplateHits {0}, TemplateMisses {0}, TemplateRecorded {0}, TemplateDeclines {0};
   uint64_t TemplateDeclineReasons[8] {};
+  uint64_t TemplateD0Sub[5] {};
   uint64_t CodegenCallsSaved {0}, TemplateVerifyExact {0}, TemplateVerifyMismatch {0};
   uint64_t TemplateEvictions {0};
   uint64_t TemplateP2Peeks {0};
@@ -243,6 +248,9 @@ void snapshot_reuse_configure(uint64_t Epoch, uint32_t Cap) {
   g_snap_reuse.Session->SetExportWireMode(
       Wafex::GuestIR::ColdProbeFallbackReuseSession::ExportWireMode::RawFast);
   g_snap_reuse.TemplateCap = UseCap;
+  const size_t ReserveN = UseCap < 512U ? UseCap : 512U;
+  g_snap_reuse.Templates.reserve(ReserveN);
+  g_snap_reuse.TemplatePrefixIdx.reserve(ReserveN);
   const size_t BudgetBytes = UseCap * 16ULL * 1024ULL;
   g_snap_reuse.TemplateMaxBytes =
       BudgetBytes <= 64ULL * 1024ULL * 1024ULL ? 64ULL * 1024ULL * 1024ULL
@@ -397,21 +405,21 @@ static bool SnapshotTemplateTryPatch(
       auto& E = g_snap_reuse.Templates[Idx];
       if (!E.Alive || E.ModeHash != MHash || E.HasPage2 != HasPage2) continue;
       // Fast reject on P1 size mismatch before touching P2 memcmp.
-      if (E.P1Offset != 0U || E.P1Bytes.size() != CodeSize) continue;
+      if (E.P1Offset != 0U || E.P1Len != CodeSize) continue;
       if (HasPage2) {
         if (E.EntryPageOff != EntryPageOff) continue;
         if ((P2Base - EntryPC) != (E.P2Base - E.BasePC)) continue;
         // Desktop #51 soundness rule: match the COMPLETE P2 fetch window.
-        if (E.P2Offset != 0U || E.P2Bytes.size() != P2Size) continue;
+        if (E.P2Offset != 0U || E.P2Len != P2Size) continue;
         if (P2Size > 0U) {
-          if (!P2Ptr || std::memcmp(P2Ptr, E.P2Bytes.data(), P2Size) != 0) continue;
+          if (!P2Ptr || std::memcmp(P2Ptr, E.P2Data(), P2Size) != 0) continue;
         }
       }
       // Desktop #51 soundness rule: match the COMPLETE P1 fetch window
       // (consumed-only prefixes can alias across page-tail decode boundary changes).
-      if (std::memcmp(Code, E.P1Bytes.data(), CodeSize) != 0) continue;
+      if (std::memcmp(Code, E.P1Data(), CodeSize) != 0) continue;
       // Exact byte proof on BOTH P1 & P2 passed: copy template and apply explicit relocs.
-      OutWasm = E.WasmBytes;
+      OutWasm.assign(E.WasmData(), E.WasmData() + E.WLen);
       for (const auto& R : E.Relocs) {
         const uint64_t NewTarget = EntryPC + static_cast<uint64_t>(R.DeltaFromEntry);
         uint8_t Slot[10];
@@ -451,8 +459,8 @@ static bool SnapshotTemplateTryPatch(
       for (size_t Idx : It->second) {
         auto& E = g_snap_reuse.Templates[Idx];
         if (!E.Alive || !E.HasPage2 || E.ModeHash != P2MHash || E.EntryPageOff != P2EntryPageOff) continue;
-        if (E.P1Offset != 0U || E.P1Bytes.size() != CodeSize) continue;
-        if (std::memcmp(Code, E.P1Bytes.data(), CodeSize) != 0) continue;
+        if (E.P1Offset != 0U || E.P1Len != CodeSize) continue;
+        if (std::memcmp(Code, E.P1Data(), CodeSize) != 0) continue;
         const int64_t PageDelta =
             static_cast<int64_t>(E.P2Base) - static_cast<int64_t>(E.BasePC & ~4095ULL);
         const int64_t HintSigned = static_cast<int64_t>(P1PageBase) + PageDelta;
@@ -501,11 +509,12 @@ static void SnapshotTemplateEvictOne() {
   SnapshotTemplateLruUnlink(Victim);
   SnapshotTemplateBucketErase(Victim);
   auto& V = g_snap_reuse.Templates[Victim];
-  const size_t Freed = V.P1Bytes.size() + V.P2Bytes.size() + V.WasmBytes.size();
+  const size_t Freed = V.Blob.size();
   g_snap_reuse.TemplateBytes = (g_snap_reuse.TemplateBytes >= Freed) ? (g_snap_reuse.TemplateBytes - Freed) : 0U;
-  V.WasmBytes.clear();
-  V.P1Bytes.clear();
-  V.P2Bytes.clear();
+  V.Blob.clear();
+  V.P1Len = 0U;
+  V.P2Len = 0U;
+  V.WLen = 0U;
   V.Relocs.clear();
   V.MarkerOffsets.clear();
   V.Alive = false;
@@ -593,13 +602,15 @@ static void SnapshotTemplateStore(
   E.CallSiteTargetDelta = CallSiteTargetDelta;
   E.P1Offset = Cap.P1Offset;
   E.P2Offset = Cap.P2Offset;
-  E.P1Bytes.assign(Cap.P1Ptr, Cap.P1Ptr + Cap.P1Len);
-  if (Cap.HasPage2 && Cap.P2Len > 0U && Cap.P2Ptr) {
-    E.P2Bytes.assign(Cap.P2Ptr, Cap.P2Ptr + Cap.P2Len);
-  } else {
-    E.P2Bytes.clear();
+  E.P1Len = Cap.P1Len;
+  E.P2Len = (Cap.HasPage2 && Cap.P2Len > 0U && Cap.P2Ptr) ? Cap.P2Len : 0U;
+  E.WLen = static_cast<uint32_t>(WasmBytes.size());
+  E.Blob.resize(static_cast<size_t>(E.P1Len) + static_cast<size_t>(E.P2Len) + static_cast<size_t>(E.WLen));
+  std::memcpy(E.Blob.data(), Cap.P1Ptr, E.P1Len);
+  if (E.P2Len > 0U) {
+    std::memcpy(E.Blob.data() + E.P1Len, Cap.P2Ptr, E.P2Len);
   }
-  E.WasmBytes = WasmBytes;
+  std::memcpy(E.Blob.data() + E.P1Len + E.P2Len, WasmBytes.data(), E.WLen);
   E.Relocs = std::move(ModRelocs);
   E.DecodedInsns = DecodedInsns;
   E.DecodedBytes = DecodedBytes;
@@ -620,11 +631,11 @@ static void SnapshotTemplateStore(
   const uint32_t PLen = Cap.P1Len < 8U ? Cap.P1Len : 8U;
   g_snap_reuse.TemplatePrefixLenMask |= static_cast<uint16_t>(1U << PLen);
   const uint64_t BKey = SnapshotTemplateBucketKey(
-      E.ModeHash, E.HasPage2, E.BasePC, E.P1Bytes.data(), PLen);
+      E.ModeHash, E.HasPage2, E.BasePC, E.P1Data(), PLen);
   SnapshotTemplateBucketInsert(Slot, BKey);
   SnapshotTemplateLruPushFront(Slot);
   ++g_snap_reuse.TemplateLiveCount;
-  g_snap_reuse.TemplateBytes += NeedBytes;
+  g_snap_reuse.TemplateBytes += E.Blob.size();
   ++g_snap_reuse.TemplateRecorded;
 }
 
@@ -697,7 +708,7 @@ uint64_t snapshot_template_export_wire() {
   TplWriteLE<uint64_t>(W, 0ULL);
   uint32_t Written = 0U;
   for (const auto& E : g_snap_reuse.Templates) {
-    if (!E.Alive || E.WasmBytes.empty()) continue;
+    if (!E.Alive || E.WLen == 0U) continue;
     TplWriteLE<uint64_t>(W, E.ModeHash);
     TplWriteLE<uint64_t>(W, E.EntryPageOff);
     TplWriteLE<uint64_t>(W, E.BasePC);
@@ -712,15 +723,13 @@ uint64_t snapshot_template_export_wire() {
     TplWriteLE<uint32_t>(W, E.SnapshotMarkerFlags);
     TplWriteLE<uint32_t>(W, E.VerP2Offset);
     TplWriteLE<uint32_t>(W, E.VerP2Span);
-    TplWriteLE<uint32_t>(W, static_cast<uint32_t>(E.P1Bytes.size()));
-    TplWriteLE<uint32_t>(W, static_cast<uint32_t>(E.P2Bytes.size()));
-    TplWriteLE<uint32_t>(W, static_cast<uint32_t>(E.WasmBytes.size()));
+    TplWriteLE<uint32_t>(W, E.P1Len);
+    TplWriteLE<uint32_t>(W, E.P2Len);
+    TplWriteLE<uint32_t>(W, E.WLen);
     TplWriteLE<uint32_t>(W, static_cast<uint32_t>(E.Relocs.size()));
     TplWriteLE<uint32_t>(W, E.MarkerCount);
     W.insert(W.end(), E.MarkerNormBits, E.MarkerNormBits + 32U);
-    W.insert(W.end(), E.P1Bytes.begin(), E.P1Bytes.end());
-    if (!E.P2Bytes.empty()) W.insert(W.end(), E.P2Bytes.begin(), E.P2Bytes.end());
-    W.insert(W.end(), E.WasmBytes.begin(), E.WasmBytes.end());
+    W.insert(W.end(), E.Blob.begin(), E.Blob.end());
     for (const auto& R : E.Relocs) {
       TplWriteLE<uint32_t>(W, R.ModuleOffset);
       TplWriteLE<uint64_t>(W, std::bit_cast<uint64_t>(R.DeltaFromEntry));
@@ -835,20 +844,24 @@ uint64_t snapshot_template_import_commit() {
     std::memcpy(E.MarkerNormBits, NormP, 32U);
     E.P1Offset = 0U;
     E.P2Offset = 0U;
-    E.P1Bytes.assign(P1P, P1P + P1Len);
-    if (P2Len > 0U) E.P2Bytes.assign(P2P, P2P + P2Len);
-    E.WasmBytes.assign(WP, WP + WLen);
+    E.P1Len = P1Len;
+    E.P2Len = P2Len;
+    E.WLen = WLen;
+    E.Blob.resize(EntryBytes);
+    std::memcpy(E.Blob.data(), P1P, P1Len);
+    if (P2Len > 0U) std::memcpy(E.Blob.data() + P1Len, P2P, P2Len);
+    std::memcpy(E.Blob.data() + P1Len + P2Len, WP, WLen);
     E.Relocs.reserve(RCount);
     for (uint32_t R = 0U; R < RCount; ++R) {
       uint32_t ModOff = 0U;
       uint64_t DeltaU = 0ULL;
       if (!TplReadLE(Data, Len, Pos, ModOff) || !TplReadLE(Data, Len, Pos, DeltaU)) return Fail(17U);
-      if (ModOff == 0U || ModOff + 10U > WLen || E.WasmBytes[ModOff - 1U] != 0x42U) return Fail(18U);
+      if (ModOff == 0U || ModOff + 10U > WLen || E.WasmData()[ModOff - 1U] != 0x42U) return Fail(18U);
       const int64_t Delta = std::bit_cast<int64_t>(DeltaU);
       uint8_t ExpectedSlot[10];
       CodeEmitter::CodeBuffer::EncodeSLEB128Fixed10(
           ExpectedSlot, std::bit_cast<int64_t>(E.BasePC + static_cast<uint64_t>(Delta)));
-      if (std::memcmp(E.WasmBytes.data() + ModOff, ExpectedSlot, 10U) != 0) return Fail(19U);
+      if (std::memcmp(E.WasmData() + ModOff, ExpectedSlot, 10U) != 0) return Fail(19U);
       E.Relocs.push_back({ModOff, Delta});
     }
     const uint8_t* MP = nullptr;
@@ -879,10 +892,10 @@ uint64_t snapshot_template_import_commit() {
   g_snap_reuse.Templates.swap(Staged);
   for (size_t Slot = 0U; Slot < g_snap_reuse.Templates.size(); ++Slot) {
     auto& E = g_snap_reuse.Templates[Slot];
-    const uint32_t PLen = E.P1Bytes.size() < 8U ? static_cast<uint32_t>(E.P1Bytes.size()) : 8U;
+    const uint32_t PLen = E.P1Len < 8U ? E.P1Len : 8U;
     g_snap_reuse.TemplatePrefixLenMask |= static_cast<uint16_t>(1U << PLen);
     const uint64_t BKey = SnapshotTemplateBucketKey(
-        E.ModeHash, E.HasPage2, E.BasePC, E.P1Bytes.data(), PLen);
+        E.ModeHash, E.HasPage2, E.BasePC, E.P1Data(), PLen);
     SnapshotTemplateBucketInsert(Slot, BKey);
     SnapshotTemplateLruPushFront(Slot);
   }
@@ -978,6 +991,8 @@ uint64_t snapshot_reuse_stat(uint32_t Idx) {
   case 29U: return g_snap_reuse.TemplateEvictions;
   case 30U: return g_snap_reuse.LastTplImportReject;
   case 31U: return g_snap_reuse.TemplateP2Peeks;
+  case 32U: return static_cast<uint64_t>(g_snap_reuse.TemplateBytes);
+  case 33U: return static_cast<uint64_t>(g_snap_reuse.TemplateLiveCount);
   default: return 0ULL;
   }
 }
@@ -987,6 +1002,9 @@ uint64_t snapshot_reuse_rej_count(uint32_t Reason) {
 }
 uint64_t snapshot_reuse_tpl_decline_count(uint32_t Reason) {
   return Reason < 8U ? g_snap_reuse.TemplateDeclineReasons[Reason] : 0ULL;
+}
+uint64_t snapshot_reuse_tpl_d0_sub_count(uint32_t Reason) {
+  return Reason < 5U ? g_snap_reuse.TemplateD0Sub[Reason] : 0ULL;
 }
 } // namespace Wafex::GuestIR
 #endif
@@ -2265,6 +2283,7 @@ struct GuestIRCompiler::Impl {
                   (isolated_rmw() ? kSnapshotMarkerIsolatedRmw : kSnapshotMarkerNone) |
                   (isolated_split_store() ? kSnapshotMarkerIsolatedSplitStore : kSnapshotMarkerNone);
             } else {
+              if (Sp.FailReason < 5U) ++g_snap_reuse.TemplateD0Sub[Sp.FailReason];
               SnapshotTemplateNoteDecline(0U);
             }
           }

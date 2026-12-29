@@ -30,6 +30,7 @@ struct ExactDecodedPageSpans {
   bool HasPage2 {false};
   uint32_t Page2Offset {0};
   uint32_t Page2SpanBytes {0};
+  uint32_t FailReason {0}; // 0=ok, 1=arg/empty/partial, 2=block_status, 3=bounds_3rd_page, 4=codepage_outside
 };
 
 // Fail-closed helper computing tight [Offset, Span) across ALL decoded blocks

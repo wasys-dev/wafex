@@ -555,6 +555,9 @@ jobs:
           node test/z3-w502-eviction-churn-replay.mjs \
             "$RUNNER_TEMP/reuse-compiler.wasm" \
             | tee "$RUNNER_TEMP/checks/z3-w502-eviction-churn.log"
+          node test/z3-w502-pcrel-invariants.mjs \
+            "$RUNNER_TEMP/reuse-compiler.wasm" \
+            | tee "$RUNNER_TEMP/checks/z3-w502-pcrel-invariants.log"
           sha256sum "$RUNNER_TEMP/reuse-compiler.wasm" | tee -a "$RUNNER_TEMP/checks/z3-w500-dyn-python.log"
       - name: Save experimental frontend-reuse compiler separately
         if: always() && needs.plan.outputs.snapshot == 'true'

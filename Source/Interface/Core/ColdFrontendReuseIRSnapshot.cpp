@@ -84,9 +84,10 @@ ExactDecodedPageSpans ComputeExactDecodedPageSpans(
     uint64_t Page2BasePC,
     size_t Page2Size,
     bool HasTrailingPartialInsn) noexcept {
-  auto FailClosed = [&]() noexcept {
+  auto FailClosed = [&](uint32_t Reason) noexcept {
     ExactDecodedPageSpans Out {};
     Out.Sound = false;
+    Out.FailReason = Reason;
     Out.Page1Offset = 0U;
     Out.Page1SpanBytes = (Page1Size <= std::numeric_limits<uint32_t>::max())
                              ? static_cast<uint32_t>(Page1Size)
@@ -101,7 +102,7 @@ ExactDecodedPageSpans ComputeExactDecodedPageSpans(
   if (Decoder == nullptr || HasTrailingPartialInsn || Page1Size == 0U ||
       Page1Size > std::numeric_limits<uint32_t>::max() ||
       Page1Size > std::numeric_limits<uint64_t>::max() - Page1BasePC) {
-    return FailClosed();
+    return FailClosed(1U);
   }
   const uint64_t Page1End = Page1BasePC + Page1Size;
   uint64_t Page2End = 0ULL;
@@ -109,17 +110,17 @@ ExactDecodedPageSpans ComputeExactDecodedPageSpans(
     if (Page2Size == 0U ||
         Page2Size > std::numeric_limits<uint32_t>::max() ||
         Page2Size > std::numeric_limits<uint64_t>::max() - Page2BasePC) {
-      return FailClosed();
+      return FailClosed(1U);
     }
     Page2End = Page2BasePC + Page2Size;
     // Reject overlapping Page1/Page2 ranges to avoid ambiguous block ownership.
     if (!(Page1End <= Page2BasePC || Page2End <= Page1BasePC)) {
-      return FailClosed();
+      return FailClosed(1U);
     }
   }
   const auto* Info = Decoder->GetDecodedBlockInfo();
   if (Info == nullptr || Info->Blocks.empty()) {
-    return FailClosed();
+    return FailClosed(1U);
   }
 
   using Status = FEXCore::Frontend::Decoder::DecodedBlockStatus;
@@ -133,7 +134,7 @@ ExactDecodedPageSpans ComputeExactDecodedPageSpans(
     if (Block.BlockStatus != Status::SUCCESS ||
         Block.Size == 0ULL ||
         Block.Size > std::numeric_limits<uint64_t>::max() - Block.Entry) {
-      return FailClosed();
+      return FailClosed(2U);
     }
     const uint64_t BlockEnd = Block.Entry + Block.Size;
     if (Block.Entry >= Page1BasePC && BlockEnd <= Page1End) {
@@ -157,11 +158,11 @@ ExactDecodedPageSpans ComputeExactDecodedPageSpans(
       P2Max = std::max(P2Max, BlockEnd);
       SawP2 = true;
     } else {
-      return FailClosed();
+      return FailClosed(3U);
     }
   }
   if (!SawP1 || P1Min >= P1Max) {
-    return FailClosed();
+    return FailClosed(3U);
   }
   // Every page recorded in CodePages must be covered by Page1 (or Page2 when enabled).
   const uint64_t P1FirstPage = Page1BasePC & ~4095ULL;
@@ -172,7 +173,7 @@ ExactDecodedPageSpans ComputeExactDecodedPageSpans(
     const bool InP1 = (Pg >= P1FirstPage && Pg <= P1LastPage);
     const bool InP2 = HasPage2 && (Pg >= P2FirstPage && Pg <= P2LastPage);
     if (!InP1 && !InP2) {
-      return FailClosed();
+      return FailClosed(4U);
     }
   }
 

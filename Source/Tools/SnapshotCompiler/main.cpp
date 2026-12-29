@@ -42,6 +42,7 @@ uint64_t snapshot_reuse_invalidate(uint64_t Base, uint32_t Size);
 uint64_t snapshot_reuse_stat(uint32_t Idx);
 uint64_t snapshot_reuse_rej_count(uint32_t Reason);
 uint64_t snapshot_reuse_tpl_decline_count(uint32_t Reason);
+uint64_t snapshot_reuse_tpl_d0_sub_count(uint32_t Reason);
 uint64_t snapshot_template_export_wire();
 uint64_t snapshot_template_export_ptr();
 uint64_t snapshot_template_import_stage(uint32_t Len);
@@ -69,6 +70,7 @@ uint64_t frontend_reuse_control(uint32_t op, uint64_t arg0, uint32_t arg1) {
   case 7u: return Wafex::GuestIR::snapshot_reuse_import_stage(arg1);
   case 8u: return Wafex::GuestIR::snapshot_reuse_import_commit();
   case 9u:
+    if (arg0 == 2ULL) return Wafex::GuestIR::snapshot_reuse_tpl_d0_sub_count(arg1);
     return arg0 == 1ULL ? Wafex::GuestIR::snapshot_reuse_tpl_decline_count(arg1)
                         : Wafex::GuestIR::snapshot_reuse_rej_count(arg1);
   case 10u:
