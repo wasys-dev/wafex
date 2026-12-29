@@ -1059,8 +1059,8 @@ void PrepareWasmStage2FlagLiveness(IR::IREmitter* IREmit) {
       Stage2FlagLivenessNodes.push_back(Value);
     };
     AddFlagSink(IREmit->_LoadNZCV().Node);
-    AddFlagSink(IREmit->_LoadPF().Node);
-    AddFlagSink(IREmit->_LoadAF().Node);
+    AddFlagSink(IREmit->_LoadPF(IR::OpSize::i64Bit).Node);
+    AddFlagSink(IREmit->_LoadAF(IR::OpSize::i64Bit).Node);
   }
   IREmit->SetWriteCursor(SavedWriteCursor);
 }
