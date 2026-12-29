@@ -37,6 +37,7 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
 #include <optional>
 #include <sys/mman.h>
@@ -354,8 +355,18 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
           default: break;
           }
         }
-        const auto Name = FEXCore::IR::GetName(Op->Op);
-        record_snapshot_op(Name.data(), Name.size());
+        if (Op->Op == FEXCore::IR::OP_GUESTOPCODE) {
+          char MarkerName[40] {};
+          const auto* Marker = IR.GetOp<FEXCore::IR::IROp_GuestOpcode>(CodeNode);
+          const int Length = std::snprintf(MarkerName, sizeof(MarkerName), "GuestOpcode+%x",
+                                           Marker ? Marker->GuestEntryOffset : 0u);
+          if (Length > 0) {
+            record_snapshot_op(MarkerName, static_cast<size_t>(Length));
+          }
+        } else {
+          const auto Name = FEXCore::IR::GetName(Op->Op);
+          record_snapshot_op(Name.data(), Name.size());
+        }
       }
 #endif
       switch (Op->Op) {
