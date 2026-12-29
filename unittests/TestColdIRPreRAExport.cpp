@@ -9944,9 +9944,13 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   if (!RipOk) { ++Nat512SkipDec; continue; }
                   const bool HasRip = !RipSlots.empty() || (LeaStubPos > 2560u);
                   gW506NatCodePtr = Rwx512;
+                  uint8_t CleanCode513[520]{};
+                  std::memcpy(CleanCode513, Rwx512, CopyLen + 5u);
+                  bool UsedIntExit = false;
 
                   uint32_t FnOk = 0u;
                   for (uint32_t k = 0u; k < 3u; ++k) {
+                    std::memcpy(Rwx512, CleanCode513, CopyLen + 5u);
                     const ExecState& S = InS0[k];
                     uint8_t CirStk[4096u]{}, CirMem[4096u]{};
                     uint64_t Rng = 0x51200000deadbeefULL ^ (P.EntryPC * 0x9e3779b97f4a7c15ULL) ^ (k * 0xbf58476d1ce4e5b9ULL);
@@ -10001,12 +10005,24 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     WafexColdIR2BResult R{};
                     const int Ok = WafexColdIR2BExecuteValidated(Fr, sizeof(Fr), P.PreBytes.data(), P.PreBytes.size(), Meta, 64u, &DOps, &R);
                     if (Ok != 1 || R.status != WAFEX_CIR3_OK) { if (k == 0u) ++Nat512SkipExec; break; }
-                    // Skip if CIR4 intentionally exited early to an interior PC inside [EntryPC, EntryPC + CopyLen)
-                    // (e.g., max_blocks / unexported tail block), since native x86-64 would keep running past it.
+                    // Redirect clean interior CIR4 exits (FT_INTERNAL==0 / TK_INTERNAL==0)
+                    // at ExitOff directly to RetTramp so native exits at the exact same PC.
                     if (R.next_rip >= P.EntryPC && R.next_rip < P.EntryPC + CopyLen) {
-                      if (k == 0u) ++Nat512SkipEdge;
-                      break;
+                      const size_t ExitOff = static_cast<size_t>(R.next_rip - P.EntryPC);
+                      bool CollidesLea = false;
+                      for (const auto& RR : RipRels) {
+                        if (RR.IsLea && ExitOff >= RR.InsnStart && ExitOff < RR.InsnEnd) { CollidesLea = true; break; }
+                      }
+                      if (ExitOff == 0u || ExitOff + 5u > 1024u || CollidesLea) {
+                        if (k == 0u) ++Nat512SkipEdge;
+                        break;
+                      }
+                      Pg512[ExitOff] = 0xe9u;
+                      const int32_t Ejp = static_cast<int32_t>(1024LL - static_cast<long long>(ExitOff + 5u));
+                      std::memcpy(Pg512 + ExitOff + 1u, &Ejp, 4u);
+                      UsedIntExit = true;
                     }
+                    (void)UsedIntExit;
 
                     std::memcpy(gW506NatGprs, SeedGpr, sizeof(gW506NatGprs));
                     for (size_t x = 0u; x < 16u; ++x) std::memcpy(gW506NatXmms[x], S.Xmm[x].data(), 16u);
