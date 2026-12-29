@@ -354,6 +354,37 @@ int main() {
 
     const std::string FallocateSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestFileAllocation.cpp");
     assert(FallocateSrc.find("if (FD < 0) {\n    return ErrorResult(EBADF);") != std::string::npos);
+
+    // 22. GuestFD/GuestStat errno hygiene and x32 Msg/Semaphore/Socket bounds checks.
+    assert(GuestFDSrc.find("(Size != 0 && Address == 0) || Address > UINTPTR_MAX || Size > UINTPTR_MAX - Address") !=
+           std::string::npos);
+    assert(GuestFDSrc.find("Error == 0 ? EIO : Error") != std::string::npos);
+    assert(GuestFDSrc.find("RawError == 0 ? EIO : RawError") != std::string::npos);
+
+    const std::string StatSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestStat.cpp");
+    assert(StatSrc.find("errno = 0;\n      if (::fstatat(FD, \"\", &HostStat, Flags) == -1)") != std::string::npos);
+    assert(StatSrc.find("errno = 0;\n      if (::fstatat(DirFD, \"\", &HostStat, Flags) == -1)") != std::string::npos);
+
+    const std::string MsgSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Msg.cpp");
+    assert(MsgSrc.find("if (sevp) {\n        FaultSafeUserMemAccess::VerifyIsReadable(sevp, sizeof(*sevp));") !=
+           std::string::npos);
+
+    const std::string SemSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Semaphore.cpp");
+    assert(SemSrc.find("PayloadSize > std::numeric_limits<size_t>::max() - sizeof(struct msgbuf)") !=
+           std::string::npos);
+    assert(SemSrc.find("FaultSafeUserMemAccess::VerifyIsReadable(ipck, sizeof(*ipck));") != std::string::npos);
+    assert(SemSrc.find("static_cast<size_t>(Result) > PayloadSize") != std::string::npos);
+
+    const std::string X32SockSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Socket.cpp");
+    assert(X32SockSrc.find("alloca(") == std::string::npos);
+    assert(X32SockSrc.find("ComputeHostControlCapacity") != std::string::npos);
+    assert(X32SockSrc.find("GuestLen < sizeof(cmsghdr32) || GuestLen > Guest.msg_controllen - GuestOffset") !=
+           std::string::npos);
+    assert(X32SockSrc.find("cmsg->cmsg_len < HostHeaderLen") != std::string::npos);
+    assert(X32SockSrc.find("Host_iovec.reserve(total_iov);") != std::string::npos);
+    assert(X32SockSrc.find("if (GuestOptLen < 0) {\n        return -EINVAL;\n      }") != std::string::npos);
+    assert(X32SockSrc.find("if (Result != static_cast<uint64_t>(-1)) {\n        const timeval32 tv32 {tv64};") !=
+           std::string::npos);
   }
 
   (void)::close(PipeFds[0]);

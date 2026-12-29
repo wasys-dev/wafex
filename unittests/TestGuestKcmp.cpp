@@ -116,6 +116,12 @@ int main() {
     assert(FutexSrc.find("if (Timeout.Seconds == 0 && Timeout.Nanoseconds == 0) {\n    return 0;\n  }") != std::string::npos);
     assert(FutexSrc.find("GuestTimeout == 0 || GuestTimeout > UINTPTR_MAX || Size > UINTPTR_MAX - GuestTimeout") !=
            std::string::npos);
+
+    std::ifstream KcmpIn(RepoRoot / "Source/Tools/LinuxEmulation/GuestKcmp.cpp");
+    assert(KcmpIn.is_open());
+    const std::string KcmpSrc((std::istreambuf_iterator<char>(KcmpIn)), std::istreambuf_iterator<char>());
+    assert(KcmpSrc.find("errno = 0;\n  const long Result = Wafex::HostSyscall(") != std::string::npos);
+    assert(KcmpSrc.find("Error == 0 ? EIO : Error") != std::string::npos);
   }
 
   return 0;

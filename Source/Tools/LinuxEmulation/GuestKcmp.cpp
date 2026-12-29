@@ -75,6 +75,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestKcmp64(
     KernelIdx2 = static_cast<long>(reinterpret_cast<std::uintptr_t>(&Slot));
   }
 
+  errno = 0;
   const long Result = Wafex::HostSyscall(
     SYS_kcmp,
     static_cast<long>(Pid1),
@@ -83,7 +84,8 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestKcmp64(
     static_cast<long>(Idx1),
     KernelIdx2);
   if (Result < 0) {
-    return ErrorResult(errno);
+    const int Error = errno;
+    return ErrorResult(Error == 0 ? EIO : Error);
   }
   return static_cast<std::uint64_t>(Result);
 }

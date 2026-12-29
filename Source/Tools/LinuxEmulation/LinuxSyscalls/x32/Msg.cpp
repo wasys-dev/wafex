@@ -95,9 +95,14 @@ void RegisterMsg(FEX::HLE::SyscallHandler* Handler) {
 #if ARCHITECTURE_wasm64
       return WafexGuestMqNotify32(Frame, mqdes, static_cast<uint32_t>(static_cast<uintptr_t>(sevp)));
 #else
-      FaultSafeUserMemAccess::VerifyIsReadable(sevp, sizeof(*sevp));
-      sigevent Host = *sevp;
-      uint64_t Result = ::syscall(SYSCALL_DEF(mq_notify), mqdes, &Host);
+      sigevent Host {};
+      sigevent* Host_p {};
+      if (sevp) {
+        FaultSafeUserMemAccess::VerifyIsReadable(sevp, sizeof(*sevp));
+        Host = *sevp;
+        Host_p = &Host;
+      }
+      uint64_t Result = ::syscall(SYSCALL_DEF(mq_notify), mqdes, Host_p);
       SYSCALL_ERRNO();
 #endif
     });
