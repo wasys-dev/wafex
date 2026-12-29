@@ -455,10 +455,73 @@ inline constexpr std::array<uint64_t, kPreRAOpBitWords> kPreRAWriteOpBits = []()
   return Bits;
 }();
 
+inline constexpr uint8_t kPreRAOF_Supported   = 0x01u;
+inline constexpr uint8_t kPreRAOF_Write       = 0x02u;
+inline constexpr uint8_t kPreRAOF_Term        = 0x04u;
+inline constexpr uint8_t kPreRAOF_SkipScan    = 0x08u;
+inline constexpr uint8_t kPreRAOF_GuestOpcode = 0x10u;
+// bits 5..7 encode raw store weight (0, 1, 2, 4) for branchless RawStoreOps tracking.
+inline constexpr uint8_t kPreRAOF_StoreShift  = 5u;
+
+inline constexpr std::array<uint8_t, kPreRAOpBitWords * 64u> kPreRAOpFlags = []() constexpr noexcept {
+  std::array<uint8_t, kPreRAOpBitWords * 64u> F{};
+  for (const auto Op : kPreRASupportedOps) {
+    F[static_cast<uint32_t>(Op)] |= kPreRAOF_Supported;
+  }
+  const FEXCore::IR::IROps WriteOps[] = {
+    FEXCore::IR::IROps::OP_STOREREGISTER,
+    FEXCore::IR::IROps::OP_STORECONTEXT,
+    FEXCore::IR::IROps::OP_PUSH,
+    FEXCore::IR::IROps::OP_POP,
+    FEXCore::IR::IROps::OP_PUSHTWO,
+    FEXCore::IR::IROps::OP_POPTWO,
+    FEXCore::IR::IROps::OP_RMWHANDLE,
+  };
+  for (const auto Op : WriteOps) {
+    F[static_cast<uint32_t>(Op)] |= kPreRAOF_Write;
+  }
+  F[static_cast<uint32_t>(FEXCore::IR::IROps::OP_JUMP)]         |= kPreRAOF_Term;
+  F[static_cast<uint32_t>(FEXCore::IR::IROps::OP_CONDJUMP)]     |= kPreRAOF_Term;
+  F[static_cast<uint32_t>(FEXCore::IR::IROps::OP_EXITFUNCTION)] |= kPreRAOF_Term;
+  F[static_cast<uint32_t>(FEXCore::IR::IROps::OP_BEGINBLOCK)]   |= kPreRAOF_SkipScan;
+  F[static_cast<uint32_t>(FEXCore::IR::IROps::OP_ENDBLOCK)]     |= kPreRAOF_SkipScan;
+  F[static_cast<uint32_t>(FEXCore::IR::IROps::OP_DUMMY)]        |= kPreRAOF_SkipScan;
+  F[static_cast<uint32_t>(FEXCore::IR::IROps::OP_GUESTOPCODE)]  |= kPreRAOF_GuestOpcode;
+  const FEXCore::IR::IROps Store1Ops[] = {
+    FEXCore::IR::IROps::OP_STOREMEM,
+    FEXCore::IR::IROps::OP_STOREMEMTSO,
+    FEXCore::IR::IROps::OP_PUSH,
+    FEXCore::IR::IROps::OP_ATOMICSWAP,
+    FEXCore::IR::IROps::OP_ATOMICFETCHADD,
+    FEXCore::IR::IROps::OP_ATOMICFETCHSUB,
+    FEXCore::IR::IROps::OP_ATOMICFETCHAND,
+    FEXCore::IR::IROps::OP_ATOMICFETCHOR,
+    FEXCore::IR::IROps::OP_ATOMICFETCHXOR,
+    FEXCore::IR::IROps::OP_ATOMICFETCHCLR,
+    FEXCore::IR::IROps::OP_ATOMICFETCHNEG,
+    FEXCore::IR::IROps::OP_CAS,
+    FEXCore::IR::IROps::OP_VSTOREVECTORELEMENT,
+  };
+  for (const auto Op : Store1Ops) {
+    F[static_cast<uint32_t>(Op)] |= static_cast<uint8_t>(1u << kPreRAOF_StoreShift);
+  }
+  const FEXCore::IR::IROps Store2Ops[] = {
+    FEXCore::IR::IROps::OP_CASPAIR,
+    FEXCore::IR::IROps::OP_STOREMEMPAIR,
+    FEXCore::IR::IROps::OP_PUSHTWO,
+    FEXCore::IR::IROps::OP_VSTORENONTEMPORAL,
+  };
+  for (const auto Op : Store2Ops) {
+    F[static_cast<uint32_t>(Op)] |= static_cast<uint8_t>(2u << kPreRAOF_StoreShift);
+  }
+  F[static_cast<uint32_t>(FEXCore::IR::IROps::OP_VSTORENONTEMPORALPAIR)] |=
+      static_cast<uint8_t>(4u << kPreRAOF_StoreShift);
+  return F;
+}();
+
 [[nodiscard]] constexpr bool IsSupportedPreRAOp(FEXCore::IR::IROps Op) noexcept {
   const uint32_t Idx = static_cast<uint32_t>(Op);
-  return Idx < (kPreRAOpBitWords * 64u) &&
-         ((kPreRASupportedOpBits[Idx >> 6] >> (Idx & 63u)) & 1ULL) != 0ULL;
+  return Idx < (kPreRAOpBitWords * 64u) && (kPreRAOpFlags[Idx] & kPreRAOF_Supported) != 0u;
 }
 
 [[nodiscard]] bool IsCanonicalRIP(uint64_t RIP) noexcept {
@@ -1019,6 +1082,187 @@ template<bool AllowMultiBlock>
     Cir4RegionPreScan* FusedPre = nullptr,
     PreRAExportSplitNs* Prof = nullptr);
 
+[[gnu::noinline]] static bool PreScanCheckAcyclicMultiStore(
+    const FEXCore::IR::IRListView& IR,
+    const ColdIR2BExportInput& Input,
+    const BlockEntry* Blocks,
+    size_t BlockCount) noexcept {
+  struct PreStKey { uint64_t Disp; uint8_t IsVec; uint8_t W; uint8_t Parts; };
+  uint32_t BlkMinStores[kCir4MaxBlocks];
+  uint8_t PreSuccCnt[kCir4MaxBlocks];
+  uint8_t PreSuccTbl[kCir4MaxBlocks][2];
+  auto FindPreBlkIdx = [&](uint32_t TargetId) noexcept -> int32_t {
+    for (size_t k = 0u; k < BlockCount; ++k) {
+      if (Blocks[k].ID == TargetId) return static_cast<int32_t>(k);
+    }
+    return -1;
+  };
+  for (size_t b = 0u; b < BlockCount; ++b) {
+    uint32_t MinSt = 0u;
+    PreStKey SeenSt[32u];
+    uint32_t SeenStCnt = 0u;
+    PreSuccCnt[b] = 0u;
+    auto FlushSeenSt = [&]() noexcept {
+      for (uint32_t sk = 0u; sk < SeenStCnt; ++sk) MinSt += SeenSt[sk].Parts;
+      SeenStCnt = 0u;
+    };
+    for (auto [CN, IROp] : IR.GetCode(Blocks[b].Node)) {
+      if (!IROp) break;
+      switch (IROp->Op) {
+      case FEXCore::IR::IROps::OP_STOREMEM:
+      case FEXCore::IR::IROps::OP_STOREMEMTSO: {
+        const bool IsTso = (IROp->Op == FEXCore::IR::IROps::OP_STOREMEMTSO);
+        FEXCore::IR::RegClass SClass = FEXCore::IR::RegClass::Invalid;
+        FEXCore::IR::OrderedNodeWrapper SOffset{};
+        FEXCore::IR::MemOffsetType SOffsetType = FEXCore::IR::MemOffsetType::SXTX;
+        uint8_t SOffsetScale = 0u;
+        if (IsTso) {
+          const auto* St = IR.GetOp<FEXCore::IR::IROp_StoreMemTSO>(CN);
+          SClass = St->Class; SOffset = St->Offset;
+          SOffsetType = St->OffsetType; SOffsetScale = St->OffsetScale;
+        } else {
+          const auto* St = IR.GetOp<FEXCore::IR::IROp_StoreMem>(CN);
+          SClass = St->Class; SOffset = St->Offset;
+          SOffsetType = St->OffsetType; SOffsetScale = St->OffsetScale;
+        }
+        const bool IsVec = (SClass == FEXCore::IR::RegClass::FPR);
+        const auto OptW = IsVec ? VecMemSizeToWidth(IROp->Size) : MemSizeToWidth(IROp->Size);
+        if (OptW && (IsVec || SClass == FEXCore::IR::RegClass::GPR)) {
+          const uint8_t W = *OptW;
+          const uint8_t Parts = (IsVec && W == 16u) ? uint8_t{2u} : uint8_t{1u};
+          bool ValidMode = true;
+          uint16_t ScaleLog2 = 0u;
+          if (!SOffset.IsInvalid()) {
+            if (SOffsetType != FEXCore::IR::MemOffsetType::SXTX) ValidMode = false;
+            else if (SOffsetScale == 1u) ScaleLog2 = 0u;
+            else if (SOffsetScale == 2u) ScaleLog2 = 1u;
+            else if (SOffsetScale == 4u) ScaleLog2 = 2u;
+            else if (SOffsetScale == 8u) ScaleLog2 = 3u;
+            else ValidMode = false;
+          }
+          if (ValidMode) {
+            uint64_t Disp = 0u;
+            bool HasConstDisp = true;
+            if (!SOffset.IsInvalid()) {
+              if (const auto OffC = TryResolveConst(IR, SOffset, Input.EntryRIP)) {
+                Disp = OffC->Value << ScaleLog2;
+              } else {
+                HasConstDisp = false;
+              }
+            }
+            if (!HasConstDisp) {
+              FlushSeenSt();
+              MinSt += Parts;
+            } else {
+              const int64_t SDisp = static_cast<int64_t>(Disp);
+              if (SDisp < -1048576 || SDisp > 1048576) {
+                MinSt += Parts;
+              } else {
+                bool Dup = false;
+                for (uint32_t sk = 0u; sk < SeenStCnt; ++sk) {
+                  if (SeenSt[sk].IsVec == (IsVec ? 1u : 0u) &&
+                      SeenSt[sk].W == W && SeenSt[sk].Disp == Disp) {
+                    Dup = true; break;
+                  }
+                }
+                if (!Dup && SeenStCnt < 32u) {
+                  SeenSt[SeenStCnt++] = PreStKey{Disp, static_cast<uint8_t>(IsVec ? 1u : 0u), W, Parts};
+                }
+              }
+            }
+          }
+        }
+        break;
+      }
+      case FEXCore::IR::IROps::OP_ATOMICSWAP:
+      case FEXCore::IR::IROps::OP_ATOMICFETCHADD:
+      case FEXCore::IR::IROps::OP_ATOMICFETCHSUB:
+      case FEXCore::IR::IROps::OP_ATOMICFETCHAND:
+      case FEXCore::IR::IROps::OP_ATOMICFETCHOR:
+      case FEXCore::IR::IROps::OP_ATOMICFETCHXOR:
+      case FEXCore::IR::IROps::OP_ATOMICFETCHCLR:
+      case FEXCore::IR::IROps::OP_ATOMICFETCHNEG:
+      case FEXCore::IR::IROps::OP_CAS:
+      case FEXCore::IR::IROps::OP_VSTOREVECTORELEMENT:
+        FlushSeenSt();
+        MinSt += 1u;
+        break;
+      case FEXCore::IR::IROps::OP_CASPAIR:
+        FlushSeenSt();
+        MinSt += 2u;
+        break;
+      case FEXCore::IR::IROps::OP_LOADMEM:
+      case FEXCore::IR::IROps::OP_LOADMEMTSO:
+      case FEXCore::IR::IROps::OP_WASMCHECKALIGNMENT:
+        FlushSeenSt();
+        break;
+      case FEXCore::IR::IROps::OP_JUMP: {
+        const auto* J = IR.GetOp<FEXCore::IR::IROp_Jump>(CN);
+        if (!J->TargetBlock.IsInvalid()) {
+          const int32_t Ti = FindPreBlkIdx(J->TargetBlock.ID().Value);
+          if (Ti >= 0) {
+            PreSuccTbl[b][0] = static_cast<uint8_t>(Ti);
+            PreSuccCnt[b] = 1u;
+          }
+        }
+        break;
+      }
+      case FEXCore::IR::IROps::OP_CONDJUMP: {
+        const auto* CJ = IR.GetOp<FEXCore::IR::IROp_CondJump>(CN);
+        if (!CJ->TrueBlock.IsInvalid()) {
+          const int32_t Ti = FindPreBlkIdx(CJ->TrueBlock.ID().Value);
+          if (Ti >= 0 && PreSuccCnt[b] < 2u) {
+            PreSuccTbl[b][PreSuccCnt[b]++] = static_cast<uint8_t>(Ti);
+          }
+        }
+        if (!CJ->FromNZCV && CJ->Cond == FEXCore::IR::CondClass::AL) break;
+        if (!CJ->FalseBlock.IsInvalid()) {
+          const int32_t Fi = FindPreBlkIdx(CJ->FalseBlock.ID().Value);
+          if (Fi >= 0 && PreSuccCnt[b] < 2u) {
+            PreSuccTbl[b][PreSuccCnt[b]++] = static_cast<uint8_t>(Fi);
+          }
+        }
+        break;
+      }
+      default:
+        break;
+      }
+    }
+    FlushSeenSt();
+    BlkMinStores[b] = MinSt;
+  }
+  uint8_t PColor[kCir4MaxBlocks];
+  std::memset(PColor, 0, BlockCount);
+  bool PHasCycle = false;
+  auto PDfs = [&](auto& Self, size_t u) noexcept -> void {
+    PColor[u] = 1u;
+    const uint8_t NS = PreSuccCnt[u];
+    for (uint8_t si = 0u; si < NS; ++si) {
+      const size_t v = PreSuccTbl[u][si];
+      if (PColor[v] == 1u) { PHasCycle = true; return; }
+      if (PColor[v] == 0u) Self(Self, v);
+      if (PHasCycle) return;
+    }
+    PColor[u] = 2u;
+  };
+  PDfs(PDfs, 0u);
+  if (PHasCycle) return false;
+  int32_t PMaxSt[kCir4MaxBlocks];
+  for (size_t k = 0u; k < BlockCount; ++k) PMaxSt[k] = -1;
+  auto PCheckSt = [&](auto& Self, size_t u, uint32_t Cur) noexcept -> bool {
+    const uint32_t Next = Cur + BlkMinStores[u];
+    if (Next > kCir3MaxStores) return false;
+    if (static_cast<int32_t>(Next) <= PMaxSt[u]) return true;
+    PMaxSt[u] = static_cast<int32_t>(Next);
+    const uint8_t NS = PreSuccCnt[u];
+    for (uint8_t si = 0u; si < NS; ++si) {
+      if (!Self(Self, PreSuccTbl[u][si], Next)) return false;
+    }
+    return true;
+  };
+  return !PCheckSt(PCheckSt, 0u, 0u);
+}
+
 ColdIR2BExportResult ExportPreRAToCIR3(
     const FEXCore::IR::IRListView& IR,
     const ColdIR2BExportInput& Input) {
@@ -1062,8 +1306,13 @@ ColdIR2BExportResult ExportPreRAToCIR3Profiled(
   // Fast pre-scan: fuses CrossBlkUseBits, LastUseOpIdx (bitmask-cleared), and per-block FirstWrite
   // in ONE IR walk for CIR4 (eliminating LowerPreRAToCIR4Impl's duplicate pre-pass walk).
   uint32_t MaxScanSsaId = 0u;
-  SingleBlockPreScan PreLive;
-  Cir4RegionPreScan Cir4Pre;
+  union PreScanStorage {
+    SingleBlockPreScan Single;
+    Cir4RegionPreScan Cir4;
+    PreScanStorage() noexcept {}
+  } PreBuf;
+  SingleBlockPreScan& PreLive = PreBuf.Single;
+  Cir4RegionPreScan& Cir4Pre = PreBuf.Cir4;
   const bool RecordSingleLive = (BlockCount == 1u);
   bool PreLiveInited = false;
   bool Cir4PreInited = false;
@@ -1088,35 +1337,17 @@ ColdIR2BExportResult ExportPreRAToCIR3Profiled(
   };
   {
     struct EdgeUse { uint16_t Id; uint8_t Blk; };
-    struct PreStKey { uint64_t Disp; uint8_t IsVec; uint8_t W; uint8_t Parts; };
     uint8_t DefBlk[kMaxFastSSA];
-    EdgeUse Uses[1024u];
+    EdgeUse Uses[512u];
     size_t UseCount = 0u;
     bool OverflowUses = false;
     uint32_t TotalScanOps = 0u;
-    uint32_t BlkMinStores[kCir4MaxBlocks];
-    uint8_t PreSuccCnt[kCir4MaxBlocks];
-    uint8_t PreSuccTbl[kCir4MaxBlocks][2];
-    bool AnyPreStore = false;
+    uint32_t RawStoreOps = 0u;
     const uint32_t MaxTotalScanOps = RecordSingleLive ? kMaxPreScanOps : (kMaxPreScanOps * 4u);
-    auto FindPreBlkIdx = [&](uint32_t TargetId) noexcept -> int32_t {
-      for (size_t k = 0u; k < BlockCount; ++k) {
-        if (Blocks[k].ID == TargetId) return static_cast<int32_t>(k);
-      }
-      return -1;
-    };
     for (size_t b = 0u; b < BlockCount; ++b) {
       uint32_t ScanInsns = 0u;
       uint16_t ScanIdx = 0u;
       bool ScanSawTerm = false;
-      uint32_t MinSt = 0u;
-      PreStKey SeenSt[32u];
-      uint32_t SeenStCnt = 0u;
-      PreSuccCnt[b] = 0u;
-      auto FlushSeenSt = [&]() noexcept {
-        for (uint32_t sk = 0u; sk < SeenStCnt; ++sk) MinSt += SeenSt[sk].Parts;
-        SeenStCnt = 0u;
-      };
       for (auto [CN, IROp] : IR.GetCode(Blocks[b].Node)) {
         if (!IROp) return Reject(Input.EntryRIP, "null_ir_op");
         ++ScanIdx;
@@ -1124,181 +1355,38 @@ ColdIR2BExportResult ExportPreRAToCIR3Profiled(
           return Reject(Input.EntryRIP, "ir_op_count_overflow");
         }
         const auto Op = IROp->Op;
-        if (ScanSawTerm && Op != FEXCore::IR::IROps::OP_ENDBLOCK && Op != FEXCore::IR::IROps::OP_DUMMY) {
+        const uint32_t OpU = static_cast<uint32_t>(Op);
+        const uint8_t OF = (OpU < (kPreRAOpBitWords * 64u)) ? kPreRAOpFlags[OpU] : uint8_t{0u};
+        if (__builtin_expect(ScanSawTerm && Op != FEXCore::IR::IROps::OP_ENDBLOCK && Op != FEXCore::IR::IROps::OP_DUMMY, 0)) {
           return Reject(Input.EntryRIP, "op_after_terminator", FEXCore::IR::GetName(Op));
         }
-        if (!IsSupportedPreRAOp(Op)) {
+        if (__builtin_expect((OF & kPreRAOF_Supported) == 0u, 0)) {
           return Reject(Input.EntryRIP, "unsupported_ir_op", FEXCore::IR::GetName(Op));
         }
-        if (Op == FEXCore::IR::IROps::OP_JUMP && BlockCount == 1u) {
+        if (__builtin_expect(Op == FEXCore::IR::IROps::OP_JUMP && BlockCount == 1u, 0)) {
           return Reject(Input.EntryRIP, "unsupported_ir_op", "Jump");
         }
         const uint32_t Id = IR.GetID(CN).Value;
-        if (Id >= kMaxFastSSA) {
+        if (__builtin_expect(Id >= kMaxFastSSA, 0)) {
           return Reject(Input.EntryRIP, "ssa_id_overflow");
         }
         if (Id > MaxScanSsaId) MaxScanSsaId = Id;
-        if (Op == FEXCore::IR::IROps::OP_GUESTOPCODE) {
+        const uint32_t StW = static_cast<uint32_t>(OF >> kPreRAOF_StoreShift);
+        RawStoreOps += StW;
+        if ((OF & kPreRAOF_GuestOpcode) != 0u) {
           if (++ScanInsns > kCir3MaxGuestInsns) {
             return Reject(Input.EntryRIP, "guest_insn_count_overflow", "GuestOpcode");
           }
-        } else if (Input.ReadOnlyMemory) {
-          if (Op == FEXCore::IR::IROps::OP_PUSH) {
-            return Reject(Input.EntryRIP, "memory_write_unavailable", "Push");
-          }
-          if (Op == FEXCore::IR::IROps::OP_STOREMEM || Op == FEXCore::IR::IROps::OP_STOREMEMTSO) {
-            return Reject(Input.EntryRIP, "memory_write_unavailable", "StoreMem");
-          }
-          if (Op == FEXCore::IR::IROps::OP_ATOMICSWAP ||
-              Op == FEXCore::IR::IROps::OP_ATOMICFETCHADD ||
-              Op == FEXCore::IR::IROps::OP_ATOMICFETCHSUB ||
-              Op == FEXCore::IR::IROps::OP_ATOMICFETCHAND ||
-              Op == FEXCore::IR::IROps::OP_ATOMICFETCHOR ||
-              Op == FEXCore::IR::IROps::OP_ATOMICFETCHXOR ||
-              Op == FEXCore::IR::IROps::OP_ATOMICFETCHCLR ||
-              Op == FEXCore::IR::IROps::OP_ATOMICFETCHNEG ||
-              Op == FEXCore::IR::IROps::OP_CAS ||
-              Op == FEXCore::IR::IROps::OP_CASPAIR ||
-              Op == FEXCore::IR::IROps::OP_STOREMEMPAIR ||
-              Op == FEXCore::IR::IROps::OP_PUSHTWO ||
-              Op == FEXCore::IR::IROps::OP_VSTORENONTEMPORAL ||
-              Op == FEXCore::IR::IROps::OP_VSTORENONTEMPORALPAIR ||
-              Op == FEXCore::IR::IROps::OP_VSTOREVECTORELEMENT) {
-            return Reject(Input.EntryRIP, "memory_write_unavailable", FEXCore::IR::GetName(Op));
-          }
+        } else if (__builtin_expect(Input.ReadOnlyMemory && StW != 0u, 0)) {
+          return Reject(Input.EntryRIP, "memory_write_unavailable", FEXCore::IR::GetName(Op));
         }
         if (!RecordSingleLive) {
           EnsureCir4PreInit();
           DefBlk[Id] = static_cast<uint8_t>(b);
           DefSeen[Id >> 6] |= (1ULL << (Id & 63u));
-          // Track exact, sound lower bound on post-coalesce store count per block
-          // and CFG edges for fast multi_store early rejection (acyclic CIR4 only).
-          switch (Op) {
-          case FEXCore::IR::IROps::OP_STOREMEM:
-          case FEXCore::IR::IROps::OP_STOREMEMTSO: {
-            const bool IsTso = (Op == FEXCore::IR::IROps::OP_STOREMEMTSO);
-            FEXCore::IR::RegClass SClass = FEXCore::IR::RegClass::Invalid;
-            FEXCore::IR::OrderedNodeWrapper SOffset{};
-            FEXCore::IR::MemOffsetType SOffsetType = FEXCore::IR::MemOffsetType::SXTX;
-            uint8_t SOffsetScale = 0u;
-            if (IsTso) {
-              const auto* St = IR.GetOp<FEXCore::IR::IROp_StoreMemTSO>(CN);
-              SClass = St->Class; SOffset = St->Offset;
-              SOffsetType = St->OffsetType; SOffsetScale = St->OffsetScale;
-            } else {
-              const auto* St = IR.GetOp<FEXCore::IR::IROp_StoreMem>(CN);
-              SClass = St->Class; SOffset = St->Offset;
-              SOffsetType = St->OffsetType; SOffsetScale = St->OffsetScale;
-            }
-            const bool IsVec = (SClass == FEXCore::IR::RegClass::FPR);
-            const auto OptW = IsVec ? VecMemSizeToWidth(IROp->Size) : MemSizeToWidth(IROp->Size);
-            if (OptW && (IsVec || SClass == FEXCore::IR::RegClass::GPR)) {
-              const uint8_t W = *OptW;
-              const uint8_t Parts = (IsVec && W == 16u) ? uint8_t{2u} : uint8_t{1u};
-              bool ValidMode = true;
-              uint16_t ScaleLog2 = 0u;
-              if (!SOffset.IsInvalid()) {
-                if (SOffsetType != FEXCore::IR::MemOffsetType::SXTX) {
-                  ValidMode = false;
-                } else if (SOffsetScale == 1u) ScaleLog2 = 0u;
-                else if (SOffsetScale == 2u) ScaleLog2 = 1u;
-                else if (SOffsetScale == 4u) ScaleLog2 = 2u;
-                else if (SOffsetScale == 8u) ScaleLog2 = 3u;
-                else ValidMode = false;
-              }
-              if (ValidMode) {
-                uint64_t Disp = 0u;
-                bool HasConstDisp = true;
-                if (!SOffset.IsInvalid()) {
-                  if (const auto OffC = TryResolveConst(IR, SOffset, Input.EntryRIP)) {
-                    Disp = OffC->Value << ScaleLog2;
-                  } else {
-                    HasConstDisp = false;
-                  }
-                }
-                if (!HasConstDisp) {
-                  FlushSeenSt();
-                  MinSt += Parts;
-                } else {
-                  const int64_t SDisp = static_cast<int64_t>(Disp);
-                  if (SDisp < -1048576 || SDisp > 1048576) {
-                    MinSt += Parts;
-                  } else {
-                    bool Dup = false;
-                    for (uint32_t sk = 0u; sk < SeenStCnt; ++sk) {
-                      if (SeenSt[sk].IsVec == (IsVec ? 1u : 0u) &&
-                          SeenSt[sk].W == W && SeenSt[sk].Disp == Disp) {
-                        Dup = true; break;
-                      }
-                    }
-                    if (!Dup && SeenStCnt < 32u) {
-                      SeenSt[SeenStCnt++] = PreStKey{Disp, static_cast<uint8_t>(IsVec ? 1u : 0u), W, Parts};
-                    }
-                  }
-                }
-              }
-            }
-            break;
-          }
-          case FEXCore::IR::IROps::OP_ATOMICSWAP:
-          case FEXCore::IR::IROps::OP_ATOMICFETCHADD:
-          case FEXCore::IR::IROps::OP_ATOMICFETCHSUB:
-          case FEXCore::IR::IROps::OP_ATOMICFETCHAND:
-          case FEXCore::IR::IROps::OP_ATOMICFETCHOR:
-          case FEXCore::IR::IROps::OP_ATOMICFETCHXOR:
-          case FEXCore::IR::IROps::OP_ATOMICFETCHCLR:
-          case FEXCore::IR::IROps::OP_ATOMICFETCHNEG:
-          case FEXCore::IR::IROps::OP_CAS:
-          case FEXCore::IR::IROps::OP_VSTOREVECTORELEMENT:
-            FlushSeenSt();
-            MinSt += 1u;
-            break;
-          case FEXCore::IR::IROps::OP_CASPAIR:
-            FlushSeenSt();
-            MinSt += 2u;
-            break;
-          case FEXCore::IR::IROps::OP_LOADMEM:
-          case FEXCore::IR::IROps::OP_LOADMEMTSO:
-          case FEXCore::IR::IROps::OP_WASMCHECKALIGNMENT:
-            FlushSeenSt();
-            break;
-          case FEXCore::IR::IROps::OP_JUMP: {
-            const auto* J = IR.GetOp<FEXCore::IR::IROp_Jump>(CN);
-            if (!J->TargetBlock.IsInvalid()) {
-              const int32_t Ti = FindPreBlkIdx(J->TargetBlock.ID().Value);
-              if (Ti >= 0) {
-                PreSuccTbl[b][0] = static_cast<uint8_t>(Ti);
-                PreSuccCnt[b] = 1u;
-              }
-            }
-            break;
-          }
-          case FEXCore::IR::IROps::OP_CONDJUMP: {
-            const auto* CJ = IR.GetOp<FEXCore::IR::IROp_CondJump>(CN);
-            if (!CJ->TrueBlock.IsInvalid()) {
-              const int32_t Ti = FindPreBlkIdx(CJ->TrueBlock.ID().Value);
-              if (Ti >= 0 && PreSuccCnt[b] < 2u) {
-                PreSuccTbl[b][PreSuccCnt[b]++] = static_cast<uint8_t>(Ti);
-              }
-            }
-            if (!CJ->FromNZCV && CJ->Cond == FEXCore::IR::CondClass::AL) break;
-            if (!CJ->FalseBlock.IsInvalid()) {
-              const int32_t Fi = FindPreBlkIdx(CJ->FalseBlock.ID().Value);
-              if (Fi >= 0 && PreSuccCnt[b] < 2u) {
-                PreSuccTbl[b][PreSuccCnt[b]++] = static_cast<uint8_t>(Fi);
-              }
-            }
-            break;
-          }
-          default:
-            break;
-          }
         }
-        if (Op != FEXCore::IR::IROps::OP_BEGINBLOCK &&
-            Op != FEXCore::IR::IROps::OP_ENDBLOCK && Op != FEXCore::IR::IROps::OP_DUMMY) {
-          const uint32_t OpU = static_cast<uint32_t>(Op);
-          const bool IsWrite = OpU < (kPreRAOpBitWords * 64u) &&
-                               ((kPreRAWriteOpBits[OpU >> 6] >> (OpU & 63u)) & 1ULL) != 0ULL;
+        if ((OF & kPreRAOF_SkipScan) == 0u) {
+          const bool IsWrite = (OF & kPreRAOF_Write) != 0u;
           const uint8_t NumArgs = FEXCore::IR::GetArgs(Op);
           if (IsWrite || NumArgs > 0u) {
             uint16_t* FG = nullptr;
@@ -1318,28 +1406,28 @@ ColdIR2BExportResult ExportPreRAToCIR3Profiled(
               LUV = Cir4Pre.LastUseValid;
               LUO = Cir4Pre.LastUseOpIdx;
             }
-            if (Op == FEXCore::IR::IROps::OP_STOREREGISTER) {
-              const FEXCore::IR::PhysicalRegister DPR(CN);
-              if (DPR.AsRegClass() == FEXCore::IR::RegClass::FPRFixed && DPR.Reg < kGuestXmmCount) {
-                if (FV[DPR.Reg] == 0xffffu) FV[DPR.Reg] = ScanIdx;
-              } else if (DPR.AsRegClass() == FEXCore::IR::RegClass::GPRFixed && DPR.Reg < kGuestGPRCount) {
-                if (FG[DPR.Reg] == 0xffffu) FG[DPR.Reg] = ScanIdx;
-              }
-            } else if (Op == FEXCore::IR::IROps::OP_STORECONTEXT) {
-              const auto* Sc = IR.GetOp<FEXCore::IR::IROp_StoreContext>(CN);
-              if (Sc->Class == FEXCore::IR::RegClass::FPR) {
-                if (const auto Xi = GuestXmmFromCtxOffset(static_cast<uint64_t>(Sc->Offset))) {
-                  if (FV[*Xi] == 0xffffu) FV[*Xi] = ScanIdx;
+            if (IsWrite) {
+              if (Op == FEXCore::IR::IROps::OP_STOREREGISTER) {
+                const FEXCore::IR::PhysicalRegister DPR(CN);
+                if (DPR.AsRegClass() == FEXCore::IR::RegClass::FPRFixed && DPR.Reg < kGuestXmmCount) {
+                  if (FV[DPR.Reg] == 0xffffu) FV[DPR.Reg] = ScanIdx;
+                } else if (DPR.AsRegClass() == FEXCore::IR::RegClass::GPRFixed && DPR.Reg < kGuestGPRCount) {
+                  if (FG[DPR.Reg] == 0xffffu) FG[DPR.Reg] = ScanIdx;
                 }
-              } else if (Sc->Class == FEXCore::IR::RegClass::GPR) {
-                if (const auto Gi = GuestGprFromCtxOffset(static_cast<uint64_t>(Sc->Offset))) {
-                  if (FG[*Gi] == 0xffffu) FG[*Gi] = ScanIdx;
+              } else if (Op == FEXCore::IR::IROps::OP_STORECONTEXT) {
+                const auto* Sc = IR.GetOp<FEXCore::IR::IROp_StoreContext>(CN);
+                if (Sc->Class == FEXCore::IR::RegClass::FPR) {
+                  if (const auto Xi = GuestXmmFromCtxOffset(static_cast<uint64_t>(Sc->Offset))) {
+                    if (FV[*Xi] == 0xffffu) FV[*Xi] = ScanIdx;
+                  }
+                } else if (Sc->Class == FEXCore::IR::RegClass::GPR) {
+                  if (const auto Gi = GuestGprFromCtxOffset(static_cast<uint64_t>(Sc->Offset))) {
+                    if (FG[*Gi] == 0xffffu) FG[*Gi] = ScanIdx;
+                  }
                 }
+              } else {
+                if (FG[kGuestRspSlot] == 0xffffu) FG[kGuestRspSlot] = ScanIdx;
               }
-            } else if (Op == FEXCore::IR::IROps::OP_PUSH || Op == FEXCore::IR::IROps::OP_POP ||
-                       Op == FEXCore::IR::IROps::OP_PUSHTWO || Op == FEXCore::IR::IROps::OP_POPTWO ||
-                       Op == FEXCore::IR::IROps::OP_RMWHANDLE) {
-              if (FG[kGuestRspSlot] == 0xffffu) FG[kGuestRspSlot] = ScanIdx;
             }
             if (RecordSingleLive) {
               for (uint8_t A = 0u; A < NumArgs; ++A) {
@@ -1360,15 +1448,16 @@ ColdIR2BExportResult ExportPreRAToCIR3Profiled(
                   const uint32_t ArgId = Arg.ID().Value;
                   if (ArgId < kMaxFastSSA) {
                     if (ArgId > MaxScanSsaId) MaxScanSsaId = ArgId;
+                    uint64_t& LvWord = LUV[ArgId >> 6];
                     const uint64_t Bit = 1ULL << (ArgId & 63u);
-                    if ((LUV[ArgId >> 6] & Bit) == 0ULL) {
-                      LUV[ArgId >> 6] |= Bit;
+                    if ((LvWord & Bit) == 0ULL) {
+                      LvWord |= Bit;
                       LUO[ArgId] = ScanIdx;
                     } else if (LUO[ArgId] < ScanIdx) {
                       LUO[ArgId] = ScanIdx;
                     }
                     if (!OverflowUses) {
-                      if (UseCount < 1024u) {
+                      if (UseCount < 512u) {
                         Uses[UseCount++] = EdgeUse{static_cast<uint16_t>(ArgId), static_cast<uint8_t>(b)};
                       } else {
                         OverflowUses = true;
@@ -1380,54 +1469,16 @@ ColdIR2BExportResult ExportPreRAToCIR3Profiled(
             }
           }
         }
-        if (Op == FEXCore::IR::IROps::OP_JUMP ||
-            Op == FEXCore::IR::IROps::OP_CONDJUMP ||
-            Op == FEXCore::IR::IROps::OP_EXITFUNCTION) {
-          ScanSawTerm = true;
-        }
+        if ((OF & kPreRAOF_Term) != 0u) ScanSawTerm = true;
       }
       if (!ScanSawTerm) {
         return Reject(Input.EntryRIP, "missing_terminator");
       }
       if (RecordSingleLive) break;
-      FlushSeenSt();
-      BlkMinStores[b] = MinSt;
-      if (MinSt > 0u) AnyPreStore = true;
     }
-    if (!RecordSingleLive && AnyPreStore && BlockCount != 3u) {
-      // Exact, sound acyclic multi_store reject before allocating/lowering blocks.
-      uint8_t PColor[kCir4MaxBlocks];
-      std::memset(PColor, 0, BlockCount);
-      bool PHasCycle = false;
-      auto PDfs = [&](auto& Self, size_t u) noexcept -> void {
-        PColor[u] = 1u;
-        const uint8_t NS = PreSuccCnt[u];
-        for (uint8_t si = 0u; si < NS; ++si) {
-          const size_t v = PreSuccTbl[u][si];
-          if (PColor[v] == 1u) { PHasCycle = true; return; }
-          if (PColor[v] == 0u) Self(Self, v);
-          if (PHasCycle) return;
-        }
-        PColor[u] = 2u;
-      };
-      PDfs(PDfs, 0u);
-      if (!PHasCycle) {
-        int32_t PMaxSt[kCir4MaxBlocks];
-        for (size_t k = 0u; k < BlockCount; ++k) PMaxSt[k] = -1;
-        auto PCheckSt = [&](auto& Self, size_t u, uint32_t Cur) noexcept -> bool {
-          const uint32_t Next = Cur + BlkMinStores[u];
-          if (Next > kCir3MaxStores) return false;
-          if (static_cast<int32_t>(Next) <= PMaxSt[u]) return true;
-          PMaxSt[u] = static_cast<int32_t>(Next);
-          const uint8_t NS = PreSuccCnt[u];
-          for (uint8_t si = 0u; si < NS; ++si) {
-            if (!Self(Self, PreSuccTbl[u][si], Next)) return false;
-          }
-          return true;
-        };
-        if (!PCheckSt(PCheckSt, 0u, 0u)) {
-          return Reject(Input.EntryRIP, "multiple_stores_unsupported");
-        }
+    if (__builtin_expect(!RecordSingleLive && RawStoreOps > kCir3MaxStores && BlockCount != 3u, 0)) {
+      if (PreScanCheckAcyclicMultiStore(IR, Input, Blocks, BlockCount)) {
+        return Reject(Input.EntryRIP, "multiple_stores_unsupported");
       }
     }
     if (!RecordSingleLive && Cir4PreInited) {
@@ -9006,6 +9057,122 @@ template<bool AllowMultiBlock>
   return Out;
 }
 
+[[gnu::noinline]] static ColdIR2BExportResult LowerPreRAToCIR4BuildFallback(
+    const FEXCore::IR::IRListView& IR,
+    const ColdIR2BExportInput& Input,
+    const BlockEntry* Blocks,
+    size_t BlockCount,
+    PreRAExportSplitNs* Prof) {
+  Cir4RegionPreScan LocalPre;
+  uint32_t MaxScanId = 0u;
+  std::memset(LocalPre.LastUseValid, 0, sizeof(LocalPre.LastUseValid));
+  std::memset(LocalPre.FirstGprWriteOpIdx, 0xff, BlockCount * kGuestGPRCount * sizeof(uint16_t));
+  std::memset(LocalPre.FirstVecWriteOpIdx, 0xff, BlockCount * kGuestXmmCount * sizeof(uint16_t));
+  struct EdgeUse { uint16_t Id; uint8_t Blk; };
+  uint8_t DefBlk[kMaxFastSSA];
+  uint64_t DefSeen[kMaxFastSSA / 64u]{};
+  EdgeUse Uses[512u];
+  size_t UseCount = 0u;
+  bool OverflowUses = false;
+  for (size_t b = 0u; b < BlockCount; ++b) {
+    uint16_t ScanIdx = 0u;
+    auto* FG = LocalPre.FirstGprWriteOpIdx[b];
+    auto* FV = LocalPre.FirstVecWriteOpIdx[b];
+    for (auto [CN, IROp] : IR.GetCode(Blocks[b].Node)) {
+      ++ScanIdx;
+      if (!IROp) break;
+      const uint32_t Id = IR.GetID(CN).Value;
+      if (Id < kMaxFastSSA) {
+        if (Id > MaxScanId) MaxScanId = Id;
+        DefBlk[Id] = static_cast<uint8_t>(b);
+        DefSeen[Id >> 6] |= (1ULL << (Id & 63u));
+      }
+      const auto Op = IROp->Op;
+      if (Op == FEXCore::IR::IROps::OP_STOREREGISTER) {
+        const FEXCore::IR::PhysicalRegister DPR(CN);
+        if (DPR.AsRegClass() == FEXCore::IR::RegClass::FPRFixed && DPR.Reg < kGuestXmmCount) {
+          if (FV[DPR.Reg] == 0xffffu) FV[DPR.Reg] = ScanIdx;
+        } else if (DPR.AsRegClass() == FEXCore::IR::RegClass::GPRFixed && DPR.Reg < kGuestGPRCount) {
+          if (FG[DPR.Reg] == 0xffffu) FG[DPR.Reg] = ScanIdx;
+        }
+      } else if (Op == FEXCore::IR::IROps::OP_STORECONTEXT) {
+        const auto* Sc = IR.GetOp<FEXCore::IR::IROp_StoreContext>(CN);
+        if (Sc->Class == FEXCore::IR::RegClass::FPR) {
+          if (const auto Xi = GuestXmmFromCtxOffset(static_cast<uint64_t>(Sc->Offset))) {
+            if (FV[*Xi] == 0xffffu) FV[*Xi] = ScanIdx;
+          }
+        } else if (Sc->Class == FEXCore::IR::RegClass::GPR) {
+          if (const auto Gi = GuestGprFromCtxOffset(static_cast<uint64_t>(Sc->Offset))) {
+            if (FG[*Gi] == 0xffffu) FG[*Gi] = ScanIdx;
+          }
+        }
+      } else if (Op == FEXCore::IR::IROps::OP_PUSH || Op == FEXCore::IR::IROps::OP_POP ||
+                 Op == FEXCore::IR::IROps::OP_PUSHTWO || Op == FEXCore::IR::IROps::OP_POPTWO ||
+                 Op == FEXCore::IR::IROps::OP_RMWHANDLE) {
+        if (FG[kGuestRspSlot] == 0xffffu) FG[kGuestRspSlot] = ScanIdx;
+      }
+      const uint8_t NumArgs = FEXCore::IR::GetArgs(Op);
+      for (uint8_t A = 0u; A < NumArgs; ++A) {
+        const auto& Arg = IROp->Args[A];
+        if (!Arg.IsInvalid() && !Arg.IsImmediate()) {
+          const uint32_t ArgId = Arg.ID().Value;
+          if (ArgId < kMaxFastSSA) {
+            if (ArgId > MaxScanId) MaxScanId = ArgId;
+            const uint64_t Bit = 1ULL << (ArgId & 63u);
+            if ((LocalPre.LastUseValid[ArgId >> 6] & Bit) == 0ULL) {
+              LocalPre.LastUseValid[ArgId >> 6] |= Bit;
+              LocalPre.LastUseOpIdx[ArgId] = ScanIdx;
+            } else if (LocalPre.LastUseOpIdx[ArgId] < ScanIdx) {
+              LocalPre.LastUseOpIdx[ArgId] = ScanIdx;
+            }
+            if (!OverflowUses) {
+              if (UseCount < 512u) {
+                Uses[UseCount++] = EdgeUse{static_cast<uint16_t>(ArgId), static_cast<uint8_t>(b)};
+              } else {
+                OverflowUses = true;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  const size_t CrossWords = std::min<size_t>(kMaxFastSSA / 64u, (static_cast<size_t>(MaxScanId) >> 6) + 1u);
+  std::memset(LocalPre.CrossBlkUseBits, 0, CrossWords * sizeof(uint64_t));
+  if (!OverflowUses) {
+    for (size_t u = 0u; u < UseCount; ++u) {
+      const uint32_t ArgId = Uses[u].Id;
+      if ((DefSeen[ArgId >> 6] & (1ULL << (ArgId & 63u))) == 0ULL ||
+          DefBlk[ArgId] != Uses[u].Blk) {
+        LocalPre.CrossBlkUseBits[ArgId >> 6] |= (1ULL << (ArgId & 63u));
+      }
+    }
+  } else {
+    for (size_t b = 0u; b < BlockCount; ++b) {
+      for (auto [CN, IROp] : IR.GetCode(Blocks[b].Node)) {
+        (void)CN;
+        if (!IROp) break;
+        const uint8_t NumArgs = FEXCore::IR::GetArgs(IROp->Op);
+        for (uint8_t A = 0u; A < NumArgs; ++A) {
+          const auto& Arg = IROp->Args[A];
+          if (!Arg.IsInvalid() && !Arg.IsImmediate()) {
+            const uint32_t ArgId = Arg.ID().Value;
+            if (ArgId < kMaxFastSSA) {
+              if ((DefSeen[ArgId >> 6] & (1ULL << (ArgId & 63u))) == 0ULL ||
+                  DefBlk[ArgId] != static_cast<uint8_t>(b)) {
+                LocalPre.CrossBlkUseBits[ArgId >> 6] |= (1ULL << (ArgId & 63u));
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  LocalPre.MaxScanId = MaxScanId;
+  LocalPre.Ready = true;
+  return LowerPreRAToCIR4Impl(IR, Input, Blocks, BlockCount, &LocalPre, Prof);
+}
+
 [[gnu::noinline]] static ColdIR2BExportResult LowerPreRAToCIR4Impl(
     const FEXCore::IR::IRListView& IR,
     const ColdIR2BExportInput& Input,
@@ -9017,124 +9184,15 @@ template<bool AllowMultiBlock>
   if (BlockCount < 2u || BlockCount > kCir4MaxBlocks) {
     return Reject(Input.EntryRIP, "unsupported_block_count");
   }
-  Cir4SharedState Shared;
-  Cir4RegionPreScan LocalPre;
-  Cir4RegionPreScan* EffPre = (FusedPre && FusedPre->Ready) ? FusedPre : &LocalPre;
-  uint32_t MaxScanId = 0u;
-  if (FusedPre && FusedPre->Ready) {
-    MaxScanId = FusedPre->MaxScanId;
-    Shared.InitFor(MaxScanId);
-    Shared.CrossBlkUseBitsPtr = FusedPre->CrossBlkUseBits;
-    Shared.HasCrossBlkUseBits = true;
-  } else {
-    std::memset(LocalPre.LastUseValid, 0, sizeof(LocalPre.LastUseValid));
-    std::memset(LocalPre.FirstGprWriteOpIdx, 0xff, BlockCount * kGuestGPRCount * sizeof(uint16_t));
-    std::memset(LocalPre.FirstVecWriteOpIdx, 0xff, BlockCount * kGuestXmmCount * sizeof(uint16_t));
-    // Fallback single IR walk when called without a fused pre-scan.
-    struct EdgeUse { uint16_t Id; uint8_t Blk; };
-    uint8_t DefBlk[kMaxFastSSA];
-    uint64_t DefSeen[kMaxFastSSA / 64u]{};
-    EdgeUse Uses[512u];
-    size_t UseCount = 0u;
-    bool OverflowUses = false;
-    for (size_t b = 0u; b < BlockCount; ++b) {
-      uint16_t ScanIdx = 0u;
-      auto* FG = LocalPre.FirstGprWriteOpIdx[b];
-      auto* FV = LocalPre.FirstVecWriteOpIdx[b];
-      for (auto [CN, IROp] : IR.GetCode(Blocks[b].Node)) {
-        ++ScanIdx;
-        if (!IROp) break;
-        const uint32_t Id = IR.GetID(CN).Value;
-        if (Id < kMaxFastSSA) {
-          if (Id > MaxScanId) MaxScanId = Id;
-          DefBlk[Id] = static_cast<uint8_t>(b);
-          DefSeen[Id >> 6] |= (1ULL << (Id & 63u));
-        }
-        const auto Op = IROp->Op;
-        if (Op == FEXCore::IR::IROps::OP_STOREREGISTER) {
-          const FEXCore::IR::PhysicalRegister DPR(CN);
-          if (DPR.AsRegClass() == FEXCore::IR::RegClass::FPRFixed && DPR.Reg < kGuestXmmCount) {
-            if (FV[DPR.Reg] == 0xffffu) FV[DPR.Reg] = ScanIdx;
-          } else if (DPR.AsRegClass() == FEXCore::IR::RegClass::GPRFixed && DPR.Reg < kGuestGPRCount) {
-            if (FG[DPR.Reg] == 0xffffu) FG[DPR.Reg] = ScanIdx;
-          }
-        } else if (Op == FEXCore::IR::IROps::OP_STORECONTEXT) {
-          const auto* Sc = IR.GetOp<FEXCore::IR::IROp_StoreContext>(CN);
-          if (Sc->Class == FEXCore::IR::RegClass::FPR) {
-            if (const auto Xi = GuestXmmFromCtxOffset(static_cast<uint64_t>(Sc->Offset))) {
-              if (FV[*Xi] == 0xffffu) FV[*Xi] = ScanIdx;
-            }
-          } else if (Sc->Class == FEXCore::IR::RegClass::GPR) {
-            if (const auto Gi = GuestGprFromCtxOffset(static_cast<uint64_t>(Sc->Offset))) {
-              if (FG[*Gi] == 0xffffu) FG[*Gi] = ScanIdx;
-            }
-          }
-        } else if (Op == FEXCore::IR::IROps::OP_PUSH || Op == FEXCore::IR::IROps::OP_POP ||
-                   Op == FEXCore::IR::IROps::OP_PUSHTWO || Op == FEXCore::IR::IROps::OP_POPTWO ||
-                   Op == FEXCore::IR::IROps::OP_RMWHANDLE) {
-          if (FG[kGuestRspSlot] == 0xffffu) FG[kGuestRspSlot] = ScanIdx;
-        }
-        const uint8_t NumArgs = FEXCore::IR::GetArgs(Op);
-        for (uint8_t A = 0u; A < NumArgs; ++A) {
-          const auto& Arg = IROp->Args[A];
-          if (!Arg.IsInvalid() && !Arg.IsImmediate()) {
-            const uint32_t ArgId = Arg.ID().Value;
-            if (ArgId < kMaxFastSSA) {
-              if (ArgId > MaxScanId) MaxScanId = ArgId;
-              const uint64_t Bit = 1ULL << (ArgId & 63u);
-              if ((LocalPre.LastUseValid[ArgId >> 6] & Bit) == 0ULL) {
-                LocalPre.LastUseValid[ArgId >> 6] |= Bit;
-                LocalPre.LastUseOpIdx[ArgId] = ScanIdx;
-              } else if (LocalPre.LastUseOpIdx[ArgId] < ScanIdx) {
-                LocalPre.LastUseOpIdx[ArgId] = ScanIdx;
-              }
-              if (!OverflowUses) {
-                if (UseCount < 512u) {
-                  Uses[UseCount++] = EdgeUse{static_cast<uint16_t>(ArgId), static_cast<uint8_t>(b)};
-                } else {
-                  OverflowUses = true;
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-    const size_t CrossWords = std::min<size_t>(kMaxFastSSA / 64u, (static_cast<size_t>(MaxScanId) >> 6) + 1u);
-    std::memset(LocalPre.CrossBlkUseBits, 0, CrossWords * sizeof(uint64_t));
-    if (!OverflowUses) {
-      for (size_t u = 0u; u < UseCount; ++u) {
-        const uint32_t ArgId = Uses[u].Id;
-        if ((DefSeen[ArgId >> 6] & (1ULL << (ArgId & 63u))) == 0ULL ||
-            DefBlk[ArgId] != Uses[u].Blk) {
-          LocalPre.CrossBlkUseBits[ArgId >> 6] |= (1ULL << (ArgId & 63u));
-        }
-      }
-    } else {
-      for (size_t b = 0u; b < BlockCount; ++b) {
-        for (auto [CN, IROp] : IR.GetCode(Blocks[b].Node)) {
-          (void)CN;
-          if (!IROp) break;
-          const uint8_t NumArgs = FEXCore::IR::GetArgs(IROp->Op);
-          for (uint8_t A = 0u; A < NumArgs; ++A) {
-            const auto& Arg = IROp->Args[A];
-            if (!Arg.IsInvalid() && !Arg.IsImmediate()) {
-              const uint32_t ArgId = Arg.ID().Value;
-              if (ArgId < kMaxFastSSA) {
-                if ((DefSeen[ArgId >> 6] & (1ULL << (ArgId & 63u))) == 0ULL ||
-                    DefBlk[ArgId] != static_cast<uint8_t>(b)) {
-                  LocalPre.CrossBlkUseBits[ArgId >> 6] |= (1ULL << (ArgId & 63u));
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-    Shared.InitFor(MaxScanId);
-    Shared.CrossBlkUseBitsPtr = LocalPre.CrossBlkUseBits;
-    Shared.HasCrossBlkUseBits = true;
+  if (__builtin_expect(!(FusedPre && FusedPre->Ready), 0)) {
+    return LowerPreRAToCIR4BuildFallback(IR, Input, Blocks, BlockCount, Prof);
   }
+  Cir4SharedState Shared;
+  Cir4RegionPreScan* EffPre = FusedPre;
+  const uint32_t MaxScanId = FusedPre->MaxScanId;
+  Shared.InitFor(MaxScanId);
+  Shared.CrossBlkUseBitsPtr = FusedPre->CrossBlkUseBits;
+  Shared.HasCrossBlkUseBits = true;
   static constexpr size_t kCir4RecPoolCap = kCir3MaxRecords * 4u;
   Cir3Record RecPool[kCir4RecPoolCap];
   size_t RecPoolUsed = 0u;
@@ -9146,16 +9204,32 @@ template<bool AllowMultiBlock>
   const bool HasBlkGuestInsns = !Input.BlockGuestInsns.empty();
   uint32_t UniqueOffMask = 0u;
   if (HasBlkGuestInsns) {
+    bool StrictlyInc = true;
+    uint32_t PrevOff = 0u;
+    bool SawBnd = false;
+    uint32_t BndMask = 0u;
     for (size_t a = 0u; a < BlockCount; ++a) {
       if (!Blocks[a].GuestBlockBoundary) continue;
-      bool Unique = true;
-      for (size_t b = 0u; b < BlockCount; ++b) {
-        if (b != a && Blocks[b].GuestBlockBoundary &&
-            Blocks[b].GuestEntryOffset == Blocks[a].GuestEntryOffset) {
-          Unique = false; break;
+      const uint32_t Off = Blocks[a].GuestEntryOffset;
+      if (SawBnd && Off <= PrevOff) { StrictlyInc = false; break; }
+      SawBnd = true;
+      PrevOff = Off;
+      BndMask |= (1u << a);
+    }
+    if (StrictlyInc) {
+      UniqueOffMask = BndMask;
+    } else {
+      for (size_t a = 0u; a < BlockCount; ++a) {
+        if (!Blocks[a].GuestBlockBoundary) continue;
+        bool Unique = true;
+        for (size_t b = 0u; b < BlockCount; ++b) {
+          if (b != a && Blocks[b].GuestBlockBoundary &&
+              Blocks[b].GuestEntryOffset == Blocks[a].GuestEntryOffset) {
+            Unique = false; break;
+          }
         }
+        if (Unique) UniqueOffMask |= (1u << a);
       }
-      if (Unique) UniqueOffMask |= (1u << a);
     }
   }
   size_t BgHint = 0u;
