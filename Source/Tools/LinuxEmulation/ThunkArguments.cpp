@@ -7,6 +7,7 @@
 #include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Interface/Core/Runtime/GuestMemory.h"
 #include "Interface/Core/Runtime/GuestMemoryCache.h"
+#include "Tools/LinuxEmulation/ThunkDirtyRunQueue.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -338,23 +339,16 @@ WafexDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::siz
   auto* HostBytes = static_cast<uint8_t*>(HostBase);
 
   constexpr std::size_t kPageBytes = 4096;
-  static thread_local std::vector<std::pair<std::size_t, std::size_t>> PendingRuns;
-  PendingRuns.clear();
+  static thread_local std::vector<FEX::HLE::ThunkDirtyRunQueue::Run> PendingRuns;
   std::size_t RunStart = 0;
   std::size_t RunLen = 0;
-  auto QueueRun = [&]() noexcept {
-    if (RunLen > 0) {
-      PendingRuns.emplace_back(RunStart, RunLen);
-      RunLen = 0;
-    }
-  };
-  auto DispatchRuns = [&]() noexcept {
+  auto DispatchPendingRuns = [&]() noexcept {
     if (Callback) {
-      for (const auto& [Off, Len] : PendingRuns) {
-        Callback(Off, Len, UserData);
-      }
+      FEX::HLE::ThunkDirtyRunQueue::DispatchRuns(
+        PendingRuns, [Callback, UserData](std::size_t Off, std::size_t Len) noexcept { Callback(Off, Len, UserData); });
+    } else {
+      PendingRuns.clear();
     }
-    PendingRuns.clear();
   };
   auto FlushRun = [&]() noexcept {
     if (RunLen > 0) {
@@ -412,125 +406,118 @@ WafexDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::siz
     };
 
     bool HandledWithPermissions = false;
+    bool TrackedSucceeded = true;
     {
       FEXCore::CPU::WasmGuestMemoryReadGuard Guard;
       if (WasmGuestAddressSpace* AddressSpace = Frame->WasmAddressSpace;
           AddressSpace != nullptr && AddressSpace->PermissionsEnabledLocked(Guard)) {
         HandledWithPermissions = true;
+        FEX::HLE::ThunkDirtyRunQueue::RunRecorder Recorder {PendingRuns};
         const auto Check = AddressSpace->CheckLocked(GuestAddress, Size64, WasmGuestAddressSpace::Read, Guard);
         if (Check.Kind != WasmGuestAddressSpace::CheckKind::None) {
           RecordGuestPageFault(Frame,
                                {Check.Address, Check.Kind == WasmGuestAddressSpace::CheckKind::Protection,
                                 Check.Kind == WasmGuestAddressSpace::CheckKind::BusError},
                                false);
-          return false;
-        }
-
-        auto* FlatRP = AddressSpace->GetFlatReadPagesFast();
-        for (std::size_t Off = 0; Off < Size; Off += kPageBytes) {
-          const std::size_t PageLen = std::min(Size - Off, kPageBytes);
-          const uint64_t PageAddr = GuestAddress + Off;
-          if (!IsSliceDirty(PageAddr, PageLen)) {
-            QueueRun();
-            continue;
-          }
-
-          // O(1) FlatReadPages fast path for aligned 32-bit pages: avoids
-          // per-page VMA lookup and user-range validation on cached pages.
-          if (FlatRP != nullptr && PageAddr >= FEXCore::CPU::WasmMemoryPageSize &&
-              (PageAddr + PageLen) <= (uint64_t {1} << 32) &&
-              ((PageAddr & FEXCore::CPU::WasmMemoryPageMask) + PageLen) <= FEXCore::CPU::WasmMemoryPageSize) {
-            const uint64_t HostPage = FlatRP[PageAddr >> FEXCore::CPU::WasmMemoryPageShift].load(std::memory_order_relaxed);
-            if (HostPage != 0) {
-              const auto* Backing = reinterpret_cast<const uint8_t*>(
-                static_cast<uintptr_t>(HostPage + (PageAddr & FEXCore::CPU::WasmMemoryPageMask)));
-              if (std::memcmp(Backing, HostBytes + Off, PageLen) != 0) {
-                std::memcpy(HostBytes + Off, Backing, PageLen);
-                if (RunLen == 0) {
-                  RunStart = Off;
-                }
-                RunLen += PageLen;
-              } else {
-                QueueRun();
-              }
+          TrackedSucceeded = false;
+        } else {
+          auto* FlatRP = AddressSpace->GetFlatReadPagesFast();
+          for (std::size_t Off = 0; Off < Size && TrackedSucceeded; Off += kPageBytes) {
+            const std::size_t PageLen = std::min(Size - Off, kPageBytes);
+            const uint64_t PageAddr = GuestAddress + Off;
+            if (!IsSliceDirty(PageAddr, PageLen)) {
+              Recorder.Break();
               continue;
             }
-          }
 
-          std::size_t SubOff = 0;
-          while (SubOff < PageLen) {
-            const uint64_t Cursor = PageAddr + SubOff;
-            const uint64_t Remaining = PageLen - SubOff;
-            const auto Translation = AddressSpace->TranslateReadLocked(Cursor, Remaining, Guard);
-            if (Translation.Kind != WasmGuestAddressSpace::CheckKind::None || Translation.Length == 0 ||
-                Translation.Length > Remaining || Translation.Length > SIZE_MAX) {
-              QueueRun();
-              RecordGuestPageFault(
-                  Frame,
-                  {Translation.Kind == WasmGuestAddressSpace::CheckKind::None ? Cursor : Translation.Address,
-                   Translation.Kind == WasmGuestAddressSpace::CheckKind::Protection,
-                   Translation.Kind == WasmGuestAddressSpace::CheckKind::BusError},
-                  false);
-              return false;
+            // O(1) FlatReadPages fast path for aligned 32-bit pages: avoids
+            // per-page VMA lookup and user-range validation on cached pages.
+            if (FlatRP != nullptr && PageAddr >= FEXCore::CPU::WasmMemoryPageSize &&
+                (PageAddr + PageLen) <= (uint64_t {1} << 32) &&
+                ((PageAddr & FEXCore::CPU::WasmMemoryPageMask) + PageLen) <= FEXCore::CPU::WasmMemoryPageSize) {
+              const uint64_t HostPage = FlatRP[PageAddr >> FEXCore::CPU::WasmMemoryPageShift].load(std::memory_order_relaxed);
+              if (HostPage != 0) {
+                const auto* Backing = reinterpret_cast<const uint8_t*>(
+                  static_cast<uintptr_t>(HostPage + (PageAddr & FEXCore::CPU::WasmMemoryPageMask)));
+                if (!Recorder.DiffAndCopy(Backing, HostBytes, Off, PageLen)) {
+                  TrackedSucceeded = false;
+                }
+                continue;
+              }
             }
 
-            const std::size_t SpanLen = static_cast<std::size_t>(Translation.Length);
-            const std::size_t Pos = Off + SubOff;
-            if (Translation.AuxiliaryReadBacking) {
-              alignas(16) uint8_t AuxPage[kPageBytes];
-              auto DstSpan = std::span<std::byte> {reinterpret_cast<std::byte*>(AuxPage), SpanLen};
-              if (Translation.AuxiliaryReadBacking->Read(Translation.HostAddress, DstSpan) != 0) {
-                QueueRun();
-                RecordGuestPageFault(Frame, {Cursor, false, true}, false);
-                return false;
+            std::size_t SubOff = 0;
+            while (SubOff < PageLen) {
+              const uint64_t Cursor = PageAddr + SubOff;
+              const uint64_t Remaining = PageLen - SubOff;
+              const auto Translation = AddressSpace->TranslateReadLocked(Cursor, Remaining, Guard);
+              if (Translation.Kind != WasmGuestAddressSpace::CheckKind::None || Translation.Length == 0 ||
+                  Translation.Length > Remaining || Translation.Length > SIZE_MAX) {
+                Recorder.Break();
+                RecordGuestPageFault(
+                    Frame,
+                    {Translation.Kind == WasmGuestAddressSpace::CheckKind::None ? Cursor : Translation.Address,
+                     Translation.Kind == WasmGuestAddressSpace::CheckKind::Protection,
+                     Translation.Kind == WasmGuestAddressSpace::CheckKind::BusError},
+                    false);
+                TrackedSucceeded = false;
+                break;
               }
-              if (std::memcmp(AuxPage, HostBytes + Pos, SpanLen) != 0) {
-                std::memcpy(HostBytes + Pos, AuxPage, SpanLen);
-                if (RunLen == 0) {
-                  RunStart = Pos;
+
+              const std::size_t SpanLen = static_cast<std::size_t>(Translation.Length);
+              const std::size_t Pos = Off + SubOff;
+              if (Translation.AuxiliaryReadBacking) {
+                alignas(16) uint8_t AuxPage[kPageBytes];
+                auto DstSpan = std::span<std::byte> {reinterpret_cast<std::byte*>(AuxPage), SpanLen};
+                if (Translation.AuxiliaryReadBacking->Read(Translation.HostAddress, DstSpan) != 0) {
+                  Recorder.Break();
+                  RecordGuestPageFault(Frame, {Cursor, false, true}, false);
+                  TrackedSucceeded = false;
+                  break;
                 }
-                RunLen += SpanLen;
+                if (!Recorder.DiffAndCopy(AuxPage, HostBytes, Pos, SpanLen)) {
+                  TrackedSucceeded = false;
+                  break;
+                }
               } else {
-                QueueRun();
-              }
-            } else {
-              if (Translation.HostAddress > UINTPTR_MAX) {
-                QueueRun();
-                RecordGuestPageFault(Frame, {Cursor, false}, false);
-                return false;
-              }
-              const auto* Backing = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(Translation.HostAddress));
-              if (WafexValidateUserRange(Backing, SpanLen) != 0) {
-                QueueRun();
-                uint64_t InvalidOffset = 0;
-                const uint64_t PageCount = static_cast<uint64_t>(__builtin_wasm_memory_size(0));
-                if (Translation.HostAddress != 0 && (Translation.HostAddress >> WasmPageShift) < PageCount &&
-                    PageCount <= (std::numeric_limits<uint64_t>::max() >> WasmPageShift)) {
-                  InvalidOffset = (PageCount << WasmPageShift) - Translation.HostAddress;
+                if (Translation.HostAddress > UINTPTR_MAX) {
+                  Recorder.Break();
+                  RecordGuestPageFault(Frame, {Cursor, false}, false);
+                  TrackedSucceeded = false;
+                  break;
                 }
-                RecordGuestPageFault(Frame, {Cursor + InvalidOffset, false}, false);
-                return false;
-              }
-              if (std::memcmp(Backing, HostBytes + Pos, SpanLen) != 0) {
-                std::memcpy(HostBytes + Pos, Backing, SpanLen);
-                if (RunLen == 0) {
-                  RunStart = Pos;
+                const auto* Backing = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(Translation.HostAddress));
+                if (WafexValidateUserRange(Backing, SpanLen) != 0) {
+                  Recorder.Break();
+                  uint64_t InvalidOffset = 0;
+                  const uint64_t PageCount = static_cast<uint64_t>(__builtin_wasm_memory_size(0));
+                  if (Translation.HostAddress != 0 && (Translation.HostAddress >> WasmPageShift) < PageCount &&
+                      PageCount <= (std::numeric_limits<uint64_t>::max() >> WasmPageShift)) {
+                    InvalidOffset = (PageCount << WasmPageShift) - Translation.HostAddress;
+                  }
+                  RecordGuestPageFault(Frame, {Cursor + InvalidOffset, false}, false);
+                  TrackedSucceeded = false;
+                  break;
                 }
-                RunLen += SpanLen;
-              } else {
-                QueueRun();
+                if (!Recorder.DiffAndCopy(Backing, HostBytes, Pos, SpanLen)) {
+                  TrackedSucceeded = false;
+                  break;
+                }
               }
+              SubOff += SpanLen;
             }
-            SubOff += SpanLen;
           }
         }
-        QueueRun();
       }
     }
     if (HandledWithPermissions) {
-      Rollback.Commit();
-      DispatchRuns();
-      return true;
+      if (TrackedSucceeded) {
+        Rollback.Commit();
+      }
+      // Dispatch every span already copied into HostBytes even on partial
+      // failure so callers never lose notifications for mutated bytes.
+      DispatchPendingRuns();
+      return TrackedSucceeded;
     }
 
     if (GuestAddress == 0) {
