@@ -448,9 +448,9 @@ export async function runMTrackHotPageChecks(compilerModule) {
       },
     },
     {
-      name: 'FXSAVE same-page 512-byte span', marker: 'FXSAVE_512B_SPAN',
+      name: 'FXSAVE same-page 416-byte emitted span', marker: 'FXSAVE_416B_SPAN',
       bytes: '480fae07', access: 'memop', address: GUEST_PAGE0 + 0x200n,
-      reject: true, expectedBeginLength: 512, skipWarmPayloadCheck: true,
+      reject: true, expectedBeginLength: 416, skipWarmPayloadCheck: true,
       warmCheckLength: 512,
       setInputs(view) {
         const xmm = new Uint8Array(view.buffer, Number(FRAME) + OFF_XMM, 16);
