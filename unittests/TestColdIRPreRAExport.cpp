@@ -10288,139 +10288,6 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     if (HasRip) ++Nat512Rip;
                   }
                 }
-                sigaction(SIGSEGV, &SaOldSegv, nullptr);
-                sigaction(SIGBUS,  &SaOldBus,  nullptr);
-                sigaction(SIGILL,  &SaOldIll,  nullptr);
-                sigaction(SIGFPE,  &SaOldFpe,  nullptr);
-              }
-              if (Rwx512 != MAP_FAILED) munmap(Rwx512, 8192u);
-              if (NatStk512 != MAP_FAILED) munmap(NatStk512, 4096u);
-              if (NatMem512 != MAP_FAILED) munmap(NatMem512, 4096u);
-#endif
-              std::printf("[AUDIT-W512-NAT-DIAG] cand=%u skip_edge=%u (c3_call=%u c3_ind=%u c4_call=%u c4_ind=%u other=%u) skip_op=%u skip_dec=%u skip_exec=%u pass_funcs=%u runs=%u mm=%u segv=%u gpr=%u xmm=%u rfl=%u mem=%u stk=%u first_kind=%u first_pc=0x%llx detail=%u meta=0x%x got=0x%llx exp=0x%llx\n",
-                          Nat512Cand, Nat512SkipEdge, Nat512EdgeC3Call, Nat512EdgeC3Ind, Nat512EdgeC4Call, Nat512EdgeC4Ind, Nat512EdgeOther,
-                          Nat512SkipOp, Nat512SkipDec, Nat512SkipExec,
-                          Nat512Funcs, Nat512Runs, Nat512Mismatches,
-                          Nat512FailSegv, Nat512FailGpr, Nat512FailXmm, Nat512FailRfl, Nat512FailMem, Nat512FailStk,
-                          Nat512FirstFailKind, (unsigned long long)Nat512FirstPc, Nat512FirstDetail, Nat512FirstMeta,
-                          (unsigned long long)Nat512FirstGot, (unsigned long long)Nat512FirstExp);
-              if (Nat512FirstLen > 0u) {
-                std::printf("[AUDIT-W512-NAT-BYTES] ");
-                for (uint32_t bi = 0u; bi < Nat512FirstLen; ++bi) std::printf("%02x ", Nat512FirstBytes[bi]);
-                std::printf("\n");
-              }
-              {
-                std::vector<std::pair<uint32_t, uint32_t>> TopDec;
-                for (uint32_t hi = 0u; hi < 512u; ++hi) if (Nat512DecFailHist[hi]) TopDec.emplace_back(Nat512DecFailHist[hi], hi);
-                std::sort(TopDec.begin(), TopDec.end(), [](const auto& a, const auto& b){ return a.first > b.first; });
-                std::printf("[AUDIT-W512-DEC-TOP]");
-                for (size_t hi = 0u; hi < TopDec.size() && hi < 10u; ++hi) std::printf(" 0x%x:%u", TopDec[hi].second, TopDec[hi].first);
-                std::printf("\n");
-              }
-              std::fflush(stdout);
-              CHECK(Nat512Mismatches == 0u && Nat512Funcs >= 300u);
-              uint32_t MsAfter512 = 0u, AppMsAfter512 = 0u;
-              for (const auto& [K, V] : TotalDeclReasons) {
-                if (K.find("multiple_stores_unsupported") != std::string::npos) MsAfter512 += V;
-              }
-              for (const auto& [K, V] : AppDeclReasons) {
-                if (K.find("multiple_stores_unsupported") != std::string::npos) AppMsAfter512 += V;
-              }
-              const uint32_t AppPre512 = PyPre + Z3Pre + TarPre + GrepPre;
-              const uint32_t AppTot512 = PyTotal + Z3Total + TarTotal + GrepTotal;
-              std::printf("[AUDIT-W512-NAT-MIX] cir3=%u cir4=%u mem=%u vec=%u div=%u rip=%u\n",
-                          Nat512C3, Nat512C4, Nat512Mem, Nat512Vec, Nat512Div, Nat512Rip);
-              std::printf("[PASS] H3 W512 MultiStoreAndNativeParity: multi_store_before=59 multi_store_after=%u app_multi_store_after=%u total_funcs=%u pre_exported=%u pre_pct=%.1f app_pre_exported=%u/%u prera_native_diff_funcs=%u prera_native_runs=%u ms_adv_ok=%u text_bytes=67221 mismatches=%u\n",
-                          MsAfter512, AppMsAfter512, TotalFuncs, TotalPreOk, PrePct,
-                          AppPre512, AppTot512, Nat512Funcs, Nat512Runs, MsAdvOk512,
-                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
-
-              // H3 W513: MemSet shape audit + truly-transient 1-shot execution benchmark
-              // (validate -> single execute -> discard, zero persistent install / sidecar).
-              std::printf("[AUDIT-W513-MEMSET] total=%u app=%u ops=%u const_le16=%u const_gt16=%u dyn=%u has_prefix=%u w1=%u w2=%u w4=%u w8=%u\n",
-                          Ms513Total, Ms513App, Ms513Ops, Ms513ConstLe16, Ms513ConstGt16,
-                          Ms513Dyn, Ms513Prefix, Ms513W1, Ms513W2, Ms513W4, Ms513W8);
-              uint64_t OneShotValNs = 0u, OneShotExecNs = 0u;
-              uint32_t OneShotCnt = 0u, OneShotOk = 0u;
-              uint32_t OneShotStatusHist[64]{};
-              {
-                const size_t Limit = std::min<size_t>(AllBlobs511.size(), 4001u);
-                const ExecState S0 = MakeSandState(0u);
-                for (size_t i = 0u; i < Limit; ++i) {
-                  const auto& B = AllBlobs511[i];
-                  uint8_t Meta = 0u; uint32_t Vst = 0u;
-                  const auto Tv0 = std::chrono::steady_clock::now();
-                  const int Vok = WafexColdIR2BValidateBlob(B.CirBytes.data(), B.CirBytes.size(), &Meta, &Vst);
-                  const auto Tv1 = std::chrono::steady_clock::now();
-                  OneShotValNs += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Tv1 - Tv0).count());
-                  if (Vok != 1) continue;
-                  uint8_t Fr[SnapshotFrameSize]{};
-                  Wr64(Fr + SnapshotRip, B.EntryPC);
-                  for (size_t r = 0u; r < 16u; ++r) Wr64(Fr + SnapshotGpr + r * 8u, S0.Gpr[r]);
-                  Wr32(Fr + static_cast<size_t>(SnapshotFlags) + static_cast<size_t>(FEXCore::X86State::RFLAG_NZCV_LOC), S0.Nzcv);
-                  Wr32(Fr + SnapshotParity, S0.PfRaw);
-                  Wr32(Fr + SnapshotAux, S0.AfRaw);
-                  Fr[SnapshotFlags + 10] = S0.DfRaw;
-                  for (size_t x = 0u; x < 16u; ++x) std::memcpy(Fr + SnapshotXmm + x * 16u, S0.Xmm[x].data(), 16u);
-                  PreMem.Reset(0u);
-                  WafexColdIR2BResult R{};
-                  const auto Te0 = std::chrono::steady_clock::now();
-                  const int Eok = WafexColdIR2BExecuteValidated(Fr, sizeof(Fr), B.CirBytes.data(), B.CirBytes.size(), Meta, 64u, &PreOps, &R);
-                  const auto Te1 = std::chrono::steady_clock::now();
-                  OneShotExecNs += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Te1 - Te0).count());
-                  ++OneShotCnt;
-                  if (Eok == 1 && R.status == WAFEX_CIR3_OK) ++OneShotOk;
-                  else if (R.status < 64u) ++OneShotStatusHist[R.status];
-                  else ++OneShotStatusHist[63u];
-                }
-              }
-              const double AvgExpUs = (TotalPreOk > 0u) ? (static_cast<double>(TotalPreExportNs513) / (1000.0 * TotalPreOk)) : 0.0;
-              const double AvgValUs = (OneShotCnt > 0u) ? (static_cast<double>(OneShotValNs) / (1000.0 * OneShotCnt)) : 0.0;
-              const double AvgExecUs = (OneShotCnt > 0u) ? (static_cast<double>(OneShotExecNs) / (1000.0 * OneShotCnt)) : 0.0;
-              std::printf("[PASS] H3 W513 TransientOneShotAndMemSetAudit: blobs=%u ok=%u avg_export_us=%.2f avg_val_us=%.3f avg_exec1_us=%.3f avg_1shot_total_us=%.2f prera_native_diff_funcs=%u prera_native_runs=%u prera_native_rip_funcs=%u memset_total=%u memset_const_le16=%u cir_info_static_ok=1 cir4_fp_rewrite_ok=1 mismatches=%u\n",
-                          OneShotCnt, OneShotOk, AvgExpUs, AvgValUs, AvgExecUs, (AvgExpUs + AvgValUs + AvgExecUs),
-                          Nat512Funcs, Nat512Runs, Nat512Rip, Ms513Total, Ms513ConstLe16,
-                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
-              const uint64_t SplitN = static_cast<uint64_t>(Split514.SingleCalls + Split514.Cir4Calls);
-              const double Denom = (SplitN > 0u) ? (1000.0 * static_cast<double>(SplitN)) : 1.0;
-              std::printf("[AUDIT-W514-EXPORT-SPLIT] calls=%llu single=%u cir4=%u setup_reset_us=%.2f pass1_lower_us=%.2f pass2_alias_dce_us=%.2f cir4_cfg_liveness_us=%.2f emit_serialize_us=%.2f sum_us=%.2f\n",
-                          (unsigned long long)SplitN, Split514.SingleCalls, Split514.Cir4Calls,
-                          static_cast<double>(Split514.SetupResetNs) / Denom,
-                          static_cast<double>(Split514.Pass1LowerNs) / Denom,
-                          static_cast<double>(Split514.Pass2AliasDceNs) / Denom,
-                          static_cast<double>(Split514.Cir4CfgLivenessNs) / Denom,
-                          static_cast<double>(Split514.EmitSerializeNs) / Denom,
-                          static_cast<double>(Split514.SetupResetNs + Split514.Pass1LowerNs + Split514.Pass2AliasDceNs + Split514.Cir4CfgLivenessNs + Split514.EmitSerializeNs) / Denom);
-              std::printf("[AUDIT-W514-1SHOT-EXIT] ok=%u non_ok=%u", OneShotOk, (OneShotCnt - OneShotOk));
-              for (uint32_t si = 0u; si < 64u; ++si) if (OneShotStatusHist[si]) std::printf(" st%u:%u", si, OneShotStatusHist[si]);
-              std::printf("\n");
-              std::printf("[AUDIT-W514-SKIPEXEC] total=%u", Nat512SkipExec);
-              for (uint32_t si = 0u; si < 64u; ++si) if (Nat512SkipExecHist[si]) std::printf(" st%u:%u", si, Nat512SkipExecHist[si]);
-              std::printf("\n");
-              const double W514NormPct = (kW509ExpBeforeRatio > 0.0) ? ((ExpAfterRatio / kW509ExpBeforeRatio - 1.0) * 100.0) : 0.0;
-              std::printf("[PASS] H3 W514 ExportSpeedAndTransientAudit: blobs=%u avg_export_us=%.2f avg_val_us=%.3f avg_exec1_us=%.3f avg_1shot_total_us=%.2f exp_ratio_before=%.4f exp_ratio_after=%.4f exp_norm_pct=%.2f cir_digest_match=%u prera_native_diff_funcs=%u prera_native_runs=%u mismatches=%u\n",
-                          OneShotCnt, AvgExpUs, AvgValUs, AvgExecUs, (AvgExpUs + AvgValUs + AvgExecUs),
-                          kW509ExpBeforeRatio, ExpAfterRatio, W514NormPct, DigestMatch,
-                          Nat512Funcs, Nat512Runs,
-                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
-              const double SetupUs515 = static_cast<double>(Split514.SetupResetNs) / Denom;
-              const double Pass1Us515 = static_cast<double>(Split514.Pass1LowerNs) / Denom;
-              const double SumUs515 = static_cast<double>(Split514.SetupResetNs + Split514.Pass1LowerNs + Split514.Pass2AliasDceNs + Split514.Cir4CfgLivenessNs + Split514.EmitSerializeNs) / Denom;
-              std::printf("[PASS] H3 W515 SetupAndPass1Opt: setup_before_us=2.41 setup_after_us=%.2f setup_pct=%.1f pass1_before_us=5.05 pass1_after_us=%.2f pass1_pct=%.1f sum_before_us=11.08 sum_after_us=%.2f sum_pct=%.1f avg_export_before_us=15.95 avg_export_after_us=%.2f avg_1shot_total_us=%.2f exp_norm_pct=%.2f cir_digest_match=%u prera_native_diff_funcs=%u mismatches=%u\n",
-                          SetupUs515, ((SetupUs515 / 2.41 - 1.0) * 100.0),
-                          Pass1Us515, ((Pass1Us515 / 5.05 - 1.0) * 100.0),
-                          SumUs515, ((SumUs515 / 11.08 - 1.0) * 100.0),
-                          AvgExpUs, (AvgExpUs + AvgValUs + AvgExecUs),
-                          W514NormPct, DigestMatch, Nat512Funcs,
-                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
-
-              // H3 W516: Audit FormContextAddress:56 + F80Cmp:53 + FCmp + LoadContext declines
-              std::printf("[AUDIT-W516-FCA-F80CMP] fca_funcs=%u fca_ops=%u fca_stride=1:%u,2:%u,4:%u,8:%u,16:%u,oth:%u fca_cons=ldctx:%u,stctx:%u,wvl:%u,ldmem:%u,stmem:%u,oth:%u f80cmp_funcs=%u f80cmp_ops=%u f80cmp_quiet=%u f80cmp_sig=%u f80cmp_with_fca=%u fcmp_decl=%u loadctx_decl=%u\n",
-                          W516FcaFuncs, W516FcaOps, W516FcaS1, W516FcaS2, W516FcaS4, W516FcaS8, W516FcaS16, W516FcaSOth,
-                          W516FcaLdCtx, W516FcaStCtx, W516FcaWvl, W516FcaLdMem, W516FcaStMem, W516FcaOth,
-                          W516F80Funcs, W516F80Ops, W516F80Quiet, W516F80Sig, W516F80HasFca,
-                          W516FCmpDecl, W516LoadCtxDecl);
-
               // H3 W516: Truly-transient rwxp SMC round-trip parity vs live host x86-64.
               // Verifies: (a) writable_code_page hard-rejected when CodePageWritable=true;
               // (b) 1-shot Export -> Validate -> Exec -> Discard (zero persistent install/sidecar)
@@ -10728,6 +10595,139 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           SmcScenarios, SmcRounds, SmcChanged, SmcWritableRejectOk, SmcFaultRollbackOk, SmcMismatches);
               CHECK(SmcMismatches == 0u && SmcScenarios == 6u && SmcRounds == 20u && SmcChanged == 13u &&
                     SmcWritableRejectOk == 1u && SmcFaultRollbackOk == 1u);
+                sigaction(SIGSEGV, &SaOldSegv, nullptr);
+                sigaction(SIGBUS,  &SaOldBus,  nullptr);
+                sigaction(SIGILL,  &SaOldIll,  nullptr);
+                sigaction(SIGFPE,  &SaOldFpe,  nullptr);
+              }
+              if (Rwx512 != MAP_FAILED) munmap(Rwx512, 8192u);
+              if (NatStk512 != MAP_FAILED) munmap(NatStk512, 4096u);
+              if (NatMem512 != MAP_FAILED) munmap(NatMem512, 4096u);
+#endif
+              std::printf("[AUDIT-W512-NAT-DIAG] cand=%u skip_edge=%u (c3_call=%u c3_ind=%u c4_call=%u c4_ind=%u other=%u) skip_op=%u skip_dec=%u skip_exec=%u pass_funcs=%u runs=%u mm=%u segv=%u gpr=%u xmm=%u rfl=%u mem=%u stk=%u first_kind=%u first_pc=0x%llx detail=%u meta=0x%x got=0x%llx exp=0x%llx\n",
+                          Nat512Cand, Nat512SkipEdge, Nat512EdgeC3Call, Nat512EdgeC3Ind, Nat512EdgeC4Call, Nat512EdgeC4Ind, Nat512EdgeOther,
+                          Nat512SkipOp, Nat512SkipDec, Nat512SkipExec,
+                          Nat512Funcs, Nat512Runs, Nat512Mismatches,
+                          Nat512FailSegv, Nat512FailGpr, Nat512FailXmm, Nat512FailRfl, Nat512FailMem, Nat512FailStk,
+                          Nat512FirstFailKind, (unsigned long long)Nat512FirstPc, Nat512FirstDetail, Nat512FirstMeta,
+                          (unsigned long long)Nat512FirstGot, (unsigned long long)Nat512FirstExp);
+              if (Nat512FirstLen > 0u) {
+                std::printf("[AUDIT-W512-NAT-BYTES] ");
+                for (uint32_t bi = 0u; bi < Nat512FirstLen; ++bi) std::printf("%02x ", Nat512FirstBytes[bi]);
+                std::printf("\n");
+              }
+              {
+                std::vector<std::pair<uint32_t, uint32_t>> TopDec;
+                for (uint32_t hi = 0u; hi < 512u; ++hi) if (Nat512DecFailHist[hi]) TopDec.emplace_back(Nat512DecFailHist[hi], hi);
+                std::sort(TopDec.begin(), TopDec.end(), [](const auto& a, const auto& b){ return a.first > b.first; });
+                std::printf("[AUDIT-W512-DEC-TOP]");
+                for (size_t hi = 0u; hi < TopDec.size() && hi < 10u; ++hi) std::printf(" 0x%x:%u", TopDec[hi].second, TopDec[hi].first);
+                std::printf("\n");
+              }
+              std::fflush(stdout);
+              CHECK(Nat512Mismatches == 0u && Nat512Funcs >= 300u);
+              uint32_t MsAfter512 = 0u, AppMsAfter512 = 0u;
+              for (const auto& [K, V] : TotalDeclReasons) {
+                if (K.find("multiple_stores_unsupported") != std::string::npos) MsAfter512 += V;
+              }
+              for (const auto& [K, V] : AppDeclReasons) {
+                if (K.find("multiple_stores_unsupported") != std::string::npos) AppMsAfter512 += V;
+              }
+              const uint32_t AppPre512 = PyPre + Z3Pre + TarPre + GrepPre;
+              const uint32_t AppTot512 = PyTotal + Z3Total + TarTotal + GrepTotal;
+              std::printf("[AUDIT-W512-NAT-MIX] cir3=%u cir4=%u mem=%u vec=%u div=%u rip=%u\n",
+                          Nat512C3, Nat512C4, Nat512Mem, Nat512Vec, Nat512Div, Nat512Rip);
+              std::printf("[PASS] H3 W512 MultiStoreAndNativeParity: multi_store_before=59 multi_store_after=%u app_multi_store_after=%u total_funcs=%u pre_exported=%u pre_pct=%.1f app_pre_exported=%u/%u prera_native_diff_funcs=%u prera_native_runs=%u ms_adv_ok=%u text_bytes=67221 mismatches=%u\n",
+                          MsAfter512, AppMsAfter512, TotalFuncs, TotalPreOk, PrePct,
+                          AppPre512, AppTot512, Nat512Funcs, Nat512Runs, MsAdvOk512,
+                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
+
+              // H3 W513: MemSet shape audit + truly-transient 1-shot execution benchmark
+              // (validate -> single execute -> discard, zero persistent install / sidecar).
+              std::printf("[AUDIT-W513-MEMSET] total=%u app=%u ops=%u const_le16=%u const_gt16=%u dyn=%u has_prefix=%u w1=%u w2=%u w4=%u w8=%u\n",
+                          Ms513Total, Ms513App, Ms513Ops, Ms513ConstLe16, Ms513ConstGt16,
+                          Ms513Dyn, Ms513Prefix, Ms513W1, Ms513W2, Ms513W4, Ms513W8);
+              uint64_t OneShotValNs = 0u, OneShotExecNs = 0u;
+              uint32_t OneShotCnt = 0u, OneShotOk = 0u;
+              uint32_t OneShotStatusHist[64]{};
+              {
+                const size_t Limit = std::min<size_t>(AllBlobs511.size(), 4001u);
+                const ExecState S0 = MakeSandState(0u);
+                for (size_t i = 0u; i < Limit; ++i) {
+                  const auto& B = AllBlobs511[i];
+                  uint8_t Meta = 0u; uint32_t Vst = 0u;
+                  const auto Tv0 = std::chrono::steady_clock::now();
+                  const int Vok = WafexColdIR2BValidateBlob(B.CirBytes.data(), B.CirBytes.size(), &Meta, &Vst);
+                  const auto Tv1 = std::chrono::steady_clock::now();
+                  OneShotValNs += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Tv1 - Tv0).count());
+                  if (Vok != 1) continue;
+                  uint8_t Fr[SnapshotFrameSize]{};
+                  Wr64(Fr + SnapshotRip, B.EntryPC);
+                  for (size_t r = 0u; r < 16u; ++r) Wr64(Fr + SnapshotGpr + r * 8u, S0.Gpr[r]);
+                  Wr32(Fr + static_cast<size_t>(SnapshotFlags) + static_cast<size_t>(FEXCore::X86State::RFLAG_NZCV_LOC), S0.Nzcv);
+                  Wr32(Fr + SnapshotParity, S0.PfRaw);
+                  Wr32(Fr + SnapshotAux, S0.AfRaw);
+                  Fr[SnapshotFlags + 10] = S0.DfRaw;
+                  for (size_t x = 0u; x < 16u; ++x) std::memcpy(Fr + SnapshotXmm + x * 16u, S0.Xmm[x].data(), 16u);
+                  PreMem.Reset(0u);
+                  WafexColdIR2BResult R{};
+                  const auto Te0 = std::chrono::steady_clock::now();
+                  const int Eok = WafexColdIR2BExecuteValidated(Fr, sizeof(Fr), B.CirBytes.data(), B.CirBytes.size(), Meta, 64u, &PreOps, &R);
+                  const auto Te1 = std::chrono::steady_clock::now();
+                  OneShotExecNs += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Te1 - Te0).count());
+                  ++OneShotCnt;
+                  if (Eok == 1 && R.status == WAFEX_CIR3_OK) ++OneShotOk;
+                  else if (R.status < 64u) ++OneShotStatusHist[R.status];
+                  else ++OneShotStatusHist[63u];
+                }
+              }
+              const double AvgExpUs = (TotalPreOk > 0u) ? (static_cast<double>(TotalPreExportNs513) / (1000.0 * TotalPreOk)) : 0.0;
+              const double AvgValUs = (OneShotCnt > 0u) ? (static_cast<double>(OneShotValNs) / (1000.0 * OneShotCnt)) : 0.0;
+              const double AvgExecUs = (OneShotCnt > 0u) ? (static_cast<double>(OneShotExecNs) / (1000.0 * OneShotCnt)) : 0.0;
+              std::printf("[PASS] H3 W513 TransientOneShotAndMemSetAudit: blobs=%u ok=%u avg_export_us=%.2f avg_val_us=%.3f avg_exec1_us=%.3f avg_1shot_total_us=%.2f prera_native_diff_funcs=%u prera_native_runs=%u prera_native_rip_funcs=%u memset_total=%u memset_const_le16=%u cir_info_static_ok=1 cir4_fp_rewrite_ok=1 mismatches=%u\n",
+                          OneShotCnt, OneShotOk, AvgExpUs, AvgValUs, AvgExecUs, (AvgExpUs + AvgValUs + AvgExecUs),
+                          Nat512Funcs, Nat512Runs, Nat512Rip, Ms513Total, Ms513ConstLe16,
+                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
+              const uint64_t SplitN = static_cast<uint64_t>(Split514.SingleCalls + Split514.Cir4Calls);
+              const double Denom = (SplitN > 0u) ? (1000.0 * static_cast<double>(SplitN)) : 1.0;
+              std::printf("[AUDIT-W514-EXPORT-SPLIT] calls=%llu single=%u cir4=%u setup_reset_us=%.2f pass1_lower_us=%.2f pass2_alias_dce_us=%.2f cir4_cfg_liveness_us=%.2f emit_serialize_us=%.2f sum_us=%.2f\n",
+                          (unsigned long long)SplitN, Split514.SingleCalls, Split514.Cir4Calls,
+                          static_cast<double>(Split514.SetupResetNs) / Denom,
+                          static_cast<double>(Split514.Pass1LowerNs) / Denom,
+                          static_cast<double>(Split514.Pass2AliasDceNs) / Denom,
+                          static_cast<double>(Split514.Cir4CfgLivenessNs) / Denom,
+                          static_cast<double>(Split514.EmitSerializeNs) / Denom,
+                          static_cast<double>(Split514.SetupResetNs + Split514.Pass1LowerNs + Split514.Pass2AliasDceNs + Split514.Cir4CfgLivenessNs + Split514.EmitSerializeNs) / Denom);
+              std::printf("[AUDIT-W514-1SHOT-EXIT] ok=%u non_ok=%u", OneShotOk, (OneShotCnt - OneShotOk));
+              for (uint32_t si = 0u; si < 64u; ++si) if (OneShotStatusHist[si]) std::printf(" st%u:%u", si, OneShotStatusHist[si]);
+              std::printf("\n");
+              std::printf("[AUDIT-W514-SKIPEXEC] total=%u", Nat512SkipExec);
+              for (uint32_t si = 0u; si < 64u; ++si) if (Nat512SkipExecHist[si]) std::printf(" st%u:%u", si, Nat512SkipExecHist[si]);
+              std::printf("\n");
+              const double W514NormPct = (kW509ExpBeforeRatio > 0.0) ? ((ExpAfterRatio / kW509ExpBeforeRatio - 1.0) * 100.0) : 0.0;
+              std::printf("[PASS] H3 W514 ExportSpeedAndTransientAudit: blobs=%u avg_export_us=%.2f avg_val_us=%.3f avg_exec1_us=%.3f avg_1shot_total_us=%.2f exp_ratio_before=%.4f exp_ratio_after=%.4f exp_norm_pct=%.2f cir_digest_match=%u prera_native_diff_funcs=%u prera_native_runs=%u mismatches=%u\n",
+                          OneShotCnt, AvgExpUs, AvgValUs, AvgExecUs, (AvgExpUs + AvgValUs + AvgExecUs),
+                          kW509ExpBeforeRatio, ExpAfterRatio, W514NormPct, DigestMatch,
+                          Nat512Funcs, Nat512Runs,
+                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
+              const double SetupUs515 = static_cast<double>(Split514.SetupResetNs) / Denom;
+              const double Pass1Us515 = static_cast<double>(Split514.Pass1LowerNs) / Denom;
+              const double SumUs515 = static_cast<double>(Split514.SetupResetNs + Split514.Pass1LowerNs + Split514.Pass2AliasDceNs + Split514.Cir4CfgLivenessNs + Split514.EmitSerializeNs) / Denom;
+              std::printf("[PASS] H3 W515 SetupAndPass1Opt: setup_before_us=2.41 setup_after_us=%.2f setup_pct=%.1f pass1_before_us=5.05 pass1_after_us=%.2f pass1_pct=%.1f sum_before_us=11.08 sum_after_us=%.2f sum_pct=%.1f avg_export_before_us=15.95 avg_export_after_us=%.2f avg_1shot_total_us=%.2f exp_norm_pct=%.2f cir_digest_match=%u prera_native_diff_funcs=%u mismatches=%u\n",
+                          SetupUs515, ((SetupUs515 / 2.41 - 1.0) * 100.0),
+                          Pass1Us515, ((Pass1Us515 / 5.05 - 1.0) * 100.0),
+                          SumUs515, ((SumUs515 / 11.08 - 1.0) * 100.0),
+                          AvgExpUs, (AvgExpUs + AvgValUs + AvgExecUs),
+                          W514NormPct, DigestMatch, Nat512Funcs,
+                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
+
+              // H3 W516: Audit FormContextAddress:56 + F80Cmp:53 + FCmp + LoadContext declines
+              std::printf("[AUDIT-W516-FCA-F80CMP] fca_funcs=%u fca_ops=%u fca_stride=1:%u,2:%u,4:%u,8:%u,16:%u,oth:%u fca_cons=ldctx:%u,stctx:%u,wvl:%u,ldmem:%u,stmem:%u,oth:%u f80cmp_funcs=%u f80cmp_ops=%u f80cmp_quiet=%u f80cmp_sig=%u f80cmp_with_fca=%u fcmp_decl=%u loadctx_decl=%u\n",
+                          W516FcaFuncs, W516FcaOps, W516FcaS1, W516FcaS2, W516FcaS4, W516FcaS8, W516FcaS16, W516FcaSOth,
+                          W516FcaLdCtx, W516FcaStCtx, W516FcaWvl, W516FcaLdMem, W516FcaStMem, W516FcaOth,
+                          W516F80Funcs, W516F80Ops, W516F80Quiet, W516F80Sig, W516F80HasFca,
+                          W516FCmpDecl, W516LoadCtxDecl);
+
             }
             std::fflush(stdout);
           }
