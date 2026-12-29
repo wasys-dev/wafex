@@ -4,7 +4,7 @@
 // an ordinary B compilation. Requires the snapshot compiler's memory64 host.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {createSnapshotCompiler} from '../runtime/snapshot-compiler.mjs';
+import {createSnapshotCompiler, createSnapshotCompilerAsync, createSnapshotImports} from '../runtime/snapshot-compiler.mjs';
 import {instantiateMemoryBlock} from '../runtime/snapshot-block.mjs';
 import {canReuseLinkedGuestPC} from '../runtime/linked-guest-pc.mjs';
 
@@ -162,4 +162,32 @@ try {
   linked.close();
   assert.equal(linked.linkedReuseStats.bytes, 0);
   assert.equal(linked.linkedReuseStats.entries, 0);
+}
+
+// Exercise the actual host callback, including the copy from shared memory
+// and the decoded extent consumed by the Linux adapter.
+const browser = await createSnapshotCompilerAsync(new WebAssembly.Module(readFileSync(process.argv[2])),
+  {...compilerOptions, linkedBlockReuse:true, collectMarkers:false});
+try {
+  const memory = new WebAssembly.Memory({initial:1, maximum:1, shared:true});
+  const imports = createSnapshotImports(browser, () => memory);
+  const snapshot = Uint8Array.of(0x48,0x89,0xd8);
+  const run = (pc) => {
+    new Uint8Array(memory.buffer,128,snapshot.length).set(snapshot);
+    const size=imports.compile_snapshot(pc,128n,snapshot.length,32n,256n,65000,1);
+    assert(size>8);
+    assert.equal(new DataView(memory.buffer).getUint32(32,true),1);
+    assert.equal(imports.take_consumed_bytes(),3);
+    return new Uint8Array(memory.buffer,256,size).slice();
+  };
+  const original=run(a);
+  assert.deepEqual(run(b),original);
+  assert.equal(browser.linkedReuseStats.hits,1);
+  snapshot[2]=0xc8;
+  assert.notDeepEqual(run(b),original);
+  assert.equal(browser.linkedReuseStats.hits,1);
+  console.log('LINKED_ASYNC_IMPORT_OK', JSON.stringify(browser.linkedReuseStats));
+} finally {
+  browser.close();
+  assert.equal(browser.linkedReuseStats.bytes,0);
 }
