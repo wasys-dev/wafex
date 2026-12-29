@@ -967,12 +967,12 @@ struct GuestIRCompiler::Impl {
         ++Reuse.Decodes;
         Reuse.FrontendMs += ReuseMsSince(ReuseFe0);
         if (Reuse.Write && Thread->FrontendDecoder) {
+          const FrontendPCRebindPolicy DPol {true, EnableMultiblock, false};
+          const auto DRep = AnalyzeFrontendPCRebindabilityWithPolicy(*Generated.IRView, Region.EntryPC, DPol);
+          if (DRep.Rebindable) {
+            ++Reuse.DiagMaskNonZero;
+          }
           if (!Reuse.StatsPath.empty()) {
-            const FrontendPCRebindPolicy DPol {true, EnableMultiblock, false};
-            const auto DRep = AnalyzeFrontendPCRebindabilityWithPolicy(*Generated.IRView, Region.EntryPC, DPol);
-            if (DRep.Rebindable) {
-              ++Reuse.DiagMaskNonZero;
-            }
             if (!Reuse.DiagRejHist.empty()) { Reuse.DiagRejHist += ","; }
             Reuse.DiagRejHist += std::to_string(static_cast<int>(DRep.RejectReason)) +
                                  ":c" + std::to_string(DRep.NumCallExits) +
@@ -981,30 +981,36 @@ struct GuestIRCompiler::Impl {
                                  ":d" + std::to_string(DRep.NumDirectExitTargets) +
                                  ":e" + std::to_string(DRep.NumEntrypointOffsets);
           }
-          const auto Sp = ComputeExactDecodedPageSpans(
-              Thread->FrontendDecoder.get(), ReuseP1, 4096U, ReuseHasP2,
-              ReuseHasP2 ? (ReuseP1 + 4096ULL) : 0ULL, ReuseHasP2 ? 4096U : 0U, false);
-          bool Stored = false;
-          if (Sp.Sound) {
-            ReuseKQ.ProvenPage1Offset = Sp.Page1Offset;
-            ReuseKQ.ProvenPage1SpanBytes = Sp.Page1SpanBytes;
-            if (ReuseHasP2) {
-              ReuseKQ.ProvenPage2Offset = Sp.Page2Offset;
-              ReuseKQ.ProvenPage2SpanBytes = Sp.Page2SpanBytes;
-            }
-            ColdFrontendSnapshotMeta MS {};
-            MS.DecodedInstructions = OutDecodedInsns;
-            MS.DecodedBytes = ReuseKQ.DecodedBytes;
-            MS.ExactExceptionBoundaryPC = Region.EntryPC + Sp.Page1SpanBytes;
-            MS.PageAuthFlags = ReuseKQ.PageAuthFlags;
-            MS.CodePageEpoch = ReuseKQ.CodePageEpoch;
-            MS.SessionId = ReuseKQ.SessionId;
-            Stored = Reuse.Session->RecordExactFrontendView(ReuseKQ, *Generated.IRView, MS);
-          }
-          if (Stored) {
-            ++Reuse.Recorded;
-          } else {
+          // Z3 W498: do not persist unrebindable entries into a cross-ASLR wire file
+          // (avoids exporting/importing dead bytes that can never match at another base).
+          if (!DRep.Rebindable) {
             ++Reuse.RecordRejects;
+          } else {
+            const auto Sp = ComputeExactDecodedPageSpans(
+                Thread->FrontendDecoder.get(), ReuseP1, 4096U, ReuseHasP2,
+                ReuseHasP2 ? (ReuseP1 + 4096ULL) : 0ULL, ReuseHasP2 ? 4096U : 0U, false);
+            bool Stored = false;
+            if (Sp.Sound) {
+              ReuseKQ.ProvenPage1Offset = Sp.Page1Offset;
+              ReuseKQ.ProvenPage1SpanBytes = Sp.Page1SpanBytes;
+              if (ReuseHasP2) {
+                ReuseKQ.ProvenPage2Offset = Sp.Page2Offset;
+                ReuseKQ.ProvenPage2SpanBytes = Sp.Page2SpanBytes;
+              }
+              ColdFrontendSnapshotMeta MS {};
+              MS.DecodedInstructions = OutDecodedInsns;
+              MS.DecodedBytes = ReuseKQ.DecodedBytes;
+              MS.ExactExceptionBoundaryPC = Region.EntryPC + Sp.Page1SpanBytes;
+              MS.PageAuthFlags = ReuseKQ.PageAuthFlags;
+              MS.CodePageEpoch = ReuseKQ.CodePageEpoch;
+              MS.SessionId = ReuseKQ.SessionId;
+              Stored = Reuse.Session->RecordExactFrontendView(ReuseKQ, *Generated.IRView, MS);
+            }
+            if (Stored) {
+              ++Reuse.Recorded;
+            } else {
+              ++Reuse.RecordRejects;
+            }
           }
         }
       }

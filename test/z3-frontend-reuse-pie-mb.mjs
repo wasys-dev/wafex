@@ -68,7 +68,7 @@ function generatePieSource() {
   uint32_t acc = ${k};
   switch ((x ^ y) & 3u) {
     case 0: acc += x ^ 0x${c1.toString(16)}u; break;
-    case 1: acc ^= (y * 13u) + 0x${c2.toString(16)}u; break;
+    case 1: acc ^= x + (y * 13u) + 0x${c2.toString(16)}u; break;
     case 2: acc = (x + y) * 0x9e37u; break;
     default: acc = ((x >> 4) | (y << 4)) ^ 0x${c1.toString(16)}u; break;
   }
