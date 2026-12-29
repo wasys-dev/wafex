@@ -247,7 +247,9 @@ int main() {
   static constexpr uint8_t kMovapsLoad[]  = {0x0fu, 0x28u, 0x07u, 0xebu, 0x20u};
   static constexpr uint8_t kMovapsStore[] = {0x0fu, 0x29u, 0x07u, 0xebu, 0x20u};
   static constexpr uint8_t kMovupsLoad[]  = {0x0fu, 0x10u, 0x07u, 0xebu, 0x20u};
+#if defined(ARCHITECTURE_wasm64)
   static constexpr uint8_t kMovapsRip[] = {0x0fu, 0x28u, 0x05u, 0x09u, 0x00u, 0x00u, 0x00u, 0xebu, 0x20u};
+#endif
 
   GuestIRCompiler Compiler;
   PostRAOracle Oracle;
@@ -349,7 +351,12 @@ int main() {
       std::memcpy(&Align, Res.PreRAPayloadBytes.data() + I + 8u, sizeof(Align));
       CHECK(Align == 16u);
     }
+#if defined(ARCHITECTURE_wasm64)
     CHECK(Checks == (RequireAlign ? 1u : 0u));
+#else
+    // FEX emits WasmCheckAlignment only for the wasm64 target.
+    CHECK(Checks == 0u);
+#endif
     const auto PostCir = Oracle.ExportPostRA(EntryPC, Len, 16u);
     MemState PreMem {0x60000000ULL, std::vector<uint8_t>(64u), Allowed, Allowed};
     for (size_t I = 0; I < PreMem.Data.size(); ++I) PreMem.Data[I] = static_cast<uint8_t>(0x80u + I);
@@ -392,12 +399,15 @@ int main() {
   };
   RunAlignedMove(false, true, true, 0u, WAFEX_CIR3_OK, 0x51010000ULL);
   RunAlignedMove(true, true, true, 0u, WAFEX_CIR3_OK, 0x51011000ULL);
+#if defined(ARCHITECTURE_wasm64)
   RunAlignedMove(false, true, false, 1u, WAFEX_CIR3_ERR_MEM_PROBE_FAULT, 0x51012000ULL);
   RunAlignedMove(true, true, false, 1u, WAFEX_CIR3_ERR_MEM_PROBE_FAULT, 0x51013000ULL);
+#endif
   RunAlignedMove(false, true, false, 0u, WAFEX_CIR3_ERR_MEM_READ_FAULT, 0x51014000ULL);
   RunAlignedMove(true, true, false, 0u, WAFEX_CIR3_ERR_MEM_PROBE_FAULT, 0x51015000ULL);
   RunAlignedMove(false, false, true, 1u, WAFEX_CIR3_OK, 0x51016000ULL);
 
+#if defined(ARCHITECTURE_wasm64)
   // A PC-relative constant folded by the alignment check cannot retain a
   // relocation proof for that check. Recompile at a differently aligned PC.
   {
@@ -430,6 +440,8 @@ int main() {
       CHECK(Misaligned.Telemetry.PostRA && !Misaligned.PreRARejectReason.empty());
     }
   }
+
+#endif
 
   // Part 2: Real Pre-RA Declines -> Same-IR Single-RA Fallback (RARunCount == 1, FrontendDecodeCount == 1)
   auto RunDecline = [&](const char* Name, const uint8_t* Code, size_t Len, uint64_t EntryPC) {
