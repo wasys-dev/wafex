@@ -27,6 +27,8 @@ if (!wasmPath) {
   let compactProtocolAvailable=false;
   const countOnly=createSnapshotCompiler(module,{dispatch:true,memoryProvider:'external',externalProfile:'general',collectMarkers:false,
     onReady(exports) {
+      assert.equal(typeof exports.__wasm_brk_update, 'function',
+        'standalone compiler needs the SDK heap reservation callback after export stripping');
       compileExportArity=exports.WafexCompileSnapshot.length;
       compactProtocolAvailable=compileExportArity===1;
     }});
