@@ -920,3 +920,57 @@ for (const shortBlocks of [false, true]) {
   });
   assert.equal(snapshot.missBreakdownEnabled, true);
 }
+
+// Expanded single-page entries may share contained spans, but each PC still
+// compiles and validates independently. Keep the original backing charged
+// after its owner changes while a dependent still refers to it.
+{
+  const m = new WebAssembly.Memory({initial:2, maximum:4});
+  const mock = mockImports(m);
+  const {imports, snapshot} = createLinkedMemo(mock.imports, () => m, {expanded:true});
+  const base = 0x800800n, ptr = 0x2000;
+  const input = new Uint8Array(m.buffer, ptr, 2048);
+  for (let i = 0; i < input.length; ++i) input[i] = (i * 17 + (i >>> 5)) & 0x7f;
+  const run = (offset, length) =>
+    imports.compile_snapshot(base + BigInt(offset), ptr + offset, length, COUNT, OUTPUT, 64, 8);
+  const moduleBytes = MODULE.byteLength;
+
+  assert.equal(run(0, 2048), moduleBytes);
+  assert.equal(run(512, 1536), moduleBytes);
+  assert.equal(run(1024, 1024), moduleBytes);
+  assert.equal(mock.compiles, 3, 'different PCs have independent modules');
+  assert.equal(snapshot.bytes, 2048 + 3 * moduleBytes);
+  assert.equal(snapshot.overlapSavedBytes, 1536 + 1024);
+  assert.equal(snapshot.sharedInputBytes, 0);
+  assert.equal(run(512, 1536), moduleBytes);
+  assert.equal(mock.compiles, 3);
+
+  input[700] ^= 0x40;
+  assert.equal(run(512, 1536), moduleBytes);
+  assert.equal(mock.compiles, 4, 'SMC in the contained span recompiles');
+  assert.equal(snapshot.jitMissInputChanged, 1);
+  assert.equal(snapshot.overlapSavedBytes, 1024);
+  assert.equal(snapshot.bytes, 2048 + 1536 + 3 * moduleBytes);
+
+  assert.equal(run(0, 2048), moduleBytes);
+  assert.equal(mock.compiles, 5, 'the original owner also detects the change');
+  assert.equal(snapshot.bytes, 2 * 2048 + 1536 + 3 * moduleBytes,
+    'the old backing remains fully charged for the last dependent');
+  assert.equal(snapshot.overlapSavedBytes, 1024);
+  assert.equal(run(1024, 1024), moduleBytes);
+  assert.equal(mock.compiles, 5, 'the remaining dependent still sees its immutable bytes');
+
+  input[1500] ^= 0x40;
+  assert.equal(run(1024, 1024), moduleBytes);
+  assert.equal(mock.compiles, 6);
+  assert.equal(snapshot.bytes, 2048 + 1536 + 1024 + 3 * moduleBytes,
+    'the old backing is released with its last dependent');
+  assert.equal(snapshot.overlapSavedBytes, 0);
+  snapshot.clear();
+  assert.equal(snapshot.bytes, 0);
+  assert.equal(snapshot.overlapSavedBytes, 0);
+  assert.equal(run(0, 2048), moduleBytes);
+  assert.equal(run(512, 1536), moduleBytes);
+  assert.equal(snapshot.overlapSavedBytes, 1536, 'sharing works after clear');
+  snapshot.clear();
+}

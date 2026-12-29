@@ -145,6 +145,10 @@ export function createLinkedMemo(imports, getMemory, {
   // Ordinary single-page entries keep their existing storage and hit path.
   const sharedInputs = branchHints ? new Map() : null;
   let sharedInputBytes = 0;
+  // Adjacent entry points often stage overlapping suffixes of a code page.
+  // Index only one existing immutable span, never read ahead in guest memory.
+  const singleSpans = expanded ? new Map() : null;
+  let overlapSavedBytes = 0;
   let cacheGeneration = 0;
   let hits = 0;
   let misses = 0;
@@ -369,6 +373,35 @@ export function createLinkedMemo(imports, getMemory, {
     payloadBytes -= slot.bytes.byteLength;
   }
 
+  function retainSingle(pc, bytes) {
+    const page = Number(pc) - (Number(pc) & (PAGE_SIZE - 1));
+    const slot = singleSpans.get(page);
+    if (slot) {
+      const start = Number(pc) - slot.start;
+      if (start > 0 && start + bytes.length <= slot.bytes.length) {
+        const view = slot.bytes.subarray(start, start + bytes.length);
+        if (sameBytes(view, bytes)) {
+          ++slot.refs;
+          overlapSavedBytes += bytes.length;
+          return {slot, bytes:view};
+        }
+      }
+    }
+    const owner = {page, start:Number(pc), bytes, refs:1};
+    singleSpans.set(page, owner);
+    payloadBytes += bytes.byteLength;
+    return {slot:owner, bytes};
+  }
+
+  function releaseSingle(slot, bytes) {
+    if (bytes !== slot.bytes) overlapSavedBytes -= bytes.byteLength;
+    if (--slot.refs) return;
+    if (singleSpans.get(slot.page) === slot) singleSpans.delete(slot.page);
+    // Even after eviction of the original PC, a subarray keeps the entire
+    // allocation alive. Release its charge only with the last such view.
+    payloadBytes -= slot.bytes.byteLength;
+  }
+
   function snapshotTarget(context) {
     const slot = targetPages.get(context.pageBase);
     if (slot && equalViewToCopy(context.page, slot.bytes)) return slot;
@@ -394,6 +427,7 @@ export function createLinkedMemo(imports, getMemory, {
     entry.next = null;
     payloadBytes -= entry.payloadBytes;
     if (entry.inputSlot) releaseInput(entry.inputSlot);
+    if (entry.singleSlot) releaseSingle(entry.singleSlot, entry.input);
     if (entry.kind === 'two-page') {
       --twoPageEntryCount;
       releaseTarget(entry.pageBase, entry.target);
@@ -486,14 +520,17 @@ export function createLinkedMemo(imports, getMemory, {
   function insertEntry(key, kind, context, inputCopy, wasmBytes, decoded, consumed,
                        twoPageContext = null, target = null, requestedPage = null) {
     const shareInput = sharedInputs && (kind === 'branch-hint' || kind === 'two-page');
-    const payload = (shareInput ? 0 : inputCopy.byteLength) + wasmBytes.byteLength +
+    const shareSingle = singleSpans && kind === 'single' && inputCopy.byteLength >= 512;
+    const payload = (shareInput || shareSingle ? 0 : inputCopy.byteLength) + wasmBytes.byteLength +
       (requestedPage !== null ? 8 : 0);
-    if (payload + (shareInput ? inputCopy.byteLength : 0) +
+    if (payload + (shareInput || shareSingle ? inputCopy.byteLength : 0) +
         (target?.bytes.byteLength ?? 0) > maxPayloadBytes) return;
 
     // Pin before replacement or eviction, which can remove the last other
     // reference. A failed compiler call never publishes or charges a slot.
     const inputSlot = shareInput ? retainInput(context, inputCopy) : null;
+    const single = shareSingle ? retainSingle(context.pc, inputCopy) : null;
+    if (single) inputCopy = single.bytes;
     // A compiler may reenter and clear the cache after snapshotTarget.
     if (target && target.generation !== cacheGeneration) {
       target.refs = 0;
@@ -509,6 +546,7 @@ export function createLinkedMemo(imports, getMemory, {
       if (!evictOldest()) {
         if (target) releaseTarget(twoPageContext.pageBase, target);
         if (inputSlot) releaseInput(inputSlot);
+        if (single) releaseSingle(single.slot, inputCopy);
         return;
       }
     }
@@ -523,6 +561,7 @@ export function createLinkedMemo(imports, getMemory, {
       limit: context.limit,
       pages: context.pages,
       ...(inputSlot ? {inputSlot} : {}),
+      ...(single ? {singleSlot:single.slot} : {}),
       ...(twoPageContext ? {
         pageBase: twoPageContext.pageBase,
         pageLength: twoPageContext.pageLength,
@@ -711,6 +750,9 @@ export function createLinkedMemo(imports, getMemory, {
     get twoPageEntries() { return twoPageEntryCount; },
     get sharedPageBytes() { return (twoPageEntryCount - ownedPages) * TWO_PAGE_BYTES; },
     get sharedInputBytes() { return sharedInputBytes; },
+    // Counts live subarray lengths. The bytes counter includes the full
+    // backing store, even if the original entry has since been evicted.
+    get overlapSavedBytes() { return overlapSavedBytes; },
     get twoPageHits() { return twoPageHits; },
     get twoPageMisses() { return twoPageMisses; },
     get twoPageBypasses() { return twoPageBypasses; },
@@ -736,6 +778,8 @@ export function createLinkedMemo(imports, getMemory, {
       entries.clear();
       targetPages?.clear();
       sharedInputs?.clear();
+      singleSpans?.clear();
+      overlapSavedBytes = 0;
       ++cacheGeneration;
       sharedInputBytes = 0;
       ownedPages = 0;

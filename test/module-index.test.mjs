@@ -96,6 +96,38 @@ test('sample collisions use a full key while retaining exact bytes and LRU', () 
   assert.equal(cache.lookup(bytes(33)).module, undefined);
 });
 
+test('ambiguous discriminator slots fall back and become usable after eviction', () => {
+  const cache = createBoundedModuleReuse({maxEntries:3, maxBytes:3072, maxSingleBytes:1024});
+  const bytes = (x, y) => {
+    const block = new Uint8Array(1024);
+    const words = new Uint32Array(block.buffer);
+    words[1] = x;
+    words[2] = y;
+    return block;
+  };
+  const a = bytes(1, 1), b = bytes(2, 1), c = bytes(1, 2), missing = bytes(1, 3);
+  for (const [input, id] of [[a, 'a'], [b, 'b'], [c, 'c']])
+    assert(cache.publish(cache.lookup(input), {id}));
+  for (const [input, id] of [[a, 'a'], [c, 'c'], [b, 'b'], [a, 'a']])
+    assert.equal(cache.lookup(input).module.id, id);
+  const ambiguous = cache.snapshot();
+  assert.equal(cache.lookup(missing).module, undefined);
+  assert.equal(cache.snapshot().fullComparisons - ambiguous.fullComparisons, 0,
+    'an ambiguous word goes straight to the full key');
+  const other = new Uint8Array(1024);
+  other[0] = 1;
+  assert(cache.publish(cache.lookup(other), {id:'other'})); // Evict c.
+  const unique = cache.snapshot();
+  assert.equal(cache.lookup(missing).module, undefined);
+  assert.equal(cache.snapshot().fullComparisons - unique.fullComparisons, 1,
+    'the remaining word candidate is checked, then the full key is used');
+  assert.equal(cache.lookup(a).module.id, 'a');
+  assert.equal(cache.lookup(b).module.id, 'b');
+  assert.equal(cache.lookup(c).module, undefined);
+  cache.clear();
+  assert.equal(cache.lookup(a).module, undefined);
+});
+
 test('unaligned and shared inputs retain private miss snapshots', () => {
   const cache = createBoundedModuleReuse({maxSingleBytes:1027});
   for (const buffer of [new ArrayBuffer(1030), new SharedArrayBuffer(1030)]) {
