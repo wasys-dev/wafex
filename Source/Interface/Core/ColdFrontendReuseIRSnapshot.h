@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <new>
 #include <optional>
@@ -709,6 +710,46 @@ public:
   // RawFast and HuffmanOnly enable kPortableFlagParallelHash4 automatically (Z3 W482).
   void SetEnableParallelChecksum(bool Enable) noexcept { EnableParallelChecksum_ = Enable; }
   [[nodiscard]] bool GetEnableParallelChecksum() const noexcept { return EnableParallelChecksum_; }
+  // Fast MIT-clean 64-bit word-wide internal prefix hash (in-RAM index & bloom ONLY;
+  // NEVER used for wire checksums — Z3 W489). Shared by RawTierHash and HashPrefixBytes64.
+  [[nodiscard]] static uint64_t FastPrefixHash64(const uint8_t* Bytes, size_t Len) noexcept {
+    constexpr uint64_t kMulA = 0x9e3779b97f4a7c55ULL;
+    constexpr uint64_t kMulB = 0xbf58476d1ce4e5b9ULL;
+    if (Len == 16U) {
+      uint64_t Lo = 0ULL, Hi = 0ULL;
+      std::memcpy(&Lo, Bytes, 8U);
+      std::memcpy(&Hi, Bytes + 8U, 8U);
+      uint64_t H = (Lo ^ (Hi * kMulB)) + 0x9e3779b97f4a7c15ULL;
+      H ^= H >> 30;
+      H *= kMulA;
+      H ^= H >> 27;
+      return H;
+    }
+    if (Len == 8U) {
+      uint64_t W = 0ULL;
+      std::memcpy(&W, Bytes, 8U);
+      uint64_t H = W + 0x517cc1b727220a95ULL;
+      H ^= H >> 30;
+      H *= kMulA;
+      H ^= H >> 27;
+      return H;
+    }
+    if (Len == 4U) {
+      uint32_t W = 0U;
+      std::memcpy(&W, Bytes, 4U);
+      uint64_t H = static_cast<uint64_t>(W) + 0x94d049bb133111ebULL;
+      H ^= H >> 30;
+      H *= kMulA;
+      H ^= H >> 27;
+      return H;
+    }
+    uint64_t H = 0xcbf29ce484222325ULL;
+    for (size_t I = 0U; I < Len; ++I) {
+      H ^= static_cast<uint64_t>(Bytes[I]);
+      H *= 0x100000001b3ULL;
+    }
+    return H;
+  }
   // Opt-in (default false) per-phase timing breakdown for TryReuseByContentBlindDifferentPCView (Z3 W487).
   void SetEnableRebindAudit(bool Enable) noexcept { EnableRebindAudit_ = Enable; }
   [[nodiscard]] bool GetEnableRebindAudit() const noexcept { return EnableRebindAudit_; }
@@ -898,16 +939,11 @@ private:
     return ((Bloom[B1 >> 6] >> (B1 & 63U)) & 1ULL) != 0ULL &&
            ((Bloom[B2 >> 6] >> (B2 & 63U)) & 1ULL) != 0ULL;
   }
-  static constexpr uint64_t RawTierHash(const uint8_t* Bytes, size_t Len) noexcept {
-    uint64_t H = 0xcbf29ce484222325ULL;
-    for (size_t I = 0U; I < Len; ++I) {
-      H ^= static_cast<uint64_t>(Bytes[I]);
-      H *= 0x100000001b3ULL;
-    }
-    return H;
+  static uint64_t RawTierHash(const uint8_t* Bytes, size_t Len) noexcept {
+    return FastPrefixHash64(Bytes, Len);
   }
-  static constexpr uint32_t RawTierBloomBit(const uint8_t* Bytes, size_t Len) noexcept {
-    return static_cast<uint32_t>((RawTierHash(Bytes, Len) >> 52) & 4095U);
+  static uint32_t RawTierBloomBit(const uint8_t* Bytes, size_t Len) noexcept {
+    return static_cast<uint32_t>((FastPrefixHash64(Bytes, Len) >> 52) & 4095U);
   }
   uint64_t PcBloom_[ColdFrontendReuseCache::kPcBloomWords] {}; // 16384-bit (2 KiB) PC bloom filter.
   uint64_t PageBloom_[4] {};                                   // 256-bit 4 KiB page bloom filter.

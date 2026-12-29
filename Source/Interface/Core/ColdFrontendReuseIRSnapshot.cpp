@@ -688,75 +688,55 @@ size_t TierPrefixLen(uint8_t Tier) noexcept {
 }
 
 uint64_t HashPrefixBytes64(const uint8_t* Ptr, size_t Len) noexcept {
-  uint64_t H = 0xcbf29ce484222325ULL;
-  for (size_t I = 0U; I < Len; ++I) {
-    H ^= static_cast<uint64_t>(Ptr[I]);
-    H *= 0x100000001b3ULL;
+  return ColdProbeFallbackReuseSession::FastPrefixHash64(Ptr, Len);
+}
+
+// Fast packed mode-hash replacing 10 serial MixContentU64 calls (in-RAM index ONLY — Z3 W489).
+template <typename KeyT>
+uint64_t ComputeTierPrefixModeHashPacked(uint8_t Tier,
+                                         uint64_t PrefixBytesHash,
+                                         const KeyT& K) noexcept {
+  const uint32_t EffBudget =
+      (K.SnapshotLimitDowngradedFrom != 0U) ? K.SnapshotLimitDowngradedFrom : K.MaxInstructions;
+  const uint64_t Flags =
+      (K.Compat32 ? (1ULL << 0) : 0ULL) |
+      (K.EnableMultiblock ? (1ULL << 1) : 0ULL) |
+      (K.EnableTailChaining ? (1ULL << 2) : 0ULL) |
+      (K.HoistFastMemHelpers ? (1ULL << 3) : 0ULL) |
+      (K.ElideStraightlineBudgetCheck ? (1ULL << 4) : 0ULL) |
+      (K.InlineExternalTLB ? (1ULL << 5) : 0ULL) |
+      (K.ReadOnlyMemory ? (1ULL << 6) : 0ULL) |
+      (K.TrapFlagOrSingleStep ? (1ULL << 7) : 0ULL) |
+      (K.HasPage2 ? (1ULL << 8) : 0ULL);
+  const uint64_t MetaPacked =
+      static_cast<uint64_t>(Tier) |
+      (static_cast<uint64_t>(K.GuestArch) << 8) |
+      (static_cast<uint64_t>(K.AddressMode) << 16) |
+      (static_cast<uint64_t>(K.DispatchMode) << 24) |
+      (static_cast<uint64_t>(static_cast<uint8_t>(K.RegionKind)) << 32) |
+      (Flags << 40);
+  uint64_t H = PrefixBytesHash ^ (MetaPacked * 0xbf58476d1ce4e5b9ULL);
+  H ^= (static_cast<uint64_t>(EffBudget) * 0x9e3779b97f4a7c55ULL);
+  // Z3 W474: HasPage2 entries strictly require identical EntryPC & 4095ULL.
+  if (K.HasPage2) {
+    H ^= (K.EntryPC & 4095ULL) * 0x94d049bb133111ebULL;
   }
+  H ^= H >> 31;
+  H *= 0xd6e8feb86659fd93ULL;
+  H ^= H >> 29;
   return H;
 }
 
 uint64_t ComputeTierPrefixModeHash(uint8_t Tier,
                                    uint64_t PrefixBytesHash,
                                    const ColdFrontendReuseKey& K) noexcept {
-  uint64_t H = 0xcbf29ce484222325ULL;
-  H = MixContentU64(H, Tier);
-  H = MixContentU64(H, PrefixBytesHash);
-  H = MixContentU64(H, static_cast<uint64_t>(K.GuestArch));
-  H = MixContentU64(H, static_cast<uint64_t>(K.AddressMode));
-  H = MixContentU64(H, static_cast<uint64_t>(K.DispatchMode));
-  H = MixContentU64(H, static_cast<uint64_t>(K.RegionKind));
-  const uint32_t EffBudget =
-      (K.SnapshotLimitDowngradedFrom != 0U) ? K.SnapshotLimitDowngradedFrom : K.MaxInstructions;
-  H = MixContentU64(H, static_cast<uint64_t>(EffBudget));
-  const uint64_t Flags =
-      (K.Compat32 ? (1ULL << 0) : 0ULL) |
-      (K.EnableMultiblock ? (1ULL << 1) : 0ULL) |
-      (K.EnableTailChaining ? (1ULL << 2) : 0ULL) |
-      (K.HoistFastMemHelpers ? (1ULL << 3) : 0ULL) |
-      (K.ElideStraightlineBudgetCheck ? (1ULL << 4) : 0ULL) |
-      (K.InlineExternalTLB ? (1ULL << 5) : 0ULL) |
-      (K.ReadOnlyMemory ? (1ULL << 6) : 0ULL) |
-      (K.TrapFlagOrSingleStep ? (1ULL << 7) : 0ULL) |
-      (K.HasPage2 ? (1ULL << 8) : 0ULL);
-  H = MixContentU64(H, Flags);
-  // Z3 W474: HasPage2 entries strictly require identical EntryPC & 4095ULL in both
-  // TryReuseByContentBlindDifferentPCView and PeekRequiredBranchPagePC. Mixing it here
-  // eliminates cross-page-offset prologue collision storms (e.g. endbr64/push rbp) in O(1).
-  if (K.HasPage2) {
-    H = MixContentU64(H, K.EntryPC & 4095ULL);
-  }
-  return H;
+  return ComputeTierPrefixModeHashPacked(Tier, PrefixBytesHash, K);
 }
 
 uint64_t ComputeTierPrefixModeHashView(uint8_t Tier,
                                        uint64_t PrefixBytesHash,
                                        const ColdFrontendReuseKeyView& K) noexcept {
-  uint64_t H = 0xcbf29ce484222325ULL;
-  H = MixContentU64(H, Tier);
-  H = MixContentU64(H, PrefixBytesHash);
-  H = MixContentU64(H, static_cast<uint64_t>(K.GuestArch));
-  H = MixContentU64(H, static_cast<uint64_t>(K.AddressMode));
-  H = MixContentU64(H, static_cast<uint64_t>(K.DispatchMode));
-  H = MixContentU64(H, static_cast<uint64_t>(K.RegionKind));
-  const uint32_t EffBudget =
-      (K.SnapshotLimitDowngradedFrom != 0U) ? K.SnapshotLimitDowngradedFrom : K.MaxInstructions;
-  H = MixContentU64(H, static_cast<uint64_t>(EffBudget));
-  const uint64_t Flags =
-      (K.Compat32 ? (1ULL << 0) : 0ULL) |
-      (K.EnableMultiblock ? (1ULL << 1) : 0ULL) |
-      (K.EnableTailChaining ? (1ULL << 2) : 0ULL) |
-      (K.HoistFastMemHelpers ? (1ULL << 3) : 0ULL) |
-      (K.ElideStraightlineBudgetCheck ? (1ULL << 4) : 0ULL) |
-      (K.InlineExternalTLB ? (1ULL << 5) : 0ULL) |
-      (K.ReadOnlyMemory ? (1ULL << 6) : 0ULL) |
-      (K.TrapFlagOrSingleStep ? (1ULL << 7) : 0ULL) |
-      (K.HasPage2 ? (1ULL << 8) : 0ULL);
-  H = MixContentU64(H, Flags);
-  if (K.HasPage2) {
-    H = MixContentU64(H, K.EntryPC & 4095ULL);
-  }
-  return H;
+  return ComputeTierPrefixModeHashPacked(Tier, PrefixBytesHash, K);
 }
 
 inline uint32_t RawTierBloomBitFromHash(uint64_t BytesHash) noexcept {
@@ -4442,6 +4422,22 @@ size_t CompressLZ77WireFast(const uint8_t* Src, size_t SrcLen, uint8_t* OutBuf) 
 //  - CopyLZMatchExact: writes EXACTLY MatchLen bytes (zero slack past MatchLen).
 inline void CopyLZMatchFast16(uint8_t* OutPtr, size_t Dist, size_t MatchLen) noexcept {
   const uint8_t* Src = OutPtr - Dist;
+  if (Dist >= 32U && MatchLen > 32U) {
+    // Non-overlapping 32B wild-copy fast path (exact bounds <= MatchLen — Z3 W489).
+    size_t K = 0U;
+    while (K + 32U <= MatchLen) {
+      std::memcpy(OutPtr + K, Src + K, 32U);
+      K += 32U;
+    }
+    if (K + 16U <= MatchLen) {
+      std::memcpy(OutPtr + K, Src + K, 16U);
+      K += 16U;
+    }
+    if (K < MatchLen) {
+      std::memcpy(OutPtr + MatchLen - 16U, Src + MatchLen - 16U, 16U);
+    }
+    return;
+  }
   if (Dist >= 16U) {
     if (MatchLen <= 16U) {
       std::memcpy(OutPtr, Src, 16U);
@@ -4462,7 +4458,33 @@ inline void CopyLZMatchFast16(uint8_t* OutPtr, size_t Dist, size_t MatchLen) noe
     }
     return;
   }
-  if (Dist >= 8U) {
+  if (Dist == 8U) {
+    // Register-broadcast 64-bit fill avoids store-to-load stalls on Src (Z3 W489).
+    uint64_t Pat = 0ULL;
+    std::memcpy(&Pat, Src, 8U);
+    if (MatchLen <= 16U) {
+      std::memcpy(OutPtr, &Pat, 8U);
+      if (MatchLen > 8U) {
+        std::memcpy(OutPtr + 8U, &Pat, 8U);
+      }
+      return;
+    }
+    size_t K = 0U;
+    while (K + 16U <= MatchLen) {
+      std::memcpy(OutPtr + K, &Pat, 8U);
+      std::memcpy(OutPtr + K + 8U, &Pat, 8U);
+      K += 16U;
+    }
+    if (K + 8U <= MatchLen) {
+      std::memcpy(OutPtr + K, &Pat, 8U);
+      K += 8U;
+    }
+    if (K < MatchLen) {
+      std::memcpy(OutPtr + MatchLen - 8U, &Pat, 8U);
+    }
+    return;
+  }
+  if (Dist > 8U) {
     if (MatchLen <= 8U) {
       std::memcpy(OutPtr, Src, 8U);
       return;
@@ -4538,8 +4560,24 @@ inline void CopyLZMatchFast16(uint8_t* OutPtr, size_t Dist, size_t MatchLen) noe
     }
     return;
   }
-  // Dist == 3, 5, 6, 7: exact overlapping byte-by-byte copy.
-  for (size_t K = 0U; K < MatchLen; ++K) {
+  // Dist == 3, 5, 6, 7: periodic 8B/16B fill (zero byte-at-a-time loop — Z3 W489).
+  uint8_t T[16] {};
+  for (size_t I = 0U; I < Dist; ++I) {
+    T[I] = Src[I];
+  }
+  for (size_t I = Dist; I < 16U; ++I) {
+    T[I] = T[I - Dist];
+  }
+  if (MatchLen <= 16U) {
+    std::memcpy(OutPtr, T, 16U);
+    return;
+  }
+  size_t K = 0U;
+  while (K + 8U <= MatchLen) {
+    std::memcpy(OutPtr + K, T, 8U);
+    K += Dist;
+  }
+  for (; K < MatchLen; ++K) {
     OutPtr[K] = Src[K];
   }
 }
