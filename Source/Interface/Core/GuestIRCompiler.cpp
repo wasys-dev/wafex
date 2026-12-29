@@ -1377,36 +1377,8 @@ struct GuestIRCompiler::Impl {
                            Arch == FEXCore::GuestArch::X86_64);
       }
 #if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
-      if (SnapReuseEligible && !SnapReuseVerifyPending) {
-        ++g_snap_reuse.Decodes;
-        if (g_snap_reuse.Write && Thread->FrontendDecoder && !snapshot_has_page2()) {
-          const FrontendPCRebindPolicy DPol {true, true, g_snap_reuse.AllowSyscall};
-          const auto DRep = AnalyzeFrontendPCRebindabilityWithPolicy(*Generated.IRView, Region.EntryPC, DPol);
-          const uint32_t RCode = static_cast<uint32_t>(DRep.RejectReason);
-          if (RCode < 32U) ++g_snap_reuse.DiagRejCounts[RCode];
-          if (!DRep.Rebindable) {
-            ++g_snap_reuse.RecordRejects;
-          } else {
-            const auto Sp = ComputeExactDecodedPageSpans(
-                Thread->FrontendDecoder.get(), Region.BasePC, Region.CodeSize, false, 0ULL, 0U, false);
-            bool Stored = false;
-            if (Sp.Sound) {
-              SnapReuseKQ.ProvenPage1Offset = Sp.Page1Offset;
-              SnapReuseKQ.ProvenPage1SpanBytes = Sp.Page1SpanBytes;
-              ColdFrontendSnapshotMeta MS {};
-              MS.DecodedInstructions = OutDecodedInsns;
-              MS.DecodedBytes = SnapReuseKQ.DecodedBytes;
-              MS.ExactExceptionBoundaryPC = Region.EntryPC + Sp.Page1Offset + Sp.Page1SpanBytes;
-              MS.PageAuthFlags = SnapReuseKQ.PageAuthFlags;
-              MS.CodePageEpoch = SnapReuseKQ.CodePageEpoch;
-              MS.SessionId = SnapReuseKQ.SessionId;
-              Stored = g_snap_reuse.Session->RecordExactFrontendView(SnapReuseKQ, *Generated.IRView, MS);
-            }
-            if (Stored) ++g_snap_reuse.Recorded;
-            else ++g_snap_reuse.RecordRejects;
-          }
-        }
-      }
+      // Record ONLY after FindDirectCall has verified no unstaged cross-page
+      // branch target triggers status 5 (need_branch_page) — Z3 W500 soundness fix.
 #endif
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
       // Export while the post-allocation IR is alive. On rejection the very
@@ -1461,7 +1433,47 @@ struct GuestIRCompiler::Impl {
         if (CallSite->Instructions) {
           // An unstaged cross-page target needs Linux permission. Avoid
           // lowering a caller module that would be discarded on status 5.
-          if (snapshot_try_request_branch_page(CallSite->Target)) return false;
+          if (snapshot_try_request_branch_page(CallSite->Target)) {
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+            if (SnapReuseEligible) {
+              if (SnapReuseVerifyPending) ++g_snap_reuse.VerifyP2Aborts;
+              else ++g_snap_reuse.Status5Aborts;
+            }
+#endif
+            return false;
+          }
+        }
+      }
+#endif
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+      if (SnapReuseEligible && !SnapReuseVerifyPending) {
+        ++g_snap_reuse.Decodes;
+        if (g_snap_reuse.Write && Thread->FrontendDecoder && !snapshot_has_page2()) {
+          const FrontendPCRebindPolicy DPol {true, true, g_snap_reuse.AllowSyscall};
+          const auto DRep = AnalyzeFrontendPCRebindabilityWithPolicy(*Generated.IRView, Region.EntryPC, DPol);
+          const uint32_t RCode = static_cast<uint32_t>(DRep.RejectReason);
+          if (RCode < 32U) ++g_snap_reuse.DiagRejCounts[RCode];
+          if (!DRep.Rebindable) {
+            ++g_snap_reuse.RecordRejects;
+          } else {
+            const auto Sp = ComputeExactDecodedPageSpans(
+                Thread->FrontendDecoder.get(), Region.BasePC, Region.CodeSize, false, 0ULL, 0U, false);
+            bool Stored = false;
+            if (Sp.Sound) {
+              SnapReuseKQ.ProvenPage1Offset = Sp.Page1Offset;
+              SnapReuseKQ.ProvenPage1SpanBytes = Sp.Page1SpanBytes;
+              ColdFrontendSnapshotMeta MS {};
+              MS.DecodedInstructions = OutDecodedInsns;
+              MS.DecodedBytes = SnapReuseKQ.DecodedBytes;
+              MS.ExactExceptionBoundaryPC = Region.EntryPC + Sp.Page1Offset + Sp.Page1SpanBytes;
+              MS.PageAuthFlags = SnapReuseKQ.PageAuthFlags;
+              MS.CodePageEpoch = SnapReuseKQ.CodePageEpoch;
+              MS.SessionId = SnapReuseKQ.SessionId;
+              Stored = g_snap_reuse.Session->RecordExactFrontendView(SnapReuseKQ, *Generated.IRView, MS);
+            }
+            if (Stored) ++g_snap_reuse.Recorded;
+            else ++g_snap_reuse.RecordRejects;
+          }
         }
       }
 #endif

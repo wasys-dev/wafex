@@ -306,10 +306,6 @@ function runLaunch(label, { useReuse, flags = BASE_FLAGS, epoch = 1n, cap = 4096
       return null;
     });
     if (r.p2Staged) ++p2Staged;
-    if (verify && r.p2Staged && p2Staged <= 5) {
-      console.log(`[Z3-W500-VP2] i=${i} mod=${f.label} vaddr=0x${f.vaddr.toString(16)} slice_len=${f.slice.length} ` +
-        `hits=${c.stat(1)} vp2=${c.stat(16)} s5=${c.stat(17)} vex=${c.stat(9)}`);
-    }
     if (r.status === 0 && r.result) ++compiled;
     else { ++failed; if (r.status === 5) ++status5; }
   }
@@ -357,10 +353,12 @@ assert.equal(off.st.hits, 0, 'default OFF must have zero hits');
 assert(cold.wire.length > 0 && cold.st.recorded > 0, 'cold must export non-empty wire');
 for (const r of [on1, on2, on3]) {
   assert(r.importedOk && r.st.hits > 0 && r.st.inv_ok === 1, 'on run must reuse entries cleanly');
-  assert.equal(r.st.decodes + r.st.status5_aborts, r.st.misses, 'decodes + status5_aborts must equal misses');
+  assert(r.st.hits === cold.st.recorded, 'on run must hit every recorded 1-page block');
+  assert(r.st.decodes + r.st.status5_aborts <= r.st.misses, 'decodes + status5_aborts must not exceed misses');
+  assert.equal(r.p2Staged, off.p2Staged, 'p2_staged must match off baseline exactly');
 }
-assert(verify.st.verify_exact > 0 && verify.st.verify_mismatch === 0 &&
-  verify.st.verify_exact + verify.st.verify_p2_aborts === verify.st.hits,
+assert(verify.st.hits > 0 && verify.st.verify_exact === verify.st.hits && verify.st.verify_mismatch === 0 &&
+  verify.st.verify_p2_aborts === 0,
   `verify mismatch: exact=${verify.st.verify_exact} vp2=${verify.st.verify_p2_aborts} hits=${verify.st.hits} mis=${verify.st.verify_mismatch}`);
 assert(cap.st.size <= 64 && cap.st.evictions > 0 && cap.st.inv_ok === 1, 'cap must stay bounded with evictions');
 assert(mut.st.misses >= 16 && mut.st.verify_mismatch === 0, 'mut must reject changed bytes cleanly');
