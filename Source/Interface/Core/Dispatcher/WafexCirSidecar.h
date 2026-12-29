@@ -37,6 +37,17 @@ extern "C" {
 #define WAFEX_CIR_SIDECAR_BLOB_MAX 2088u
 #define WAFEX_CIR_SIDECAR_GUEST_MAX 256u
 #define WAFEX_CIR_SIDECAR_MIN_BLOB 40u
+/* Counting negative hint over full virtual PCs, shared across ASIDs.
+ * Collisions only cause extra probes. Every bucket is a reference count, not
+ * an authorization or a cached permission. */
+#ifndef WAFEX_CIR_ABSENT_PC_CAP
+#define WAFEX_CIR_ABSENT_PC_CAP (WAFEX_CIR_SIDECAR_CAP * 8u)
+#endif
+#if WAFEX_CIR_ABSENT_PC_CAP < 2u || \
+    (WAFEX_CIR_ABSENT_PC_CAP & (WAFEX_CIR_ABSENT_PC_CAP - 1u)) != 0u
+#error "WAFEX_CIR_ABSENT_PC_CAP must be a power of 2 >= 2"
+#endif
+#define WAFEX_CIR_ABSENT_PC_MASK (WAFEX_CIR_ABSENT_PC_CAP - 1u)
 #define WAFEX_CIR_SIDECAR_MAX_STEP 256u
 #define WAFEX_CIR_SIDECAR_STATUS_OK 0u
 #define WAFEX_CIR_SIDECAR_STATUS_ROLLBACK_FAILED 27u
@@ -322,6 +333,15 @@ struct WafexCirSidecar {
     uint64_t rebind_unrelated_promotion;
     /* WafexTailPathIndex counters. No PC or code bytes are exported. */
     uint64_t tail_path_stats[WafexTailPathCount];
+    /* Appended, default-off cross-ASID negative hint. A nonzero bucket
+     * never grants execution; a lost/overflowed count disables the hint. */
+    uint32_t absent_pc_enabled;
+    uint32_t absent_pc_ready;
+    uint64_t absent_pc_skips;
+    uint64_t absent_pc_rebind_hits; /* successful cross-ASID rebinds */
+    uint64_t absent_pc_possible; /* nonempty bucket, including collisions */
+    uint64_t absent_pc_unavailable;
+    uint32_t absent_pc_refs[WAFEX_CIR_ABSENT_PC_CAP];
 };
 
 static inline void wafex_cir_record_trace(struct WafexCirSidecar *sc,
@@ -502,6 +522,30 @@ static inline uint32_t wafex_cir_pc_bucket(uint64_t asid, uint64_t pc) {
     return (uint32_t)(wafex_cir_mix64(asid ^ wafex_cir_mix64(pc)) & WAFEX_CIR_SIDECAR_HASH_MASK);
 }
 
+static inline uint32_t wafex_cir_absent_pc_bucket(uint64_t pc) {
+    return (uint32_t)wafex_cir_mix64(pc) & WAFEX_CIR_ABSENT_PC_MASK;
+}
+
+static inline void wafex_cir_absent_pc_add(struct WafexCirSidecar *sc, uint64_t pc) {
+    if (!sc->absent_pc_ready) return;
+    uint32_t *ref = &sc->absent_pc_refs[wafex_cir_absent_pc_bucket(pc)];
+    if (*ref == UINT32_MAX) {
+        sc->absent_pc_ready = 0u; /* Never wrap into a false negative. */
+        return;
+    }
+    ++*ref;
+}
+
+static inline void wafex_cir_absent_pc_remove(struct WafexCirSidecar *sc, uint64_t pc) {
+    if (!sc->absent_pc_ready) return;
+    uint32_t *ref = &sc->absent_pc_refs[wafex_cir_absent_pc_bucket(pc)];
+    if (*ref == 0u) {
+        sc->absent_pc_ready = 0u; /* Unknown state: retain the original probe. */
+        return;
+    }
+    --*ref;
+}
+
 static inline uint32_t wafex_cir_pfn_bucket(uint64_t pfn) {
     return (uint32_t)(wafex_cir_mix64(pfn) & WAFEX_CIR_SIDECAR_PFN_HASH_MASK);
 }
@@ -523,6 +567,9 @@ static inline void wafex_cir_reset_indices(struct WafexCirSidecar *sc) {
         sc->records[i].clock_ref = 0u;
         sc->chain_hint[i] = 0u;
     }
+    sc->absent_pc_ready = sc->absent_pc_enabled;
+    if (sc->absent_pc_ready)
+        __builtin_memset(sc->absent_pc_refs, 0, sizeof(sc->absent_pc_refs));
     sc->hash_used = 0u;
     sc->free_top = WAFEX_CIR_SIDECAR_CAP;
     sc->clock = 0u;
@@ -571,10 +618,12 @@ static inline void wafex_cir_pc_hash_insert(struct WafexCirSidecar *sc, uint32_t
         if (sc->pc_hash[pos] == WAFEX_CIR_SIDECAR_SLOT_NONE) {
             sc->pc_hash[pos] = slot;
             ++sc->hash_used;
+            wafex_cir_absent_pc_add(sc, r->pc);
             return;
         }
         pos = (pos + 1u) & WAFEX_CIR_SIDECAR_HASH_MASK;
     }
+    sc->absent_pc_ready = 0u;
 }
 
 /* Zero-tombstone backward-shift deletion (Knuth TAOCP 6.4 Alg R).
@@ -587,11 +636,21 @@ static inline void wafex_cir_pc_hash_remove_slot(struct WafexCirSidecar *sc,
     uint32_t found = WAFEX_CIR_SIDECAR_SLOT_NONE;
     for (uint32_t step = 0u; step < WAFEX_CIR_SIDECAR_HASH_CAP; ++step) {
         const uint32_t s = sc->pc_hash[pos];
-        if (s == WAFEX_CIR_SIDECAR_SLOT_NONE) return;
+        if (s == WAFEX_CIR_SIDECAR_SLOT_NONE) {
+            sc->absent_pc_ready = 0u;
+            return;
+        }
         if (s == target_slot) { found = pos; break; }
         pos = (pos + 1u) & WAFEX_CIR_SIDECAR_HASH_MASK;
     }
-    if (found == WAFEX_CIR_SIDECAR_SLOT_NONE) return;
+    if (found == WAFEX_CIR_SIDECAR_SLOT_NONE) {
+        sc->absent_pc_ready = 0u;
+        return;
+    }
+    if (sc->records[target_slot].pc != pc)
+        sc->absent_pc_ready = 0u;
+    else
+        wafex_cir_absent_pc_remove(sc, pc);
     if (sc->hash_used > 0u) --sc->hash_used;
 
     uint32_t hole = found;
@@ -790,6 +849,23 @@ static inline void WafexCirSidecarInit(struct WafexCirSidecar *sc,
     sc->promote_threshold = promote_threshold > 0u ? promote_threshold : 32u;
     sc->enabled = (enabled && auth && auth->sync_and_get_epoch &&
                    auth->authorize_exec_block) ? 1u : 0u;
+}
+
+/* Caller must be quiescent. Rebuild from all live records when enabling,
+ * including promoted, cross-page and fixture records. Keeping a superset is
+ * safe. Counters survive toggles and flushes. */
+static inline int WafexCirSidecarSetAbsentPcEnabled(
+    struct WafexCirSidecar *sc, uint32_t enabled) {
+    if (!sc || enabled > 1u || sc->compile_window_open || sc->jit_busy) return 0;
+    sc->absent_pc_enabled = enabled;
+    sc->absent_pc_ready = 0u;
+    if (!enabled) return 1;
+    __builtin_memset(sc->absent_pc_refs, 0, sizeof(sc->absent_pc_refs));
+    sc->absent_pc_ready = 1u;
+    for (uint32_t i = 0u; i < WAFEX_CIR_SIDECAR_CAP; ++i) {
+        if (sc->records[i].valid) wafex_cir_absent_pc_add(sc, sc->records[i].pc);
+    }
+    return 1;
 }
 
 /* Caller must be quiescent. Counters survive disabling/re-enabling. */
@@ -1675,6 +1751,16 @@ static inline uint32_t wafex_cir_try_cross_asid_pfn_rebind(
         !sc->auth.strict_rebind_allowed(sc->auth.ctx)) {
         return WAFEX_CIR_SIDECAR_SLOT_NONE;
     }
+    if (sc->absent_pc_enabled) {
+        if (!sc->absent_pc_ready) {
+            ++sc->absent_pc_unavailable;
+        } else if (sc->absent_pc_refs[wafex_cir_absent_pc_bucket(pc)] == 0u) {
+            ++sc->absent_pc_skips;
+            return WAFEX_CIR_SIDECAR_SLOT_NONE;
+        } else {
+            ++sc->absent_pc_possible;
+        }
+    }
     const uint32_t single_page_avail = (uint32_t)(0x1000ULL - (pc & 0xfffULL));
     uint32_t probe_len = fetched_len < single_page_avail ? fetched_len : single_page_avail;
     if (probe_len > WAFEX_CIR_SIDECAR_GUEST_MAX) probe_len = WAFEX_CIR_SIDECAR_GUEST_MAX;
@@ -1742,6 +1828,7 @@ static inline uint32_t wafex_cir_try_cross_asid_pfn_rebind(
         r->link_epoch = live_epoch;
         wafex_cir_pc_hash_insert(sc, cur);
         ++sc->stats.strict_rebind_successes;
+        if (sc->absent_pc_enabled) ++sc->absent_pc_rebind_hits;
         return cur;
     }
     return WAFEX_CIR_SIDECAR_SLOT_NONE;
