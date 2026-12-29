@@ -83,16 +83,6 @@ bool TryGetRIPConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, u
   return false;
 }
 
-void EmitShiftCount(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Count, uint32_t BitWidth,
-                    uint64_t GuestEntry) {
-  EmitValue(Function, IR, Count, GuestEntry);
-  if (BitWidth == 32) {
-    Function.I64Const(31);
-    Function.I64And();
-  }
-}
-
-
 void LoweringContext::Op_ConditionalSelect(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   auto EmitNZCVOrFusedCond = [&](IR::CondClass Cond) {
     if (ActiveFusedNZCVSelect == nullptr) {
@@ -1886,7 +1876,8 @@ void LoweringContext::Op_Shift(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     Src2 = Shift->Src2;
   }
   uint64_t ConstShift = 0;
-  if (TryGetIntegerConstant(IR, Src2, ConstShift) && (ConstShift & (BitWidth - 1)) == 0) {
+  const bool ConstantCount = TryGetIntegerConstant(IR, Src2, ConstShift);
+  if (ConstantCount && (ConstShift & (BitWidth - 1)) == 0) {
     EmitValue(Function, IR, Src1, GuestEntry);
     NormalizeIntegerTop(Function, IROp->Size);
     Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
@@ -1894,7 +1885,7 @@ void LoweringContext::Op_Shift(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   }
   if (BitWidth == 32) {
     EmitI32Value(Function, IR, Src1, GuestEntry);
-    if (TryGetIntegerConstant(IR, Src2, ConstShift)) {
+    if (ConstantCount) {
       Function.I32Const(static_cast<int32_t>(ConstShift & 31));
     } else {
       EmitValue(Function, IR, Src2, GuestEntry);
@@ -1912,7 +1903,11 @@ void LoweringContext::Op_Shift(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     return;
   }
   EmitValue(Function, IR, Src1, GuestEntry);
-  EmitShiftCount(Function, IR, Src2, BitWidth, GuestEntry);
+  if (ConstantCount) {
+    Function.I64Const(static_cast<int64_t>(ConstShift & 63));
+  } else {
+    EmitValue(Function, IR, Src2, GuestEntry);
+  }
   if (IROp->Op == IR::IROps::OP_LSHL) {
     Function.I64Shl();
   } else if (IROp->Op == IR::IROps::OP_LSHR) {
@@ -1928,7 +1923,8 @@ void LoweringContext::Op_Rotate(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
   const auto* Rotate = IR.GetOp<IR::IROp_Ror>(CodeNode);
   uint64_t ConstRot = 0;
-  if (TryGetIntegerConstant(IR, Rotate->Src2, ConstRot) && (ConstRot & (BitWidth - 1)) == 0) {
+  const bool ConstantCount = TryGetIntegerConstant(IR, Rotate->Src2, ConstRot);
+  if (ConstantCount && (ConstRot & (BitWidth - 1)) == 0) {
     EmitValue(Function, IR, Rotate->Src1, GuestEntry);
     NormalizeIntegerTop(Function, IROp->Size);
     Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
@@ -1936,11 +1932,15 @@ void LoweringContext::Op_Rotate(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   }
   if (BitWidth == 64) {
     EmitValue(Function, IR, Rotate->Src1, GuestEntry);
-    EmitValue(Function, IR, Rotate->Src2, GuestEntry);
+    if (ConstantCount) {
+      Function.I64Const(static_cast<int64_t>(ConstRot & 63));
+    } else {
+      EmitValue(Function, IR, Rotate->Src2, GuestEntry);
+    }
     Function.I64Rotr();
   } else {
     EmitI32Value(Function, IR, Rotate->Src1, GuestEntry);
-    if (TryGetIntegerConstant(IR, Rotate->Src2, ConstRot)) {
+    if (ConstantCount) {
       Function.I32Const(static_cast<int32_t>(ConstRot & 31));
     } else {
       EmitValue(Function, IR, Rotate->Src2, GuestEntry);
@@ -2112,38 +2112,42 @@ void LoweringContext::Op_ExtractBits(IR::Ref CodeNode, const IR::IROp_Header* IR
   }
 
   EmitValue(Function, IR, Src, GuestEntry);
-  if (LSB != 0) {
-    Function.I64Const(LSB);
-    Function.I64ShrU();
-  }
   if (IROp->Op == IR::IROps::OP_SBFE && Width != BitWidth) {
     if (Width == 32 && BitWidth == 64) {
+      if (LSB != 0) {
+        Function.I64Const(LSB);
+        Function.I64ShrU();
+      }
       Function.I32WrapI64();
       Function.I64ExtendI32S();
     } else {
-      // Values live in i64 locals even for i32 IR. Move the extracted sign
-      // bit to bit 63 before the arithmetic shift, then normalize the result.
-      const uint32_t Shift = 64 - Width;
-      Function.I64Const(Shift);
-      Function.I64Shl();
-      Function.I64Const(Shift);
+      // Move the field's sign bit directly to bit 63. The left shift also
+      // discards bits above the field, so no preliminary right shift is needed.
+      const uint32_t Left = 64 - Width - LSB;
+      if (Left != 0) {
+        Function.I64Const(Left);
+        Function.I64Shl();
+      }
+      Function.I64Const(64 - Width);
       Function.I64ShrS();
       NormalizeIntegerTop(Function, IROp->Size);
     }
-  } else if (Width != BitWidth) {
-    // H2-w371: For 64-bit unsigned OP_BFE with LSB in [1, 63] and LSB + Width >= 64,
-    // the preceding I64ShrU(LSB) already cleared all bits above Width - 1.
-    if (BitWidth == 64 && LSB != 0 && LSB < 64 && LSB + Width >= 64) {
-      // Exact no-op: keep the shift result directly (and preserve ZExt32 tracking).
-    } else if (Width == 32 && BitWidth == 64) {
-      Function.I32WrapI64();
-      Function.I64ExtendI32U();
-    } else {
-      Function.I64Const(std::bit_cast<int64_t>(LowBitsMask(Width)));
-      Function.I64And();
-    }
   } else {
-    NormalizeIntegerTop(Function, IROp->Size);
+    if (LSB != 0) {
+      Function.I64Const(LSB);
+      Function.I64ShrU();
+    }
+    if (Width != BitWidth) {
+      if (Width == 32 && BitWidth == 64) {
+        Function.I32WrapI64();
+        Function.I64ExtendI32U();
+      } else {
+        Function.I64Const(std::bit_cast<int64_t>(LowBitsMask(Width)));
+        Function.I64And();
+      }
+    } else {
+      NormalizeIntegerTop(Function, IROp->Size);
+    }
   }
   Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
   return;

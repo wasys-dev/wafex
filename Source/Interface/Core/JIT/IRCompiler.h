@@ -414,8 +414,6 @@ namespace Wasm64 {
   uint32_t RequireIntegerBitWidth(IR::OpSize Size);
   void NormalizeIntegerTop(CodeEmitter::FunctionEmitter& Function, IR::OpSize Size);
   uint64_t LowBitsMask(uint32_t Width);
-  void EmitShiftCount(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Count, uint32_t BitWidth,
-                      uint64_t GuestEntry);
   void EmitNZCVCondition(CodeEmitter::FunctionEmitter& Function, IR::CondClass Condition);
   uint64_t RequireInlineConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, const char* Description);
   void EmitCompareOperand(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint32_t Width,
