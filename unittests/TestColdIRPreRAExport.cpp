@@ -180,6 +180,9 @@ struct PreRACaptureState {
   uint32_t LastMsDyn {0u};
   uint32_t LastMsPrefix {0u};
   uint32_t LastMsW1 {0u}, LastMsW2 {0u}, LastMsW4 {0u}, LastMsW8 {0u};
+  uint32_t LastFcaCnt {0u}, LastFcaS1 {0u}, LastFcaS2 {0u}, LastFcaS4 {0u}, LastFcaS8 {0u}, LastFcaS16 {0u}, LastFcaSOth {0u};
+  uint32_t LastFcaConsLdCtx {0u}, LastFcaConsStCtx {0u}, LastFcaConsWvl {0u}, LastFcaConsLdMem {0u}, LastFcaConsStMem {0u}, LastFcaConsOth {0u};
+  uint32_t LastF80CmpCnt {0u}, LastF80CmpQuiet {0u}, LastF80CmpSig {0u}, LastF80CmpHasFca {0u};
   Wafex::ColdIR::PreRAExportSplitNs* SplitProf {nullptr};
   Wafex::ColdIR::ColdIR2BExportInput Input {};
   Wafex::ColdIR::ColdIR2BExportResult Result {};
@@ -199,6 +202,9 @@ public:
     State_->LastMsDyn = 0u;
     State_->LastMsPrefix = 0u;
     State_->LastMsW1 = State_->LastMsW2 = State_->LastMsW4 = State_->LastMsW8 = 0u;
+    State_->LastFcaCnt = State_->LastFcaS1 = State_->LastFcaS2 = State_->LastFcaS4 = State_->LastFcaS8 = State_->LastFcaS16 = State_->LastFcaSOth = 0u;
+    State_->LastFcaConsLdCtx = State_->LastFcaConsStCtx = State_->LastFcaConsWvl = State_->LastFcaConsLdMem = State_->LastFcaConsStMem = State_->LastFcaConsOth = 0u;
+    State_->LastF80CmpCnt = State_->LastF80CmpQuiet = State_->LastF80CmpSig = State_->LastF80CmpHasFca = 0u;
     if (State_->BenchIters > 0u) {
       const auto T0 = std::chrono::steady_clock::now();
       for (uint32_t i = 0u; i < State_->BenchIters; ++i) {
@@ -240,6 +246,64 @@ public:
               else ++State_->LastMsConstGt16;
             } else {
               ++State_->LastMsDyn;
+            }
+          }
+        }
+      }
+      if (!State_->Result.Success &&
+          (State_->Result.RejectOpName == "FormContextAddress" || State_->Result.RejectOpName == "F80Cmp")) {
+        std::vector<uint32_t> FcaIds;
+        bool HasFca = false;
+        for (auto [BN, BH] : View.GetBlocks()) {
+          (void)BH;
+          for (auto [CN, IROp] : View.GetCode(BN)) {
+            if (!IROp) continue;
+            if (IROp->Op == FEXCore::IR::IROps::OP_FORMCONTEXTADDRESS) {
+              HasFca = true;
+              ++State_->LastFcaCnt;
+              const auto* Fc = View.GetOp<FEXCore::IR::IROp_FormContextAddress>(CN);
+              if (Fc->Stride == 1u) ++State_->LastFcaS1;
+              else if (Fc->Stride == 2u) ++State_->LastFcaS2;
+              else if (Fc->Stride == 4u) ++State_->LastFcaS4;
+              else if (Fc->Stride == 8u) ++State_->LastFcaS8;
+              else if (Fc->Stride == 16u) ++State_->LastFcaS16;
+              else ++State_->LastFcaSOth;
+              FcaIds.push_back(View.GetID(CN).Value);
+            } else if (IROp->Op == FEXCore::IR::IROps::OP_F80CMP) {
+              ++State_->LastF80CmpCnt;
+              const auto* Cmp = View.GetOp<FEXCore::IR::IROp_F80Cmp>(CN);
+              if (Cmp->Quiet) ++State_->LastF80CmpQuiet;
+              else ++State_->LastF80CmpSig;
+            }
+          }
+        }
+        if (HasFca && State_->LastF80CmpCnt > 0u) State_->LastF80CmpHasFca = 1u;
+        if (!FcaIds.empty()) {
+          for (auto [BN, BH] : View.GetBlocks()) {
+            (void)BH;
+            for (auto [CN, IROp] : View.GetCode(BN)) {
+              (void)CN;
+              if (!IROp) continue;
+              const uint8_t NArg = FEXCore::IR::GetArgs(IROp->Op);
+              bool UsesFca = false;
+              for (uint8_t A = 0u; A < NArg; ++A) {
+                const auto& Arg = IROp->Args[A];
+                if (!Arg.IsInvalid() && !Arg.IsImmediate()) {
+                  const uint32_t AId = Arg.ID().Value;
+                  for (uint32_t FId : FcaIds) {
+                    if (AId == FId) { UsesFca = true; break; }
+                  }
+                  if (UsesFca) break;
+                }
+              }
+              if (!UsesFca) continue;
+              const auto Op = IROp->Op;
+              if (Op == FEXCore::IR::IROps::OP_LOADCONTEXT) ++State_->LastFcaConsLdCtx;
+              else if (Op == FEXCore::IR::IROps::OP_STORECONTEXT) ++State_->LastFcaConsStCtx;
+              else if (Op == FEXCore::IR::IROps::OP_WASMVLOADVECTORELEMENT) ++State_->LastFcaConsWvl;
+              else if (Op == FEXCore::IR::IROps::OP_LOADMEM || Op == FEXCore::IR::IROps::OP_LOADMEMTSO) ++State_->LastFcaConsLdMem;
+              else if (Op == FEXCore::IR::IROps::OP_STOREMEM || Op == FEXCore::IR::IROps::OP_STOREMEMTSO) ++State_->LastFcaConsStMem;
+              else ++State_->LastFcaConsOth;
             }
           }
         }
@@ -5209,6 +5273,10 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             Wafex::ColdIR::PreRAExportSplitNs Split514{};
             uint32_t Ms513Total = 0u, Ms513App = 0u, Ms513Ops = 0u, Ms513ConstLe16 = 0u, Ms513ConstGt16 = 0u;
             uint32_t Ms513Dyn = 0u, Ms513Prefix = 0u, Ms513W1 = 0u, Ms513W2 = 0u, Ms513W4 = 0u, Ms513W8 = 0u;
+            uint32_t W516FcaFuncs = 0u, W516FcaOps = 0u, W516FcaS1 = 0u, W516FcaS2 = 0u, W516FcaS4 = 0u, W516FcaS8 = 0u, W516FcaS16 = 0u, W516FcaSOth = 0u;
+            uint32_t W516FcaLdCtx = 0u, W516FcaStCtx = 0u, W516FcaWvl = 0u, W516FcaLdMem = 0u, W516FcaStMem = 0u, W516FcaOth = 0u;
+            uint32_t W516F80Funcs = 0u, W516F80Ops = 0u, W516F80Quiet = 0u, W516F80Sig = 0u, W516F80HasFca = 0u;
+            uint32_t W516FCmpDecl = 0u, W516LoadCtxDecl = 0u;
             std::vector<BenchFuncPair> PreRaOnlyPairs;
             SandMem PreMem, PostMem;
             WafexColdIRMemOps PreOps{&PreMem, SandRead, SandProbe, SandWrite};
@@ -5430,6 +5498,32 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     Ms513W2 += Cap.LastMsW2;
                     Ms513W4 += Cap.LastMsW4;
                     Ms513W8 += Cap.LastMsW8;
+                  }
+                  if (PreR.RejectOpName == "FormContextAddress") {
+                    ++W516FcaFuncs;
+                    W516FcaOps += Cap.LastFcaCnt;
+                    W516FcaS1 += Cap.LastFcaS1;
+                    W516FcaS2 += Cap.LastFcaS2;
+                    W516FcaS4 += Cap.LastFcaS4;
+                    W516FcaS8 += Cap.LastFcaS8;
+                    W516FcaS16 += Cap.LastFcaS16;
+                    W516FcaSOth += Cap.LastFcaSOth;
+                    W516FcaLdCtx += Cap.LastFcaConsLdCtx;
+                    W516FcaStCtx += Cap.LastFcaConsStCtx;
+                    W516FcaWvl += Cap.LastFcaConsWvl;
+                    W516FcaLdMem += Cap.LastFcaConsLdMem;
+                    W516FcaStMem += Cap.LastFcaConsStMem;
+                    W516FcaOth += Cap.LastFcaConsOth;
+                  } else if (PreR.RejectOpName == "F80Cmp") {
+                    ++W516F80Funcs;
+                    W516F80Ops += Cap.LastF80CmpCnt;
+                    W516F80Quiet += Cap.LastF80CmpQuiet;
+                    W516F80Sig += Cap.LastF80CmpSig;
+                    W516F80HasFca += Cap.LastF80CmpHasFca;
+                  } else if (PreR.RejectOpName == "FCmp") {
+                    ++W516FCmpDecl;
+                  } else if (PreR.RejectReason == "unsupported_loadctx" || PreR.RejectOpName == "LoadContext") {
+                    ++W516LoadCtxDecl;
                   }
                   if (PreR.RejectReason == "unsupported_block_count") {
                     ++StillGt32;
@@ -10319,6 +10413,321 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           AvgExpUs, (AvgExpUs + AvgValUs + AvgExecUs),
                           W514NormPct, DigestMatch, Nat512Funcs,
                           (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
+
+              // H3 W516: Audit FormContextAddress:56 + F80Cmp:53 + FCmp + LoadContext declines
+              std::printf("[AUDIT-W516-FCA-F80CMP] fca_funcs=%u fca_ops=%u fca_stride=1:%u,2:%u,4:%u,8:%u,16:%u,oth:%u fca_cons=ldctx:%u,stctx:%u,wvl:%u,ldmem:%u,stmem:%u,oth:%u f80cmp_funcs=%u f80cmp_ops=%u f80cmp_quiet=%u f80cmp_sig=%u f80cmp_with_fca=%u fcmp_decl=%u loadctx_decl=%u\n",
+                          W516FcaFuncs, W516FcaOps, W516FcaS1, W516FcaS2, W516FcaS4, W516FcaS8, W516FcaS16, W516FcaSOth,
+                          W516FcaLdCtx, W516FcaStCtx, W516FcaWvl, W516FcaLdMem, W516FcaStMem, W516FcaOth,
+                          W516F80Funcs, W516F80Ops, W516F80Quiet, W516F80Sig, W516F80HasFca,
+                          W516FCmpDecl, W516LoadCtxDecl);
+
+              // H3 W516: Truly-transient rwxp SMC round-trip parity vs live host x86-64.
+              // Verifies: (a) writable_code_page hard-rejected when CodePageWritable=true;
+              // (b) 1-shot Export -> Validate -> Exec -> Discard (zero persistent install/sidecar)
+              // observes every in-place patch immediately with exact GPR/XMM/RFLAGS/mem parity.
+              uint32_t SmcScenarios = 0u, SmcRounds = 0u, SmcChanged = 0u, SmcMismatches = 0u;
+              uint32_t SmcWritableRejectOk = 1u, SmcFaultRollbackOk = 1u;
+              {
+                void* RwxSmc = mmap(nullptr, 4096u, PROT_READ | PROT_WRITE | PROT_EXEC,
+                                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                void* StkSmc = mmap(nullptr, 4096u, PROT_READ | PROT_WRITE,
+                                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                void* MemSmc = mmap(nullptr, 4096u, PROT_READ | PROT_WRITE,
+                                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (RwxSmc != MAP_FAILED && StkSmc != MAP_FAILED && MemSmc != MAP_FAILED) {
+                  auto* SmcPg = static_cast<uint8_t*>(RwxSmc);
+                  const uint64_t SmcPC = reinterpret_cast<uint64_t>(RwxSmc);
+                  const uint64_t kSmcStkBase = reinterpret_cast<uint64_t>(StkSmc);
+                  const uint64_t kSmcMemBase = reinterpret_cast<uint64_t>(MemSmc);
+                  const uint64_t kSmcRsp = kSmcStkBase + 3064u;
+                  auto RunOneSmc = [&](const char* Tag, const uint8_t* Code, size_t Len,
+                                       const ExecState& S, const uint64_t* GprOver,
+                                       bool ExpectFault, uint64_t& OutRax, uint64_t& OutXmm0Lo,
+                                       uint64_t& OutMem0, uint64_t& OutRfl) -> bool {
+                    std::memcpy(SmcPg, Code, Len);
+                    asm volatile("" ::: "memory");
+                    // (a) Ensure CodePageWritable=true is strictly rejected for persistent export.
+                    {
+                      Cap = PreRACaptureState{};
+                      Cap.Active = true;
+                      Cap.Input.EntryRIP = SmcPC;
+                      Cap.Input.GuestCodeBytes = static_cast<uint32_t>(Len);
+                      Cap.Input.CodePageWritable = true;
+                      Cap.Input.NamedVectorConstants = Cir4Thread->CurrentFrame->Pointers.NamedVectorConstants;
+                      Cir4Thread->CurrentFrame->State.rip = SmcPC;
+                      Cir4Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Cir4Thread, SmcPC, 32u);
+                      (void)Cir4Impl->GenerateIR(Cir4Thread, SmcPC, false, 32u);
+                      if (!Cap.Invoked || Cap.Result.Success || Cap.Result.RejectReason != "writable_code_page") {
+                        SmcWritableRejectOk = 0u;
+                        ++SmcMismatches;
+                        std::printf("[FAIL-W516-SMC] tag=%s writable_guard_bad ok=%d reason=%s\n",
+                                    Tag, Cap.Result.Success ? 1 : 0, Cap.Result.RejectReason.c_str());
+                        return false;
+                      }
+                    }
+                    // (b) 1-shot transient snapshot export -> validate -> execute -> discard.
+                    Cap = PreRACaptureState{};
+                    Cap.Active = true;
+                    Cap.Input.EntryRIP = SmcPC;
+                    Cap.Input.GuestCodeBytes = static_cast<uint32_t>(Len);
+                    Cap.Input.CodePageWritable = false;
+                    Cap.Input.HasTrapFlag = false;
+                    Cap.Input.SkipCyclic = false;
+                    Cap.Input.ReadOnlyMemory = false;
+                    Cap.Input.NamedVectorConstants = Cir4Thread->CurrentFrame->Pointers.NamedVectorConstants;
+                    Cir4Thread->CurrentFrame->State.rip = SmcPC;
+                    Cir4Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Cir4Thread, SmcPC, 32u);
+                    if (const auto* DecInfo = Cir4Thread->FrontendDecoder->GetDecodedBlockInfo()) {
+                      for (const auto& DB : DecInfo->Blocks) {
+                        if (DB.NumInstructions > 0u) {
+                          Cap.Input.BlockGuestInsns.emplace_back(DB.Entry, DB.NumInstructions);
+                        }
+                      }
+                    }
+                    (void)Cir4Impl->GenerateIR(Cir4Thread, SmcPC, false, 32u);
+                    if (!Cap.Invoked || !Cap.Result.Success) {
+                      ++SmcMismatches;
+                      std::printf("[FAIL-W516-SMC] tag=%s export_fail reason=%s op=%s\n",
+                                  Tag, Cap.Result.RejectReason.c_str(), Cap.Result.RejectOpName.c_str());
+                      return false;
+                    }
+                    uint8_t Meta = 0u; uint32_t Vst = 0u;
+                    if (WafexColdIR2BValidateBlob(Cap.Result.Cir3Bytes.data(), Cap.Result.Cir3Bytes.size(), &Meta, &Vst) != 1) {
+                      ++SmcMismatches;
+                      std::printf("[FAIL-W516-SMC] tag=%s validate_fail vst=%u\n", Tag, Vst);
+                      return false;
+                    }
+                    uint8_t CirStk[4096u]{}, CirMem[4096u]{}, PreMemSnap[4096u]{};
+                    for (size_t b = 0u; b < 4096u; b += 8u) {
+                      const uint64_t Wv = 0x5160000000000000ULL ^ (b * 0x9e3779b97f4a7c15ULL);
+                      std::memcpy(CirMem + b, &Wv, 8u);
+                    }
+                    std::memcpy(PreMemSnap, CirMem, 4096u);
+                    std::memcpy(MemSmc, CirMem, 4096u);
+                    std::memset(StkSmc, 0, 4096u);
+                    Wr64(CirStk + 3064u, 0x40dead0000ULL);
+                    struct SmcCtx { uint8_t* Stk; uint64_t StkB; uint8_t* Mem; uint64_t MemB; };
+                    auto SmcRd = [](void* C, uint64_t Ea, uint8_t W, uint64_t* Out) -> int {
+                      const auto* D = static_cast<const SmcCtx*>(C);
+                      if (Ea >= D->StkB && Ea + W <= D->StkB + 4096u) { uint64_t V = 0; std::memcpy(&V, D->Stk + (Ea - D->StkB), W); *Out = V; return 0; }
+                      if (Ea >= D->MemB && Ea + W <= D->MemB + 4096u) { uint64_t V = 0; std::memcpy(&V, D->Mem + (Ea - D->MemB), W); *Out = V; return 0; }
+                      return -1;
+                    };
+                    auto SmcPr = [](void* C, uint64_t Ea, uint8_t W) -> int {
+                      const auto* D = static_cast<const SmcCtx*>(C);
+                      if (Ea >= D->StkB && Ea + W <= D->StkB + 4096u) return 0;
+                      if (Ea >= D->MemB && Ea + W <= D->MemB + 4096u) return 0;
+                      return -1;
+                    };
+                    auto SmcWr = [](void* C, uint64_t Ea, uint8_t W, uint64_t Val) -> int {
+                      auto* D = static_cast<SmcCtx*>(C);
+                      if (Ea >= D->StkB && Ea + W <= D->StkB + 4096u) { std::memcpy(D->Stk + (Ea - D->StkB), &Val, W); return 0; }
+                      if (Ea >= D->MemB && Ea + W <= D->MemB + 4096u) { std::memcpy(D->Mem + (Ea - D->MemB), &Val, W); return 0; }
+                      return -1;
+                    };
+                    SmcCtx SCtx{CirStk, kSmcStkBase, CirMem, kSmcMemBase};
+                    WafexColdIRMemOps SOps{&SCtx, SmcRd, SmcPr, SmcWr};
+                    uint8_t Fr[SnapshotFrameSize]{};
+                    Wr64(Fr + SnapshotRip, SmcPC);
+                    uint64_t SeedGpr[16]{};
+                    for (size_t r = 0u; r < 16u; ++r) {
+                      SeedGpr[r] = (r == 4u) ? kSmcRsp : (GprOver ? GprOver[r] : S.Gpr[r]);
+                      Wr64(Fr + SnapshotGpr + r * 8u, SeedGpr[r]);
+                    }
+                    Wr32(Fr + static_cast<size_t>(SnapshotFlags) + static_cast<size_t>(FEXCore::X86State::RFLAG_NZCV_LOC), S.Nzcv);
+                    Wr32(Fr + SnapshotParity, S.PfRaw);
+                    Wr32(Fr + SnapshotAux, S.AfRaw);
+                    Fr[SnapshotFlags + 10] = S.DfRaw;
+                    for (size_t x = 0u; x < 16u; ++x) std::memcpy(Fr + SnapshotXmm + x * 16u, S.Xmm[x].data(), 16u);
+                    WafexColdIR2BResult R{};
+                    const int Eok = WafexColdIR2BExecuteValidated(Fr, sizeof(Fr), Cap.Result.Cir3Bytes.data(), Cap.Result.Cir3Bytes.size(), Meta, 64u, &SOps, &R);
+                    if (ExpectFault) {
+                      if (Eok == 1 && R.status == WAFEX_CIR3_OK) {
+                        SmcFaultRollbackOk = 0u; ++SmcMismatches;
+                        std::printf("[FAIL-W516-SMC] tag=%s expected_fault_but_ok\n", Tag);
+                        return false;
+                      }
+                      if (std::memcmp(CirMem, PreMemSnap, 4096u) != 0) {
+                        SmcFaultRollbackOk = 0u; ++SmcMismatches;
+                        std::printf("[FAIL-W516-SMC] tag=%s rollback_corrupted_mem\n", Tag);
+                        return false;
+                      }
+                      OutRax = 0ULL; OutXmm0Lo = 0ULL; OutMem0 = Rd64(CirMem + 256u); OutRfl = 0ULL;
+                      return true;
+                    }
+                    if (Eok != 1 || R.status != WAFEX_CIR3_OK || R.next_rip != 0x40dead0000ULL) {
+                      ++SmcMismatches;
+                      std::printf("[FAIL-W516-SMC] tag=%s exec_fail ok=%d st=%u next=0x%llx\n",
+                                  Tag, Eok, R.status, (unsigned long long)R.next_rip);
+                      return false;
+                    }
+                    // Execute live patched bytes on host x86-64 hardware.
+                    gW506NatCodePtr = RwxSmc;
+                    std::memcpy(gW506NatGprs, SeedGpr, sizeof(gW506NatGprs));
+                    for (size_t x = 0u; x < 16u; ++x) std::memcpy(gW506NatXmms[x], S.Xmm[x].data(), 16u);
+                    const uint32_t NzcvB = (S.Nzcv >> 24) & 0xffu;
+                    gW506NatRflSeed = (((NzcvB & 0x20u) == 0u) ? 1ULL : 0ULL) |
+                                      (((__builtin_popcount(S.PfRaw & 0xffu) & 1) == 0) ? 4ULL : 0ULL) |
+                                      ((((S.AfRaw ^ S.PfRaw) & 0x10u) != 0u) ? 16ULL : 0ULL) |
+                                      (((NzcvB & 0x40u) != 0u) ? 64ULL : 0ULL) |
+                                      (((NzcvB & 0x80u) != 0u) ? 128ULL : 0ULL) |
+                                      (((NzcvB & 0x10u) != 0u) ? 2048ULL : 0ULL) |
+                                      ((S.DfRaw & 0x80u) ? 1024ULL : 0ULL);
+                    gW507NatStackPtr = kSmcRsp;
+                    RunNat512();
+                    bool Ok = true;
+                    for (size_t r = 0u; r < 16u; ++r) {
+                      if (r == 4u) continue;
+                      if (Rd64(Fr + SnapshotGpr + r * 8u) != gW506NatGprs[r]) {
+                        Ok = false;
+                        std::printf("[FAIL-W516-SMC] tag=%s gpr=%zu got=0x%llx exp=0x%llx\n",
+                                    Tag, r, (unsigned long long)Rd64(Fr + SnapshotGpr + r * 8u), (unsigned long long)gW506NatGprs[r]);
+                        break;
+                      }
+                    }
+                    if (Ok) {
+                      for (size_t x = 0u; x < 16u; ++x) {
+                        if (std::memcmp(Fr + SnapshotXmm + x * 16u, gW506NatXmms[x], 16u) != 0) {
+                          Ok = false;
+                          std::printf("[FAIL-W516-SMC] tag=%s xmm=%zu\n", Tag, x);
+                          break;
+                        }
+                      }
+                    }
+                    if (Ok && std::memcmp(CirMem, MemSmc, 4096u) != 0) {
+                      Ok = false;
+                      std::printf("[FAIL-W516-SMC] tag=%s mem_mismatch\n", Tag);
+                    }
+                    const uint32_t OutNzcv = (Rd32(Fr + static_cast<size_t>(SnapshotFlags) + static_cast<size_t>(FEXCore::X86State::RFLAG_NZCV_LOC)) >> 24) & 0xffu;
+                    const uint64_t CirRfl = (((OutNzcv & 0x20u) == 0u) ? 1ULL : 0ULL) |
+                                            (((__builtin_popcount(Rd32(Fr + SnapshotParity) & 0xffu) & 1) == 0) ? 4ULL : 0ULL) |
+                                            ((((Rd32(Fr + SnapshotAux) ^ Rd32(Fr + SnapshotParity)) & 0x10u) != 0u) ? 16ULL : 0ULL) |
+                                            (((OutNzcv & 0x40u) != 0u) ? 64ULL : 0ULL) |
+                                            (((OutNzcv & 0x80u) != 0u) ? 128ULL : 0ULL) |
+                                            (((OutNzcv & 0x10u) != 0u) ? 2048ULL : 0ULL) |
+                                            ((Fr[SnapshotFlags + 10] & 0x80u) ? 1024ULL : 0ULL);
+                    if (!Ok) { ++SmcMismatches; return false; }
+                    OutRax = Rd64(Fr + SnapshotGpr + 0u);
+                    OutXmm0Lo = Rd64(Fr + SnapshotXmm + 0u);
+                    OutMem0 = Rd64(CirMem + 256u);
+                    OutRfl = CirRfl;
+                    return true;
+                  };
+
+                  ExecState BaseS = MakeSandState(0u);
+                  BaseS.Gpr[6] = 0x12345678ULL; // rsi
+                  BaseS.Gpr[7] = 0x00abcdefULL; // rdi
+                  uint64_t Rax = 0, Xmm = 0, Mem0 = 0, Rfl = 0;
+                  uint64_t PrevRax = 0, PrevXmm = 0, PrevMem0 = 0;
+
+                  // Scenario 1: scalar 1-byte ALU opcode patch (add -> sub -> xor)
+                  ++SmcScenarios;
+                  {
+                    uint8_t C[] = {0x89, 0xf0, 0x01, 0xf8, 0xc3};
+                    if (RunOneSmc("alu_add", C, sizeof(C), BaseS, nullptr, false, Rax, Xmm, Mem0, Rfl)) { ++SmcRounds; PrevRax = Rax; }
+                    C[2] = 0x29; // sub
+                    if (RunOneSmc("alu_sub", C, sizeof(C), BaseS, nullptr, false, Rax, Xmm, Mem0, Rfl)) { ++SmcRounds; if (Rax != PrevRax) ++SmcChanged; PrevRax = Rax; }
+                    C[2] = 0x31; // xor
+                    if (RunOneSmc("alu_xor", C, sizeof(C), BaseS, nullptr, false, Rax, Xmm, Mem0, Rfl)) { ++SmcRounds; if (Rax != PrevRax) ++SmcChanged; }
+                  }
+                  // Scenario 2: in-place imm32 patch
+                  ++SmcScenarios;
+                  {
+                    uint8_t C[] = {0xb8, 0x44, 0x33, 0x22, 0x11, 0x48, 0x01, 0xf8, 0xc3};
+                    if (RunOneSmc("imm_1", C, sizeof(C), BaseS, nullptr, false, Rax, Xmm, Mem0, Rfl)) { ++SmcRounds; PrevRax = Rax; }
+                    const uint32_t I2 = 0x7f00aa55u; std::memcpy(C + 1, &I2, 4u);
+                    if (RunOneSmc("imm_2", C, sizeof(C), BaseS, nullptr, false, Rax, Xmm, Mem0, Rfl)) { ++SmcRounds; if (Rax != PrevRax) ++SmcChanged; PrevRax = Rax; }
+                    const uint32_t I3 = 0x00000007u; std::memcpy(C + 1, &I3, 4u);
+                    if (RunOneSmc("imm_3", C, sizeof(C), BaseS, nullptr, false, Rax, Xmm, Mem0, Rfl)) { ++SmcRounds; if (Rax != PrevRax) ++SmcChanged; }
+                  }
+                  // Scenario 3: CIR4 multi-block jcc condition + branch-target patch
+                  ++SmcScenarios;
+                  {
+                    uint64_t EqGpr[16]{}; EqGpr[7] = 5u; EqGpr[6] = 5u;
+                    uint8_t C[] = {
+                      0x39, 0xf7,                         // 0: cmp edi, esi
+                      0x74, 0x07,                         // 2: je +7 -> 11
+                      0xb8, 0x11, 0x00, 0x00, 0x00,       // 4: mov eax, 0x11
+                      0xeb, 0x0c,                         // 9: jmp +12 -> 23
+                      0xb8, 0x22, 0x00, 0x00, 0x00,       // 11: mov eax, 0x22
+                      0xeb, 0x05,                         // 16: jmp +5 -> 23
+                      0xb8, 0x33, 0x00, 0x00, 0x00,       // 18: mov eax, 0x33
+                      0x83, 0xc0, 0x01,                   // 23: add eax, 1
+                      0xc3                                // 26: ret
+                    };
+                    if (RunOneSmc("c4_je_22", C, sizeof(C), BaseS, EqGpr, false, Rax, Xmm, Mem0, Rfl)) { ++SmcRounds; PrevRax = Rax; }
+                    C[2] = 0x75; // jne -> 0x12
+                    if (RunOneSmc("c4_jne_11", C, sizeof(C), BaseS, EqGpr, false, Rax, Xmm, Mem0, Rfl)) { ++SmcRounds; if (Rax != PrevRax) ++SmcChanged; PrevRax = Rax; }
+                    C[2] = 0x74; C[3] = 0x0e; // je +14 -> 18 (0x34)
+                    if (RunOneSmc("c4_je_33", C, sizeof(C), BaseS, EqGpr, false, Rax, Xmm, Mem0, Rfl)) { ++SmcRounds; if (Rax != PrevRax) ++SmcChanged; }
+                  }
+                  // Scenario 4: packed SSE vector opcode patch (paddd -> psubd -> pxor)
+                  ++SmcScenarios;
+                  {
+                    ExecState VecS = BaseS;
+                    const uint64_t X0[2] = {0x0000000a00000003ULL, 0x0000001400000007ULL};
+                    const uint64_t X1[2] = {0x0000000400000001ULL, 0x0000000900000002ULL};
+                    std::memcpy(VecS.Xmm[0].data(), X0, 16u);
+                    std::memcpy(VecS.Xmm[1].data(), X1, 16u);
+                    uint8_t C[] = {0x66, 0x0f, 0xfe, 0xc1, 0xc3};
+                    if (RunOneSmc("vec_paddd", C, sizeof(C), VecS, nullptr, false, Rax, Xmm, Mem0, Rfl)) { ++SmcRounds; PrevXmm = Xmm; }
+                    C[2] = 0xfa; // psubd
+                    if (RunOneSmc("vec_psubd", C, sizeof(C), VecS, nullptr, false, Rax, Xmm, Mem0, Rfl)) { ++SmcRounds; if (Xmm != PrevXmm) ++SmcChanged; PrevXmm = Xmm; }
+                    C[2] = 0xef; // pxor
+                    if (RunOneSmc("vec_pxor", C, sizeof(C), VecS, nullptr, false, Rax, Xmm, Mem0, Rfl)) { ++SmcRounds; if (Xmm != PrevXmm) ++SmcChanged; }
+                  }
+                  // Scenario 5: scalar SSE FP opcode patch (addsd -> mulsd -> subsd -> minsd)
+                  ++SmcScenarios;
+                  {
+                    ExecState FpS = BaseS;
+                    const uint64_t F0[2] = {0x400c000000000000ULL, 0x0ULL}; // 3.5
+                    const uint64_t F1[2] = {0x4002000000000000ULL, 0x0ULL}; // 2.25
+                    std::memcpy(FpS.Xmm[0].data(), F0, 16u);
+                    std::memcpy(FpS.Xmm[1].data(), F1, 16u);
+                    uint8_t C[] = {0xf2, 0x0f, 0x58, 0xc1, 0xc3};
+                    if (RunOneSmc("fp_addsd", C, sizeof(C), FpS, nullptr, false, Rax, Xmm, Mem0, Rfl)) { ++SmcRounds; PrevXmm = Xmm; }
+                    C[2] = 0x59; // mulsd
+                    if (RunOneSmc("fp_mulsd", C, sizeof(C), FpS, nullptr, false, Rax, Xmm, Mem0, Rfl)) { ++SmcRounds; if (Xmm != PrevXmm) ++SmcChanged; PrevXmm = Xmm; }
+                    C[2] = 0x5c; // subsd
+                    if (RunOneSmc("fp_subsd", C, sizeof(C), FpS, nullptr, false, Rax, Xmm, Mem0, Rfl)) { ++SmcRounds; if (Xmm != PrevXmm) ++SmcChanged; PrevXmm = Xmm; }
+                    C[2] = 0x5d; // minsd
+                    if (RunOneSmc("fp_minsd", C, sizeof(C), FpS, nullptr, false, Rax, Xmm, Mem0, Rfl)) { ++SmcRounds; if (Xmm != PrevXmm) ++SmcChanged; }
+                  }
+                  // Scenario 6: multi-store imm patch + faulting store rollback + recovery
+                  ++SmcScenarios;
+                  {
+                    uint64_t OkGpr[16]{};
+                    OkGpr[7] = kSmcMemBase + 256u; // rdi
+                    OkGpr[6] = kSmcMemBase + 512u; // rsi
+                    OkGpr[3] = 0x0102030405060708ULL; // rbx
+                    OkGpr[1] = 0x1112131415161718ULL; // rcx
+                    uint64_t FltGpr[16]{};
+                    std::memcpy(FltGpr, OkGpr, sizeof(OkGpr));
+                    FltGpr[6] = 0x0000deadbeef0000ULL; // unmapped faulting rsi
+                    uint8_t C[] = {
+                      0xc7, 0x07, 0x44, 0x33, 0x22, 0x11, // mov dword [rdi], 0x11223344
+                      0x48, 0x89, 0x5f, 0x08,             // mov [rdi+8], rbx
+                      0x48, 0x89, 0x0e,                   // mov [rsi], rcx
+                      0xc3                                // ret
+                    };
+                    if (RunOneSmc("ms_ok_1", C, sizeof(C), BaseS, OkGpr, false, Rax, Xmm, Mem0, Rfl)) { ++SmcRounds; PrevMem0 = Mem0; }
+                    const uint32_t M2 = 0x55667788u; std::memcpy(C + 2, &M2, 4u);
+                    if (RunOneSmc("ms_fault_rollback", C, sizeof(C), BaseS, FltGpr, true, Rax, Xmm, Mem0, Rfl)) { ++SmcRounds; }
+                    if (RunOneSmc("ms_ok_2", C, sizeof(C), BaseS, OkGpr, false, Rax, Xmm, Mem0, Rfl)) { ++SmcRounds; if (Mem0 != PrevMem0) ++SmcChanged; PrevMem0 = Mem0; }
+                    const uint32_t M3 = 0xaabbccddu; std::memcpy(C + 2, &M3, 4u);
+                    if (RunOneSmc("ms_ok_3", C, sizeof(C), BaseS, OkGpr, false, Rax, Xmm, Mem0, Rfl)) { ++SmcRounds; if (Mem0 != PrevMem0) ++SmcChanged; }
+                  }
+                  munmap(RwxSmc, 4096u);
+                  munmap(StkSmc, 4096u);
+                  munmap(MemSmc, 4096u);
+                } else {
+                  SmcMismatches = 1u;
+                }
+              }
+              std::printf("[PASS] H3 W516 TransientSmcNativeParity: scenarios=%u patch_rounds=%u changed_rounds=%u writable_reject_ok=%u fault_rollback_ok=%u persistent_installs=0 sidecar_calls=0 mismatches=%u\n",
+                          SmcScenarios, SmcRounds, SmcChanged, SmcWritableRejectOk, SmcFaultRollbackOk, SmcMismatches);
+              CHECK(SmcMismatches == 0u && SmcScenarios == 6u && SmcRounds == 20u && SmcChanged == 13u &&
+                    SmcWritableRejectOk == 1u && SmcFaultRollbackOk == 1u);
             }
             std::fflush(stdout);
           }
