@@ -10,6 +10,8 @@ const PAGE_SIZE = 4096;
 const MEMORY_PAGE_SIZE = 65536;
 const MAX_GUEST_PC = 1n << 47n;
 const BRANCH_HINT_BUCKETS = 4096;
+const RECURRING_GHOST_LIMIT = 8192;
+const RECURRING_SKIP_LIMIT = 8;
 
 // A conservative filter: collisions may cause a lookup, but cannot hide a
 // hint. Fold all guest PC bits into the bucket so aligned PCs also distribute.
@@ -77,6 +79,7 @@ export function createLinkedMemo(imports, getMemory, {
   shortBlocks = false,
   singleStepExactBytes = false,
   trackMissBreakdown = false,
+  protectRecurring = false,
   maxTrackedPcs = 65536,
 } = {}) {
   if (!imports || typeof imports.compile_snapshot !== 'function') {
@@ -92,6 +95,8 @@ export function createLinkedMemo(imports, getMemory, {
     throw new TypeError('singleStepExactBytes must be a boolean');
   if (typeof trackMissBreakdown !== 'boolean')
     throw new TypeError('trackMissBreakdown must be a boolean');
+  if (typeof protectRecurring !== 'boolean')
+    throw new TypeError('protectRecurring must be a boolean');
   if (!Number.isSafeInteger(maxTrackedPcs) || maxTrackedPcs < 1 || maxTrackedPcs > 1048576)
     throw new RangeError('maxTrackedPcs must be an integer from 1 to 1048576');
   // Single-instruction snapshots remain bypassed unless their exact input
@@ -169,6 +174,11 @@ export function createLinkedMemo(imports, getMemory, {
   let moduleOutputs = 0;
   let branchRequests = 0;
   let capacityEvictions = 0;
+  let protectedSkips = 0;
+  let ghostAdmissions = 0;
+  // Only PCs are remembered. Ghosts never authorize a hit or retain code.
+  const recurringGhosts = protectRecurring ? new Set() : null;
+  const ghostLimit = Math.min(maxEntries, RECURRING_GHOST_LIMIT);
   let pendingConsumedBytes = 0;
   let pendingBranchPage = 0n;
   const trackedPcs = trackMissBreakdown ? new Set() : null;
@@ -406,6 +416,24 @@ export function createLinkedMemo(imports, getMemory, {
 
   function evictOldest() {
     if (!lruHead) return false;
+    if (recurringGhosts) {
+      // Give validated recurring blocks one more turn. Bound the work even
+      // when every entry has a second chance; the next entry is then evicted.
+      for (let i = 0; i < RECURRING_SKIP_LIMIT && lruHead !== lruTail &&
+          lruHead.referenced; ++i) {
+        const entry = lruHead;
+        entry.referenced = false;
+        touch(entry);
+        ++protectedSkips;
+      }
+      const entry = lruHead;
+      if (entry.kind !== 'branch-hint') {
+        recurringGhosts.delete(entry.recurringPc);
+        if (recurringGhosts.size >= ghostLimit)
+          recurringGhosts.delete(recurringGhosts.values().next().value);
+        recurringGhosts.add(entry.recurringPc);
+      }
+    }
     removeEntry(lruHead.key);
     ++capacityEvictions;
     return true;
@@ -447,6 +475,7 @@ export function createLinkedMemo(imports, getMemory, {
     countView.setUint32(context.countPtr, entry.decoded, true);
     pendingConsumedBytes = entry.consumed;
     pendingBranchPage = 0n;
+    if (recurringGhosts) entry.referenced = true;
     touch(entry);
     ++hits;
     if (entry.decoded === 1) ++shortHits;
@@ -512,6 +541,11 @@ export function createLinkedMemo(imports, getMemory, {
         return;
       }
     }
+    // A ghost only grants a second chance after a normal successful compile
+    // and admission. All keys, bytes, context and output checks remain in hits.
+    const recurring = recurringGhosts && kind !== 'branch-hint';
+    const fromGhost = recurring && recurringGhosts.delete(context.pc);
+    if (fromGhost) ++ghostAdmissions;
     const entry = {
       key,
       kind,
@@ -523,6 +557,7 @@ export function createLinkedMemo(imports, getMemory, {
       limit: context.limit,
       pages: context.pages,
       ...(inputSlot ? {inputSlot} : {}),
+      ...(recurring ? {recurringPc:context.pc, referenced:!!fromGhost} : {}),
       ...(twoPageContext ? {
         pageBase: twoPageContext.pageBase,
         pageLength: twoPageContext.pageLength,
@@ -726,6 +761,9 @@ export function createLinkedMemo(imports, getMemory, {
     get jitMissOutputCapacity() { return jitMissOutputCapacity; },
     get jitMissOutputUnavailable() { return jitMissOutputUnavailable; },
     get capacityEvictions() { return capacityEvictions; },
+    get protectRecurringEnabled() { return protectRecurring; },
+    get protectedSkips() { return protectedSkips; },
+    get ghostAdmissions() { return ghostAdmissions; },
     get missBreakdownEnabled() { return trackMissBreakdown; },
     get missBreakdown() { return {...missBreakdown}; },
     get expandedEnabled() { return expanded; },
@@ -736,6 +774,7 @@ export function createLinkedMemo(imports, getMemory, {
       entries.clear();
       targetPages?.clear();
       sharedInputs?.clear();
+      recurringGhosts?.clear();
       ++cacheGeneration;
       sharedInputBytes = 0;
       ownedPages = 0;
