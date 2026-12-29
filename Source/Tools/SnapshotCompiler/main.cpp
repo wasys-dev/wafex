@@ -27,6 +27,7 @@ static bool need_page;
 namespace Wafex::GuestIR {
 void snapshot_reuse_configure(uint64_t Epoch, uint32_t Cap);
 void snapshot_reuse_set_flags(bool Write, bool Verify, bool AllowSyscall);
+void snapshot_reuse_set_read(bool Read);
 void snapshot_reuse_set_request(bool Active, uint32_t MemoryPages, bool Mem32,
                                 bool TailChaining, bool Hoist, bool Elide, bool InlineTLB);
 bool snapshot_reuse_last_hit();
@@ -46,9 +47,11 @@ uint64_t frontend_reuse_control(uint32_t op, uint64_t arg0, uint32_t arg1) {
   switch (op) {
   case 0u: Wafex::GuestIR::snapshot_reuse_configure(arg0, arg1); return 1ULL;
   case 1u: return Wafex::GuestIR::snapshot_reuse_stat(arg1);
+  // arg1: bit 0 verifies, bit 1 disables writes, bit 2 disables lookups.
   case 2u:
     g_snap_reuse_verify = (arg1 & 1u) != 0u;
     g_snap_reuse_write = (arg1 & 2u) == 0u;
+    Wafex::GuestIR::snapshot_reuse_set_read((arg1 & 4u) == 0u);
     Wafex::GuestIR::snapshot_reuse_set_flags(g_snap_reuse_write, g_snap_reuse_verify, g_snap_reuse_allow_syscall);
     return 1ULL;
   case 3u: return Wafex::GuestIR::snapshot_reuse_invalidate(arg0, arg1);

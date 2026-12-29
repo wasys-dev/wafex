@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+#include <cstdio>
+#endif
 
 #include "Interface/Core/Dispatcher/ExitReason.h"
 #include "Interface/IR/IntrusiveIRList.h"
@@ -274,6 +277,9 @@ namespace Wasm64 {
   template<typename... Args>
   void Require(bool Condition, const char* Format, const Args&... Values) {
     if (!Condition) {
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+      std::fprintf(stderr, "wafex lowering requirement: %s\n", Format);
+#endif
       ERROR_AND_DIE_FMT(Format, Values...);
     }
   }

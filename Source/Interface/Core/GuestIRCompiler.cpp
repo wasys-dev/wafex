@@ -108,6 +108,7 @@ namespace Wafex::GuestIR {
 struct SnapshotReuseState {
   bool Enabled {false};
   bool ActiveForRequest {false};
+  bool Read {true};
   bool Write {false};
   bool Verify {false};
   bool AllowSyscall {false};
@@ -167,6 +168,8 @@ void snapshot_reuse_set_flags(bool Write, bool Verify, bool AllowSyscall) {
     g_snap_reuse.Session->SetEnablePieSyscallRebind(AllowSyscall);
   }
 }
+
+void snapshot_reuse_set_read(bool Read) { g_snap_reuse.Read = Read; }
 
 void snapshot_reuse_set_request(bool Active, uint32_t MemoryPages, bool Mem32,
                                 bool TailChaining, bool Hoist, bool Elide, bool InlineTLB) {
@@ -1173,7 +1176,9 @@ struct GuestIRCompiler::Impl {
       } else if (g_snap_reuse.ActiveForRequest) {
         ++g_snap_reuse.Skipped;
       }
-      if (SnapReuseEligible) {
+      // Record-only requests still build the key and decode below, but never
+      // query the session or issue its speculative page-2 peek.
+      if (SnapReuseEligible && g_snap_reuse.Read) {
         ++g_snap_reuse.Lookups;
         ColdFrontendSnapshotMeta SnapMeta {};
         ReuseRejectReason SnapReason = ReuseRejectReason::CacheMiss;
@@ -1194,6 +1199,15 @@ struct GuestIRCompiler::Impl {
             ++g_snap_reuse.P1Hits;
           }
           const auto ReusedView = g_snap_reuse.Scratch.RestoreIRListView();
+          // The decoder still describes the previous miss. Only the original
+          // decode can certify a trailing E8 and its instruction boundary.
+          if (CallSite && SnapMeta.CallSiteInsns && !g_snap_reuse.Verify) {
+            *CallSite = {SnapMeta.CallSiteInsns, SnapMeta.CallSiteBytes, SnapMeta.CallSiteTarget};
+            if (snapshot_branch_page_allowed() && snapshot_try_request_branch_page(CallSite->Target)) {
+              ++g_snap_reuse.Status5Aborts;
+              return false;
+            }
+          }
           OutDecodedInsns = SnapMeta.DecodedInstructions;
           uint32_t ReusedSpan = 0U;
           if (SnapMeta.ExactExceptionBoundaryPC > Region.EntryPC) {
@@ -1206,6 +1220,8 @@ struct GuestIRCompiler::Impl {
             *OutDecodedBytes = ReusedSpan;
             set_snapshot_decoded_end(ReusedSpan);
           }
+          set_isolated_rmw((SnapMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedRmw) != 0U);
+          set_isolated_split_store((SnapMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedSplitStore) != 0U);
           if (g_snap_reuse.Verify) snapshot_verify_candidate(true);
           if (OutTelemetry) {
             CollectIRTelemetry(ReusedView, *OutTelemetry, true, OutDecodedInsns, true);
@@ -1519,6 +1535,14 @@ struct GuestIRCompiler::Impl {
               MS.PageAuthFlags = SnapReuseKQ.PageAuthFlags;
               MS.CodePageEpoch = SnapReuseKQ.CodePageEpoch;
               MS.SessionId = SnapReuseKQ.SessionId;
+              if (CallSite) {
+                MS.CallSiteInsns = CallSite->Instructions;
+                MS.CallSiteBytes = CallSite->Bytes;
+                MS.CallSiteTarget = CallSite->Target;
+              }
+              MS.SnapshotMarkerFlags =
+                  (isolated_rmw() ? kSnapshotMarkerIsolatedRmw : kSnapshotMarkerNone) |
+                  (isolated_split_store() ? kSnapshotMarkerIsolatedSplitStore : kSnapshotMarkerNone);
               Stored = g_snap_reuse.Session->RecordExactFrontendView(SnapReuseKQ, *Generated.IRView, MS);
             }
             if (Stored) {
