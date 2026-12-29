@@ -45,11 +45,18 @@ struct MemState {
   uint64_t Base {0};
   std::vector<uint8_t> Data;
   bool AllowRead {true};
+  uint32_t ReadCalls {0};
+  uint64_t LastReadAddr {0};
+  uint8_t LastReadWidth {0};
 };
 
 int MemRead(void* Ctx, uint64_t Addr, uint8_t Width, uint64_t* OutVal) {
   auto* M = static_cast<MemState*>(Ctx);
-  if (!M || !M->AllowRead || Addr < M->Base) return -1;
+  if (!M) return -1;
+  ++M->ReadCalls;
+  M->LastReadAddr = Addr;
+  M->LastReadWidth = Width;
+  if (!M->AllowRead || Addr < M->Base) return -1;
   const uint64_t Off = Addr - M->Base;
   if (Off + Width > M->Data.size()) return -1;
   uint64_t V = 0;
@@ -216,6 +223,8 @@ int main() {
   static constexpr uint8_t kIndJmpR11[]   = {0x41u, 0xffu, 0xe3u};
   static constexpr uint8_t kMovIndJmp[]    = {0x48u, 0x89u, 0xf8u, 0xffu, 0xe0u};
   static constexpr uint8_t kIndJmpMem[]   = {0xffu, 0x20u};
+  static constexpr uint8_t kIndJmpDisp[]  = {0xffu, 0x67u, 0x08u};
+  static constexpr uint8_t kIndJmpRip[]   = {0xffu, 0x25u, 0x00u, 0x00u, 0x00u, 0x00u};
   static constexpr uint8_t kIndCall[]     = {0xffu, 0xd0u};
 
   GuestIRCompiler Compiler;
@@ -302,7 +311,7 @@ int main() {
   auto RunIndirect = [&](const char* Name, const uint8_t* Code, size_t Len,
                          uint64_t EntryPC, uint32_t Insns,
                          const std::array<uint64_t, 16>& In, uint64_t Target,
-                         uint32_t Status) {
+                         uint32_t Status, MemState* Mem = nullptr) {
     std::fprintf(stderr, "[STEP] indirect %s\n", Name);
     Compiler.SetPreRACir3Mode({true, false, false, false});
     const auto Res = Compiler.CompileRegion(
@@ -317,8 +326,9 @@ int main() {
     CHECK(Res.Telemetry.ColdExpandedHeaderRelocations == 1u);
     const auto PostCir = Oracle.ExportPostRA(EntryPC, static_cast<uint32_t>(Len), 16u);
     std::array<uint64_t, 16> Out{};
-    AssertDiffMatch(Name, Res.PreRAPayloadBytes, PostCir, EntryPC, In, nullptr,
+    AssertDiffMatch(Name, Res.PreRAPayloadBytes, PostCir, EntryPC, In, Mem,
                     Status, Target, Insns, Out);
+    if (Status != WAFEX_CIR3_OK) CHECK(Out == In);
   };
   {
     std::array<uint64_t, 16> In{};
@@ -335,6 +345,41 @@ int main() {
     RunIndirect("jmp r11", kIndJmpR11, sizeof(kIndJmpR11), 0x53007000ULL, 1u, In, In[11], WAFEX_CIR3_OK);
     In[7] = 0x456789abcdefULL;
     RunIndirect("mov then jmp", kMovIndJmp, sizeof(kMovIndJmp), 0x53008000ULL, 2u, In, In[7], WAFEX_CIR3_OK);
+  }
+
+  {
+    MemState Mem {0x60000000ULL, std::vector<uint8_t>(16u, 0u), true};
+    const uint64_t Target = 0x23456789abcdULL;
+    std::memcpy(Mem.Data.data(), &Target, sizeof(Target));
+    std::memcpy(Mem.Data.data() + 8u, &Target, sizeof(Target));
+    std::array<uint64_t, 16> In{};
+    In[0] = Mem.Base;
+    In[7] = Mem.Base;
+    RunIndirect("jmp [rax]", kIndJmpMem, sizeof(kIndJmpMem), 0x5300b000ULL, 1u,
+                In, Target, WAFEX_CIR3_OK, &Mem);
+    CHECK(Mem.ReadCalls == 2u && Mem.LastReadAddr == Mem.Base && Mem.LastReadWidth == 8u);
+    Mem.ReadCalls = 0u;
+    RunIndirect("jmp [rdi+8]", kIndJmpDisp, sizeof(kIndJmpDisp), 0x5300c000ULL, 1u,
+                In, Target, WAFEX_CIR3_OK, &Mem);
+    CHECK(Mem.ReadCalls == 2u && Mem.LastReadAddr == Mem.Base + 8u && Mem.LastReadWidth == 8u);
+
+    Mem.AllowRead = false;
+    Mem.ReadCalls = 0u;
+    RunIndirect("fault [rdi+8]", kIndJmpDisp, sizeof(kIndJmpDisp), 0x5300c000ULL, 1u,
+                In, 0u, WAFEX_CIR3_ERR_MEM_READ_FAULT, &Mem);
+    CHECK(Mem.ReadCalls == 2u && Mem.LastReadAddr == Mem.Base + 8u && Mem.LastReadWidth == 8u);
+
+    Mem.AllowRead = true;
+    const uint64_t BadTarget = 0x0000800000000000ULL;
+    std::memcpy(Mem.Data.data() + 8u, &BadTarget, sizeof(BadTarget));
+    RunIndirect("noncanonical [rdi+8]", kIndJmpDisp, sizeof(kIndJmpDisp), 0x5300c000ULL, 1u,
+                In, 0u, WAFEX_CIR3_ERR_BAD_RET_RIP, &Mem);
+
+    Mem.ReadCalls = 0u;
+    In[7] = Mem.Base + 0xff4u;
+    RunIndirect("page crossing [rdi+8]", kIndJmpDisp, sizeof(kIndJmpDisp), 0x5300c000ULL, 1u,
+                In, 0u, WAFEX_CIR3_ERR_BAD_EA, &Mem);
+    CHECK(Mem.ReadCalls == 0u);
   }
 
   // Part 2: Real Pre-RA Declines -> Same-IR Single-RA Fallback (RARunCount == 1, FrontendDecodeCount == 1)
@@ -364,8 +409,8 @@ int main() {
   };
 
   const auto RdtscBase = RunDecline("kRdtsc", kRdtsc, sizeof(kRdtsc), 0x51005000ULL);
-  // Memory targets and indirect calls require distinct proofs.
-  (void)RunDecline("jmp [rax]", kIndJmpMem, sizeof(kIndJmpMem), 0x53009000ULL);
+  // RIP-relative memory targets and indirect calls require distinct proofs.
+  (void)RunDecline("jmp [rip]", kIndJmpRip, sizeof(kIndJmpRip), 0x53009000ULL);
   (void)RunDecline("call rax", kIndCall, sizeof(kIndCall), 0x5300a000ULL);
 
   // Boundary declines: Pre-RA hook must reject BEFORE invoking ExportPreRAToCIR3.

@@ -563,12 +563,30 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   uint64_t VecSlotValid[kMaxFastSSA / 64u]{};
   uint8_t VecToSlot[kMaxFastSSA];
   uint64_t RspDerivedNodeBits[kMaxFastSSA / 64u]{};
-  // Only full-width copies of architectural GPRs can supply an indirect
-  // jump. Loads, arithmetic, entry literals and partial writes are deliberately
-  // excluded; their provenance needs a separate proof.
+  // Full-width GPR copies may supply an indirect jump. Checked memory
+  // loads require the separate proof below; other values remain excluded.
   uint64_t IndirectRegSlotMask = 0ULL;
+  uint64_t IndirectAddrSlotMask = 0ULL;
+  uint64_t IndirectMemSlotMask = 0ULL;
+  std::optional<size_t> IndirectMemLoadRecord;
   auto IsIndirectRegSlot = [&](uint8_t Slot) noexcept -> bool {
     return Slot < 64u && (IndirectRegSlotMask & (1ULL << Slot)) != 0ULL;
+  };
+  auto IsIndirectAddrSlot = [&](uint8_t Slot) noexcept -> bool {
+    return IsIndirectRegSlot(Slot) ||
+        (Slot < 64u && (IndirectAddrSlotMask & (1ULL << Slot)) != 0ULL);
+  };
+  auto IsIndirectMemSlot = [&](uint8_t Slot) noexcept -> bool {
+    return Slot < 64u && (IndirectMemSlotMask & (1ULL << Slot)) != 0ULL;
+  };
+  auto IsIndirectTargetSlot = [&](uint8_t Slot) noexcept -> bool {
+    return IsIndirectRegSlot(Slot) || IsIndirectMemSlot(Slot);
+  };
+  auto IsPlainDisp64 = [&](FEXCore::IR::OrderedNodeWrapper Value) noexcept -> bool {
+    if (Value.IsInvalid() || Value.IsImmediate()) return false;
+    const auto* H = IR.GetOp<FEXCore::IR::IROp_Header>(Value);
+    const auto C = ResolveLiteral(IR, Value, Input.EntryRIP);
+    return H && H->Size == FEXCore::IR::OpSize::i64Bit && C && !C->IsEntrypointOffset;
   };
   uint64_t RspDerivedSlotMask = 0ULL;
   uint64_t RspCopySlotMask = 0ULL;
@@ -1116,7 +1134,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
           PendingStoreRip = C->Value;
         } else {
           const auto Slot = ResolveSsaSlot(P->Value);
-          if (!Slot || !IsIndirectRegSlot(*Slot) || PendingStoreRip || PendingStoreRipSlot) {
+          if (!Slot || !IsIndirectTargetSlot(*Slot) || PendingStoreRip || PendingStoreRipSlot) {
             return Reject(Input.EntryRIP, "unsupported_store_rip", "StoreContext");
           }
           PendingStoreRipSlot = *Slot;
@@ -1188,8 +1206,10 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         if (const char* E = Emit(Cir3Op::Copy, *W, *Dst, *Src, 0u, 0u, 0u); E) {
           return Reject(Input.EntryRIP, E, "Copy");
         }
-        if (*W == 8u && IsIndirectRegSlot(*Src)) {
-          IndirectRegSlotMask |= 1ULL << *Dst;
+        if (*W == 8u) {
+          if (IsIndirectRegSlot(*Src)) IndirectRegSlotMask |= 1ULL << *Dst;
+          else if (IsIndirectAddrSlot(*Src)) IndirectAddrSlotMask |= 1ULL << *Dst;
+          if (IsIndirectMemSlot(*Src)) IndirectMemSlotMask |= 1ULL << *Dst;
         }
         if (const auto SrcId = NodeIdOf(Cp->Source)) {
           if (const uint64_t* It = SsaEpOffset.Find(*SrcId)) {
@@ -1575,6 +1595,32 @@ ColdIR2BExportResult ExportPreRAToCIR3(
           }
         }
       }
+      // A single guest instruction can use this checked load as its
+      // indirect JMP target. Require a GPR + plain displacement, no prior
+      // memory or architectural effects, and no entry-dependent literals.
+      const auto AddrSlot = ResolveSsaSlot(LoadAddr);
+      const bool PlainOffset = LoadOffset.IsInvalid() ||
+          (LoadOffsetScale == 1u && IsPlainDisp64(LoadOffset));
+      if (*W == 8u && AddrSlot && IsIndirectAddrSlot(*AddrSlot) && PlainOffset &&
+          !BodyUsesEntry && !BodyUsesUntrackedEntry && TotalStores == 0u &&
+          Records.size() == LoadRecIdx + 1u &&
+          Records[LoadRecIdx].Op == static_cast<uint8_t>(Cir3Op::Load)) {
+        bool PurePrefix = true;
+        for (size_t I = 0; I < LoadRecIdx; ++I) {
+          const auto& R = Records[I];
+          const auto Op = static_cast<Cir3Op>(R.Op);
+          if (R.Width != 8u || R.Dst < kCir3TempSlotBase ||
+              (R.FlagsMode != 0u && R.FlagsMode != kCir3FlagImmMode) ||
+              (Op != Cir3Op::Copy && Op != Cir3Op::Const && Op != Cir3Op::Add)) {
+            PurePrefix = false;
+            break;
+          }
+        }
+        if (PurePrefix) {
+          IndirectMemLoadRecord = LoadRecIdx;
+          IndirectMemSlotMask |= 1ULL << *Dst;
+        }
+      }
       LastPush.reset();
       PendingPush.reset();
       if (!IsScaledDynamic && *W == 8u && (!OffC || (OffC->Value == 0u && !OffC->IsEntrypointOffset)) && IsRspDerivedNode(LoadAddr)) {
@@ -1724,13 +1770,23 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       break;
     }
 
-    case FEXCore::IR::IROps::OP_ADD:
-      if (const char* E = EmitBinaryAlu(CN, IROp, Cir3Op::Add,
-                                 IR.GetOp<FEXCore::IR::IROp_Add>(CN)->Src1,
-                                 IR.GetOp<FEXCore::IR::IROp_Add>(CN)->Src2); E) {
+    case FEXCore::IR::IROps::OP_ADD: {
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_Add>(CN);
+      if (const char* E = EmitBinaryAlu(CN, IROp, Cir3Op::Add, P->Src1, P->Src2); E) {
         return Reject(Input.EntryRIP, E, "Add");
       }
+      // Recognize only a full-width GPR plus a plain, non-PC-relative
+      // displacement. This proof is used for memory addresses, not targets.
+      if (IROp->Size == FEXCore::IR::OpSize::i64Bit) {
+        const auto A = ResolveSsaSlot(P->Src1);
+        const auto B = ResolveSsaSlot(P->Src2);
+        if ((A && IsIndirectRegSlot(*A) && IsPlainDisp64(P->Src2)) ||
+            (B && IsIndirectRegSlot(*B) && IsPlainDisp64(P->Src1))) {
+          IndirectAddrSlotMask |= 1ULL << SsaToSlot[IR.GetID(CN).Value];
+        }
+      }
       break;
+    }
     case FEXCore::IR::IROps::OP_SUB:
       if (const char* E = EmitBinaryAlu(CN, IROp, Cir3Op::Sub,
                                  IR.GetOp<FEXCore::IR::IROp_Sub>(CN)->Src1,
@@ -3550,12 +3606,28 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       const auto Target = ResolveLiteral(IR, E->NewRIP, Input.EntryRIP);
       if (!Target) {
         // The terminator reads the captured SSA value, never the current
-        // architectural register. Do not accept loads or computed targets:
-        // their fault and state ordering needs a separate proof.
+        // architectural register. Memory targets require the single checked
+        // load and an otherwise effect-free instruction.
         const auto Slot = ResolveSsaSlot(E->NewRIP);
-        if (!Slot || !IsIndirectRegSlot(*Slot) ||
+        if (!Slot || !IsIndirectTargetSlot(*Slot) ||
             IR.GetOp<FEXCore::IR::IROp_Header>(E->NewRIP)->Size != FEXCore::IR::OpSize::i64Bit) {
           return Reject(Input.EntryRIP, "indirect_exit_unsupported", "ExitFunction");
+        }
+        if (IsIndirectMemSlot(*Slot)) {
+          if (GuestInsns != 1u || TotalStores != 0u || BodyUsesEntry ||
+              BodyUsesUntrackedEntry || !IndirectMemLoadRecord) {
+            return Reject(Input.EntryRIP, "indirect_memory_exit_unsupported", "ExitFunction");
+          }
+          // No architectural write, additional memory access, or flag update
+          // may follow the load. On a read fault or noncanonical target the
+          // executor leaves the frame untouched for the normal JIT retry.
+          for (size_t I = *IndirectMemLoadRecord + 1u; I < Records.size(); ++I) {
+            const auto& R = Records[I];
+            if (R.Op != static_cast<uint8_t>(Cir3Op::Copy) || R.Width != 8u ||
+                R.Dst < kCir3TempSlotBase || R.FlagsMode != 0u || !IsIndirectMemSlot(R.Src)) {
+              return Reject(Input.EntryRIP, "indirect_memory_exit_unsupported", "ExitFunction");
+            }
+          }
         }
         if (PendingStoreRip || (PendingStoreRipSlot && *PendingStoreRipSlot != *Slot)) {
           return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");

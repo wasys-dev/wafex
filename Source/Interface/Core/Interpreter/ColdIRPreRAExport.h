@@ -14,7 +14,8 @@ namespace Wafex::ColdIR {
 //   explicit OP_LOADREGISTER/OP_LOADCONTEXT and OP_STOREREGISTER/OP_STORECONTEXT.
 // - Pre-RA SSA values are allocated strictly into temp slots 16..63 (never
 //   aliasing 0..15); overflow fails closed with "temp_slot_overflow".
-// - Indirect jumps require a captured full-width GPR or a copy of one.
+// - Indirect jumps accept a captured 64-bit GPR or an isolated, checked
+//   64-bit load through a GPR plus a constant displacement.
 //   Unsupported ops, other multi-block IR, and unverified call/ret exits
 //   fail closed (Success = false).
 [[nodiscard]] ColdIR2BExportResult ExportPreRAToCIR3(
