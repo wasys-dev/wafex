@@ -109,6 +109,18 @@ function verify(item, compiled) {
 
 try {
   const outputs = CASES.map(item => verify(item, compileRealColdIr(item)));
+  // MOVQ xmm1,rbx ; PSHUFD xmm0,xmm1,81h ; MOVQ rax,xmm0 ; RET.
+  // The first two dword indices are 1 and 0. The upper lanes select 0 and 2.
+  const shuffle = {name:'pshufd', pc:0x400200n, hex:'66480f6ecb660f70c18166480f7ec0c3',
+    insns:4, rbx:0x0123456712345678n, rcx:0n, rdi:0n, rsi:0n, rax:0x1234567801234567n,
+    checkMask:MASK_FLAGS, expectedFlags:INITIAL_FLAGS};
+  assert.equal(compiler.preRAColdControl(1,1n),1n);
+  const rejected=compiler.preRAColdStats(1);
+  const shuffled=compiler.compile(shuffle.pc,asHex(shuffle.hex),8,8192,{coldTrial:true,tailChaining:true});
+  assert(shuffled.coldIR && !shuffled.block, 'expected Pre-RA PSHUFD, got '+shuffled.rejectOpName);
+  assert.equal(compiler.preRAColdStats(1),rejected,'PSHUFD fell through to Post-RA');
+  assert.equal(shuffled.telemetry.decoded,shuffle.insns);
+  console.log('PRE_SHUFFLE_OK',JSON.stringify(verify(shuffle,{blob:shuffled.coldIR})));
   console.log('CIR_FLAGS_OK', JSON.stringify({initialFlags:`0x${INITIAL_FLAGS.toString(16)}`,
     tested:outputs, note:'SHL CL=1 checks only CF, PF, ZF, SF, OF; AF is architecturally undefined for nonzero shifts.'}));
 } finally {

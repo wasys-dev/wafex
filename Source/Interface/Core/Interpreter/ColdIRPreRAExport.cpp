@@ -2,6 +2,7 @@
 #include "ColdIRPreRAExport.h"
 
 #include <FEXCore/Core/CoreState.h>
+#include "Interface/Core/CPUBackend.h"
 #include "Interface/IR/IR.h"
 #include "Interface/IR/IntrusiveIRList.h"
 #include "Interface/IR/RegisterAllocationData.h"
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <string_view>
 
@@ -169,6 +171,9 @@ struct SmallNodeMap {
   case FEXCore::IR::IROps::OP_STOREPF:
   case FEXCore::IR::IROps::OP_STOREAF:
   case FEXCore::IR::IROps::OP_LOADNAMEDVECTORCONSTANT:
+  case FEXCore::IR::IROps::OP_LOADNAMEDVECTORINDEXEDCONSTANT:
+  case FEXCore::IR::IROps::OP_WASMVPSHUFB:
+  case FEXCore::IR::IROps::OP_VTBL1:
   case FEXCore::IR::IROps::OP_VMOV:
   case FEXCore::IR::IROps::OP_VXOR:
   case FEXCore::IR::IROps::OP_VAND:
@@ -2878,6 +2883,62 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         }
       } else {
         return Reject(Input.EntryRIP, "undef_ssa_operand", "StoreAF");
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_LOADNAMEDVECTORINDEXEDCONSTANT: {
+      const auto* L = IR.GetOp<FEXCore::IR::IROp_LoadNamedVectorIndexedConstant>(CN);
+      if (IROp->Size != FEXCore::IR::OpSize::i64Bit && IROp->Size != FEXCore::IR::OpSize::i128Bit) {
+        return Reject(Input.EntryRIP, "unsupported_indexed_vec_const", "LoadNamedVectorIndexedConstant");
+      }
+      const auto Table = FEXCore::CPU::CPUBackend::GetIndexedVectorConstantData(L->Constant);
+      const size_t RegBytes = static_cast<uint8_t>(IROp->Size);
+      if (L->Index % RegBytes != 0u || L->Index > Table.size() || RegBytes > Table.size() - L->Index) {
+        return Reject(Input.EntryRIP, "oob_indexed_vec_const", "LoadNamedVectorIndexedConstant");
+      }
+      uint64_t Lo = 0u, Hi = 0u;
+      std::memcpy(&Lo, Table.data() + L->Index, 8u);
+      if (RegBytes == 16u) {
+        std::memcpy(&Hi, Table.data() + L->Index + 8u, 8u);
+      }
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", "LoadNamedVectorIndexedConstant");
+      if (Lo == 0u && Hi == 0u) {
+        if (const char* E = Emit(Cir3Op::VecXor, 16u, *Dst, *Dst, *Dst, 0u, 0u); E) {
+          return Reject(Input.EntryRIP, E, "LoadNamedVectorIndexedConstant");
+        }
+      } else {
+        if (const char* E = Emit(Cir3Op::VecAluExt, 8u, *Dst, 0u, 0u, 90u, Lo); E) {
+          return Reject(Input.EntryRIP, E, "LoadNamedVectorIndexedConstant");
+        }
+        if (Hi != 0u) {
+          if (const char* E = Emit(Cir3Op::VecAluExt, 8u, *Dst, 0u, 0u, 91u, Hi); E) {
+            return Reject(Input.EntryRIP, E, "LoadNamedVectorIndexedConstant");
+          }
+        }
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_WASMVPSHUFB:
+    case FEXCore::IR::IROps::OP_VTBL1: {
+      const bool IsPShufB = (IROp->Op == FEXCore::IR::IROps::OP_WASMVPSHUFB);
+      const char* OpName = IsPShufB ? "WasmVPShufB" : "VTBL1";
+      if (IROp->Size != FEXCore::IR::OpSize::i128Bit) {
+        return Reject(Input.EntryRIP, "unsupported_vec_shufb", OpName);
+      }
+      const auto Tbl = IsPShufB ? IR.GetOp<FEXCore::IR::IROp_WasmVPShufB>(CN)->VectorTable
+                                : IR.GetOp<FEXCore::IR::IROp_VTBL1>(CN)->VectorTable;
+      const auto Idx = IsPShufB ? IR.GetOp<FEXCore::IR::IROp_WasmVPShufB>(CN)->VectorIndices
+                                : IR.GetOp<FEXCore::IR::IROp_VTBL1>(CN)->VectorIndices;
+      const auto Src1 = ResolveVecSlot(Tbl);
+      const auto Src2 = ResolveVecSlot(Idx);
+      if (!Src1 || !Src2) return Reject(Input.EntryRIP, "undef_vec_operand", OpName);
+      const auto Dst = AllocVecTemp(CN);
+      if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", OpName);
+      if (const char* E = Emit(Cir3Op::VecAluExt, 16u, *Dst, *Src1, *Src2, IsPShufB ? 27u : 28u, 0u); E) {
+        return Reject(Input.EntryRIP, E, OpName);
       }
       break;
     }
