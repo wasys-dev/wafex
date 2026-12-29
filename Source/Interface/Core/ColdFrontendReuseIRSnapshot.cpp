@@ -1437,12 +1437,12 @@ bool TryRebindFrontendIRToPCInto(const CapturedIRListSnapshot& Source,
   OutRebound.ProvenRebindSourcePC =
       (Source.ProvenRebindPolicyMask != 0U) ? TargetEntryPC : 0ULL;
 
-  // Update ONLY IRHeader::OriginalRIP directly (already geometry-validated by
-  // Source.IsValid() — avoids redundant IRListView construction — Z3 W486).
-  if (Source.DataSize < sizeof(FEXCore::IR::IRHeader)) {
+  auto NewView = OutRebound.RestoreIRListView();
+  auto* NewHdr = NewView.GetHeader();
+  if (!NewHdr) {
     return false;
   }
-  reinterpret_cast<FEXCore::IR::IRHeader*>(OutRebound.Data.get())->OriginalRIP = TargetEntryPC;
+  NewHdr->OriginalRIP = TargetEntryPC;
   return true;
 }
 
