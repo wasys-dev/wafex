@@ -1,0 +1,405 @@
+// SPDX-License-Identifier: MIT
+
+function readUleb(bytes, state) {
+  let value = 0;
+  let scale = 1;
+  for (let count = 0; count < 8; ++count) {
+    if (state.offset >= state.end) throw Error('truncated wasm integer');
+    const byte = bytes[state.offset++];
+    value += (byte & 0x7f) * scale;
+    if (!Number.isSafeInteger(value)) throw Error('oversized wasm integer');
+    if ((byte & 0x80) === 0) return value;
+    scale *= 128;
+  }
+  throw Error('invalid wasm integer');
+}
+
+function skipBytes(state, count) {
+  if (!Number.isSafeInteger(count) || count < 0 || state.offset + count > state.end)
+    throw Error('truncated wasm section');
+  state.offset += count;
+}
+
+function skipName(bytes, state) {
+  skipBytes(state, readUleb(bytes, state));
+}
+
+function skipSignedLeb(bytes, state) {
+  for (let count = 0; count < 10; ++count) {
+    if (state.offset >= state.end) throw Error('truncated wasm signed integer');
+    if ((bytes[state.offset++] & 0x80) === 0) return;
+  }
+  throw Error('invalid wasm signed integer');
+}
+
+function skipConstExpression(bytes, state) {
+  while (state.offset < state.end) {
+    const opcode = bytes[state.offset++];
+    if (opcode === 0x0b) return;
+    if (opcode === 0x41 || opcode === 0x42 || opcode === 0x23 || opcode === 0xd2) {
+      skipSignedLeb(bytes, state);
+    } else if (opcode === 0x43) skipBytes(state, 4);
+    else if (opcode === 0x44) skipBytes(state, 8);
+    else if (opcode === 0xd0) skipSignedLeb(bytes, state);
+    else throw Error(`unsupported wasm global initializer opcode 0x${opcode.toString(16)}`);
+  }
+  throw Error('unterminated wasm constant expression');
+}
+
+function skipLimits(bytes, state) {
+  const flags = readUleb(bytes, state);
+  const width64 = (flags & 0x04) !== 0;
+  const min = readUleb(bytes, state);
+  if (flags & 0x01) readUleb(bytes, state);
+  return {shared: (flags & 0x02) !== 0, min, width64};
+}
+
+// Instance reuse is safe only when execution has no mutable state owned by an
+// instance. Imported guest memory and host functions remain the same objects
+// across a slot install; module-private globals, memories, tables, start code,
+// and data initializers are rejected conservatively.
+export function inspectInstanceReuse(bytes, module, sharedMemory) {
+  const result = {
+    safe: false,
+    reason: 'malformed-or-unsupported',
+    importedMemories: 0,
+    importedSharedMemories: 0,
+    importedGlobals: 0,
+    importedMutableGlobals: 0,
+    importedTables: 0,
+    importedTags: 0,
+    definedTables: 0,
+    definedMemories: 0,
+    definedGlobals: 0,
+    mutableGlobals: 0,
+    hasStart: false,
+    hasElements: false,
+    hasData: false,
+  };
+  try {
+    if (!(bytes instanceof Uint8Array) || bytes.length < 8 ||
+        bytes[0] !== 0 || bytes[1] !== 0x61 || bytes[2] !== 0x73 || bytes[3] !== 0x6d ||
+        bytes[4] !== 1 || bytes[5] !== 0 || bytes[6] !== 0 || bytes[7] !== 0)
+      throw Error('invalid wasm header');
+    const sections = new Map();
+    let offset = 8;
+    while (offset < bytes.length) {
+      const id = bytes[offset++];
+      const state = {offset, end: bytes.length};
+      const size = readUleb(bytes, state);
+      const end = state.offset + size;
+      if (end > bytes.length || (id !== 0 && sections.has(id))) throw Error('invalid wasm section boundary');
+      if (id !== 0) sections.set(id, {offset: state.offset, end});
+      offset = end;
+    }
+
+    const imports = sections.get(2);
+    if (imports) {
+      const state = {...imports};
+      const count = readUleb(bytes, state);
+      for (let i = 0; i < count; ++i) {
+        skipName(bytes, state);
+        skipName(bytes, state);
+        if (state.offset >= state.end) throw Error('truncated wasm import');
+        const kind = bytes[state.offset++];
+        if (kind === 0) readUleb(bytes, state);
+        else if (kind === 1) {
+          skipBytes(state, 1);
+          skipLimits(bytes, state);
+          ++result.importedTables;
+        } else if (kind === 2) {
+          const limits = skipLimits(bytes, state);
+          ++result.importedMemories;
+          if (limits.shared) ++result.importedSharedMemories;
+        } else if (kind === 3) {
+          skipBytes(state, 1);
+          if (state.offset >= state.end) throw Error('truncated wasm global import');
+          const mutable = bytes[state.offset++];
+          ++result.importedGlobals;
+          if (mutable) ++result.importedMutableGlobals;
+        } else if (kind === 4) {
+          skipBytes(state, 1);
+          readUleb(bytes, state);
+          ++result.importedTags;
+        } else throw Error('unknown wasm import kind');
+      }
+      if (state.offset !== state.end) throw Error('trailing wasm import bytes');
+    }
+
+    const tables = sections.get(4);
+    if (tables) result.definedTables = readUleb(bytes, {...tables});
+    const memories = sections.get(5);
+    if (memories) result.definedMemories = readUleb(bytes, {...memories});
+    const globals = sections.get(6);
+    if (globals) {
+      const state = {...globals};
+      result.definedGlobals = readUleb(bytes, state);
+      for (let i = 0; i < result.definedGlobals; ++i) {
+        skipBytes(state, 1);
+        if (state.offset >= state.end) throw Error('truncated wasm global');
+        const mutable = bytes[state.offset++];
+        if (mutable) ++result.mutableGlobals;
+        skipConstExpression(bytes, state);
+      }
+      if (state.offset !== state.end) throw Error('trailing wasm global bytes');
+    }
+    result.hasStart = sections.has(8);
+    result.hasElements = sections.has(9);
+    result.hasData = sections.has(11);
+
+    const importsList = WebAssembly.Module.imports(module);
+    if (importsList.some(item => item.kind === 'global' || item.kind === 'table' || item.kind === 'tag')) {
+      result.reason = 'stateful-import';
+      return result;
+    }
+    if (importsList.some(item => item.kind !== 'function' && item.kind !== 'memory')) {
+      result.reason = 'malformed-or-unsupported';
+      return result;
+    }
+    if (result.importedGlobals || result.importedTables || result.importedTags) {
+      result.reason = 'stateful-import';
+      return result;
+    }
+    if (result.mutableGlobals) {
+      result.reason = 'mutable-private-global';
+      return result;
+    }
+    if (result.definedTables || result.definedMemories) {
+      result.reason = 'private-table-or-memory';
+      return result;
+    }
+    if (result.hasStart || result.hasElements || result.hasData) {
+      result.reason = 'initializer-or-private-segment';
+      return result;
+    }
+    if (result.importedMemories > 1 ||
+        (result.importedMemories === 1 &&
+          (result.importedSharedMemories !== 1 || !sharedMemory))) {
+      result.reason = 'memory-import-not-shared';
+      return result;
+    }
+    result.safe = true;
+    result.reason = 'stateless-instance';
+    return result;
+  } catch {
+    result.reason = 'malformed-or-unsupported';
+    return result;
+  }
+}
+
+// The single-block compiler uses private mutable i64 inline-cache cells,
+// each initialized to 2^32 (not zero). Only admit that exact representation.
+// Expose the cells to the binder on a private copy of the module. Do not
+// change any function body, index, initializer, import, or guest-visible ABI.
+const MIC_INIT = 0x100000000n;
+const MIC_CELL = [0x7e, 1, 0x42, 0x80, 0x80, 0x80, 0x80, 0x10, 0x0b];
+
+function micPlan(bytes, module, state, sharedMemory, boundTailTable) {
+  // Single-CPU kernels bind an unshared env.memory. Its owner is still
+  // the fixed host, and a memory defined by the module is never eligible.
+  if (!state.mutableGlobals || state.importedGlobals || state.importedTags ||
+      state.importedTables > 1 || (state.importedTables && !boundTailTable) ||
+      state.mutableGlobals !== state.definedGlobals || state.definedGlobals > 32 ||
+      state.importedMemories !== 1 || state.importedSharedMemories !== Number(sharedMemory) ||
+      state.definedTables || state.definedMemories || state.hasStart ||
+      state.hasElements || state.hasData) return null;
+  // A shared tail table is owned by this binder, not the instance. Only
+  // the exact table captured by its fixed import bag can be reused.
+  for (const {kind, name, module: ns} of WebAssembly.Module.imports(module)) {
+    if (ns !== 'env') return null;
+    if (kind === 'memory' && name === 'memory') continue;
+    if (kind === 'function' && name.startsWith('Wafex')) continue;
+    if (kind === 'table' && boundTailTable && name === '__indirect_function_table') continue;
+    return null;
+  }
+  const cursor = {offset: 8, end: bytes.length};
+  const count = state.definedGlobals;
+  let start = 0, end = 0;
+  while (cursor.offset < bytes.length) {
+    const at = cursor.offset;
+    const id = bytes[cursor.offset++];
+    if (![0, 1, 2, 3, 6, 7, 10].includes(id)) return null;
+    const size = readUleb(bytes, cursor);
+    const pos = cursor.offset;
+    skipBytes(cursor, size);
+    if (id === 6) {
+      if (size !== 1 + count * MIC_CELL.length || bytes[pos] !== count) return null;
+      for (let i = 0; i < count * MIC_CELL.length; ++i)
+        if (bytes[pos + 1 + i] !== MIC_CELL[i % MIC_CELL.length]) return null;
+    }
+    if (id === 7) {
+      // One function export named run, no globals exposed by the input.
+      if (size < 7 || bytes[pos] !== 1 || bytes[pos + 1] !== 3 ||
+          bytes[pos + 2] !== 114 || bytes[pos + 3] !== 117 ||
+          bytes[pos + 4] !== 110 || bytes[pos + 5] !== 0) return null;
+      start = at;
+      end = cursor.offset;
+      if (pos !== start + 2) return null;
+    }
+  }
+  if (!start) return null;
+  return {bytes, start, end, count};
+}
+
+function withMicExports({bytes, start, end, count}) {
+  // Single ASCII byte names A..`, one-byte global indices.
+  const size = end - start - 2 + count * 4;
+  const copy = new Uint8Array(bytes.length + count * 4 + (size >= 128 ? 1 : 0));
+  copy.set(bytes.subarray(0, start));
+  let pos = start;
+  copy[pos++] = 7;
+  if (size >= 128) copy[pos++] = (size & 127) | 128;
+  copy[pos++] = size >= 128 ? size >>> 7 : size;
+  copy[pos++] = 1 + count;
+  copy.set(bytes.subarray(start + 3, end), pos);
+  pos += end - start - 3;
+  for (let i = 0; i < count; ++i) {
+    copy[pos++] = 1;
+    copy[pos++] = 65 + i;
+    copy[pos++] = 3;
+    copy[pos++] = i;
+  }
+  copy.set(bytes.subarray(end), pos);
+  return new WebAssembly.Module(copy);
+}
+
+export function createBoundedInstanceReuse({maxEntries = 256, resetMIC = false, boundTailTable = false} = {}) {
+  if (!Number.isSafeInteger(maxEntries) || maxEntries < 1 || maxEntries > 4096)
+    throw new RangeError('maxEntries must be an integer from 1 to 4096');
+  // One idle instance per module. The verdict doubles as the list node,
+  // so a hot free/acquire cycle needs no Map deletion or reinsertion.
+  let oldest = null;
+  let newest = null;
+  let verdicts = new WeakMap();
+  const cells = new WeakMap();
+  const stats = {
+    deferredAudits: 0, micCandidates: 0, micPromotions: 0, micResetHits: 0, micFailures: 0,
+    enabled: true, maxEntries, entries: 0, peakEntries: 0, hits: 0, misses: 0,
+    evictions: 0, auditedSafe: 0, skippedUnsafe: 0, mutablePrivateGlobals: 0,
+    mutablePrivateGlobalCount: 0, mutableImportedGlobalCount: 0,
+    statefulImports: 0, privateTableOrMemory: 0, initializerOrPrivateSegment: 0,
+    memoryImportNotShared: 0, malformedOrUnsupported: 0, clears: 0, clearedEntries: 0,
+  };
+
+  function verdict(module, bytes, sharedMemory, owned) {
+    let state = verdicts.get(module);
+    // During the trial, do not parse or reflect on the long tail of
+    // one-use modules. The cache already owns this exact miss snapshot.
+    if (resetMIC && !state && owned) {
+      state = {pending:bytes, uses:0};
+      verdicts.set(module, state);
+      ++stats.deferredAudits;
+    }
+    if (state?.pending) {
+      if (++state.uses < 4) return state;
+      bytes = state.pending;
+      owned = true;
+      state = null;
+    }
+    if (!state) {
+      state = inspectInstanceReuse(bytes, module, sharedMemory);
+      // Only the original private miss ticket is tied to the compiled
+      // module. Never inspect a shared staging span to authorize a reset.
+      if (resetMIC && owned && (state.reason === 'mutable-private-global' ||
+          state.reason === 'stateful-import')) {
+        state.mic = micPlan(bytes, module, state, sharedMemory, boundTailTable);
+        if (state.mic) ++stats.micCandidates;
+      }
+      state.prev = state.next = state.idle = null;
+      verdicts.set(module, state);
+      if (state.safe) ++stats.auditedSafe;
+      else if (!state.mic) {
+        ++stats.skippedUnsafe;
+        stats.mutablePrivateGlobalCount += state.mutableGlobals;
+        stats.mutableImportedGlobalCount += state.importedMutableGlobals;
+        const key = state.reason === 'mutable-private-global' ? 'mutablePrivateGlobals'
+          : state.reason === 'stateful-import' ? 'statefulImports'
+          : state.reason === 'private-table-or-memory' ? 'privateTableOrMemory'
+          : state.reason === 'initializer-or-private-segment' ? 'initializerOrPrivateSegment'
+          : state.reason === 'memory-import-not-shared' ? 'memoryImportNotShared'
+          : 'malformedOrUnsupported';
+        ++stats[key];
+      }
+    }
+    return state;
+  }
+
+  function remove(state) {
+    const instance = state.idle;
+    if (state.prev) state.prev.next = state.next;
+    else oldest = state.next;
+    if (state.next) state.next.prev = state.prev;
+    else newest = state.prev;
+    state.prev = state.next = state.idle = null;
+    --stats.entries;
+    return instance;
+  }
+
+  function acquire(module, bytes, sharedMemory, instantiate, owned = false) {
+    if (typeof instantiate !== 'function') throw new TypeError('instantiate must be a function');
+    const state = verdict(module, bytes, sharedMemory, owned);
+    if (!state.safe && !state.mic) return instantiate(module);
+    if (state.idle) {
+      const instance = remove(state);
+      const globals = cells.get(instance);
+      if (globals) {
+        for (let i = 0; i < globals.length; ++i) globals[i].value = MIC_INIT;
+        ++stats.micResetHits;
+      }
+      ++stats.hits;
+      return instance;
+    }
+    ++stats.misses;
+    const plan = state.mic;
+    if (plan) {
+      try {
+        if (!plan.compiled) {
+          plan.compiled = withMicExports(plan);
+          plan.bytes = null;
+          ++stats.micPromotions;
+        }
+        const instance = instantiate(plan.compiled);
+        const globals = [];
+        for (let i = 0; i < plan.count; ++i) {
+          const g = instance.exports[String.fromCharCode(65 + i)];
+          if (!(g instanceof WebAssembly.Global) || g.value !== MIC_INIT)
+            throw Error('unexpected MIC initializer');
+          globals.push(g);
+        }
+        cells.set(instance, globals);
+        return instance;
+      } catch {
+        ++stats.micFailures;
+        state.mic = null;
+      }
+    }
+    return instantiate(module);
+  }
+
+  function release(module, instance) {
+    const state = verdicts.get(module);
+    if (!state || state.idle || (!state.safe && (!state.mic || !cells.has(instance)))) return false;
+    if (stats.entries >= maxEntries) {
+      remove(oldest);
+      ++stats.evictions;
+    }
+    state.idle = instance;
+    state.prev = newest;
+    if (newest) newest.next = state;
+    else oldest = state;
+    newest = state;
+    ++stats.entries;
+    stats.peakEntries = Math.max(stats.peakEntries, stats.entries);
+    return true;
+  }
+
+  function clear() {
+    stats.clearedEntries += stats.entries;
+    ++stats.clears;
+    oldest = newest = null;
+    verdicts = new WeakMap();
+    stats.entries = 0;
+  }
+
+  return {acquire, release, clear, snapshot: () => ({...stats})};
+}
