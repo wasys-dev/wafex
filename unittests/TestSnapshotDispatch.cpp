@@ -72,9 +72,11 @@ struct Harness {
   uint32_t MTrackBeforeEntry {};
   uint32_t MTrackRetryAfterCompile {};
   uint32_t MTrackPrepareFailures {};
+  uint32_t MTrackPostCompilePrepareFailures {};
   uint32_t MTrackInstallFailures {};
   std::array<uint32_t, 64> CompileLimits {};
   uint32_t CompileFailuresConfigured {};
+  uint32_t PrepareAttempts {};
   uint32_t PreparedCalls {};
   uint32_t CodeGeneration {1};
   uint32_t EvictionCount {};
@@ -85,6 +87,7 @@ struct Harness {
   std::array<uint32_t, 64> PreparedGuestBytes {};
   std::array<uint32_t, 64> PreparedBlockCounts {};
   std::array<uint32_t, 64> PreparedPageCounts {};
+  std::array<uint32_t, 64> PrepareAttemptDecodedCounts {};
   uint32_t LastInstalledWasmLength {};
   uint32_t LastInstalledGuestByte {};
   std::array<char, 2048> Trace {};
@@ -152,8 +155,14 @@ int PrepareBlock(void* Opaque, uint64_t GuestPC, unsigned SourceLength,
                  uint32_t DecodedCount, uint32_t WritableHint) noexcept {
   auto* H = static_cast<Harness*>(Opaque);
   Note(*H, 'P');
-  if (H->MTrackPrepareFailures != 0u) {
+  CHECK(H->PrepareAttempts < H->PrepareAttemptDecodedCounts.size());
+  H->PrepareAttemptDecodedCounts[H->PrepareAttempts++] = DecodedCount;
+  if (DecodedCount == 0u && H->MTrackPrepareFailures != 0u) {
     --H->MTrackPrepareFailures;
+    return 0;
+  }
+  if (DecodedCount != 0u && H->MTrackPostCompilePrepareFailures != 0u) {
+    --H->MTrackPostCompilePrepareFailures;
     return 0;
   }
   if (H->PreparedCalls >= H->PreparedGuestBytes.size() ||
@@ -1010,10 +1019,47 @@ void TestMTrackRetriesPrepareFailure() {
   // are counted even though the initial prepare attempt failed.
   CHECK(H.MTrackAfterCompile == 1 && H.MTrackBeforeEntry == 1);
   CHECK(H.CompileCalls == 1 && H.PreparedCalls == 2);
+  CHECK(H.PrepareAttempts == 3);
+  CHECK(H.PrepareAttemptDecodedCounts[0] == 0 &&
+        H.PrepareAttemptDecodedCounts[1] == 0 &&
+        H.PrepareAttemptDecodedCounts[2] == 1);
   CHECK(H.PersistentInstallAttempts == 1 && H.PersistentInstalls == 1);
   CHECK(H.ActiveSlots == 1 && Run.retired == 1);
   CHECK(WafexPersistentDispatchReleaseAll(&Hooks) == 1);
   CHECK(H.ActiveSlots == 0);
+  std::puts("MTRACK_PRE_COMPILE_PREPARE_RETRY=PASS decoded=0 compiles=1 installs=1 active=0");
+  ActiveHarness = nullptr;
+}
+
+void TestMTrackRetriesPostCompilePrepareFailure() {
+  Harness H {};
+  ActiveHarness = &H;
+  H.Mode = BlockMode::RoundTrip;
+  H.MTrackPostCompilePrepareFailures = 1;
+  auto Hooks = MakePersistentHooks(H);
+  auto MTrackHooks = MakeMTrackHooks();
+  uint64_t GPR[16] {};
+  uint64_t XMM[16][2] {};
+  uint64_t ST[8][2] {};
+  WafexX87 X87 {.st = ST};
+  WafexRun Run = MakeRun(H, 1, GPR, XMM, X87, 0x40b280, 0x202);
+
+  CHECK(WafexDispatchPersistentWithSnapshotHooks(
+            &Run, &Hooks, &MTrackHooks) == WafexSlice);
+  CHECK(H.MTrackBegins == 2 && H.MTrackAfterFetch == 2);
+  CHECK(H.MTrackAfterCompile == 2 && H.MTrackBeforeEntry == 1);
+  CHECK(H.PrepareAttempts == 4 && H.PreparedCalls == 3);
+  CHECK(H.PrepareAttemptDecodedCounts[0] == 0 &&
+        H.PrepareAttemptDecodedCounts[1] == 1 &&
+        H.PrepareAttemptDecodedCounts[2] == 0 &&
+        H.PrepareAttemptDecodedCounts[3] == 1);
+  CHECK(H.CompileCalls == 2 && H.CompileLimits[0] == 1 &&
+        H.CompileLimits[1] == 1);
+  CHECK(H.PersistentInstallAttempts == 1 && H.PersistentInstalls == 1);
+  CHECK(H.ActiveSlots == 1 && Run.retired == 1);
+  CHECK(WafexPersistentDispatchReleaseAll(&Hooks) == 1);
+  CHECK(H.ActiveSlots == 0);
+  std::puts("MTRACK_POST_COMPILE_PREPARE_RETRY=PASS decoded=1 compiles=2 installs=1 released=1 active=0");
   ActiveHarness = nullptr;
 }
 
@@ -1036,10 +1082,16 @@ void TestMTrackRetriesInstallFailure() {
   CHECK(H.MTrackAfterCompile == 2 && H.MTrackBeforeEntry == 1);
   // Each attempt prepares once before lookup and once after compilation.
   CHECK(H.CompileCalls == 2 && H.PreparedCalls == 4);
+  CHECK(H.PrepareAttempts == 4);
+  CHECK(H.PrepareAttemptDecodedCounts[0] == 0 &&
+        H.PrepareAttemptDecodedCounts[1] == 1 &&
+        H.PrepareAttemptDecodedCounts[2] == 0 &&
+        H.PrepareAttemptDecodedCounts[3] == 1);
   CHECK(H.PersistentInstallAttempts == 2 && H.PersistentInstalls == 1);
   CHECK(H.ActiveSlots == 1 && Run.retired == 1);
   CHECK(WafexPersistentDispatchReleaseAll(&Hooks) == 1);
   CHECK(H.ActiveSlots == 0);
+  std::puts("MTRACK_INSTALL_RETRY=PASS attempts=2 installs=1 released=1 active=0");
   ActiveHarness = nullptr;
 }
 } // namespace
@@ -1064,6 +1116,7 @@ int main() {
   TestMTrackGuardedPersistentReuse();
   TestMTrackRetriesStaleCompileBeforeInstall();
   TestMTrackRetriesPrepareFailure();
+  TestMTrackRetriesPostCompilePrepareFailure();
   TestMTrackRetriesInstallFailure();
   std::puts("TestSnapshotDispatch: budget, IRQ, and opt-in MTrack reuse passed; direct chaining disabled");
   return 0;

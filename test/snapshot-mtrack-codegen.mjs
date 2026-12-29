@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createSnapshotCompiler} from '../runtime/snapshot-compiler.mjs';
 import {instantiateMemoryBlock} from '../runtime/snapshot-block.mjs';
+import {runMTrackHotPageChecks} from './snapshot-mtrack-hot-page.mjs';
 
 const compilerModule = new WebAssembly.Module(readFileSync(process.argv[2]));
 const pc = 0x401000n;
@@ -21,7 +22,7 @@ const compile = (bytes, enabled, options = {}) => {
   }
 };
 
-const fastOptions = {hoistFastMem: true, inlineTlb: true};
+const fastOptions = {sharedMemory: true, hoistFastMem: true, inlineTlb: true};
 const scalarOffDefault = compile('488937', undefined, fastOptions);
 const scalarOffExplicit = compile('488937', false, fastOptions);
 const scalarOnFast = compile('488937', true, fastOptions);
@@ -76,6 +77,8 @@ for (const [label, bytes, hasStoreHelper] of cases) {
   assert(WebAssembly.validate(output), `${label} MTrack output must validate`);
   assert(hasStoreHelper(namesFor(output)), `${label} MTrack output must use a store helper`);
 }
+
+await runMTrackHotPageChecks(compilerModule);
 
 console.log(JSON.stringify({schema: 'wafex-externalmm-mtrack-codegen-v1',
   defaultOffByteIdentical: true, scalarPreWriteHelperCalls: preWriteCalls,
