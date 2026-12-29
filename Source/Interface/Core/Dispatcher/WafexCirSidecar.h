@@ -1925,11 +1925,19 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
              * and SnapshotFrame/guest retirement state were committed above. */
             wafex_cir_note_committed_range_success(
                 sc, rec, tr_b_pc, cres.completed_insns);
-            /* Drain post-retire invalidations, eagerly detach stale entry, and re-poll IRQ. */
-            uint64_t a2 = 0ULL, g2 = 0ULL, e2 = 0ULL;
-            const int epoch_ok =
-                sc->auth.sync_and_get_epoch(sc->auth.ctx, &a2, &g2, &e2) &&
-                a2 == live_asid && g2 == live_gen && e2 == live_epoch;
+            /* Drain post-retire invalidations, eagerly detach stale entry, and re-poll IRQ.
+             * H3 W541: in chain_mode>=3 on a prevalidated zero-write CIR3 block
+             * (pad0 & 0x82 == 0x80, no exec_fn override), no guest store/SMC/PT
+             * mutation occurred on this single vCPU, so skip redundant epoch poll. */
+            int epoch_ok = 1;
+            if (!(chain_mode >= 3u && !sc->auth.exec_fn &&
+                  rec->format == WAFEX_CIR_FMT_CIR3 &&
+                  (rec->pad0 & 0x82u) == 0x80u)) {
+                uint64_t a2 = 0ULL, g2 = 0ULL, e2 = 0ULL;
+                epoch_ok =
+                    sc->auth.sync_and_get_epoch(sc->auth.ctx, &a2, &g2, &e2) &&
+                    a2 == live_asid && g2 == live_gen && e2 == live_epoch;
+            }
             if (!epoch_ok) {
                 if (rec->valid && rec->asid == live_asid && rec->pc == tr_b_pc &&
                     rec->code_gen == live_gen && rec->link_epoch == live_epoch) {
