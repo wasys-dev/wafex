@@ -114,3 +114,70 @@ test('unaligned and shared inputs retain private miss snapshots', () => {
     cache.clear();
   }
 });
+
+test('repeat protection keeps reused modules through a cold stream', () => {
+  const cache = createBoundedModuleReuse({
+    maxEntries:6, maxBytes:48, maxSingleBytes:8, protectRepeatModules:true,
+  });
+  function request(id) {
+    const ticket = cache.lookup(fixture(id));
+    if (ticket.module) return ticket.module;
+    const module = {id};
+    assert.equal(cache.publish(ticket, module), true);
+    return module;
+  }
+  const late = cache.lookup(fixture(1));
+  const first = request(1), second = request(2);
+  request(3);
+  assert.equal(cache.publish(late, {id:99}), false);
+  assert.equal(cache.snapshot().protectedEntries, 0);
+  for (let i = 0; i < 2; ++i) {
+    assert.equal(request(1), first);
+    assert.equal(request(2), second);
+  }
+  assert.equal(cache.snapshot().protectedEntries, 2);
+  for (let id = 4; id <= 20; ++id) request(id);
+  assert.equal(cache.lookup(fixture(3)).module, undefined);
+  assert.equal(cache.lookup(fixture(1)).module, first);
+  assert.equal(cache.lookup(fixture(2)).module, second);
+  assert.ok(cache.snapshot().entries <= 6);
+  assert.ok(cache.snapshot().bytes <= 48);
+});
+
+test('protected bytes demote old entries and clear resets both queues', () => {
+  const cache = createBoundedModuleReuse({
+    maxEntries:8, maxBytes:40, maxSingleBytes:24, protectRepeatModules:true,
+  });
+  const bytes = (id, size) => new Uint8Array(size).fill(id);
+  function request(id, size) {
+    const ticket = cache.lookup(bytes(id, size));
+    if (ticket.module) return ticket.module;
+    const module = {id};
+    assert.equal(cache.publish(ticket, module), true);
+    return module;
+  }
+  const first = request(1, 16), second = request(2, 16);
+  for (let i = 0; i < 2; ++i) {
+    assert.equal(request(1, 16), first);
+    assert.equal(request(2, 16), second);
+  }
+  assert.equal(cache.snapshot().protectedEntries, 1);
+  assert.equal(cache.snapshot().protectedBytes, 16);
+  assert.equal(cache.snapshot().protectedDemotions, 1);
+  const large = request(3, 24);
+  request(3, 24);
+  request(3, 24);
+  assert.equal(cache.lookup(bytes(1, 16)).module, undefined);
+  assert.equal(cache.lookup(bytes(2, 16)).module, second);
+  assert.equal(cache.lookup(bytes(3, 24)).module, large);
+  assert.equal(cache.snapshot().protectedBytes, 16);
+  cache.clear();
+  assert.equal(cache.snapshot().protectedEntries, 0);
+  assert.equal(cache.snapshot().protectedBytes, 0);
+  const fresh = request(2, 16);
+  assert.notEqual(fresh, second);
+  request(2, 16);
+  assert.equal(cache.snapshot().protectedEntries, 0);
+  request(2, 16);
+  assert.equal(cache.snapshot().protectedEntries, 1);
+});

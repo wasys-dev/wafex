@@ -6,8 +6,8 @@ import {createBoundedInstanceReuse} from './instance-reuse.mjs';
 // across hosts. The caller publishes only after installing a callable slot.
 export function createBlockReuse({memory, table, runtime, general, tailChaining,
   boundInstantiator, instantiate, validate, allowInstanceReuse = false,
-  maxIdleInstances = 256, resetMIC = false}) {
-  const modules = createBoundedModuleReuse();
+  maxIdleInstances = 256, resetMIC = false, protectRepeatModules = false}) {
+  const modules = createBoundedModuleReuse({protectRepeatModules});
   const instances = allowInstanceReuse ? createBoundedInstanceReuse({
     maxEntries: maxIdleInstances,
     boundTailTable: resetMIC === true && tailChaining && table instanceof WebAssembly.Table &&
