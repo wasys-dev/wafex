@@ -38,8 +38,12 @@ const registerIR = new Set([
   'CondJump', 'ExitFunction', 'WasmSyscall', 'Not', 'Bfe', 'Xor', 'CarryInvert'
 ]);
 
-export function compileSnapshot(module, pc, input, count, pages, {dispatch=false}={}) {
-  const compiler = createSnapshotCompiler(module, {dispatch});
+export function compileSnapshot(module, pc, input, count, pages,
+    {dispatch=false,externalMM=false,memoryProvider=externalMM?'external':'none',
+      externalMMMTrackCodegen=false}={}) {
+  const compiler = createSnapshotCompiler(module, {
+    dispatch, externalMM, memoryProvider, externalMMMTrackCodegen,
+  });
   try {
     return compiler.compile(pc, input, count, pages);
   } finally {
@@ -51,7 +55,7 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
     memoryProvider=externalMM?'external':'none',sharedMemory=false,
     profile,externalProfile=profile??'strict',warmup=false,mem32Table32=false,
     hoistFastMem=false,elideStraightlineBudgetCheck=false,multiblock=false,inlineTlb=false,compat32=false,branchPage=false,
-    collectOperations,validateBlock,onReady,compilerMem32=false}={}) {
+    externalMMMTrackCodegen=false,collectOperations,validateBlock,onReady,compilerMem32=false}={}) {
   assert(['external','software','none'].includes(memoryProvider));
   assert(['strict','general'].includes(externalProfile));
   assert(typeof mem32Table32 === 'boolean');
@@ -61,6 +65,9 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
   assert(typeof inlineTlb === 'boolean');
   assert(typeof compat32 === 'boolean');
   assert(typeof branchPage === 'boolean');
+  assert(typeof externalMMMTrackCodegen === 'boolean');
+  assert(!externalMMMTrackCodegen || (dispatch && memoryProvider === 'external'),
+    'externalMMMTrackCodegen requires ExternalMM dispatch');
   assert(!(elideStraightlineBudgetCheck && multiblock),
     'elideStraightlineBudgetCheck (0x0800) and multiblock (0x1000) cannot be combined');
   const hasMemory=memoryProvider!=='none';
@@ -180,7 +187,8 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
         put(a,pc);
         const mode = (hasMemory?2:+dispatch) | (wantTailChain?0x100:0) | (wantMem32?0x200:0) |
           (wantHoistFastMem?0x400:0) | (wantElideBudget?0x800:0) | (wantMultiblock?0x1000:0) | (wantInlineTlb?0x2000:0) | (wantCompat32?0x4000:0) |
-          (!trackOperations?0x8000:0) | (wantBranchPage?0x01000000:0);
+          (!trackOperations?0x8000:0) | (wantBranchPage?0x01000000:0) |
+          (externalMMMTrackCodegen?0x02000000:0);
         [count,pages,input.length,mode].forEach((v,i)=>view().setUint32(a+8+4*i,v,true));
         bytes(a+24,input.length).set(input);
       },
@@ -230,6 +238,8 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       assert(snapshot instanceof Uint8Array && snapshot.length &&
         (snapshot.length<=remaining || (dispatch && limit===1 && snapshot.length<=15)));
       assert(Number.isSafeInteger(limit) && limit > 0 && limit <= 256);
+      assert(!externalMMMTrackCodegen || limit === 1,
+        'externalMMMTrackCodegen requires a one-instruction compile limit');
       assert(Number.isSafeInteger(memoryPages) && memoryPages > 0 && memoryPages <= 262144);
       pc=address; input=snapshot; count=limit; pages=memoryPages; wantTailChain=tailChaining;
       wantMem32=callMem32; wantHoistFastMem=callHoist; wantElideBudget=callElideBudget; wantMultiblock=callMultiblock; wantInlineTlb=callInlineTlb; wantCompat32=callCompat32; wantBranchPage=callBranchPage;

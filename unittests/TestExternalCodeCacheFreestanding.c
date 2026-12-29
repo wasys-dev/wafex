@@ -182,7 +182,7 @@ int main(void) {
   // 2. Opt-in MTrack-v1 publication and exact generation match on re-entry.
   fprintf(stderr, "MTrack cache test: enable\n");
   WafexExtCacheSetMTrackEnabled(cache, 1u);
-  struct WafexMTrackBlockMetadataV1 mtrack;
+  WafexExternalMMBlockMetadataV1 mtrack;
   memset(&mtrack, 0, sizeof(mtrack));
   mtrack.struct_size = sizeof(mtrack);
   mtrack.abi_version = WAFEX_EXTERNALMM_MTRACK_ABI_V1;

@@ -49,12 +49,12 @@ typedef int (*WafexExternalCodeCacheDescribeBlockFn)(
  * size/version tagged and carries both non-wrapping generations per page. */
 typedef int (*WafexExternalCodeCacheDescribeBlockV1Fn)(
     void *user_data, uint64_t guest_pc, unsigned source_length,
-    struct WafexMTrackBlockMetadataV1 *out_metadata);
-typedef struct WafexMTrackBlockMetadataV1
+    WafexExternalMMBlockMetadataV1 *out_metadata);
+typedef WafexExternalMMBlockMetadataV1
     WafexExternalCodeCacheBlockMetadataV1;
 typedef int (*WafexExternalCodeCacheMarkCodePagesAndCheckGenV1Fn)(
     void *user_data, uint64_t asid,
-    const struct WafexMTrackPageDescV1 *pages, uint32_t page_count);
+    const WafexExternalMMPageDescV1 *pages, uint32_t page_count);
 
 // These callback signatures are the C1 side of the thin Z1 adapter. Z1's
 // enum status is preserved as an int: SLOT_OK is exactly zero, SLOT_FULL is
@@ -143,12 +143,12 @@ struct WafexExternalCodeCacheAdapter {
   uint64_t mtrack_prefetch_pc;
   uint32_t mtrack_prefetch_len;
   uint32_t mtrack_prefetch_page_count;
-  struct WafexMTrackPageDescV1
+  WafexExternalMMPageDescV1
       mtrack_prefetch_pages[WAFEX_MTRACK_MAX_PAGES];
   uint64_t mtrack_prefetch_asid;
   uint64_t mtrack_prefetch_mode;
   uint64_t mtrack_prefetch_global_code_gen;
-  struct WafexMTrackBlockMetadataV1 mtrack_prefetch_metadata;
+  WafexExternalMMBlockMetadataV1 mtrack_prefetch_metadata;
   WafexExternalCodeCacheDescribeBlockV1Fn describe_block_v1;
   void *describe_block_v1_user_data;
   WafexExternalCodeCacheMarkCodePagesAndCheckGenV1Fn

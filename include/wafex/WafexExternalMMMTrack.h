@@ -5,21 +5,24 @@
 #include <stdint.h>
 
 #ifdef __cplusplus
+#define WAFEX_MTRACK_ABI_STATIC_ASSERT static_assert
 extern "C" {
+#else
+#define WAFEX_MTRACK_ABI_STATIC_ASSERT _Static_assert
 #endif
 
 #define WAFEX_EXTERNALMM_MTRACK_ABI_V1 1u
 #define WAFEX_MTRACK_MAX_PAGES 2u
 
-enum WafexMTrackPageFlags {
-  /* No persistent proof is present. This is the fail-closed default. */
+typedef uint32_t WafexExternalMMPageFlagsV1;
+enum {
   WAFEX_MTRACK_PAGE_TRANSIENT = 0u,
   WAFEX_MTRACK_PAGE_CODE_GUARD = 1u << 0,
   WAFEX_MTRACK_PAGE_WRITE_PENDING = 1u << 1,
 };
 
-/* Fixed-width page identity and generations shared with KWFEX ABI v1. */
-struct WafexMTrackPageDescV1 {
+/* Fixed-width wire descriptor; generations are monotonic and never wrap. */
+typedef struct WafexExternalMMPageDescV1 {
   uint64_t asid;
   uint64_t va_page;
   uint64_t phys_pfn;
@@ -27,38 +30,43 @@ struct WafexMTrackPageDescV1 {
   uint64_t content_gen;
   uint32_t flags;
   uint32_t reserved;
+} WafexExternalMMPageDescV1;
+
+typedef uint32_t WafexExternalMMGuardResultV1;
+enum {
+  WAFEX_MTRACK_GUARD_RETRY_ONCE = 0u,
+  WAFEX_MTRACK_GUARD_TRANSIENT = 1u,
+  WAFEX_MTRACK_GUARD_REJECT = 2u,
 };
 
-enum WafexMTrackGuardResult {
-  KWFEX_GUARD_RETRY_ONCE = 0,
-  KWFEX_GUARD_TRANSIENT = 1,
-  KWFEX_GUARD_REJECT = 2,
-};
-
-enum WafexMTrackAccessKind {
+typedef uint32_t WafexExternalMMAccessKindV1;
+enum {
+  WAFEX_MTRACK_ACCESS_INVALID = 0u,
   WAFEX_MTRACK_ACCESS_SCALAR = 1u,
   WAFEX_MTRACK_ACCESS_VECTOR = 2u,
   WAFEX_MTRACK_ACCESS_ATOMIC = 3u,
-  WAFEX_MTRACK_ACCESS_BULK = 4u,
+  WAFEX_MTRACK_ACCESS_MEMOP = 4u,
+  WAFEX_MTRACK_ACCESS_KERNEL = 5u,
 };
 
-enum WafexMTrackDispatchStatus {
-  WAFEX_MTRACK_DISPATCH_DISABLED = 0,
-  WAFEX_MTRACK_DISPATCH_TRANSIENT = 1,
-  WAFEX_MTRACK_DISPATCH_GUARDED = 2,
-  WAFEX_MTRACK_DISPATCH_RETRY = 3,
-  WAFEX_MTRACK_DISPATCH_ERROR = 4,
+typedef uint32_t WafexExternalMMDispatchStatusV1;
+enum {
+  WAFEX_MTRACK_DISPATCH_DISABLED = 0u,
+  WAFEX_MTRACK_DISPATCH_TRANSIENT = 1u,
+  WAFEX_MTRACK_DISPATCH_GUARDED = 2u,
+  WAFEX_MTRACK_DISPATCH_RETRY = 3u,
+  WAFEX_MTRACK_DISPATCH_ERROR = 4u,
 };
 
-enum WafexMTrackValidationPhase {
+typedef uint32_t WafexExternalMMValidationPhaseV1;
+enum {
   WAFEX_MTRACK_VALIDATE_AFTER_FETCH = 1u,
   WAFEX_MTRACK_VALIDATE_AFTER_COMPILE = 2u,
   WAFEX_MTRACK_VALIDATE_BEFORE_ENTRY = 3u,
 };
 
-/* Versioned metadata avoids extending the legacy 32-byte WafexExtCachePage
- * or the legacy describe_block callback's output buffer. */
-struct WafexMTrackBlockMetadataV1 {
+/* Versioned metadata avoids extending legacy callback buffers. */
+typedef struct WafexExternalMMBlockMetadataV1 {
   uint32_t struct_size;
   uint32_t abi_version;
   uint32_t page_count;
@@ -68,47 +76,68 @@ struct WafexMTrackBlockMetadataV1 {
   uint64_t asid;
   uint64_t mode;
   uint64_t global_code_gen;
-  struct WafexMTrackPageDescV1 pages[WAFEX_MTRACK_MAX_PAGES];
-};
+  WafexExternalMMPageDescV1 pages[WAFEX_MTRACK_MAX_PAGES];
+} WafexExternalMMBlockMetadataV1;
 
-/* KWFEX supplies these weakly linked entry points. cpu is an opaque KWFEX
- * CPU/frame context pointer. describe_page returns 1 for a complete current
- * descriptor, 0 for transient/unsupported, and -1 when the mapping changed. */
-int kwfex_code_describe_page_v1(
-    void *cpu, uint64_t va, struct WafexMTrackPageDescV1 *out_desc);
+/* describe_page: 1 complete current descriptor, 0 transient/unsupported,
+ * -1 mapping changed. cpu is an opaque KWFEX CPU/frame context pointer. */
+int32_t kwfex_code_describe_page_v1(
+    void *cpu, uint64_t va, WafexExternalMMPageDescV1 *out_desc);
 
-/* va is the first byte of the complete store span. pfn and generations name
- * the page containing va; KWFEX must inspect every page covered by store_len.
- * A one-store token is valid only when the complete store fits the proven
- * mapping. Cross-page or bulk uncertainty must return TRANSIENT or REJECT. */
-enum WafexMTrackGuardResult kwfex_code_write_begin(
+/* va/store_len describe the complete span. KWFEX must validate every page
+ * before returning a token or TRANSIENT; REJECT leaves guest bytes untouched. */
+WafexExternalMMGuardResultV1 kwfex_code_write_begin_v1(
     void *cpu, uint64_t asid, uint64_t va, uint64_t pfn,
     uint64_t mapping_gen, uint64_t content_gen, uint32_t store_len,
     uint32_t access_kind, uint64_t *out_token);
 
-enum WafexMTrackGuardResult kwfex_code_write_commit(
+WafexExternalMMGuardResultV1 kwfex_code_write_commit_v1(
     void *cpu, uint64_t token, uint64_t asid, uint64_t va, uint64_t pfn,
     uint64_t mapping_gen, uint32_t written_len, uint32_t access_kind);
 
-/* Runtime opt-in. Disabled by default; enable succeeds only when all three
- * KWFEX write-guard callbacks are linked into the current process. */
+/* Executor-only opt-in. Compiler codegen mode is separately set by the
+ * snapshot request bit and cannot be changed after the first compile. */
 int WafexSetExternalMMMTrackEnabledV1(uint32_t enabled);
 uint32_t WafexExternalMMMTrackEnabledV1(void);
 
 #ifdef __cplusplus
 }
-
-static_assert(sizeof(WafexMTrackPageDescV1) == 48,
-              "WafexMTrackPageDescV1 must remain 48 bytes");
-static_assert(offsetof(WafexMTrackPageDescV1, flags) == 40,
-              "WafexMTrackPageDescV1 flags offset changed");
-static_assert(sizeof(WafexMTrackBlockMetadataV1) == 144,
-              "WafexMTrackBlockMetadataV1 must remain 144 bytes");
+static_assert(sizeof(WafexExternalMMPageDescV1) == 48,
+              "MTrack page descriptor must remain 48 bytes");
+static_assert(offsetof(WafexExternalMMPageDescV1, asid) == 0, "asid offset changed");
+static_assert(offsetof(WafexExternalMMPageDescV1, va_page) == 8, "va_page offset changed");
+static_assert(offsetof(WafexExternalMMPageDescV1, phys_pfn) == 16, "phys_pfn offset changed");
+static_assert(offsetof(WafexExternalMMPageDescV1, mapping_gen) == 24, "mapping_gen offset changed");
+static_assert(offsetof(WafexExternalMMPageDescV1, content_gen) == 32, "content_gen offset changed");
+static_assert(offsetof(WafexExternalMMPageDescV1, flags) == 40, "flags offset changed");
+static_assert(offsetof(WafexExternalMMPageDescV1, reserved) == 44, "reserved offset changed");
+static_assert(sizeof(WafexExternalMMBlockMetadataV1) == 144,
+              "MTrack block metadata must remain 144 bytes");
+static_assert(offsetof(WafexExternalMMBlockMetadataV1, pages) == 48,
+              "MTrack page array offset changed");
 #else
-_Static_assert(sizeof(struct WafexMTrackPageDescV1) == 48,
-               "WafexMTrackPageDescV1 must remain 48 bytes");
-_Static_assert(offsetof(struct WafexMTrackPageDescV1, flags) == 40,
-               "WafexMTrackPageDescV1 flags offset changed");
-_Static_assert(sizeof(struct WafexMTrackBlockMetadataV1) == 144,
-               "WafexMTrackBlockMetadataV1 must remain 144 bytes");
+_Static_assert(sizeof(WafexExternalMMPageDescV1) == 48,
+               "MTrack page descriptor must remain 48 bytes");
+_Static_assert(offsetof(WafexExternalMMPageDescV1, asid) == 0, "asid offset changed");
+_Static_assert(offsetof(WafexExternalMMPageDescV1, va_page) == 8, "va_page offset changed");
+_Static_assert(offsetof(WafexExternalMMPageDescV1, phys_pfn) == 16, "phys_pfn offset changed");
+_Static_assert(offsetof(WafexExternalMMPageDescV1, mapping_gen) == 24, "mapping_gen offset changed");
+_Static_assert(offsetof(WafexExternalMMPageDescV1, content_gen) == 32, "content_gen offset changed");
+_Static_assert(offsetof(WafexExternalMMPageDescV1, flags) == 40, "flags offset changed");
+_Static_assert(offsetof(WafexExternalMMPageDescV1, reserved) == 44, "reserved offset changed");
+_Static_assert(sizeof(WafexExternalMMBlockMetadataV1) == 144,
+               "MTrack block metadata must remain 144 bytes");
+_Static_assert(offsetof(WafexExternalMMBlockMetadataV1, pages) == 48,
+               "MTrack page array offset changed");
 #endif
+
+WAFEX_MTRACK_ABI_STATIC_ASSERT(WAFEX_MTRACK_GUARD_RETRY_ONCE == 0u, "wire retry value changed");
+WAFEX_MTRACK_ABI_STATIC_ASSERT(WAFEX_MTRACK_GUARD_TRANSIENT == 1u, "wire transient value changed");
+WAFEX_MTRACK_ABI_STATIC_ASSERT(WAFEX_MTRACK_GUARD_REJECT == 2u, "wire reject value changed");
+WAFEX_MTRACK_ABI_STATIC_ASSERT(WAFEX_MTRACK_ACCESS_INVALID == 0u, "wire invalid access value changed");
+WAFEX_MTRACK_ABI_STATIC_ASSERT(WAFEX_MTRACK_ACCESS_SCALAR == 1u, "wire scalar access value changed");
+WAFEX_MTRACK_ABI_STATIC_ASSERT(WAFEX_MTRACK_ACCESS_VECTOR == 2u, "wire vector access value changed");
+WAFEX_MTRACK_ABI_STATIC_ASSERT(WAFEX_MTRACK_ACCESS_ATOMIC == 3u, "wire atomic access value changed");
+WAFEX_MTRACK_ABI_STATIC_ASSERT(WAFEX_MTRACK_ACCESS_MEMOP == 4u, "wire memop access value changed");
+WAFEX_MTRACK_ABI_STATIC_ASSERT(WAFEX_MTRACK_ACCESS_KERNEL == 5u, "wire kernel access value changed");
+#undef WAFEX_MTRACK_ABI_STATIC_ASSERT

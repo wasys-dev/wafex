@@ -1682,8 +1682,8 @@ static inline int prepared_pages_match_entry(
   }
   if (prepared->mtrack_valid != 0u) {
     for (uint32_t i = 0u; i < pc; ++i) {
-      const struct WafexMTrackPageDescV1 *p = &prepared->mtrack_pages[i];
-      const struct WafexMTrackPageDescV1 *cached =
+      const WafexExternalMMPageDescV1 *p = &prepared->mtrack_pages[i];
+      const WafexExternalMMPageDescV1 *cached =
           &cache->mtrack_entries[entry_index].pages[i];
       if (p->asid != cached->asid || p->va_page != cached->va_page ||
           p->phys_pfn != cached->phys_pfn ||
@@ -3205,7 +3205,7 @@ int WafexExtCachePrepareBlock(
 
 int WafexExtCachePrepareBlockMTrackV1(
     struct WafexExtCache *cache,
-    const struct WafexMTrackBlockMetadataV1 *metadata,
+    const WafexExternalMMBlockMetadataV1 *metadata,
     uint64_t guest_pc, uint32_t block_count) {
   struct WafexExtCachePage legacy_pages[WAFEX_EXT_CACHE_MAX_PAGES];
   uint32_t has_guard = 0u;
@@ -3220,7 +3220,7 @@ int WafexExtCachePrepareBlockMTrackV1(
   }
   zero_bytes(legacy_pages, sizeof(legacy_pages));
   for (i = 0u; i < metadata->page_count; ++i) {
-    const struct WafexMTrackPageDescV1 *p = &metadata->pages[i];
+    const WafexExternalMMPageDescV1 *p = &metadata->pages[i];
     const uint32_t known_flags = WAFEX_MTRACK_PAGE_CODE_GUARD |
                                  WAFEX_MTRACK_PAGE_WRITE_PENDING;
     const uint64_t va0 = guest_pc & ~(WAFEX_EXT_CACHE_PAGE_SIZE - 1ull);

@@ -286,6 +286,23 @@ extern "C" void send_result(const void*, size_t, uint32_t, uint32_t, uint32_t, u
 // One compiler per Wasm instance. Requests cannot change the scheduling
 // policy or retain a pointer into another request's bounded code snapshot.
 static std::unique_ptr<Wafex::GuestIR::GuestIRCompiler> compiler;
+static int compiler_mtrack_codegen_mode = -1;
+
+static bool configure_compiler(bool MTrackCodegen) {
+  const int RequestedMode = MTrackCodegen ? 1 : 0;
+  if (compiler && compiler_mtrack_codegen_mode != RequestedMode) return false;
+  if (!compiler) {
+    compiler = std::make_unique<Wafex::GuestIR::GuestIRCompiler>();
+    if (!compiler->SetExternalMMMTrackCodegenMode(MTrackCodegen)) {
+      compiler.reset();
+      return false;
+    }
+    compiler_mtrack_codegen_mode = RequestedMode;
+    return true;
+  }
+  return compiler->SetExternalMMMTrackCodegenMode(MTrackCodegen);
+}
+
 extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_request() {
   using Frame = FEXCore::Core::CpuStateFrame;
   static_assert(sizeof(Frame) == SnapshotFrameSize && offsetof(Frame, State.rip) == SnapshotRip &&
@@ -328,6 +345,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
       WAFEX_SNAPSHOT_FLAG_COMPAT32 |
       WAFEX_SNAPSHOT_FLAG_SKIP_OPERATIONS |
       WAFEX_SNAPSHOT_FLAG_BRANCH_PAGE |
+      WAFEX_SNAPSHOT_FLAG_EXTERNALMM_MTRACK_CODEGEN |
       (WAFEX_SNAPSHOT_ISA_MASK << WAFEX_SNAPSHOT_ISA_SHIFT);
   if ((r.dispatch & ~allowed_mask) != 0) return 2;
   const uint32_t isa = WafexSnapshotUnpackIsa(r.dispatch);
@@ -339,11 +357,14 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   const bool inline_tlb = (r.dispatch & WAFEX_SNAPSHOT_FLAG_INLINE_TLB) != 0;
   const bool compat32 = (r.dispatch & WAFEX_SNAPSHOT_FLAG_COMPAT32) != 0;
   const bool want_branch_page = (r.dispatch & WAFEX_SNAPSHOT_FLAG_BRANCH_PAGE) != 0;
+  const bool mtrack_codegen =
+      (r.dispatch & WAFEX_SNAPSHOT_FLAG_EXTERNALMM_MTRACK_CODEGEN) != 0;
   report_markers = true;
   report_operations = (r.dispatch & WAFEX_SNAPSHOT_FLAG_SKIP_OPERATIONS) == 0;
   const unsigned mode = WafexSnapshotUnpackDispatchMode(r.dispatch);
   if ((isa != WafexGuestIsaX86_64 && isa != WafexGuestIsaArm64) ||
       mode > 2 || (compiler && dispatch != mode)) return 2;
+  if (mtrack_codegen && (mode != 2u || r.count != 1u)) return 2;
   // Allow tail chaining on Mode 0 (direct flat) and Mode 2 (ExternalMM snapshot);
   // keep Mode 1 rejecting tail chaining (status 2).
   if (tail_chaining && mode == 1) return 2;
@@ -384,7 +405,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   set_isolated_split_store(false);
   set_snapshot_decoded_end(0);
   last_decoded_bytes = 0u;
-  if (!compiler) compiler = std::make_unique<Wafex::GuestIR::GuestIRCompiler>();
+  if (!configure_compiler(mtrack_codegen)) return 2;
   const auto guest_arch = isa == WafexGuestIsaArm64 ? FEXCore::GuestArch::Arm64 : FEXCore::GuestArch::X86_64;
   const auto addr_mode = mem32_table32
       ? Wafex::GuestIR::WasmAddressMode::Mem32Table32
@@ -471,6 +492,7 @@ extern "C" __attribute__((export_name("WafexCompileRegionBatch"))) int compile_r
       WAFEX_SNAPSHOT_FLAG_INLINE_TLB |
       WAFEX_SNAPSHOT_FLAG_COMPAT32 |
       WAFEX_SNAPSHOT_FLAG_SKIP_OPERATIONS |
+      WAFEX_SNAPSHOT_FLAG_EXTERNALMM_MTRACK_CODEGEN |
       (WAFEX_SNAPSHOT_ISA_MASK << WAFEX_SNAPSHOT_ISA_SHIFT);
   if ((r.dispatch & ~allowed_mask) != 0) return 2;
   const uint32_t isa = WafexSnapshotUnpackIsa(r.dispatch);
@@ -482,6 +504,8 @@ extern "C" __attribute__((export_name("WafexCompileRegionBatch"))) int compile_r
   const bool multiblock = (r.dispatch & WAFEX_SNAPSHOT_FLAG_MULTIBLOCK) != 0;
   const bool inline_tlb = (r.dispatch & WAFEX_SNAPSHOT_FLAG_INLINE_TLB) != 0;
   const bool compat32 = (r.dispatch & WAFEX_SNAPSHOT_FLAG_COMPAT32) != 0;
+  const bool mtrack_codegen =
+      (r.dispatch & WAFEX_SNAPSHOT_FLAG_EXTERNALMM_MTRACK_CODEGEN) != 0;
   if (isa != WafexGuestIsaX86_64 || mode != 2 || (compiler && dispatch != mode)) return 2;
   if (inline_tlb && !hoist_fastmem) return 2;
   if (elide_straightline_budget && (tail_chaining || multiblock)) return 2;
@@ -502,6 +526,7 @@ extern "C" __attribute__((export_name("WafexCompileRegionBatch"))) int compile_r
     specs[i].CodeSize = r.page_length;
     specs[i].BasePC = r.page_pc;
     specs[i].EntryPC = e.entry_pc;
+    if (mtrack_codegen && e.max_instructions != 1u) return 2;
     specs[i].MaxInstructions = e.max_instructions;
     specs[i].IsReturnTarget = (e.flags & 1u) != 0;
   }
@@ -514,7 +539,7 @@ extern "C" __attribute__((export_name("WafexCompileRegionBatch"))) int compile_r
   reads = 0;
   if (!bind_snapshot(r.page_pc, r.bytes, r.page_length)) return 2;
   in_batch_compile = true;
-  if (!compiler) compiler = std::make_unique<Wafex::GuestIR::GuestIRCompiler>();
+  if (!configure_compiler(mtrack_codegen)) return 2;
   const auto addr_mode = mem32_table32
       ? Wafex::GuestIR::WasmAddressMode::Mem32Table32
       : Wafex::GuestIR::WasmAddressMode::Mem64Table64;
@@ -557,6 +582,7 @@ extern "C" __attribute__((export_name("WafexCompileRegionBatch"))) int compile_r
 
 extern "C" __attribute__((export_name("WafexCloseCompiler"))) void close_compiler() {
   compiler.reset();
+  compiler_mtrack_codegen_mode = -1;
 }
 
 int main() {

@@ -89,6 +89,10 @@ public:
   GuestIRCompiler();
   ~GuestIRCompiler();
 
+  // Must be configured before the first compile. The mode is immutable after
+  // compilation starts so cached and generated modules cannot cross modes.
+  bool SetExternalMMMTrackCodegenMode(bool Enabled) noexcept;
+
   GuestIRCompiler(const GuestIRCompiler&) = delete;
   GuestIRCompiler& operator=(const GuestIRCompiler&) = delete;
 

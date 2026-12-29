@@ -49,14 +49,6 @@ void ApplyWasmHostFeatures(FEXCore::HostFeatures& HostFeatures);
 } // namespace FEX
 #endif
 
-extern "C" uint32_t WafexExternalMMMTrackEnabledV1(void)
-    __attribute__((weak));
-
-static bool ExternalMMMTrackEnabledForCodegen() noexcept {
-  return WafexExternalMMMTrackEnabledV1 != nullptr &&
-         WafexExternalMMMTrackEnabledV1() != 0u;
-}
-
 #if defined(WAFEX_GUEST_IR_PROVIDE_STUBS)
 namespace FEXCore::CPU {
 bool AccessWasmGuestIntegerStore(uint64_t, uint64_t, FEXCore::Core::CpuStateFrame*, uint32_t, bool) {
@@ -423,6 +415,8 @@ struct GuestIRCompiler::Impl {
   FEXCore::Core::InternalThreadState* Thread {nullptr};
   std::vector<HostMapping> HostMappings;
   bool X86GdtInitialized {false};
+  bool ExternalMMMTrackCodegenMode {false};
+  bool CodegenStarted {false};
 
   bool EnsureMappedX86Region(uint64_t BasePC, const uint8_t* Code, size_t CodeSize, std::string& OutError) {
 #if defined(WAFEX_SNAPSHOT_COMPILER)
@@ -925,6 +919,14 @@ struct GuestIRCompiler::Impl {
 GuestIRCompiler::GuestIRCompiler() : Impl_(std::make_unique<Impl>()) {}
 GuestIRCompiler::~GuestIRCompiler() = default;
 
+bool GuestIRCompiler::SetExternalMMMTrackCodegenMode(bool Enabled) noexcept {
+  if (!Impl_) return false;
+  if (Impl_->CodegenStarted && Impl_->ExternalMMMTrackCodegenMode != Enabled)
+    return false;
+  Impl_->ExternalMMMTrackCodegenMode = Enabled;
+  return true;
+}
+
 namespace {
 
 struct BatchCaptureState {
@@ -968,17 +970,21 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   Result.Arch = Arch;
   Result.EntryPC = EntryPC;
 
-  const bool ExternalMMMTrackEnabled = ExternalMMMTrackEnabledForCodegen();
+  if (!Impl_ || !Impl_->CtxImpl || !Impl_->Thread || !Impl_->Thread->PassManager) {
+    Result.Error = "FEXCore context initialization failed";
+    return Result;
+  }
+  Impl_->CodegenStarted = true;
+  const bool ExternalMMMTrackEnabled = Impl_->ExternalMMMTrackCodegenMode;
+  if (ExternalMMMTrackEnabled && MaxInstructions != 1u) {
+    Result.Error = "ExternalMM MTrack codegen requires a one-instruction compile limit";
+    return Result;
+  }
   if (ExternalMMMTrackEnabled) {
     // Stage 1 publishes single-instruction guarded blocks only. Direct/tail
     // links and multiblock emission remain gated until later race tests pass.
     EnableTailChaining = false;
     EnableMultiblock = false;
-  }
-
-  if (!Impl_ || !Impl_->CtxImpl || !Impl_->Thread || !Impl_->Thread->PassManager) {
-    Result.Error = "FEXCore context initialization failed";
-    return Result;
   }
 
   static const bool UseRelaxedFma = []() {
@@ -1551,8 +1557,15 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
     return Result;
   }
 
-  const bool ExternalMMMTrackEnabled = ExternalMMMTrackEnabledForCodegen();
+  Impl_->CodegenStarted = true;
+  const bool ExternalMMMTrackEnabled = Impl_->ExternalMMMTrackCodegenMode;
   if (ExternalMMMTrackEnabled) {
+    for (const auto& Region : Regions) {
+      if (Region.MaxInstructions != 1u) {
+        Result.Error = "ExternalMM MTrack codegen requires one instruction per region";
+        return Result;
+      }
+    }
     EnableTailChaining = false;
     EnableDirectModuleCalls = false;
   }
@@ -1786,8 +1799,15 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
     return Result;
   }
 
-  const bool ExternalMMMTrackEnabled = ExternalMMMTrackEnabledForCodegen();
+  Impl_->CodegenStarted = true;
+  const bool ExternalMMMTrackEnabled = Impl_->ExternalMMMTrackCodegenMode;
   if (ExternalMMMTrackEnabled) {
+    for (const auto& Region : Regions) {
+      if (Region.MaxInstructions != 1u) {
+        Result.Error = "ExternalMM MTrack codegen requires one instruction per region";
+        return Result;
+      }
+    }
     EnableTailChaining = false;
     EnableDirectModuleCalls = false;
     EnableMultiblock = false;

@@ -1357,8 +1357,7 @@ static enum WafexStop dispatch(
                                     &force_bypass_next, &zero_progress_retries,
                                     &stop))
                                 break;
-                            retry_outer = 1u;
-                            break;
+                            continue;
                         }
                         stop = WafexUnsupported;
                         break;
@@ -1402,8 +1401,7 @@ static enum WafexStop dispatch(
                                     &force_bypass_next, &zero_progress_retries,
                                     &stop))
                                 break;
-                            retry_outer = 1u;
-                            break;
+                            continue;
                         }
                         stop = WafexUnsupported;
                         break;

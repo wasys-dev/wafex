@@ -51,12 +51,17 @@ static inline uint32_t WafexExtCacheUnpackMode(uint32_t packed) {
 #define WAFEX_SNAPSHOT_FLAG_SKIP_OPERATIONS 0x8000u
 // Opt-in v1.9.38 flag (bit 24; preserves bits 16..23 WafexGuestIsa).
 #define WAFEX_SNAPSHOT_FLAG_BRANCH_PAGE 0x01000000u
+// Opt-in compiler-local MTrack codegen mode; mode is immutable for one
+// compiler instance and cannot be enabled by the separate executor Wasm.
+#define WAFEX_SNAPSHOT_FLAG_EXTERNALMM_MTRACK_CODEGEN 0x02000000u
 #define WAFEX_SNAPSHOT_ISA_SHIFT 16u
 #define WAFEX_SNAPSHOT_ISA_MASK 0xffu
 
 static inline uint32_t WafexSnapshotPackDispatch(uint32_t isa, uint32_t dispatch_mode_and_flags) {
   return ((isa & WAFEX_SNAPSHOT_ISA_MASK) << WAFEX_SNAPSHOT_ISA_SHIFT) |
-         (dispatch_mode_and_flags & 0xffffu);
+         (dispatch_mode_and_flags &
+          (0xffffu | WAFEX_SNAPSHOT_FLAG_BRANCH_PAGE |
+           WAFEX_SNAPSHOT_FLAG_EXTERNALMM_MTRACK_CODEGEN));
 }
 
 static inline uint32_t WafexSnapshotUnpackIsa(uint32_t packed_dispatch) {

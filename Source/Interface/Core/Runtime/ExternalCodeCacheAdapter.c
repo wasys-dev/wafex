@@ -247,8 +247,8 @@ static int adapter_page1_delta_valid(uint64_t p0, uint64_t p1) {
          (uint64_t)(-WAFEX_EXT_CACHE_ADAPTER_PAGE1_DELTA_MIN);
 }
 
-static int mtrack_page_equal(const struct WafexMTrackPageDescV1 *a,
-                             const struct WafexMTrackPageDescV1 *b) {
+static int mtrack_page_equal(const WafexExternalMMPageDescV1 *a,
+                             const WafexExternalMMPageDescV1 *b) {
   return a->asid == b->asid && a->va_page == b->va_page &&
          a->phys_pfn == b->phys_pfn && a->mapping_gen == b->mapping_gen &&
          a->content_gen == b->content_gen && a->flags == b->flags &&
@@ -256,7 +256,7 @@ static int mtrack_page_equal(const struct WafexMTrackPageDescV1 *a,
 }
 
 static int mtrack_metadata_valid(
-    const struct WafexMTrackBlockMetadataV1 *metadata, uint64_t guest_pc,
+    const WafexExternalMMBlockMetadataV1 *metadata, uint64_t guest_pc,
     unsigned source_length, uint32_t writable_hint, uint32_t *out_guarded) {
   uint32_t expected;
   uint32_t has_guard = 0u;
@@ -274,7 +274,7 @@ static int mtrack_metadata_valid(
     return 0;
   }
   for (uint32_t i = 0u; i < metadata->page_count; ++i) {
-    const struct WafexMTrackPageDescV1 *page = &metadata->pages[i];
+    const WafexExternalMMPageDescV1 *page = &metadata->pages[i];
     const uint32_t known = WAFEX_MTRACK_PAGE_CODE_GUARD |
                            WAFEX_MTRACK_PAGE_WRITE_PENDING;
     const uint64_t va0 =
@@ -303,7 +303,7 @@ static int mtrack_metadata_valid(
 
 static int mtrack_metadata_matches_prefetch(
     const struct WafexExternalCodeCacheAdapter *adapter, uint64_t guest_pc,
-    const struct WafexMTrackBlockMetadataV1 *metadata) {
+    const WafexExternalMMBlockMetadataV1 *metadata) {
   if (!adapter || !metadata || adapter->mtrack_prefetch_valid == 0u ||
       adapter->mtrack_prefetch_pc != guest_pc ||
       metadata->asid != adapter->mtrack_prefetch_asid ||
@@ -661,7 +661,7 @@ int WafexExternalCodeCacheAdapterPrepareBlockV1(
     struct WafexExternalCodeCacheAdapter *adapter, uint64_t guest_pc,
     unsigned source_length, uint32_t decoded_count, uint32_t writable_hint)
     WAFEX_EXT_CACHE_ADAPTER_SOURCE_NOEXCEPT {
-  struct WafexMTrackBlockMetadataV1 metadata;
+  WafexExternalMMBlockMetadataV1 metadata;
   uint32_t guarded = 0u;
   uint32_t source_len = 0u;
   uint32_t source_valid = 0u;
@@ -754,7 +754,7 @@ int WafexExternalCodeCacheAdapterBeginMTrackV1(
     WAFEX_EXT_CACHE_ADAPTER_SOURCE_NOEXCEPT {
   struct WafexExternalCodeCacheAdapter *adapter =
       (struct WafexExternalCodeCacheAdapter *)opaque;
-  struct WafexMTrackBlockMetadataV1 metadata;
+  WafexExternalMMBlockMetadataV1 metadata;
   uint32_t guarded = 0u;
   if (adapter == 0 || adapter->mtrack_enabled == 0u ||
       adapter->describe_block_v1 == 0 ||
@@ -802,7 +802,7 @@ int WafexExternalCodeCacheAdapterValidateMTrackV1(
     WAFEX_EXT_CACHE_ADAPTER_SOURCE_NOEXCEPT {
   struct WafexExternalCodeCacheAdapter *adapter =
       (struct WafexExternalCodeCacheAdapter *)opaque;
-  struct WafexMTrackBlockMetadataV1 metadata;
+  WafexExternalMMBlockMetadataV1 metadata;
   uint32_t guarded = 0u;
   if (adapter == 0 || adapter->mtrack_enabled == 0u ||
       adapter->mtrack_prefetch_valid == 0u ||

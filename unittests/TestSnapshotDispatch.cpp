@@ -71,6 +71,8 @@ struct Harness {
   uint32_t MTrackAfterCompile {};
   uint32_t MTrackBeforeEntry {};
   uint32_t MTrackRetryAfterCompile {};
+  uint32_t MTrackPrepareFailures {};
+  uint32_t MTrackInstallFailures {};
   std::array<uint32_t, 64> CompileLimits {};
   uint32_t CompileFailuresConfigured {};
   uint32_t PreparedCalls {};
@@ -150,6 +152,10 @@ int PrepareBlock(void* Opaque, uint64_t GuestPC, unsigned SourceLength,
                  uint32_t DecodedCount, uint32_t WritableHint) noexcept {
   auto* H = static_cast<Harness*>(Opaque);
   Note(*H, 'P');
+  if (H->MTrackPrepareFailures != 0u) {
+    --H->MTrackPrepareFailures;
+    return 0;
+  }
   if (H->PreparedCalls >= H->PreparedGuestBytes.size() ||
       SourceLength == 0 || WritableHint > 1)
     return 0;
@@ -301,6 +307,10 @@ int PersistentInstall(void* Opaque, uint64_t GuestPC,
   Note(*H, 'I');
   ++H->PersistentInstallAttempts;
   if (H->IRQDuringInstall) H->IRQ = 1;
+  if (H->MTrackInstallFailures != 0u) {
+    --H->MTrackInstallFailures;
+    return WafexPersistentBlockError;
+  }
   if (!WasmBytes || WasmLength != 8 || WasmBytes[0] != 0 ||
       WasmBytes[1] != 0x61 || WasmBytes[2] != 0x73 || WasmBytes[3] != 0x6d)
     return WafexPersistentBlockError;
@@ -977,6 +987,56 @@ void TestMTrackRetriesStaleCompileBeforeInstall() {
   CHECK(H.ActiveSlots == 0);
   ActiveHarness = nullptr;
 }
+
+void TestMTrackRetriesPrepareFailure() {
+  Harness H {};
+  ActiveHarness = &H;
+  H.Mode = BlockMode::RoundTrip;
+  H.MTrackPrepareFailures = 1;
+  auto Hooks = MakePersistentHooks(H);
+  auto MTrackHooks = MakeMTrackHooks();
+  uint64_t GPR[16] {};
+  uint64_t XMM[16][2] {};
+  uint64_t ST[8][2] {};
+  WafexX87 X87 {.st = ST};
+  WafexRun Run = MakeRun(H, 1, GPR, XMM, X87, 0x40b200, 0x202);
+
+  CHECK(WafexDispatchPersistentWithSnapshotHooks(
+            &Run, &Hooks, &MTrackHooks) == WafexSlice);
+  CHECK(H.MTrackBegins == 2 && H.MTrackAfterFetch == 2);
+  CHECK(H.MTrackAfterCompile == 2 && H.MTrackBeforeEntry == 1);
+  CHECK(H.CompileCalls == 2 && H.PreparedCalls == 1);
+  CHECK(H.PersistentInstallAttempts == 1 && H.PersistentInstalls == 1);
+  CHECK(H.ActiveSlots == 1 && Run.retired == 1);
+  CHECK(WafexPersistentDispatchReleaseAll(&Hooks) == 1);
+  CHECK(H.ActiveSlots == 0);
+  ActiveHarness = nullptr;
+}
+
+void TestMTrackRetriesInstallFailure() {
+  Harness H {};
+  ActiveHarness = &H;
+  H.Mode = BlockMode::RoundTrip;
+  H.MTrackInstallFailures = 1;
+  auto Hooks = MakePersistentHooks(H);
+  auto MTrackHooks = MakeMTrackHooks();
+  uint64_t GPR[16] {};
+  uint64_t XMM[16][2] {};
+  uint64_t ST[8][2] {};
+  WafexX87 X87 {.st = ST};
+  WafexRun Run = MakeRun(H, 1, GPR, XMM, X87, 0x40b300, 0x202);
+
+  CHECK(WafexDispatchPersistentWithSnapshotHooks(
+            &Run, &Hooks, &MTrackHooks) == WafexSlice);
+  CHECK(H.MTrackBegins == 2 && H.MTrackAfterFetch == 2);
+  CHECK(H.MTrackAfterCompile == 2 && H.MTrackBeforeEntry == 1);
+  CHECK(H.CompileCalls == 2 && H.PreparedCalls == 2);
+  CHECK(H.PersistentInstallAttempts == 2 && H.PersistentInstalls == 1);
+  CHECK(H.ActiveSlots == 1 && Run.retired == 1);
+  CHECK(WafexPersistentDispatchReleaseAll(&Hooks) == 1);
+  CHECK(H.ActiveSlots == 0);
+  ActiveHarness = nullptr;
+}
 } // namespace
 
 int main() {
@@ -998,6 +1058,8 @@ int main() {
   TestPersistentExplicitShutdownReleaseAll();
   TestMTrackGuardedPersistentReuse();
   TestMTrackRetriesStaleCompileBeforeInstall();
+  TestMTrackRetriesPrepareFailure();
+  TestMTrackRetriesInstallFailure();
   std::puts("TestSnapshotDispatch: budget, IRQ, and opt-in MTrack reuse passed; direct chaining disabled");
   return 0;
 }

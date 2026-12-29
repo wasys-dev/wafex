@@ -19,17 +19,17 @@ uint64_t EpochShifted {}; // Pre-shifted (uint64_t{epoch} << 32), C1 W129.
 uint32_t ExternalMMMTrackEnabled {};
 uint32_t ExternalMMMTrackCodegenStarted {};
 
-extern "C" int kwfex_code_describe_page_v1(
-    void*, uint64_t, WafexMTrackPageDescV1*) __attribute__((weak));
-extern "C" WafexMTrackGuardResult kwfex_code_write_begin(
+extern "C" int32_t kwfex_code_describe_page_v1(
+    void*, uint64_t, WafexExternalMMPageDescV1*) __attribute__((weak));
+extern "C" WafexExternalMMGuardResultV1 kwfex_code_write_begin_v1(
     void*, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint32_t,
     uint32_t, uint64_t*) __attribute__((weak));
-extern "C" WafexMTrackGuardResult kwfex_code_write_commit(
+extern "C" WafexExternalMMGuardResultV1 kwfex_code_write_commit_v1(
     void*, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint32_t,
     uint32_t) __attribute__((weak));
 
 struct MTrackWriteTransaction {
-  WafexMTrackPageDescV1 page {};
+  WafexExternalMMPageDescV1 page {};
   uint64_t token {};
   uint64_t va {};
   uint32_t access_kind {};
@@ -43,25 +43,26 @@ int BeginMTrackWrite(Frame* F, uint64_t Address, uint32_t Width,
                      uint32_t AccessKind,
                      MTrackWriteTransaction* Transaction) noexcept {
   if (Transaction) *Transaction = {};
-  if (!ExternalMMMTrackEnabled || !Transaction ||
-      kwfex_code_describe_page_v1 == nullptr ||
-      kwfex_code_write_begin == nullptr ||
-      kwfex_code_write_commit == nullptr) {
-    return 0;
+  if (!ExternalMMMTrackEnabled) return 0;
+  if (!Transaction || kwfex_code_describe_page_v1 == nullptr ||
+      kwfex_code_write_begin_v1 == nullptr ||
+      kwfex_code_write_commit_v1 == nullptr) {
+    return -1;
   }
+  if (AccessKind == WAFEX_MTRACK_ACCESS_INVALID) return -1;
   if (Width == 0u || Address > UINT64_MAX - (uint64_t)Width + 1u) return -1;
   const uint64_t LastAddress = Address + (uint64_t)Width - 1u;
   const uint64_t FirstPage = Address & ~WasmMemoryPageMask;
   const uint64_t LastPage = LastAddress & ~WasmMemoryPageMask;
   const bool CrossesPage = FirstPage != LastPage;
   for (uint32_t Attempt = 0u; Attempt < 4u; ++Attempt) {
-    WafexMTrackPageDescV1 FirstDescriptor {};
+    WafexExternalMMPageDescV1 FirstDescriptor {};
     uint32_t HasFirstDescriptor = 0u;
     uint32_t HasGuard = 0u;
     uint32_t HasUnknownPage = 0u;
     bool RetryDescribe = false;
     for (uint64_t PageAddress = Address;;) {
-      WafexMTrackPageDescV1 Page {};
+      WafexExternalMMPageDescV1 Page {};
       const int Described = kwfex_code_describe_page_v1(F, PageAddress, &Page);
       if (Described < 0) {
         RetryDescribe = true;
@@ -98,19 +99,19 @@ int BeginMTrackWrite(Frame* F, uint64_t Address, uint32_t Width,
     if (HasFirstDescriptor == 0u || HasUnknownPage != 0u) return -1;
 
     uint64_t Token = 0u;
-    const auto Result = kwfex_code_write_begin(
+    const auto Result = kwfex_code_write_begin_v1(
         F, FirstDescriptor.asid, Address, FirstDescriptor.phys_pfn,
         FirstDescriptor.mapping_gen, FirstDescriptor.content_gen, Width,
         AccessKind, &Token);
-    if (Result == KWFEX_GUARD_TRANSIENT) {
+    if (Result == WAFEX_MTRACK_GUARD_TRANSIENT) {
       // The transition has retired prior writable grants before it returns;
       // clear Wafex's software translation cache in the same barrier.
       WafexFlushExternalMemoryCache(F);
       return 0;
     }
-    if (Result == KWFEX_GUARD_RETRY_ONCE && Token != 0u) {
+    if (Result == WAFEX_MTRACK_GUARD_RETRY_ONCE && Token != 0u) {
       if (CrossesPage || Transaction->active != 0u) {
-        (void)kwfex_code_write_commit(
+        (void)kwfex_code_write_commit_v1(
             F, Token, FirstDescriptor.asid, Address,
             FirstDescriptor.phys_pfn, FirstDescriptor.mapping_gen, 0u,
             AccessKind);
@@ -125,7 +126,7 @@ int BeginMTrackWrite(Frame* F, uint64_t Address, uint32_t Width,
       WafexFlushExternalMemoryCache(F);
       return 1;
     }
-    if (Result != KWFEX_GUARD_REJECT) return -1;
+    if (Result != WAFEX_MTRACK_GUARD_REJECT) return -1;
     // Mapping/content changed between describe and begin. Refresh the full
     // span and retry before the first guest byte can be modified.
     WafexFlushExternalMemoryCache(F);
@@ -162,7 +163,7 @@ void ArmMTrackPostStore(Frame* F, uint64_t Address) noexcept {
 void FinishMTrackWrite(Frame* F, MTrackWriteTransaction* Transaction,
                        uint32_t WrittenLength) noexcept {
   if (!Transaction || Transaction->active == 0u) return;
-  const auto Result = kwfex_code_write_commit(
+  const auto Result = kwfex_code_write_commit_v1(
       F, Transaction->token, Transaction->page.asid, Transaction->va,
       Transaction->page.phys_pfn, Transaction->page.mapping_gen,
       WrittenLength, Transaction->access_kind);
@@ -176,22 +177,22 @@ void FinishMTrackWrite(Frame* F, MTrackWriteTransaction* Transaction,
 
 int PrepareMTrackBulkWrite(Frame* F, uint64_t Address,
                            uint64_t TotalBytes) noexcept {
-  if (!ExternalMMMTrackEnabled || TotalBytes == 0u ||
-      kwfex_code_describe_page_v1 == nullptr ||
-      kwfex_code_write_begin == nullptr ||
-      kwfex_code_write_commit == nullptr) {
-    return 0;
+  if (!ExternalMMMTrackEnabled || TotalBytes == 0u) return 0;
+  if (kwfex_code_describe_page_v1 == nullptr ||
+      kwfex_code_write_begin_v1 == nullptr ||
+      kwfex_code_write_commit_v1 == nullptr) {
+    return -1;
   }
   if (Address > UINT64_MAX - (TotalBytes - 1u)) return -1;
   const uint64_t LastAddress = Address + TotalBytes - 1u;
   for (uint32_t Attempt = 0u; Attempt < 4u; ++Attempt) {
-    WafexMTrackPageDescV1 FirstDescriptor {};
+    WafexExternalMMPageDescV1 FirstDescriptor {};
     uint32_t HasFirstDescriptor = 0u;
     uint32_t HasGuard = 0u;
     uint32_t HasUnknownPage = 0u;
     bool RetryDescribe = false;
     for (uint64_t PageAddress = Address;;) {
-      WafexMTrackPageDescV1 Page {};
+      WafexExternalMMPageDescV1 Page {};
       const int Described = kwfex_code_describe_page_v1(F, PageAddress, &Page);
       if (Described < 0) {
         RetryDescribe = true;
@@ -230,24 +231,24 @@ int PrepareMTrackBulkWrite(Frame* F, uint64_t Address,
         TotalBytes > UINT32_MAX) return -1;
 
     uint64_t Token = 0u;
-    const auto Result = kwfex_code_write_begin(
+    const auto Result = kwfex_code_write_begin_v1(
         F, FirstDescriptor.asid, Address, FirstDescriptor.phys_pfn,
         FirstDescriptor.mapping_gen, FirstDescriptor.content_gen,
-        static_cast<uint32_t>(TotalBytes), WAFEX_MTRACK_ACCESS_BULK, &Token);
-    if (Result == KWFEX_GUARD_TRANSIENT) {
+        static_cast<uint32_t>(TotalBytes), WAFEX_MTRACK_ACCESS_MEMOP, &Token);
+    if (Result == WAFEX_MTRACK_GUARD_TRANSIENT) {
       WafexFlushExternalMemoryCache(F);
       return 0;
     }
-    if (Result == KWFEX_GUARD_RETRY_ONCE && Token != 0u) {
+    if (Result == WAFEX_MTRACK_GUARD_RETRY_ONCE && Token != 0u) {
       // Bulk helpers cannot honor a one-store token. Cancel before any
       // destination byte changes and keep the request stopped.
-      (void)kwfex_code_write_commit(
+      (void)kwfex_code_write_commit_v1(
           F, Token, FirstDescriptor.asid, Address, FirstDescriptor.phys_pfn,
-          FirstDescriptor.mapping_gen, 0u, WAFEX_MTRACK_ACCESS_BULK);
+          FirstDescriptor.mapping_gen, 0u, WAFEX_MTRACK_ACCESS_MEMOP);
       WafexFlushExternalMemoryCache(F);
       return -1;
     }
-    if (Result != KWFEX_GUARD_REJECT) return -1;
+    if (Result != WAFEX_MTRACK_GUARD_REJECT) return -1;
     WafexFlushExternalMemoryCache(F);
   }
   return -1;
@@ -312,7 +313,7 @@ uint8_t* Resolve(Frame* F, uint64_t Address) {
   if constexpr (ReadWrite && !ArmSmc) {
     if (ExternalMMMTrackEnabled != 0u &&
         kwfex_code_describe_page_v1 != nullptr) {
-      WafexMTrackPageDescV1 MTrackPage {};
+      WafexExternalMMPageDescV1 MTrackPage {};
       if (kwfex_code_describe_page_v1(F, Address, &MTrackPage) > 0 &&
           (MTrackPage.flags & WAFEX_MTRACK_PAGE_CODE_GUARD) != 0u &&
           (MTrackPage.flags & WAFEX_MTRACK_PAGE_WRITE_PENDING) == 0u) {
@@ -381,7 +382,7 @@ uint8_t* Resolve(Frame* F, uint64_t Address) {
     }
     if (ExternalMMMTrackEnabled != 0u &&
         kwfex_code_describe_page_v1 != nullptr) {
-      WafexMTrackPageDescV1 MTrackPage {};
+      WafexExternalMMPageDescV1 MTrackPage {};
       if (kwfex_code_describe_page_v1(F, Address, &MTrackPage) > 0 &&
           (MTrackPage.flags & WAFEX_MTRACK_PAGE_WRITE_PENDING) != 0u) {
         // A one-store token is never retained in the software TLB. The
@@ -611,8 +612,8 @@ int WafexSetExternalMMMTrackEnabledV1(uint32_t Enabled) {
   Enabled = Enabled != 0u ? 1u : 0u;
   if (Enabled != 0u &&
       (kwfex_code_describe_page_v1 == nullptr ||
-       kwfex_code_write_begin == nullptr ||
-       kwfex_code_write_commit == nullptr)) {
+       kwfex_code_write_begin_v1 == nullptr ||
+       kwfex_code_write_commit_v1 == nullptr)) {
     return 0;
   }
   if (ExternalMMMTrackCodegenStarted != 0u &&

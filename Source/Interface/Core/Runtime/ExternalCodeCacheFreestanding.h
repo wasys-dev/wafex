@@ -511,7 +511,7 @@ struct WafexExtCacheEntry {
 /* Per-slot MTrack metadata extends the existing cache entry without changing
  * its packed 120-byte ABI or the trailing page-1 delta/batch-role bytes. */
 struct WafexExtCacheMTrackEntryV1 {
-  struct WafexMTrackPageDescV1 pages[WAFEX_EXT_CACHE_MAX_PAGES];
+  WafexExternalMMPageDescV1 pages[WAFEX_EXT_CACHE_MAX_PAGES];
   uint8_t valid;
   uint8_t _pad[7];
 };
@@ -534,7 +534,7 @@ struct WafexExtCachePrepared {
   uint64_t guest_pc;
   uint64_t code_gen;
   struct WafexExtCachePage pages[WAFEX_EXT_CACHE_MAX_PAGES];
-  struct WafexMTrackPageDescV1 mtrack_pages[WAFEX_EXT_CACHE_MAX_PAGES];
+  WafexExternalMMPageDescV1 mtrack_pages[WAFEX_EXT_CACHE_MAX_PAGES];
   uint32_t page_count;
   uint32_t block_count;
   uint32_t effective_writable;
@@ -687,7 +687,7 @@ int WafexExtCachePrepareBlock(
     uint32_t need_data_cache_flush) WAFEX_EXT_CACHE_NOEXCEPT;
 int WafexExtCachePrepareBlockMTrackV1(
     struct WafexExtCache *cache,
-    const struct WafexMTrackBlockMetadataV1 *metadata,
+    const WafexExternalMMBlockMetadataV1 *metadata,
     uint64_t guest_pc, uint32_t block_count) WAFEX_EXT_CACHE_NOEXCEPT;
 
 int WafexExtCachePopulateHooks(
