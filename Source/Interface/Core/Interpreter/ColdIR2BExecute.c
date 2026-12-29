@@ -366,7 +366,6 @@ typedef struct Cir3ShadowState {
   const uint8_t *entry_frame;
   uint32_t vec_loaded_mask;
   uint32_t vec_dirty_mask;
-  uint32_t gpr_dirty_mask;
   uint64_t vec_lo[WAFEX_CIR3_VEC_SLOTS];
   uint64_t vec_hi[WAFEX_CIR3_VEC_SLOTS];
   uint64_t caspair_des_lo;
@@ -392,9 +391,13 @@ static uint32_t vec_ensure_loaded(Cir3ShadowState *st, uint8_t idx) {
 }
 
 static void init_shadow_state(Cir3ShadowState *st, const uint8_t *frame) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  __builtin_memcpy(st->slots, frame + SnapshotGpr, (size_t)WAFEX_CIR3_GPR_COUNT * 8u);
+#else
   for (uint32_t i = 0; i < (uint32_t)WAFEX_CIR3_GPR_COUNT; ++i) {
     st->slots[i] = read_u64_le(frame + SnapshotGpr + (size_t)i * 8u);
   }
+#endif
   // Note: validate_cir3_record() + CIR4 must-def guarantee every temp slot (>=16)
   // is defined before read, and store_* arrays are strictly bounded by pending_store_count.
   st->orig_nzcv = frame[SnapshotFlags + WAFEX_CIR3_NZCV_BYTE_OFFSET];
@@ -414,7 +417,6 @@ static void init_shadow_state(Cir3ShadowState *st, const uint8_t *frame) {
   st->entry_frame = frame;
   st->vec_loaded_mask = 0u;
   st->vec_dirty_mask = 0u;
-  st->gpr_dirty_mask = 0xffffu;
   st->caspair_des_lo = 0u;
   st->caspair_des_hi = 0u;
   st->caspair_armed = 0u;
@@ -1723,7 +1725,6 @@ static __attribute__((noinline)) uint32_t exec_cir3_record_cold(
   const int write_af = (fm & (uint8_t)WAFEX_CIR3_FM_WRITE_AF) != 0;
   const int discard_dst = (fm & (uint8_t)WAFEX_CIR3_FM_DISCARD_DST) != 0;
   (void)write_nzcv; (void)write_pf; (void)write_af; (void)discard_dst;
-  st->gpr_dirty_mask = 0xffffu;
 
   if (op == (uint8_t)WAFEX_CIR3_OP_LOAD_TLS) {
     const uint16_t sel = read_u16_le(rec + 6);
@@ -3744,7 +3745,6 @@ static inline uint32_t exec_cir3_record(Cir3ShadowState *st,
     if (err != (uint32_t)WAFEX_CIR3_OK) return err;
     const int sign_ext = (fm & (uint8_t)WAFEX_CIR3_FM_SIGN_EXTEND) != 0;
     st->slots[dst] = sign_ext ? sign_extend_val(raw, width) : (raw & width_mask(width));
-    if (dst < (uint8_t)WAFEX_CIR3_GPR_COUNT) st->gpr_dirty_mask |= (1u << dst);
     return (uint32_t)WAFEX_CIR3_OK;
   }
   if (op == (uint8_t)WAFEX_CIR3_OP_STORE) {
@@ -3771,12 +3771,10 @@ static inline uint32_t exec_cir3_record(Cir3ShadowState *st,
 
   if (op == (uint8_t)WAFEX_CIR3_OP_CONST) {
     st->slots[dst] = imm & width_mask(width);
-    if (dst < (uint8_t)WAFEX_CIR3_GPR_COUNT) st->gpr_dirty_mask |= (1u << dst);
     return (uint32_t)WAFEX_CIR3_OK;
   }
   if (op == (uint8_t)WAFEX_CIR3_OP_COPY) {
     st->slots[dst] = st->slots[src] & width_mask(width);
-    if (dst < (uint8_t)WAFEX_CIR3_GPR_COUNT) st->gpr_dirty_mask |= (1u << dst);
     return (uint32_t)WAFEX_CIR3_OK;
   }
   const int write_nzcv = (fm & (uint8_t)WAFEX_CIR3_FM_WRITE_NZCV) != 0;
@@ -3911,7 +3909,6 @@ static inline uint32_t exec_cir3_record(Cir3ShadowState *st,
 
   if (!discard_dst) {
     st->slots[dst] = res;
-    if (dst < (uint8_t)WAFEX_CIR3_GPR_COUNT) st->gpr_dirty_mask |= (1u << dst);
   }
   return (uint32_t)WAFEX_CIR3_OK;
 }
@@ -3958,12 +3955,13 @@ static int commit_cir3_phase3(Cir3ShadowState *st,
     }
   }
 
-  uint32_t gm = st->gpr_dirty_mask & 0xffffu;
-  while (gm != 0u) {
-    const uint32_t i = (uint32_t)__builtin_ctz(gm);
-    gm &= gm - 1u;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  __builtin_memcpy(frame + SnapshotGpr, st->slots, (size_t)WAFEX_CIR3_GPR_COUNT * 8u);
+#else
+  for (uint32_t i = 0u; i < (uint32_t)WAFEX_CIR3_GPR_COUNT; ++i) {
     write_u64_le(frame + SnapshotGpr + (size_t)i * 8u, st->slots[i]);
   }
+#endif
   if (st->vec_dirty_mask) {
     uint32_t m = st->vec_dirty_mask & 0xffffu;
     while (m != 0u) {
@@ -4488,9 +4486,13 @@ static __attribute__((noinline)) int exec_cir3_pure_alu_phase23(
   }
 
   uint64_t slots[WAFEX_CIR3_SLOT_COUNT];
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  __builtin_memcpy(slots, frame + SnapshotGpr, (size_t)WAFEX_CIR3_GPR_COUNT * 8u);
+#else
   for (uint32_t i = 0u; i < (uint32_t)WAFEX_CIR3_GPR_COUNT; ++i) {
     slots[i] = read_u64_le(frame + SnapshotGpr + (size_t)i * 8u);
   }
+#endif
   const uint8_t orig_nzcv = frame[SnapshotFlags + WAFEX_CIR3_NZCV_BYTE_OFFSET];
   uint32_t sf = (uint32_t)((orig_nzcv >> 7) & 1u);
   uint32_t zf = (uint32_t)((orig_nzcv >> 6) & 1u);
@@ -4499,7 +4501,6 @@ static __attribute__((noinline)) int exec_cir3_pure_alu_phase23(
   uint32_t pf_raw = read_u32_le(frame + SnapshotParity);
   uint32_t af_raw = read_u32_le(frame + SnapshotAux);
   uint32_t wrote_nzcv = 0u, wrote_pf = 0u, wrote_af = 0u;
-  uint32_t gm = 0u;
 
   for (uint32_t i = 0u; i < rec_count; ++i) {
     const uint8_t *rec = buf + (size_t)WAFEX_CIR3_HEADER_BYTES +
@@ -4515,12 +4516,10 @@ static __attribute__((noinline)) int exec_cir3_pure_alu_phase23(
 
     if (op == (uint8_t)WAFEX_CIR3_OP_CONST) {
       slots[dst] = imm & mask;
-      if (dst < (uint8_t)WAFEX_CIR3_GPR_COUNT) gm |= (1u << dst);
       continue;
     }
     if (op == (uint8_t)WAFEX_CIR3_OP_COPY) {
       slots[dst] = slots[src] & mask;
-      if (dst < (uint8_t)WAFEX_CIR3_GPR_COUNT) gm |= (1u << dst);
       continue;
     }
     const int imm_mode = (fm & (uint8_t)WAFEX_CIR3_FM_IMM_MODE) != 0;
@@ -4648,7 +4647,6 @@ static __attribute__((noinline)) int exec_cir3_pure_alu_phase23(
     }
     if (!discard_dst) {
       slots[dst] = res;
-      if (dst < (uint8_t)WAFEX_CIR3_GPR_COUNT) gm |= (1u << dst);
     }
   }
 
@@ -4670,11 +4668,13 @@ static __attribute__((noinline)) int exec_cir3_pure_alu_phase23(
     next_rip = target_rip;
   }
 
-  while (gm != 0u) {
-    const uint32_t i = (uint32_t)__builtin_ctz(gm);
-    gm &= gm - 1u;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  __builtin_memcpy(frame + SnapshotGpr, slots, (size_t)WAFEX_CIR3_GPR_COUNT * 8u);
+#else
+  for (uint32_t i = 0u; i < (uint32_t)WAFEX_CIR3_GPR_COUNT; ++i) {
     write_u64_le(frame + SnapshotGpr + (size_t)i * 8u, slots[i]);
   }
+#endif
   if (wrote_nzcv) {
     frame[SnapshotFlags + WAFEX_CIR3_NZCV_BYTE_OFFSET] = (uint8_t)(
         (orig_nzcv & 0x0fu) |
@@ -4724,7 +4724,6 @@ static int exec_cir3_phase23(uint8_t *frame, const uint8_t *buf,
   // ===== PHASE 2: SHADOW SIMULATION (reads + probe_write ONLY, zero mutations!) =====
   Cir3ShadowState st;
   init_shadow_state(&st, frame);
-  st.gpr_dirty_mask = 0u;
 
   for (uint32_t i = 0; i < rec_count; ++i) {
     const uint8_t *rec = buf + (size_t)WAFEX_CIR3_HEADER_BYTES +
@@ -4761,7 +4760,6 @@ static int exec_cir3_phase23(uint8_t *frame, const uint8_t *buf,
     st.store_val[st.pending_store_count] = fallthrough_rip;
     st.pending_store_count += 1u;
     st.slots[WAFEX_CIR3_RSP_SLOT] = push_ea;
-    st.gpr_dirty_mask |= (1u << WAFEX_CIR3_RSP_SLOT);
     taken = 1u;
     next_rip = taken_rip;
   } else if (term_kind == (uint8_t)WAFEX_CIR3_TERM_RET) {
@@ -4775,7 +4773,6 @@ static int exec_cir3_phase23(uint8_t *frame, const uint8_t *buf,
       return fail3(out_result, WAFEX_CIR3_ERR_BAD_RET_RIP);
     }
     st.slots[WAFEX_CIR3_RSP_SLOT] = pop_ea + 8u;
-    st.gpr_dirty_mask |= (1u << WAFEX_CIR3_RSP_SLOT);
     taken = 1u;
     next_rip = ret_rip;
   } else if (term_kind == (uint8_t)WAFEX_CIR3_TERM_INDIRECT_JMP) {

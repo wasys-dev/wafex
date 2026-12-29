@@ -1440,11 +1440,16 @@ static inline int WafexCirSidecarConsumeDeferredDraft(
 static inline void wafex_cir_sync_run_from_frame(const uint8_t *frame,
                                                  struct WafexRun *run) {
     run->pc = wafex_cir_rd64(frame + SnapshotRip);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    __builtin_memcpy(run->gpr, frame + SnapshotGpr, 16u * 8u);
+    __builtin_memcpy(run->xmm, frame + SnapshotXmm, 16u * 16u);
+#else
     for (size_t i = 0; i < 16u; ++i) {
         run->gpr[i] = wafex_cir_rd64(frame + SnapshotGpr + i * 8u);
         run->xmm[i][0] = wafex_cir_rd64(frame + SnapshotXmm + i * 16u);
         run->xmm[i][1] = wafex_cir_rd64(frame + SnapshotXmm + i * 16u + 8u);
     }
+#endif
     run->fs_base = wafex_cir_rd64(frame + SnapshotFsBase);
     run->gs_base = wafex_cir_rd64(frame + SnapshotGsBase);
     run->mxcsr = wafex_cir_rd32(frame + SnapshotMxcsr);
