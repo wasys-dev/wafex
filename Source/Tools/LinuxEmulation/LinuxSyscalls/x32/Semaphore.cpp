@@ -27,8 +27,10 @@ $end_info$
 
 #include <bit>
 #include <cstdint>
+#include <cstdlib>
 #include <errno.h>
 #include <limits>
+#include <memory>
 #include <string.h>
 #include <sys/msg.h>
 #include <sys/shm.h>
@@ -217,16 +219,29 @@ _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first, uint32_
 #if defined(ARCHITECTURE_wasm64)
     return WafexGuestMsgsnd32(Frame, std::bit_cast<int32_t>(first), ptr, second, std::bit_cast<int32_t>(third));
 #else
-    // Requires a temporary buffer
-    fextl::vector<uint8_t> Tmp(second + sizeof(size_t));
-    struct msgbuf* TmpMsg = reinterpret_cast<struct msgbuf*>(Tmp.data());
+    if (second > static_cast<uint32_t>(std::numeric_limits<int32_t>::max())) {
+      return -EINVAL;
+    }
+    const size_t PayloadSize = static_cast<size_t>(second);
+    if (PayloadSize > std::numeric_limits<size_t>::max() - sizeof(struct msgbuf)) {
+      return -EINVAL;
+    }
+    // Requires a temporary buffer; allocate fallibly so large sizes return ENOMEM.
+    const size_t AllocSize = sizeof(struct msgbuf) + PayloadSize;
+    std::unique_ptr<void, decltype(&std::free)> Tmp(std::malloc(AllocSize), &std::free);
+    if (!Tmp) {
+      return -ENOMEM;
+    }
+    struct msgbuf* TmpMsg = reinterpret_cast<struct msgbuf*>(Tmp.get());
     msgbuf_32* src = reinterpret_cast<msgbuf_32*>(ptr);
     FaultSafeUserMemAccess::VerifyIsReadable(src, sizeof(*src));
-    FaultSafeUserMemAccess::VerifyIsReadable(src->mtext, second);
+    FaultSafeUserMemAccess::VerifyIsReadable(src->mtext, PayloadSize);
     TmpMsg->mtype = src->mtype;
-    memcpy(TmpMsg->mtext, src->mtext, second);
+    if (PayloadSize != 0) {
+      memcpy(TmpMsg->mtext, src->mtext, PayloadSize);
+    }
 
-    Result = ::syscall(SYSCALL_DEF(msgsnd), first, TmpMsg, second, third);
+    Result = ::syscall(SYSCALL_DEF(msgsnd), first, TmpMsg, PayloadSize, third);
     break;
 #endif
   }
@@ -235,17 +250,33 @@ _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first, uint32_
     return WafexGuestIPCMsgRcv32(Frame, std::bit_cast<int32_t>(first), second, std::bit_cast<int32_t>(third), ptr,
                                    std::bit_cast<int32_t>(fifth), Version);
 #else
-    fextl::vector<uint8_t> Tmp(second + sizeof(size_t));
-    struct msgbuf* TmpMsg = reinterpret_cast<struct msgbuf*>(Tmp.data());
+    if (second > static_cast<uint32_t>(std::numeric_limits<int32_t>::max())) {
+      return -EINVAL;
+    }
+    const size_t PayloadSize = static_cast<size_t>(second);
+    if (PayloadSize > std::numeric_limits<size_t>::max() - sizeof(struct msgbuf)) {
+      return -EINVAL;
+    }
+    const size_t AllocSize = sizeof(struct msgbuf) + PayloadSize;
+    std::unique_ptr<void, decltype(&std::free)> Tmp(std::malloc(AllocSize), &std::free);
+    if (!Tmp) {
+      return -ENOMEM;
+    }
+    struct msgbuf* TmpMsg = reinterpret_cast<struct msgbuf*>(Tmp.get());
 
     if (Version != 0) {
-      Result = ::syscall(SYSCALL_DEF(msgrcv), first, TmpMsg, second, fifth, third);
+      Result = ::syscall(SYSCALL_DEF(msgrcv), first, TmpMsg, PayloadSize, fifth, third);
       if (Result != -1) {
+        if (static_cast<size_t>(Result) > PayloadSize) {
+          return -EIO;
+        }
         msgbuf_32* src = reinterpret_cast<msgbuf_32*>(ptr);
         FaultSafeUserMemAccess::VerifyIsWritable(src, sizeof(*src));
         FaultSafeUserMemAccess::VerifyIsWritable(src->mtext, Result);
         src->mtype = TmpMsg->mtype;
-        memcpy(src->mtext, TmpMsg->mtext, Result);
+        if (Result != 0) {
+          memcpy(src->mtext, TmpMsg->mtext, Result);
+        }
       }
     } else {
       struct compat_ipc_kludge {
@@ -253,13 +284,19 @@ _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first, uint32_
         compat_long_t msgtyp;
       };
       compat_ipc_kludge* ipck = reinterpret_cast<compat_ipc_kludge*>(ptr);
-      Result = ::syscall(SYSCALL_DEF(msgrcv), first, TmpMsg, second, ipck->msgtyp, third);
+      FaultSafeUserMemAccess::VerifyIsReadable(ipck, sizeof(*ipck));
+      Result = ::syscall(SYSCALL_DEF(msgrcv), first, TmpMsg, PayloadSize, ipck->msgtyp, third);
       if (Result != -1) {
+        if (static_cast<size_t>(Result) > PayloadSize) {
+          return -EIO;
+        }
         msgbuf_32* src = reinterpret_cast<msgbuf_32*>(ipck->msgp);
         FaultSafeUserMemAccess::VerifyIsWritable(src, sizeof(*src));
         FaultSafeUserMemAccess::VerifyIsWritable(src->mtext, Result);
         src->mtype = TmpMsg->mtype;
-        memcpy(src->mtext, TmpMsg->mtext, Result);
+        if (Result != 0) {
+          memcpy(src->mtext, TmpMsg->mtext, Result);
+        }
       }
     }
 

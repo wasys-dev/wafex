@@ -550,6 +550,11 @@ uint64_t ErrorResult(int Error) noexcept {
   return static_cast<uint64_t>(-Error);
 }
 
+uint64_t ErrnoResult() noexcept {
+  const int Error = errno;
+  return ErrorResult(Error != 0 ? Error : EIO);
+}
+
 bool IsGuest64Bit(FEXCore::Core::CpuStateFrame* Frame) noexcept {
   return Frame->Thread != nullptr && Frame->Thread->OpDispatcher && Frame->Thread->OpDispatcher->GetGPROpSize() == FEXCore::IR::OpSize::i64Bit;
 }
@@ -1075,6 +1080,7 @@ uint64_t GetTCPSavedSyn(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_
   // validate guest output ranges before the one call that can consume it.
   uint8_t ProbeByte {};
   socklen_t RequiredLength {};
+  errno = 0;
   if (::getsockopt(FD, IPPROTO_TCP, TCP_SAVED_SYN, &ProbeByte, &RequiredLength) == 0) {
     // No SYN has been retained. The kernel only writes optlen=0 in this case.
     if (!CopyToGuest(GuestOptlenPointer, &RequiredLength, sizeof(uint32_t))) {
@@ -1085,7 +1091,7 @@ uint64_t GetTCPSavedSyn(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_
 
   const int ProbeError = errno;
   if (ProbeError != EINVAL || RequiredLength == 0) {
-    return ErrorResult(ProbeError);
+    return ErrorResult(ProbeError != 0 ? ProbeError : EIO);
   }
 
   if (RequiredLength > static_cast<socklen_t>(INT32_MAX)) {
@@ -1127,6 +1133,7 @@ uint64_t GetTCPSavedSyn(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_
   // operation. The accepted socket's saved SYN is stable in ordinary use; if
   // it changed, the kernel's short-buffer EINVAL still retains the new value.
   socklen_t HostLength = RequiredLength;
+  errno = 0;
   if (::getsockopt(FD, IPPROTO_TCP, TCP_SAVED_SYN, HostBuffer, &HostLength) < 0) {
     const int HostError = errno;
     if (HostError == EINVAL && HostLength != 0) {
@@ -1135,7 +1142,7 @@ uint64_t GetTCPSavedSyn(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_
         return ErrorResult(EFAULT);
       }
     }
-    return ErrorResult(HostError);
+    return ErrorResult(HostError != 0 ? HostError : EIO);
   }
 
   if (HostLength > RequiredLength) {
@@ -1201,6 +1208,7 @@ uint64_t SetSocketFilter(int32_t FD, int32_t Level, int32_t Option, uint64_t Gue
   };
   // Linux copy_bpf_fprog_from_user requires the native host struct size. The
   // guest's 32-bit header has already been expanded into this host-owned form.
+  errno = 0;
   if (::setsockopt(FD, Level, Option, &HostProgram, sizeof(HostProgram)) < 0) {
     const int HostError = errno;
     return ErrorResult(HostError == 0 ? EIO : HostError);
@@ -1224,8 +1232,9 @@ uint64_t GetSocketFilter(int32_t FD, uint64_t GuestOptval, uint64_t GuestOptlenP
   }
 
   socklen_t HostFilterCount = static_cast<socklen_t>(HostCapacity);
+  errno = 0;
   if (::getsockopt(FD, SOL_SOCKET, SO_GET_FILTER, HostFilter, &HostFilterCount) < 0) {
-    return ErrorResult(errno);
+    return ErrnoResult();
   }
   if (HostFilterCount > BPF_MAXINSNS || (GuestCapacity != 0 && HostFilterCount > HostCapacity)) {
     return ErrorResult(EOVERFLOW);
@@ -1257,6 +1266,7 @@ uint64_t GetSocketPeerGroups(int32_t FD, uint64_t GuestOptval, uint64_t GuestOpt
   // buffer behavior. The maximum is the Linux NGROUPS_MAX bound; smaller guest
   // capacities are passed through so the kernel can report ERANGE in order.
   socklen_t HostLength = static_cast<socklen_t>(HostCapacity);
+  errno = 0;
   if (::getsockopt(FD, SOL_SOCKET, GuestSOPeerGroups, HostGroups, &HostLength) < 0) {
     const int HostError = errno;
     if (HostError == ERANGE) {
@@ -1265,7 +1275,7 @@ uint64_t GetSocketPeerGroups(int32_t FD, uint64_t GuestOptval, uint64_t GuestOpt
         return ErrorResult(EFAULT);
       }
     }
-    return ErrorResult(HostError);
+    return ErrorResult(HostError != 0 ? HostError : EIO);
   }
   if (HostLength > HostCapacity || HostLength % sizeof(gid_t) != 0) {
     return ErrorResult(EOVERFLOW);
@@ -1290,8 +1300,9 @@ uint64_t GetSocketCookie(int32_t FD, int32_t Option, uint64_t GuestOptval, uint6
   // writes either output. In particular SO_COOKIE requires at least 8 bytes,
   // while SO_NETNS_COOKIE requires exactly 8. Keep that validation in the
   // real handler and copy from an owned host value only after success.
+  errno = 0;
   if (::getsockopt(FD, SOL_SOCKET, Option, &HostCookie, &HostLength) < 0) {
-    return ErrorResult(errno);
+    return ErrnoResult();
   }
   if (HostLength != sizeof(HostCookie)) {
     return ErrorResult(EOVERFLOW);
@@ -1315,12 +1326,13 @@ uint64_t SetIPv4MSFilter(int32_t FD, uint64_t GuestOptval, int32_t Optlen) {
   // net.core.optmem_max before memdup_sockptr, and performs no filter update
   // until that full copy succeeds. A bad-pointer call therefore preserves
   // the kernel's early size/protocol errors without mutating socket state.
+  errno = 0;
   if (::setsockopt(FD, IPPROTO_IP, GuestIPMSFilter, InvalidOptval, static_cast<socklen_t>(Optlen)) == 0) {
     return 0;
   }
   const int PreflightError = errno;
   if (PreflightError != EFAULT) {
-    return ErrorResult(PreflightError);
+    return ErrorResult(PreflightError != 0 ? PreflightError : EIO);
   }
 
   alignas(GuestIPv4MSFilterHeader) std::byte StackFilter[kStackSocketOptionBytes];
@@ -1333,8 +1345,9 @@ uint64_t SetIPv4MSFilter(int32_t FD, uint64_t GuestOptval, int32_t Optlen) {
     return ErrorResult(EFAULT);
   }
 
+  errno = 0;
   if (::setsockopt(FD, IPPROTO_IP, GuestIPMSFilter, HostFilter, static_cast<socklen_t>(Optlen)) < 0) {
-    return ErrorResult(errno);
+    return ErrnoResult();
   }
   return 0;
 }
@@ -1345,8 +1358,9 @@ uint64_t GetIPv4MSFilter(int32_t FD, uint64_t GuestOptval, uint64_t GuestOptlenP
 
   if (GuestCapacity < sizeof(Header)) {
     socklen_t HostLength = GuestCapacity;
+    errno = 0;
     if (::getsockopt(FD, IPPROTO_IP, GuestIPMSFilter, &Header, &HostLength) < 0) {
-      return ErrorResult(errno);
+      return ErrnoResult();
     }
     // The pinned handler rejects a short length before touching either output.
     return ErrorResult(EIO);
@@ -1356,10 +1370,11 @@ uint64_t GetIPv4MSFilter(int32_t FD, uint64_t GuestOptval, uint64_t GuestOptlenP
   // header. The handler only reads the pointer after these checks; this bad
   // pointer cannot reach ip_mc_msfget or change socket state.
   socklen_t ProbeLength = GuestCapacity;
+  errno = 0;
   if (::getsockopt(FD, IPPROTO_IP, GuestIPMSFilter, const_cast<void*>(InvalidOptval), &ProbeLength) < 0) {
     const int ProbeError = errno;
     if (ProbeError != EFAULT) {
-      return ErrorResult(ProbeError);
+      return ErrorResult(ProbeError != 0 ? ProbeError : EIO);
     }
   } else {
     return ErrorResult(EIO);
@@ -1375,8 +1390,9 @@ uint64_t GetIPv4MSFilter(int32_t FD, uint64_t GuestOptval, uint64_t GuestOptlenP
   GuestIPv4MSFilterHeader QueryHeader = Header;
   QueryHeader.NumSources = 0;
   socklen_t QueryLength = sizeof(QueryHeader);
+  errno = 0;
   if (::getsockopt(FD, IPPROTO_IP, GuestIPMSFilter, &QueryHeader, &QueryLength) < 0) {
-    return ErrorResult(errno);
+    return ErrnoResult();
   }
   if (QueryLength != sizeof(QueryHeader)) {
     return ErrorResult(EOVERFLOW);
@@ -1407,8 +1423,9 @@ uint64_t GetIPv4MSFilter(int32_t FD, uint64_t GuestOptval, uint64_t GuestOptlenP
     *HostHeader = Header;
     HostHeader->NumSources = Capacity;
     HostLength = GuestCapacity;
+    errno = 0;
     if (::getsockopt(FD, IPPROTO_IP, GuestIPMSFilter, HostFilter, &HostLength) < 0) {
-      return ErrorResult(errno);
+      return ErrnoResult();
     }
     if (HostLength < HeaderSize || HostLength > HostBufferSize || (HostLength - HeaderSize) % SourceSize != 0) {
       return ErrorResult(EOVERFLOW);
@@ -1461,13 +1478,14 @@ uint64_t SetGroupFilter(int32_t FD, int32_t Level, uint64_t GuestOptval,
   // The native and compat handlers both check the fixed header size and the
   // socket memory limit before copying optval. Translating the compat length
   // by four bytes makes the native checks match its packed 140-byte prefix.
+  errno = 0;
   if (::setsockopt(FD, Level, GuestMcastMSFilter, InvalidOptval,
                    static_cast<socklen_t>(HostOptlen)) == 0) {
     return ErrorResult(EIO);
   }
   const int PreflightError = errno;
   if (PreflightError != EFAULT) {
-    return ErrorResult(PreflightError);
+    return ErrorResult(PreflightError != 0 ? PreflightError : EIO);
   }
   if (CompatLengthOverflow) {
     // The compat handler compares optlen against sysctl_optmem_max - 4. That
@@ -1522,9 +1540,10 @@ uint64_t SetGroupFilter(int32_t FD, int32_t Level, uint64_t GuestOptval,
     }
   }
 
+  errno = 0;
   if (::setsockopt(FD, Level, GuestMcastMSFilter, HostFilter,
                    static_cast<socklen_t>(HostOptlen)) < 0) {
-    return ErrorResult(errno);
+    return ErrnoResult();
   }
   return 0;
 }
@@ -1564,11 +1583,12 @@ uint64_t GetGroupFilter(int32_t FD, int32_t Level, uint64_t GuestOptval,
           ? static_cast<socklen_t>(
                 Guest64Bit ? GuestCapacity : GuestCapacity + sizeof(uint32_t))
           : sizeof(HostGroupFilterHeader);
+  errno = 0;
   if (::getsockopt(FD, Level, GuestMcastMSFilter,
                    const_cast<void *>(InvalidOptval), &ProbeLength) < 0) {
     const int ProbeError = errno;
     if (ProbeError != EFAULT) {
-      return ErrorResult(ProbeError);
+      return ErrorResult(ProbeError != 0 ? ProbeError : EIO);
     }
   } else {
     return ErrorResult(EIO);
@@ -1585,9 +1605,10 @@ uint64_t GetGroupFilter(int32_t FD, int32_t Level, uint64_t GuestOptval,
   HostGroupFilterHeader QueryHeader = InitialHeader;
   QueryHeader.NumSources = 0;
   socklen_t QueryLength = sizeof(QueryHeader);
+  errno = 0;
   if (::getsockopt(FD, Level, GuestMcastMSFilter, &QueryHeader, &QueryLength) <
       0) {
-    return ErrorResult(errno);
+    return ErrnoResult();
   }
   if (QueryLength != sizeof(QueryHeader)) {
     return ErrorResult(EOVERFLOW);
@@ -1618,9 +1639,10 @@ uint64_t GetGroupFilter(int32_t FD, int32_t Level, uint64_t GuestOptval,
     *HostHeader = InitialHeader;
     HostHeader->NumSources = Capacity;
     HostLength = sizeof(HostGroupFilterHeader);
+    errno = 0;
     if (::getsockopt(FD, Level, GuestMcastMSFilter, HostFilter,
                      &HostLength) < 0) {
-      return ErrorResult(errno);
+      return ErrnoResult();
     }
     if (HostLength < sizeof(HostGroupFilterHeader) ||
         HostLength > HostBufferSize ||
@@ -2154,8 +2176,9 @@ uint64_t SetSocketOption(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_
   case ValueKind::Unsupported: return ErrorResult(EOPNOTSUPP);
   }
 
+  errno = 0;
   if (::setsockopt(FD, Level, HostOption, Optval, HostOptlen) < 0) {
-    return ErrorResult(errno);
+    return ErrnoResult();
   }
   return 0;
 }
@@ -2187,8 +2210,9 @@ uint64_t GetSocketOption(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_
 
     struct sockaddr_storage Address {};
     socklen_t HostLength = static_cast<socklen_t>(RawGuestLength);
+    errno = 0;
     if (::getsockopt(FD, SOL_SOCKET, GuestSOPeerName, &Address, &HostLength) < 0) {
-      return ErrorResult(errno);
+      return ErrnoResult();
     }
     // SO_PEERNAME copies exactly the requested prefix before writing optlen.
     // Oversized requests are rejected by the host before touching Address.
@@ -2310,8 +2334,9 @@ uint64_t GetSocketOption(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_
   case ValueKind::Unsupported: return ErrorResult(EOPNOTSUPP);
   }
 
+  errno = 0;
   if (::getsockopt(FD, Level, HostOption, HostOptval, &HostOptlen) < 0) {
-    return ErrorResult(errno);
+    return ErrnoResult();
   }
   if (HostOptlen > MaxHostValueSize(Kind)) {
     if (Kind == ValueKind::PeerPIDFD && IntegerValue >= 0) {

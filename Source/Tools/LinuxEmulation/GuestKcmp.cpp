@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/GuestKcmp.h"
+#include "Tools/LinuxEmulation/SyscallSoundnessValidation.h"
 
 #include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Interface/Core/Runtime/HostSyscall.h"
@@ -75,6 +76,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestKcmp64(
     KernelIdx2 = static_cast<long>(reinterpret_cast<std::uintptr_t>(&Slot));
   }
 
+  errno = 0;
   const long Result = Wafex::HostSyscall(
     SYS_kcmp,
     static_cast<long>(Pid1),
@@ -83,7 +85,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestKcmp64(
     static_cast<long>(Idx1),
     KernelIdx2);
   if (Result < 0) {
-    return ErrorResult(errno);
+    return ErrorResult(FEX::HLE::NormalizeHostErrno(errno));
   }
   return static_cast<std::uint64_t>(Result);
 }

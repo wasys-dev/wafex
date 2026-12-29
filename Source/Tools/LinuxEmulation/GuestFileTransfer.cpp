@@ -109,6 +109,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestSendfile64(FEXCore::Co
     HostOffset = &Offset;
   }
 
+  errno = 0;
   const long Result = FEX::HLE::WafexSendfileStable(Frame, FEX::HLE::_SyscallHandler, OutFD, InFD, HostOffset, Count);
   const int HostError = errno;
 
@@ -149,15 +150,18 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestSendfile32(FEXCore::Co
     // transfer. Since it passes count=0, it cannot reproduce every
     // rw_verify_area check that uses the original requested count.
     if (Offset >= MaxNonLFS) {
+      errno = 0;
       Result = FEX::HLE::WafexSendfileStable(Frame, FEX::HLE::_SyscallHandler, OutFD, InFD, HostOffset, 0);
       if (Result >= 0) {
         ForcedError = EOVERFLOW;
       }
     } else {
       const auto Remaining = static_cast<std::uint64_t>(MaxNonLFS - Offset);
+      errno = 0;
       Result = FEX::HLE::WafexSendfileStable(Frame, FEX::HLE::_SyscallHandler, OutFD, InFD, HostOffset, Remaining);
     }
   } else {
+    errno = 0;
     Result = FEX::HLE::WafexSendfileStable(Frame, FEX::HLE::_SyscallHandler, OutFD, InFD, HostOffset, Count);
   }
   const int HostError = errno;
@@ -295,6 +299,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t WafexGuestSplice64(FEXCore::Core
   std::optional<long> PipeToFileResult;
   if (!OutOffsetCopyFailed && !InOffsetCopyFailed) {
     if (GuestInOffset == 0) {
+      errno = 0;
       PipeToFileResult = FEX::HLE::WafexSplicePipeToFileStable(
         Frame, FEX::HLE::_SyscallHandler, InFD, OutFD, GuestOutOffset != 0 ? &OutOffset : nullptr, Length, Flags);
     }

@@ -1135,6 +1135,7 @@ int AddRelativeTimeoutToMonotonic(KernelTimespec64& Timeout) noexcept {
     return 0;
   }
   struct timespec Now {};
+  errno = 0;
   if (::clock_gettime(CLOCK_MONOTONIC, &Now) != 0) {
     return errno != 0 ? errno : EIO;
   }

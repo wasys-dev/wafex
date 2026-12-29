@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include "Tools/LinuxEmulation/SyscallSoundnessValidation.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -86,6 +87,7 @@ namespace {
 
   uint64_t CallHostFtruncate(int FD, int64_t Length) noexcept {
     static_assert(sizeof(off_t) == sizeof(Length));
+    errno = 0;
     if (::ftruncate(FD, static_cast<off_t>(Length)) != 0) {
       return HostErrorResult();
     }
@@ -565,6 +567,7 @@ namespace {
       return ErrorResult(PathError);
     }
 
+    errno = 0;
     const int Result = HostOperation(HostPath);
     if (Result == -1) {
       const int HostError = errno;
@@ -1287,6 +1290,7 @@ using UnpositionedWritePreparation = int (*)(
 
 static void ReadBackFileBytes(int FD, std::uint64_t Offset, std::span<std::byte> Bytes, const char* Operation) {
   while (!Bytes.empty()) {
+    errno = 0;
     const ssize_t Result = ::pread(FD, Bytes.data(), Bytes.size(), static_cast<off_t>(Offset));
     if (Result < 0 && errno == EINTR) {
       continue;
@@ -1735,6 +1739,7 @@ static long TransferToImplicitFilePosition(FEXCore::Core::CpuStateFrame* Frame, 
     }
 
     struct stat SourceStatus {};
+    errno = 0;
     if (::fstat(Context.SourceFD, &SourceStatus) != 0) {
       return errno != 0 ? errno : EIO;
     }
@@ -2422,6 +2427,7 @@ std::optional<long> WafexSplicePipeToFileStable(FEXCore::Core::CpuStateFrame* Fr
   }
   const bool BorrowedManagedDestination = MatchesManagedWritableFileSnapshot(OutFD, CandidateOutputStatus);
 
+  errno = 0;
   const ScopedFileDescriptor Source {::fcntl(InFD, F_DUPFD_CLOEXEC, 0)};
   if (Source.Get() < 0) {
     const int PinError = errno;
@@ -2434,7 +2440,7 @@ std::optional<long> WafexSplicePipeToFileStable(FEXCore::Core::CpuStateFrame* Fr
           && (InputCandidateFlags & O_PATH) == 0
 #endif
       ) {
-        errno = PinError;
+        errno = FEX::HLE::NormalizeHostErrno(PinError);
         return -1;
       }
     }

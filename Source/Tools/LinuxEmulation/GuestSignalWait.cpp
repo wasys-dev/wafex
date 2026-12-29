@@ -177,6 +177,7 @@ uint64_t RunSignalTimedWait(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestS
 
   siginfo_t HostInfo {};
   FlushDeferredHostSignalMask();
+  errno = 0;
   const long Result = Wafex::HostSyscall(SYS_rt_sigtimedwait, static_cast<long>(reinterpret_cast<uintptr_t>(&SignalSet)),
                                           static_cast<long>(GuestInfo == 0 ? 0 : reinterpret_cast<uintptr_t>(&HostInfo)),
                                           static_cast<long>(TimeoutPointer == nullptr ? 0 : reinterpret_cast<uintptr_t>(TimeoutPointer)),

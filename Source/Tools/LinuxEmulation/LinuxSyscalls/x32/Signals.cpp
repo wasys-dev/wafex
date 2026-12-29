@@ -129,6 +129,9 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
     uint64_t Result =
       FEX::HLE::_SyscallHandler->GetSignalDelegator()->GuestSigPending(FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame), &HostSet, 8);
     if (Result == 0) {
+      if (!set) {
+        return -EFAULT;
+      }
       // This old interface only returns the lower signals
       FaultSafeUserMemAccess::VerifyIsWritable(set, sizeof(*set));
       *set = HostSet & ~0U;
@@ -148,7 +151,10 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
       return Result;
     }
 #else
-    FEX::HLE::_SyscallHandler->GetSignalDelegator()->RegisterGuestSignalHandler(signum, &newact, &oldact);
+    const uint64_t Result = FEX::HLE::_SyscallHandler->GetSignalDelegator()->RegisterGuestSignalHandler(signum, &newact, &oldact);
+    if (Result != 0) {
+      return Result;
+    }
 #endif
     return static_cast<uint32_t>(reinterpret_cast<uint64_t>(oldact.sigaction_handler.handler));
   });
@@ -239,7 +245,7 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
                               siginfo_t HostInfo {};
                               uint64_t Result =
                                 FEX::HLE::_SyscallHandler->GetSignalDelegator()->GuestSigTimedWait(set, &HostInfo, timeout_ptr, sigsetsize);
-                              if (Result != -1) {
+                              if (static_cast<int64_t>(Result) >= 0 && info) {
                                 FaultSafeUserMemAccess::VerifyIsWritable(info, sizeof(*info));
                                 // We need to translate the 64-bit siginfo_t to 32-bit siginfo_t
                                 CopySigInfo(info, HostInfo);
@@ -260,7 +266,7 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
                               siginfo_t HostInfo {};
                               uint64_t Result =
                                 FEX::HLE::_SyscallHandler->GetSignalDelegator()->GuestSigTimedWait(set, &HostInfo, timeout, sigsetsize);
-                              if (Result != -1) {
+                              if (static_cast<int64_t>(Result) >= 0 && info) {
                                 FaultSafeUserMemAccess::VerifyIsWritable(info, sizeof(*info));
                                 // We need to translate the 64-bit siginfo_t to 32-bit siginfo_t
                                 CopySigInfo(info, HostInfo);

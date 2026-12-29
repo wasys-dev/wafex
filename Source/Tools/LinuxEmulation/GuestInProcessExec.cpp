@@ -18,6 +18,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
+#include "Tools/LinuxEmulation/SyscallSoundnessValidation.h"
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
@@ -103,12 +106,23 @@ void CloseWasmCloexecGuestFDs(std::span<const int> ProtectedFDs) noexcept {
   ToClose.reserve(16);
   char Buf[4096];
   for (;;) {
+    errno = 0;
     const long NRead = ::syscall(SYS_getdents64, DirFD, Buf, sizeof(Buf));
-    if (NRead <= 0) {
+    if (NRead < 0 && errno == EINTR) {
+      continue;
+    }
+    if (!FEX::HLE::IsValidGetdentsReadResult(NRead, sizeof(Buf))) {
       break;
     }
     for (long Pos = 0; Pos < NRead;) {
+      const long Remaining = NRead - Pos;
+      if (Remaining < static_cast<long>(offsetof(LinuxDirent64, d_name) + 1)) {
+        break;
+      }
       const auto* Entry = reinterpret_cast<const LinuxDirent64*>(Buf + Pos);
+      if (!FEX::HLE::IsValidDirent64RecLen(Entry->d_reclen, static_cast<std::size_t>(Remaining), offsetof(LinuxDirent64, d_name) + 1)) {
+        break;
+      }
       int FD = -1;
       if (ParseDecimalFD(Entry->d_name, FD) && FD != DirFD) {
         const bool Protected = std::find(ProtectedFDs.begin(), ProtectedFDs.end(), FD) != ProtectedFDs.end();

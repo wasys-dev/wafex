@@ -17,6 +17,7 @@ $end_info$
 #include <algorithm>
 #include <asm/posix_types.h>
 #include <limits>
+#include "Tools/LinuxEmulation/SyscallSoundnessValidation.h"
 #include <linux/utsname.h>
 #include <stdint.h>
 #include <sys/resource.h>
@@ -163,7 +164,8 @@ void RegisterInfo(FEX::HLE::SyscallHandler* Handler) {
   info->x = static_cast<decltype(info->x)>(std::min(Host.x, static_cast<decltype(Host.x)>(std::numeric_limits<decltype(info->x)>::max())));
       Copy(uptime);
       Copy(procs);
-#define CopyShift(x) info->x = static_cast<decltype(info->x)>(Host.x >> ShiftAmount);
+#define CopyShift(x) \
+  info->x = static_cast<decltype(info->x)>(std::min<uint64_t>(Host.x >> ShiftAmount, std::numeric_limits<decltype(info->x)>::max()));
 
       info->loads[0] = std::min(Host.loads[0], static_cast<unsigned long>(std::numeric_limits<uint32_t>::max()));
       info->loads[1] = std::min(Host.loads[1], static_cast<unsigned long>(std::numeric_limits<uint32_t>::max()));
@@ -171,14 +173,8 @@ void RegisterInfo(FEX::HLE::SyscallHandler* Handler) {
 
       // If any result can't fit in to a uint32_t then we need to shift the mem_unit and all the members
       // Set the mem_unit to the pagesize
-      uint32_t ShiftAmount {};
-      if ((Host.totalram >> 32) != 0 || (Host.totalswap >> 32) != 0) {
-
-        while (Host.mem_unit < FEXCore::Utils::FEX_PAGE_SIZE) {
-          Host.mem_unit <<= 1;
-          ++ShiftAmount;
-        }
-      }
+      const uint32_t ShiftAmount = FEX::HLE::ComputeSysinfoShift(
+        static_cast<uint64_t>(Host.totalram), static_cast<uint64_t>(Host.totalswap), Host.mem_unit, FEXCore::Utils::FEX_PAGE_SIZE);
 
       CopyShift(totalram);
       CopyShift(freeram);
