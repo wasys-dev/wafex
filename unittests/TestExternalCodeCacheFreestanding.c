@@ -340,6 +340,9 @@ int main(void) {
 
   // 6. KernelWrite invalidation flushes all.
   st.queued[0].kind = WafexExtCacheInvKernelWrite;
+  st.queued[0].phys_pfn = 0u;
+  st.queued[0].va_start = 0u;
+  st.queued[0].va_end = 0u;
   st.queued_count = 1;
   assert(hooks.sync_invalidation(hooks.opaque, &epoch, &flags) == 1);
   assert(cache->active == 0u && st.live_count == 0u);
