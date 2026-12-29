@@ -3377,15 +3377,32 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
 
   auto TryCandidate = [&](uint32_t Idx) -> bool {
     const auto& N = Slots_[Idx];
-    if (!N.Active || N.Data.Key.Compat32 || N.Data.Key.HasPage2 != QueryKey.HasPage2) {
+    static const bool TraceCand = (std::getenv("WAFEX_FRONTEND_REUSE_TRACE") != nullptr);
+    auto Fail = [&](const char* Why) noexcept -> bool {
+      if (TraceCand) {
+        std::fprintf(stderr, "[REUSE-TRACE] fail=%s slot=%u active=%d pcr=%d pcrpie=%d q_hp2=%d n_hp2=%d q_ep=0x%llx n_ep=0x%llx q_bpc=0x%llx n_bpc=0x%llx n_p1off=%u n_p1len=%zu q_off=%llu q_av=%zu n_pre=%llu n_post=%zu\n",
+                     Why, Idx, N.Active ? 1 : 0, N.PCRebindable ? 1 : 0, N.PCRebindablePIE ? 1 : 0,
+                     QueryKey.HasPage2 ? 1 : 0, N.Data.Key.HasPage2 ? 1 : 0,
+                     static_cast<unsigned long long>(QueryKey.EntryPC),
+                     static_cast<unsigned long long>(N.Data.Key.EntryPC),
+                     static_cast<unsigned long long>(QueryKey.BasePC),
+                     static_cast<unsigned long long>(N.Data.Key.BasePC),
+                     N.Page1SpanOffset, N.Data.Snapshot.GuestBytesSize,
+                     static_cast<unsigned long long>(QEntryOff), Avail,
+                     static_cast<unsigned long long>(N.Data.Key.EntryPC - (N.Data.Key.BasePC + N.Page1SpanOffset)),
+                     N.Data.Snapshot.GuestBytesSize - static_cast<size_t>(N.Data.Key.EntryPC - (N.Data.Key.BasePC + N.Page1SpanOffset)));
+      }
       return false;
+    };
+    if (!N.Active || N.Data.Key.Compat32 || N.Data.Key.HasPage2 != QueryKey.HasPage2) {
+      return Fail("active_c32_hp2");
     }
     if (NeedStrict ? (!N.PCRebindable || N.Data.Key.HasPage2)
                    : !(N.PCRebindable || N.PCRebindablePIE)) {
-      return false;
+      return Fail("pcr_flag");
     }
     if (!SameRebindModeAndBudget(N.Data.Key, QueryKey)) {
-      return false;
+      return Fail("mode_budget");
     }
     // Defense-in-depth (Z2 W537 / Z3 W463): reject multi-instruction downgraded
     // stubs (e.g., Limit=Position-1 endbr64;push rbp;mov rbp,rsp) when queried
@@ -3394,27 +3411,27 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
     if (N.Data.Key.SnapshotLimitDowngradedFrom != 0U &&
         QueryKey.SnapshotLimitDowngradedFrom == 0U &&
         !(N.Data.Key.MaxInstructions == 1U && N.Data.Snapshot.DecodedInstructions == 1U)) {
-      return false;
+      return Fail("downgrade");
     }
     if (N.Data.Snapshot.CallSiteInsns != 0U &&
       !(EffPolicy.AllowInSpanInlinedCall && EffPolicy.AllowExact64Call &&
         EffPolicy.AllowRipRelativeData &&
         IsCallSiteFullyInVerifiedSpan(N.Data.Key, N.Data.Snapshot,
                                       N.Page1SpanOffset, N.Page2SpanOffset))) {
-    return false;
+    return Fail("callsite");
   }
   const size_t StoredP1Len = N.Data.Snapshot.GuestBytesSize;
     const uint8_t* StoredP1Ptr = SlotP1Ptr(N);
     if (!StoredP1Ptr || StoredP1Len == 0U) {
-      return false;
+      return Fail("p1ptr");
     }
     const uint64_t StoredStart = N.Data.Key.BasePC + N.Page1SpanOffset;
     if (N.Data.Key.EntryPC < StoredStart) {
-      return false;
+      return Fail("ep_lt_start");
     }
     const uint64_t StoredPre = N.Data.Key.EntryPC - StoredStart;
     if (StoredPre > StoredP1Len) {
-      return false;
+      return Fail("pre_gt_len");
     }
     const size_t StoredPost = StoredP1Len - static_cast<size_t>(StoredPre);
     if (!N.Data.Key.HasPage2) {
@@ -3422,7 +3439,7 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
       if (StoredPost > BytesToPageEnd) {
         ++SessionStats_.DiffPCPageCrossRejects;
         ++SessionStats_.DiffPCRejects;
-        return false;
+        return Fail("p1_cross");
       }
     } else {
       // 2-page ASLR crossing entry: require IDENTICAL page-crossing offset,
@@ -3430,20 +3447,20 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
       if ((QueryKey.EntryPC & 4095ULL) != (N.Data.Key.EntryPC & 4095ULL)) {
         ++SessionStats_.DiffPCPageCrossRejects;
         ++SessionStats_.DiffPCRejects;
-        return false;
+        return Fail("p2_off");
       }
       if (!QueryKey.HasPage2 || QueryKey.Page2BytesPtr == nullptr ||
           QueryKey.Page2BytesSize == 0U ||
           static_cast<uint64_t>(QueryKey.Page2BytesSize) != QueryKey.Page2Size) {
         ++SessionStats_.DiffPCPageCrossRejects;
         ++SessionStats_.DiffPCRejects;
-        return false;
+        return Fail("p2_ptr");
       }
       if ((QueryKey.Page2Base - QueryKey.BasePC) !=
           (N.Data.Key.Page2Base - N.Data.Key.BasePC)) {
         ++SessionStats_.DiffPCPageCrossRejects;
         ++SessionStats_.DiffPCRejects;
-        return false;
+        return Fail("p2_delta");
       }
       const size_t StoredP2Len = N.Data.Snapshot.Page2BytesSize;
       const uint8_t* StoredP2Ptr = SlotP2Ptr(N);
@@ -3453,16 +3470,16 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
             StoredP2Len > QueryKey.Page2BytesSize - P2Off ||
             std::memcmp(QueryKey.Page2BytesPtr + P2Off, StoredP2Ptr, StoredP2Len) != 0) {
           ++SessionStats_.DiffPCRejects;
-          return false;
+          return Fail("p2_memcmp");
         }
       }
     }
     if (QEntryOff < StoredPre || Avail < StoredPost) {
-      return false;
+      return Fail("q_bounds");
     }
     const size_t QStart = static_cast<size_t>(QEntryOff - StoredPre);
     if (std::memcmp(QueryKey.GuestBytesPtr + QStart, StoredP1Ptr, StoredP1Len) != 0) {
-      return false;
+      return Fail("p1_memcmp");
     }
     std::chrono::steady_clock::time_point TRebEnd {};
     if (DoAudit) {

@@ -168,7 +168,7 @@ try {
   const expectedM = offM.stdout;
   const cold = launch('cold', elfA, { WAFEX_FRONTEND_REUSE_DIR: dir, WAFEX_FRONTEND_REUSE_WRITE: '1' });
   const on = [
-    launch('on1', elfA, { WAFEX_FRONTEND_REUSE_DIR: dir }),
+    launch('on1', elfA, { WAFEX_FRONTEND_REUSE_DIR: dir, WAFEX_FRONTEND_REUSE_TRACE: '1' }),
     launch('on2', elfA, { WAFEX_FRONTEND_REUSE_DIR: dir }),
     launch('on3', elfA, { WAFEX_FRONTEND_REUSE_DIR: dir }),
   ];
