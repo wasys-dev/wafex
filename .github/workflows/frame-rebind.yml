@@ -1,7 +1,7 @@
 name: Detached frame cache
 on:
   push:
-    branches: [codex/h3-pfn-frame, codex/h3-pfn-frame-v2, codex/h3-frame-w544]
+    branches: [codex/h3-pfn-frame, codex/h3-pfn-frame-v2, codex/h3-frame-w544, codex/h3-frame-mixed]
 permissions:
   contents: read
 jobs:

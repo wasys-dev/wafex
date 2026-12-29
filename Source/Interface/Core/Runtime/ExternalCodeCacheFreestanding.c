@@ -4278,7 +4278,7 @@ const uint32_t WafexExtCacheSupportsMultiBatchDrainV1 = 1u;
 #endif
 
 // A generation change normally destroys the entire cache. An opt-in client
-// may keep detached translations if *only* complete wildcard write reports
+// may keep detached translations when complete write reports
 // explain the transition. The old generation remains on each entry. Neither
 // the handle path nor a prepared fingerprint can promote it to the new one.
 static int can_detach_write_batch(const struct WafexExtCache *cache,
@@ -4298,8 +4298,11 @@ static int can_detach_write_batch(const struct WafexExtCache *cache,
     case WafexExtCacheInvKernelWriteRebindable:
       break;
     case WafexExtCacheInvKernelWrite:
-      if (ev->phys_pfn || ev->va_start || (ev->va_end && ev->va_end != ~0ULL))
-        return 0;
+      // A precise PFN report in the same drain does not advance the
+      // coarse generation. Retire its targets after revocation below.
+      if (ev->phys_pfn == ~0ULL) return 0;
+      if (ev->phys_pfn) break;
+      if (ev->va_start || (ev->va_end && ev->va_end != ~0ULL)) return 0;
       newest_write = ev->seq;
       break;
     default:
@@ -4343,6 +4346,14 @@ int WafexExtCacheSyncInvalidation(void *opaque, uint64_t *out_epoch,
       if (cache->have_epoch && code_gen != cache->last_code_gen) {
         if (can_detach_write_batch(cache, count, overflowed, code_gen)) {
           switch_address_space(cache, as_id);
+          // All old bindings and links are already unreachable. Preserve
+          // physical invalidation across AS switches and virtual aliases,
+          // regardless of whether it preceded or followed the wildcard.
+          for (uint32_t i = 0u; i < count; ++i) {
+            const struct WafexExtCacheInvEvent *ev = &cache->event_buf[i];
+            if (ev->kind == WafexExtCacheInvKernelWrite && ev->phys_pfn)
+              (void)invalidate_phys_pfn(cache, ev->phys_pfn);
+          }
           cache->detached_batches++;
         } else {
           flush_all_entries(cache, code_gen);

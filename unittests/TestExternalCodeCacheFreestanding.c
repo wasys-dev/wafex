@@ -495,12 +495,45 @@ int main(void) {
   assert(WafexExtCacheLookupBlockWithSnapshot(cache, pc, 16, bytes, 4,
       &h, &slot, &fn, &cnt, &wr) == WafexPersistentBlockReady);
   assert(cache->rechecked_slots == 1 && h == old_handle && st.live_count == 1);
+  // A single drain may also contain targeted kernel writes. Unrelated
+  // immutable code remains detached and must still pass the full-byte check.
+  st.queued[0].seq = ++st.cur_code_gen;
+  st.queued[1] = (struct WafexExtCacheInvEvent){
+      .kind = WafexExtCacheInvKernelWrite, .seq = st.cur_code_gen + 1,
+      .as_id = 2, .phys_pfn = 6001u};
+  st.queued_count = 2;
+  assert(hooks.sync_invalidation(hooks.opaque, &epoch, &flags) == 1);
+  assert(cache->active == 1 && cache->detached_batches == 2);
+  prepare_one(cache, 2, pc, 6000u, st.cur_code_gen, 0);
+  assert(WafexExtCacheLookupBlockWithSnapshot(cache, pc, 16, changed, 4,
+      &h, &slot, &fn, &cnt, &wr) == WafexPersistentBlockMiss);
+  prepare_one(cache, 2, pc, 6000u, st.cur_code_gen, 0);
+  assert(WafexExtCacheLookupBlockWithSnapshot(cache, pc, 16, bytes, 4,
+      &h, &slot, &fn, &cnt, &wr) == WafexPersistentBlockReady);
+  assert(h == old_handle && cache->rechecked_slots == 2);
+
+  // A physical write from an unrelated mapping must still find our slot.
+  st.cur_code_gen += 3;
+  st.queued[0] = (struct WafexExtCacheInvEvent){
+      .kind = WafexExtCacheInvKernelWrite, .seq = st.cur_code_gen - 1,
+      .as_id = 99, .phys_pfn = 6000u};
+  st.queued[1] = (struct WafexExtCacheInvEvent){
+      .kind = WafexExtCacheInvKernelWrite, .seq = st.cur_code_gen,
+      .as_id = 2, .va_end = UINT64_MAX};
+  st.queued_count = 2;
+  assert(hooks.sync_invalidation(hooks.opaque, &epoch, &flags) == 1);
+  assert(cache->active == 0 && st.live_count == 0 && cache->detached_batches == 3);
+  prepare_one(cache, 2, pc, 6000u, st.cur_code_gen, 0);
+  assert(WafexExtCacheRecordPreparedSourceExact(cache, pc, bytes, 4, 2));
+  assert(hooks.install_block(hooks.opaque, pc, bytes, 4, 16, 0, &h, &slot,
+                             &fn, &cnt, &pers) == WafexPersistentBlockReady);
   st.queued_count = 1;
+  st.queued[0] = st.queued[1];
   st.queued[0].seq = ++st.cur_code_gen;
   st.queued_overflow = 1;
   assert(hooks.sync_invalidation(hooks.opaque, &epoch, &flags) == 1);
   assert(cache->active == 0 && st.live_count == 0);
-  assert(cache->detached_batches == 1);
+  assert(cache->detached_batches == 3);
   printf("RECHECK_BATCH_PASS\n");
 #if WAFEX_EXT_CACHE_FRAME_PFN
   test_frame_reuse(cache);
