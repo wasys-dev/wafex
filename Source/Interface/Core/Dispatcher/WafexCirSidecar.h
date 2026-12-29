@@ -303,7 +303,7 @@ struct WafexCirSidecar {
     struct WafexCirExecRangeStats exec_range_stats;
     /* H3 W533: default-off per-(asid, pc) capacity-eviction anti-churn filter. */
     uint32_t anti_churn_enabled;
-    /* H3 W535/W536: default-off CIR->CIR direct chaining mode (0=off, 1=same-page/32, 2=cross-page/auth8/hint/128). */
+    /* H3 W535/W536/W537: default-off CIR->CIR direct chaining mode (0=off, 1=same-page/32, 2=cross-page/auth16/hint/256). */
     uint32_t chain_enabled;
     uint64_t churn_seen[WAFEX_CIR_CHURN_CAP];
     /* H3 W536: speculative 1-slot chain target hint (stored as slot + 1, 0 = empty). */
@@ -1813,12 +1813,13 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
     const uint64_t chain_page0 = run->pc & ~0xfffULL;
     const uint64_t chain_pfn0 = rec->pfn0;
     const uint32_t chain_mode = sc->chain_enabled;
-    const uint32_t chain_max = (chain_mode >= 2u) ? 128u : 32u;
-    uint64_t auth_pages_va[8];
-    uint64_t auth_pages_pfn[8];
+    const uint32_t chain_max = (chain_mode >= 2u) ? 256u : 32u;
+    uint64_t auth_pages_va[16];
+    uint64_t auth_pages_pfn[16];
     auth_pages_va[0] = chain_page0;
     auth_pages_pfn[0] = chain_pfn0;
     uint32_t auth_pages_cnt = 1u;
+    uint32_t last_auth_idx = 0u;
     uint32_t chain_steps = 0u;
 
     for (;;) {
@@ -1938,13 +1939,18 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
                             if (chain_mode < 2u) {
                                 page_ok = (next_rec->pfn0 == chain_pfn0);
                             } else {
-                                for (uint32_t k = 0u; k < auth_pages_cnt; ++k) {
-                                    if (auth_pages_va[k] == next_page) {
-                                        page_ok = (auth_pages_pfn[k] == next_rec->pfn0);
-                                        break;
+                                if (auth_pages_va[last_auth_idx] == next_page) {
+                                    page_ok = (auth_pages_pfn[last_auth_idx] == next_rec->pfn0);
+                                } else {
+                                    for (uint32_t k = 0u; k < auth_pages_cnt; ++k) {
+                                        if (auth_pages_va[k] == next_page) {
+                                            last_auth_idx = k;
+                                            page_ok = (auth_pages_pfn[k] == next_rec->pfn0);
+                                            break;
+                                        }
                                     }
                                 }
-                                if (!page_ok && auth_pages_cnt < 8u &&
+                                if (!page_ok && auth_pages_cnt < 16u &&
                                     next_rec->has_guest_bytes &&
                                     sc->auth.authorize_exec_block) {
                                     uint64_t cp0 = 0ULL, cp1 = 0ULL;
@@ -1958,6 +1964,7 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
                                             a3 == live_asid && g3 == live_gen && e3 == live_epoch) {
                                             auth_pages_va[auth_pages_cnt] = next_page;
                                             auth_pages_pfn[auth_pages_cnt] = cp0;
+                                            last_auth_idx = auth_pages_cnt;
                                             ++auth_pages_cnt;
                                             page_ok = 1;
                                         }
