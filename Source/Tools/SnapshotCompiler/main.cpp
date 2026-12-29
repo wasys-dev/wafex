@@ -619,6 +619,16 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
     report_marker(marker_batch_count, marker_batch_rmw ? 1u : 0u);
   }
   marker_batch_active = false;
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  if (cold_destination && !out.PreRARejectReason.empty()) {
+    const uint32_t rlen = static_cast<uint32_t>(
+        out.PreRARejectReason.size() < 47u ? out.PreRARejectReason.size() : 47u);
+    const uint32_t olen = static_cast<uint32_t>(
+        out.PreRARejectOpName.size() < 47u ? out.PreRARejectOpName.size() : 47u);
+    send_decline(out.PreRARejectReason.data(), rlen,
+                 out.PreRARejectOpName.data(), olen);
+  }
+#endif
   send_result(out.WasmModuleBytes.data(), out.WasmModuleBytes.size(), out.DecodedInstructions,
               t.PostBlockCount, t.PostTotalOps, reads);
   return 0;

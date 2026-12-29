@@ -6,7 +6,7 @@ dest=${1:?new output directory}
 core=Source/Interface/Core
 cc=${WAFEX_FREESTANDING_CC:-clang-22}
 mkdir -p "$dest"/{Dispatcher,Interpreter,Runtime}
-cir_cap=${WAFEX_CIR_SIDECAR_CAP:-2048}
+cir_cap=${WAFEX_CIR_SIDECAR_CAP:-4096}
 flags=(--target=wasm64-unknown-unknown -O2 -mbulk-memory -ffreestanding
        -Wall -Wextra -Werror -DWAFEX_EXPERIMENTAL_CIR_SIDECAR=1
        "-DWAFEX_CIR_SIDECAR_CAP=${cir_cap}u"
