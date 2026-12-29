@@ -1452,6 +1452,30 @@ struct GuestIRCompiler::Impl {
                            Arch == FEXCore::GuestArch::X86_64);
       }
 #if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+      auto LogPostRAStage = [&](const char* Stage) {
+        const auto* H = Generated.IRView ? Generated.IRView->GetHeader() : nullptr;
+        if (!H || !H->PostRA) {
+          std::fprintf(
+              stderr,
+              "wafex-postra-stage: %s pc=0x%llx p2=%u hits=%llu evict=%llu data=%p ds=%zu list=%p ls=%zu hdr=%p op=%u postra=%u blk=%u rip=0x%llx\n",
+              Stage, static_cast<unsigned long long>(Region.EntryPC), SnapHasP2 ? 1U : 0U,
+              static_cast<unsigned long long>(g_snap_reuse.Hits),
+              static_cast<unsigned long long>(g_snap_reuse.Session ? g_snap_reuse.Session->CacheStats().Evictions : 0ULL),
+              Generated.IRView ? reinterpret_cast<const void*>(Generated.IRView->GetData()) : nullptr,
+              Generated.IRView ? Generated.IRView->GetDataSize() : 0U,
+              Generated.IRView ? reinterpret_cast<const void*>(Generated.IRView->GetListData()) : nullptr,
+              Generated.IRView ? Generated.IRView->GetListSize() : 0U,
+              static_cast<const void*>(H),
+              H ? static_cast<unsigned>(H->Header.Op) : 0U,
+              H ? static_cast<unsigned>(H->PostRA) : 0U,
+              H ? H->BlockCount : 0U,
+              static_cast<unsigned long long>(H ? H->OriginalRIP : 0ULL));
+          std::fflush(stderr);
+        }
+      };
+      LogPostRAStage("after_telemetry");
+#endif
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
       // Record ONLY after FindDirectCall has verified no unstaged cross-page
       // branch target triggers status 5 (need_branch_page) — Z3 W500 soundness fix.
 #endif
@@ -1521,11 +1545,13 @@ struct GuestIRCompiler::Impl {
       }
 #endif
 #if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+      LogPostRAStage("before_reuse_record");
       if (SnapReuseEligible && !SnapReuseVerifyPending) {
         ++g_snap_reuse.Decodes;
         if (g_snap_reuse.Write && Thread->FrontendDecoder) {
           const FrontendPCRebindPolicy DPol {true, true, g_snap_reuse.AllowSyscall};
           const auto DRep = AnalyzeFrontendPCRebindabilityWithPolicy(*Generated.IRView, Region.EntryPC, DPol);
+          LogPostRAStage("after_analyze");
           const uint32_t RCode = static_cast<uint32_t>(DRep.RejectReason);
           if (RCode < 32U) ++g_snap_reuse.DiagRejCounts[RCode];
           if (!DRep.Rebindable) {
@@ -1553,6 +1579,7 @@ struct GuestIRCompiler::Impl {
                   (isolated_rmw() ? kSnapshotMarkerIsolatedRmw : kSnapshotMarkerNone) |
                   (isolated_split_store() ? kSnapshotMarkerIsolatedSplitStore : kSnapshotMarkerNone);
               Stored = g_snap_reuse.Session->RecordExactFrontendView(SnapReuseKQ, *Generated.IRView, MS);
+              LogPostRAStage("after_record");
             }
             if (Stored) {
               ++g_snap_reuse.Recorded;

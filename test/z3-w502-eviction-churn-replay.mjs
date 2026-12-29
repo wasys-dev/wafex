@@ -289,6 +289,7 @@ function runPass(label, { useReuse, baseFlags, verify, cap, maxPerPass }) {
 }
 
 const offChurn32 = runPass('off_churn_mem32', { useReuse: false, baseFlags: BASE_FLAGS_MEM32, verify: false, cap: 4096, maxPerPass: allFuncs.length });
+const onNoEvict32 = runPass('on_churn_mem32_cap16384', { useReuse: true, baseFlags: BASE_FLAGS_MEM32, verify: false, cap: 16384, maxPerPass: allFuncs.length });
 const onChurn32 = runPass('on_churn_mem32_cap4096', { useReuse: true, baseFlags: BASE_FLAGS_MEM32, verify: false, cap: 4096, maxPerPass: allFuncs.length });
 const ver32 = runPass('verify_markers_mem32', { useReuse: true, baseFlags: BASE_FLAGS_MEM32, verify: true, cap: 4096, maxPerPass: 600 });
 const ver64 = runPass('verify_markers_mem64', { useReuse: true, baseFlags: BASE_FLAGS_MEM64, verify: true, cap: 4096, maxPerPass: 600 });
