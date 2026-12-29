@@ -496,7 +496,8 @@ namespace Wasm64 {
   void EmitFlushLocalBudget(CodeEmitter::FunctionEmitter& Function);
   void EmitFlushDeferredSyscallR11(CodeEmitter::FunctionEmitter& Function, WasmFastMemTracker* FastMem = nullptr);
   bool TryGetIntegerConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t& Out);
-  bool TryGetRIPConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry, uint64_t& Out);
+  bool TryGetRIPConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry,
+                         uint64_t& Out, bool EntryRelativeOnly = false);
   void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask,
                             const WasmSystemImports* SystemImports, WasmImportTracker* ImportTracker,
                             bool CheckCsIdx = true, bool Is64BitGuest = false,
