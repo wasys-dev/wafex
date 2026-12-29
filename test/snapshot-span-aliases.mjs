@@ -392,6 +392,137 @@ async function runMovntGpFlagReplayChecks(arch, w32, sc, pages, P1, P2, report) 
   }
 }
 
+
+// Z2 W602: Dual-stream span probe regression (Stream0 pure-store to RSP +
+// Stream1 L0-miss inline hash-TLB read from R13). On unfixed wasm64, Stream1
+// reused WasmMemFastPtrLocal as EntryLocal, clobbering Stream0's HostPtr and
+// writing the canary stored at [RSP+0xb8] into WasmMemoryPageCache::Entries[].
+async function runZ2W602DualStreamTlbAliasCheck(arch, w32, sc, pages, report) {
+  // 48 89 54 24 20          mov %rdx, 0x20(%rsp)
+  // 48 89 4c 24 30          mov %rcx, 0x30(%rsp)
+  // 48 89 84 24 b8 00 00 00 mov %rax, 0xb8(%rsp)
+  // c7 44 24 1c 00 00 00 00 movl $0x0, 0x1c(%rsp)
+  // 41 0f b6 45 00          movzbl 0x0(%r13), %eax
+  // 41 0f b6 5d 01          movzbl 0x1(%r13), %ebx
+  // c3                      ret
+  const SEQ_DUAL_STREAM =
+    '4889542420' +
+    '48894c2430' +
+    '48898424b8000000' +
+    'c744241c00000000' +
+    '410fb64500' +
+    '410fb65d01' +
+    'c3';
+  const R13_VA = 0x00406000n;
+  const NBR_VA = 0x00407000n; // hashSlot(R13_VA) + 1: adjacent entry hit by +156 store
+  const HOST_R13 = Number(FRAME) + 0x6000;
+  const HOST_NBR = Number(FRAME) + 0x7000;
+  const CANARY = 0x203b2c0e90360072n;
+  const RDX_VAL = 0x123456789abcdef0n;
+  const RCX_VAL = 0x0fedcba987654321n;
+
+  for (const inlineTlb of [false, true]) {
+    const name = `z2_w602_dual_stream_tlb_alias_itlb${inlineTlb ? 1 : 0}`;
+    const res = sc.compile(0x402cb4n, Buffer.from(SEQ_DUAL_STREAM, 'hex'), 16, pages, {
+      hoistFastMem: true,
+      multiblock: true,
+      inlineTlb,
+    });
+    const raw = w32 ? patchMem32ImportShared(res.block) : res.block;
+    report.total++;
+    if (!WebAssembly.validate(raw)) {
+      report.failed++;
+      report.invalid_wasm++;
+      report.failures.push(`${arch}_${name}: INVALID_WASM`);
+      continue;
+    }
+    const bm = await WebAssembly.compile(raw);
+    const mem = w32
+      ? new WebAssembly.Memory({ initial: 65536, maximum: 65536, shared: true })
+      : new WebAssembly.Memory({ initial: 128n, maximum: 128n, address: 'i64' });
+    const dv = new DataView(mem.buffer);
+    const frameBase = Number(FRAME);
+
+    // Seed PageCache with stack (RW), R13 (RO), and adjacent neighbor (RO).
+    setPageEntry(dv, STACK_VA, HOST_STACK, 3, EPOCH);
+    setPageEntry(dv, R13_VA, HOST_R13, 1, EPOCH);
+    setPageEntry(dv, NBR_VA, HOST_NBR, 1, EPOCH);
+    dv.setUint8(HOST_R13 + 0, 0x41);
+    dv.setUint8(HOST_R13 + 1, 0x42);
+    dv.setBigUint64(HOST_STACK + 0x00, RET_RIP, true);
+    dv.setBigUint64(HOST_STACK + 0x1c, 0xdeadbeefdeadbeefn, true);
+    dv.setBigUint64(HOST_STACK + 0x20, 0n, true);
+    dv.setBigUint64(HOST_STACK + 0x30, 0n, true);
+    dv.setBigUint64(HOST_STACK + 0xb8, 0n, true);
+
+    // Snapshot all 16384 PageCache entries before execution.
+    const cacheOff = PAGE_CACHE_BASE + 128;
+    const cacheBytes = 16384 * 32;
+    const beforeCache = new Uint8Array(mem.buffer.slice(cacheOff, cacheOff + cacheBytes));
+
+    dv.setBigUint64(frameBase + OFF_RIP, 0x402cb4n, true);
+    dv.setBigUint64(frameBase + OFF_GPR + 0 * 8, CANARY, true);   // rax
+    dv.setBigUint64(frameBase + OFF_GPR + 1 * 8, RCX_VAL, true);  // rcx
+    dv.setBigUint64(frameBase + OFF_GPR + 2 * 8, RDX_VAL, true);  // rdx
+    dv.setBigUint64(frameBase + OFF_GPR + 3 * 8, 0n, true);       // rbx
+    dv.setBigUint64(frameBase + OFF_GPR + 4 * 8, STACK_VA, true); // rsp
+    dv.setBigUint64(frameBase + OFF_GPR + 13 * 8, R13_VA, true);  // r13
+    dv.setBigUint64(frameBase + OFF_PCACHE, BigInt(PAGE_CACHE_BASE), true);
+    dv.setBigUint64(frameBase + OFF_EPOCH, (EPOCH << 32n) | 1n, true);
+    dv.setUint32(frameBase + OFF_BUDGET, 50000, true);
+
+    const calls = [];
+    const env = {
+      memory: mem,
+      WafexMemoryLoad: (addr) => { calls.push(`LD(0x${addr.toString(16)})`); return 0n; },
+      WafexMemoryStore: (addr, val) => { calls.push(`ST(0x${addr.toString(16)}=0x${val.toString(16)})`); },
+      WafexMemoryAtomic: () => 0n,
+      WafexFastMemProbeReadSpan: () => { calls.push('PR_R'); return 0n; },
+      WafexFastMemProbeWriteSpan: () => { calls.push('PR_W'); return 0n; },
+    };
+    const impObj = {};
+    for (const imp of WebAssembly.Module.imports(bm)) {
+      impObj[imp.module] ??= {};
+      impObj[imp.module][imp.name] = env[imp.name] ?? (() => 0);
+    }
+    const inst = await WebAssembly.instantiate(bm, impObj);
+    inst.exports.run(FRAME);
+
+    const errs = [];
+    const fault = dv.getUint8(frameBase + OFF_FAULT);
+    const gotCanary = dv.getBigUint64(HOST_STACK + 0xb8, true);
+    const gotRdx = dv.getBigUint64(HOST_STACK + 0x20, true);
+    const gotRcx = dv.getBigUint64(HOST_STACK + 0x30, true);
+    const gotZ = dv.getUint32(HOST_STACK + 0x1c, true);
+    const gotRax = dv.getBigUint64(frameBase + OFF_GPR + 0 * 8, true);
+    const gotRbx = dv.getBigUint64(frameBase + OFF_GPR + 3 * 8, true);
+    if (fault !== 0) errs.push(`unexpected_fault=${fault}`);
+    if (gotCanary !== CANARY) errs.push(`canary=0x${gotCanary.toString(16)}!=0x${CANARY.toString(16)}`);
+    if (gotRdx !== RDX_VAL) errs.push(`rdx_store=0x${gotRdx.toString(16)}`);
+    if (gotRcx !== RCX_VAL) errs.push(`rcx_store=0x${gotRcx.toString(16)}`);
+    if (gotZ !== 0) errs.push(`zero_store=0x${gotZ.toString(16)}`);
+    if (gotRax !== 0x41n) errs.push(`rax=0x${gotRax.toString(16)}!=0x41`);
+    if (gotRbx !== 0x42n) errs.push(`rbx=0x${gotRbx.toString(16)}!=0x42`);
+
+    const afterCache = new Uint8Array(mem.buffer, cacheOff, cacheBytes);
+    for (let i = 0; i < cacheBytes; i++) {
+      if (beforeCache[i] !== afterCache[i]) {
+        errs.push(`page_cache_corrupted@+0x${(128 + i).toString(16)}(0x${beforeCache[i].toString(16)}->0x${afterCache[i].toString(16)})`);
+        break;
+      }
+    }
+
+    const ok = errs.length === 0;
+    const reason = ok ? 'OK' : errs.join('; ');
+    if (ok) report.passed++;
+    else {
+      report.failed++;
+      report.failures.push(`${arch}_${name}: ${reason}`);
+    }
+    report.cases.push({ arch, name, mode: 'z2_w602_dual_stream_tlb_alias', ok, reason, calls });
+  }
+}
+
 async function runGate(pkgDir) {
   const compBytes = fs.readFileSync(path.join(pkgDir, 'compiler.wasm'));
   const compSha = crypto.createHash('sha256').update(compBytes).digest('hex');
@@ -552,6 +683,9 @@ async function runGate(pkgDir) {
 
     // 3) Misaligned MOVNTDQA/MOVDQA/MOVAPS #GP flag-replay & RIP checks vs aligned controls.
     await runMovntGpFlagReplayChecks(arch, w32, sc, pages, P1, P2, report);
+
+    // 4) Z2 W602: Dual-stream Stream0 store + Stream1 L0-miss inline hash-TLB read refill.
+    await runZ2W602DualStreamTlbAliasCheck(arch, w32, sc, pages, report);
   }
   return report;
 }
