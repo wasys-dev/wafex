@@ -608,7 +608,7 @@ export async function runMTrackHotPageChecks(compilerModule) {
   const memopCases = [
     {
       name: 'REP STOSB coalesced scalar span', marker: 'MEMOP_REP_STOS', bytes: 'f3aa',
-      access: 'memop', address: GUEST_PAGE0 + 0x300n,
+      access: 'memop', expectedAccess: 'scalar', address: GUEST_PAGE0 + 0x300n,
       setInputs(view, phase) {
         const value = phase === 'warm' ? 0x5a : 0xa5;
         const payload = new Uint8Array([value]);
@@ -619,7 +619,7 @@ export async function runMTrackHotPageChecks(compilerModule) {
     },
     {
       name: 'REP MOVSB guarded copy span', marker: 'MEMOP_REP_MOVS', bytes: 'f3a4',
-      access: 'memop', address: GUEST_PAGE0 + 0x400n,
+      access: 'memop', expectedAccess: 'scalar', address: GUEST_PAGE0 + 0x400n,
       setInputs(view, phase) {
         const source = GUEST_PAGE1 + 0x400n;
         const payload = new Uint8Array([phase === 'warm' ? 0x67 : 0xb8]);
@@ -627,6 +627,32 @@ export async function runMTrackHotPageChecks(compilerModule) {
           DATA_BASE + Number(source - GUEST_PAGE0), payload.length).set(payload);
         view.setBigUint64(Number(FRAME) + OFF_GPR + 6 * 8, source, true);
         view.setBigUint64(Number(FRAME) + OFF_GPR + 1 * 8, 1n, true);
+        return payload;
+      },
+    },
+    {
+      name: 'REP STOSB eight-byte bulk span', marker: 'MEMOP_REP_STOS_BULK',
+      bytes: 'f3aa', access: 'memop', address: GUEST_PAGE0 + 0x600n,
+      guardedAllow: 'transient', expectedBeginLength: 8,
+      setInputs(view, phase) {
+        const value = phase === 'warm' ? 0x5a : 0xa5;
+        const payload = new Uint8Array(8).fill(value);
+        view.setBigUint64(Number(FRAME) + OFF_GPR + 0 * 8, BigInt(value), true);
+        view.setBigUint64(Number(FRAME) + OFF_GPR + 1 * 8, 8n, true);
+        return payload;
+      },
+    },
+    {
+      name: 'REP MOVSB eight-byte bulk copy span', marker: 'MEMOP_REP_MOVS_BULK',
+      bytes: 'f3a4', access: 'memop', address: GUEST_PAGE0 + 0x700n,
+      guardedAllow: 'transient', expectedBeginLength: 8,
+      setInputs(view, phase) {
+        const source = GUEST_PAGE1 + 0x700n;
+        const payload = new Uint8Array(8).fill(phase === 'warm' ? 0x67 : 0xb8);
+        new Uint8Array(view.buffer,
+          DATA_BASE + Number(source - GUEST_PAGE0), payload.length).set(payload);
+        view.setBigUint64(Number(FRAME) + OFF_GPR + 6 * 8, source, true);
+        view.setBigUint64(Number(FRAME) + OFF_GPR + 1 * 8, 8n, true);
         return payload;
       },
     },

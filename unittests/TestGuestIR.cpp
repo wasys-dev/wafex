@@ -15,6 +15,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <csignal>
+#include <ucontext.h>
+#include <unistd.h>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -49,9 +52,41 @@ void AppendU16(std::vector<uint8_t>& Buf, uint16_t V) {
   Buf.push_back(static_cast<uint8_t>((V >> 8) & 0xFFu));
 }
 
+#if defined(__linux__) && defined(__x86_64__) && defined(REG_RIP)
+void ReportIllegalInstruction(int Signal, siginfo_t* Info, void* Context) {
+  const auto* UContext = static_cast<const ucontext_t*>(Context);
+  const auto* PC = reinterpret_cast<const uint8_t*>(
+      static_cast<uintptr_t>(UContext->uc_mcontext.gregs[REG_RIP]));
+  char Message[192];
+  const int Length = std::snprintf(
+      Message, sizeof(Message),
+      "TestGuestIR SIGILL pc=%p si_addr=%p si_code=%d bytes=%02x %02x %02x %02x\n",
+      static_cast<const void*>(PC), Info ? Info->si_addr : nullptr,
+      Info ? Info->si_code : 0, PC[0], PC[1], PC[2], PC[3]);
+  if (Length > 0) {
+    const auto Written = static_cast<std::size_t>(Length) < sizeof(Message)
+                             ? static_cast<std::size_t>(Length)
+                             : sizeof(Message) - 1u;
+    (void)::write(STDERR_FILENO, Message, Written);
+  }
+  _exit(128 + Signal);
+}
+
+void InstallIllegalInstructionReporter() {
+  struct sigaction Action {};
+  Action.sa_sigaction = ReportIllegalInstruction;
+  Action.sa_flags = SA_SIGINFO | SA_RESETHAND;
+  sigemptyset(&Action.sa_mask);
+  CHECK(sigaction(SIGILL, &Action, nullptr) == 0);
+}
+#else
+void InstallIllegalInstructionReporter() {}
+#endif
+
 } // namespace
 
 int main(int argc, char** argv) {
+  InstallIllegalInstructionReporter();
   LogMan::Throw::InstallHandler([](const char* Msg) {
     std::fprintf(stderr, "FEXCore THROW: %s\n", Msg ? Msg : "(null)");
     std::fflush(stderr);
