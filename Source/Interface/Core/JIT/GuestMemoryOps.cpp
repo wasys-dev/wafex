@@ -154,10 +154,13 @@ bool CanUseInlineExternalTLB(const LoweringContext& Context, GuestMemoryFaultEmi
   if (!AllowInlineTLB || Context.Span.Mode == LoweringContext::MemorySpan::EmitMode::Slow) {
     return false;
   }
-  // H3-w268: Skip redundant InlineTlbProbe wrapper when L0 register MRU is off
-  // and the access already lowers to a module-internal local FastMem helper
-  // (prevents duplicate hash-TLB check + bloat on libz deflate_b2f8/slide_*).
-  if (!Context.HasMruPageCache && CanSinkSnapshotLocationToLocalFastMem(Context, Kind)) {
+  // H3-w268 / Z2-W610: Skip redundant InlineTlbProbe wrapper whenever L0
+  // register MRU is off (!HasMruPageCache). Both local FastMem helpers and
+  // hoisted runtime WafexFastMem* imports already run the exact same hash-TLB
+  // lookup internally; skipping the cold inline wrapper eliminates the ~85 B
+  // duplicate probe per access and enables unconditional EmitSnapshotLocation
+  // deduplication across same-PC ops.
+  if (!Context.HasMruPageCache) {
     return false;
   }
   return memory_snapshot() &&
