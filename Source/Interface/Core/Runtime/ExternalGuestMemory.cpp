@@ -81,7 +81,7 @@ int BeginMTrackWrite(Frame* F, uint64_t Address, uint32_t Width,
           FirstDescriptor = Page;
           HasFirstDescriptor = 1u;
         } else if (Page.asid != FirstDescriptor.asid) {
-          return -1;
+          return false;
         }
         if (Page.flags & (WAFEX_MTRACK_PAGE_CODE_GUARD |
                           WAFEX_MTRACK_PAGE_WRITE_PENDING))
@@ -211,7 +211,7 @@ int PrepareMTrackBulkWrite(Frame* F, uint64_t Address,
           FirstDescriptor = Page;
           HasFirstDescriptor = 1u;
         } else if (Page.asid != FirstDescriptor.asid) {
-          return -1;
+          return false;
         }
         if (Page.flags & (WAFEX_MTRACK_PAGE_CODE_GUARD |
                           WAFEX_MTRACK_PAGE_WRITE_PENDING))
