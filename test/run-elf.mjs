@@ -24,6 +24,21 @@ if (faultArguments.length !== 0) {
   assert.ok(signal >= 1 && signal <= 64);
   expectedFault = { signal, trap, code, rip: BigInt(fields[3]) };
 }
+const faultErrorArguments = runnerArguments.filter(argument => argument.startsWith('--expect-fault-error='));
+assert.ok(faultErrorArguments.length <= 1, 'one fault error code may be specified');
+const expectedFaultError = faultErrorArguments.length === 0 ? undefined : Number(faultErrorArguments[0].slice('--expect-fault-error='.length));
+assert.ok(expectedFaultError === undefined || (expectedFault && Number.isInteger(expectedFaultError) &&
+  expectedFaultError >= 0 && expectedFaultError <= 0xffffffff), 'fault error code requires an expected fault and u32 value');
+const initialGprArguments = runnerArguments.filter(argument => argument.startsWith('--initial-gprs='));
+assert.ok(initialGprArguments.length <= 1, 'initial GPR values may be specified once');
+const faultGprArguments = runnerArguments.filter(argument => argument.startsWith('--expect-fault-gprs='));
+assert.ok(faultGprArguments.length <= 1, 'fault GPR expectations may be specified once');
+assert.ok(faultGprArguments.length === 0 || expectedFault, 'fault GPR checks require an expected fault');
+const faultCarryArguments = runnerArguments.filter(argument => argument.startsWith('--expect-fault-cf='));
+assert.ok(faultCarryArguments.length <= 1, 'fault carry expectation may be specified once');
+const expectedFaultCarry = faultCarryArguments.length === 0 ? undefined : Number(faultCarryArguments[0].slice('--expect-fault-cf='.length));
+assert.ok(expectedFaultCarry === undefined || (expectedFault && (expectedFaultCarry === 0 || expectedFaultCarry === 1)),
+  'fault carry expectation must be 0 or 1 and requires an expected fault');
 const faultRaxArguments = runnerArguments.filter(argument => argument.startsWith('--expect-fault-rax='));
 assert.ok(faultRaxArguments.length <= 1, 'one faulting destination value may be specified');
 const expectedFaultRax = faultRaxArguments.length === 0 ? undefined : BigInt(faultRaxArguments[0].slice('--expect-fault-rax='.length));
@@ -49,6 +64,9 @@ const expectCooperativeYieldFlagCount = runnerArguments.filter(argument => argum
 const expectCooperativeYield = expectCooperativeYieldFlagCount === 1;
 const runnerFlags = new Set(['--software-rng', '--x87-reduced', '--expect-smc', '--expect-cooperative-yield']);
 if (faultArguments.length !== 0) runnerFlags.add(faultArguments[0]);
+for (const argument of [...faultErrorArguments, ...initialGprArguments, ...faultGprArguments, ...faultCarryArguments]) {
+  runnerFlags.add(argument);
+}
 if (faultRaxArguments.length !== 0) runnerFlags.add(faultRaxArguments[0]);
 if (faultXmmArguments.length !== 0) runnerFlags.add(faultXmmArguments[0]);
 if (faultMxcsrArguments.length !== 0) runnerFlags.add(faultMxcsrArguments[0]);
@@ -266,6 +284,23 @@ try {
   const registerOffset = index => frameBase + frame.gregs_offset + index * frame.register_size;
   const register = index => view.getBigUint64(registerOffset(index), true);
   const setRegister = (index, value) => view.setBigUint64(registerOffset(index), BigInt.asUintN(64, value), true);
+  const parseGprAssignments = (argument, optionName) => {
+    if (argument === undefined) return [];
+    const assignments = argument.slice(optionName.length).split(',');
+    const seen = new Set();
+    return assignments.map(assignment => {
+      const match = /^([a-z][a-z0-9]*):(.+)$/i.exec(assignment);
+      assert.ok(match, `${optionName} entries must use register:value`);
+      const name = match[1].toLowerCase();
+      const index = frame[`${name}_index`];
+      assert.ok(Number.isInteger(index) && index >= 0 && index < 16, `${name} is not a supported GPR`);
+      assert.ok(!seen.has(name), `${name} is specified more than once`);
+      seen.add(name);
+      return { name, index, value: BigInt(match[2]) };
+    });
+  };
+  const initialGprs = parseGprAssignments(initialGprArguments[0], '--initial-gprs=');
+  const expectedFaultGprs = parseGprAssignments(faultGprArguments[0], '--expect-fault-gprs=');
   const setRip = value => view.setBigUint64(frameBase + frame.rip_offset, value, true);
   const getRip = () => view.getBigUint64(frameBase + frame.rip_offset, true);
   bytes.fill(0, frameBase, frameBase + frame.size);
@@ -298,6 +333,7 @@ try {
   assert.equal(initialRSP + BigInt(initialStack.length), BigInt(manifest.stack_top));
   bytes.set(initialStack, Number(initialRSP));
   setRegister(frame.rsp_index, initialRSP);
+  for (const { index, value } of initialGprs) setRegister(index, value);
   setRip(BigInt(manifest.guest_entry));
 
   function assertFrameArgument(value) {
@@ -472,10 +508,24 @@ try {
       const record = view.getBigUint64(frameBase + offset, true);
       const expectedRecord = 1n | (BigInt(expectedFault.signal) << 8n) |
         (BigInt(expectedFault.trap) << 16n) | (BigInt(expectedFault.code) << 24n);
-      assert.equal(record, expectedRecord, 'guest fault must publish its complete metadata with zero padding');
+      assert.equal(record & 0xffff_ffffn, expectedRecord, 'guest fault must publish its complete signal/trap metadata');
+      if (expectedFaultError !== undefined) {
+        assert.equal(Number((record >> 32n) & 0xffff_ffffn), expectedFaultError, 'guest fault error code must match');
+      }
       assert.equal(getRip(), expectedFault.rip, 'guest fault must retain the faulting instruction address');
       if (expectedFaultRax !== undefined) {
         assert.equal(register(frame.rax_index), expectedFaultRax, 'faulting conversion must preserve its destination register');
+      }
+      for (const { name, index, value } of expectedFaultGprs) {
+        assert.equal(register(index), value, `faulting instruction must preserve ${name.toUpperCase()}`);
+      }
+      if (expectedFaultCarry !== undefined) {
+        assert.ok(Number.isSafeInteger(frame.flags_offset) && Number.isInteger(frame.rflag_cf_index));
+        const expectedFlags = [...frame.reset_flags];
+        expectedFlags[frame.rflag_cf_index] = expectedFaultCarry;
+        const actualFlags = Array.from(bytes.subarray(frameBase + frame.flags_offset,
+          frameBase + frame.flags_offset + expectedFlags.length));
+        assert.deepEqual(actualFlags, expectedFlags, 'faulting instruction must preserve the complete EFLAGS state');
       }
       if (expectedFaultXmm0 !== undefined) {
         assert.ok(Number.isSafeInteger(frame.xmm0_offset), 'probe must publish the XMM0 frame offset');

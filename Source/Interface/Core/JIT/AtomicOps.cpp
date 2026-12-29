@@ -125,7 +125,21 @@ void LoweringContext::Op_Atomic(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     if (Operation == WasmGuestAtomicOperation::Negate) {
       Function.I64Const(0);
     } else {
-      EmitOperand(Value);
+      // XCHG and XADD return the old memory value in their register operand.
+      // On a fault the guest register has not been written, so preserve the
+      // evaluated input before entering the helper. Only do this when RA has
+      // assigned the result to that same physical register: memory-only RMWs
+      // also use this IR family but must leave their source GPR untouched.
+      EmitValue(Function, IR, Value, GuestEntry);
+      const IR::PhysicalRegister OutputRegister = IR::PhysicalRegister(CodeNode);
+      if ((Operation == WasmGuestAtomicOperation::Swap || Operation == WasmGuestAtomicOperation::Add) &&
+          !Value.IsImmediate() && IR::PhysicalRegister(IR.GetNode(Value)) == OutputRegister) {
+        Function.LocalTee(LocalForRegister(OutputRegister));
+      }
+      if (Width < 64) {
+        Function.I64Const(static_cast<int64_t>(Mask));
+        Function.I64And();
+      }
     }
     Function.I64Const(0);
   }
