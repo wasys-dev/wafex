@@ -1616,7 +1616,6 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
   BaseImports.DirectFlatGuestMemory = true;
   BaseImports.NativeFloatMath = true;
   BaseImports.ExternalMMMTrackEnabled = ExternalMMMTrackEnabled;
-  BaseImports.ExternalMMMTrackStage2 = ExternalMMMTrackStage2;
   {
     static const bool UseRelaxedFma = []() {
       const char* DisableFma = std::getenv("WAFEX_DISABLE_RELAXED_FMA");
