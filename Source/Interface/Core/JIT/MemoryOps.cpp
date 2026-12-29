@@ -1304,6 +1304,100 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
               Fn.End();
             }
           Fn.End();
+        } else if (Context.SystemImports != nullptr && !Context.SystemImports->DirectFlatGuestMemory) {
+          // Z2 W603: Inline strict-RW (Perms&3 == 3) hash-TLB span probe for mixed RW
+          // spans (e.g. stack frames and PyObject* refcount+field accesses). Mirrors
+          // Z3-w275 (read spans) & Z2 W348 (pure-store spans): eliminates out-of-line
+          // ProbeWriteSpan call and redundant (hostPtr - va) undo by loading HostDelta
+          // directly. Uses EntryLocal = IsW32 ? WasmMemFastPtr32Local : DestLocal so
+          // Stream1 never aliases Stream0's live WasmMemFastPtrLocal (Z2 W602).
+          // Strictly rejects W-only Perms=2 pages, stale epochs, null cache, Addr<4096,
+          // and cross-page spans.
+          Fn.Drop(); // consume stacked WasmMemFastAddrLocal
+          constexpr uint32_t Entries = offsetof(WasmMemoryPageCache, Entries);
+          constexpr uint32_t EntryGuestPage = Entries + offsetof(WasmMemoryPageCacheEntry, GuestPage);
+          constexpr uint32_t EntryPerms = Entries + offsetof(WasmMemoryPageCacheEntry, Perms);
+          constexpr uint32_t EntryHostDelta = Entries + offsetof(WasmMemoryPageCacheEntry, HostDelta);
+          constexpr uint32_t Scale = 5;
+          constexpr uint32_t Unit = 1u << Scale;
+          constexpr uint32_t IndexMask = (WasmMemoryPageCacheSize - 1) * Unit;
+          constexpr uint64_t EpochAndRwMask =
+            UINT64_C(0xffffffff00000000) | WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write;
+          static_assert(sizeof(WasmMemoryPageCacheEntry) == Unit);
+          static_assert(WasmGuestAddressSpace::Read == 1 && WasmGuestAddressSpace::Write == 2);
+          static_assert(offsetof(WasmMemoryPageCacheEntry, EntryEpoch) ==
+                        offsetof(WasmMemoryPageCacheEntry, Perms) + sizeof(uint32_t));
+          const bool IsW32 = Context.SystemImports->UseMem32Table32;
+          const uint32_t EntryLocal = IsW32 ? WasmMemFastPtr32Local : DestLocal;
+
+          Require(Fn.Block(), "Z2 W603 inline RW span TLB done block");
+          Require(Fn.Block(), "Z2 W603 inline RW span TLB miss block");
+          Fn.LocalGet(WasmPageCacheLocal);
+          Fn.I64Eqz();
+          Require(Fn.BrIfUnlikely(0), "Z2 W603 inline RW span TLB null cache");
+
+          Fn.LocalGet(WasmPageCacheLocal);
+          Fn.LocalGet(WasmMemFastAddrLocal);
+          Fn.I64Const(WasmMemoryPageShift - Scale);
+          Fn.I64ShrU();
+          Fn.LocalGet(WasmMemFastAddrLocal);
+          Fn.I64Const(WasmMemoryPageShift + WasmMemoryPageCache::MixShift - Scale);
+          Fn.I64ShrU();
+          Fn.I64Xor();
+          Fn.I64Const(static_cast<int64_t>(IndexMask));
+          Fn.I64And();
+          Fn.I64Add();
+          if (IsW32) {
+            Fn.I32WrapI64();
+            Fn.LocalTee(EntryLocal);
+            Fn.SetAddressMode(CodeEmitter::ModuleConfig {
+                CodeEmitter::TableIndexWidth::I32,
+                CodeEmitter::MemoryAddressWidth::I64});
+          } else {
+            Fn.LocalTee(EntryLocal);
+          }
+          Require(Fn.I64Load(EntryPerms, 3), "Z2 W603 inline RW span TLB load perms");
+          Fn.I64Const(std::bit_cast<int64_t>(EpochAndRwMask));
+          Fn.I64And();
+          Fn.LocalGet(WasmMemorySeqReadTagLocal);
+          Fn.I64Const(static_cast<int64_t>(WasmGuestAddressSpace::Write));
+          Fn.I64Or();
+          Fn.I64Ne();
+          Require(Fn.BrIfUnlikely(0), "Z2 W603 inline RW span TLB rw-perm/epoch miss");
+
+          Fn.LocalGet(WasmMemFastAddrLocal);
+          Fn.LocalGet(EntryLocal);
+          Require(Fn.I64Load(EntryGuestPage, 3), "Z2 W603 inline RW span TLB load GuestPage");
+          Fn.I64Sub();
+          Fn.I64Const(static_cast<int64_t>(MaxOffset));
+          Fn.I64GtU();
+          Require(Fn.BrIfUnlikely(0), "Z2 W603 inline RW span TLB page/width miss");
+
+          Fn.LocalGet(EntryLocal);
+          Require(Fn.I64Load(EntryHostDelta, 3), "Z2 W603 inline RW span TLB load HostDelta");
+          Fn.LocalTee(WriteDeltaLocal);
+          Fn.LocalGet(WasmMemFastAddrLocal);
+          Fn.I64Add();
+          Fn.LocalSet(DestLocal);
+          Fn.LocalGet(WasmMemFastAddrLocal);
+          Fn.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
+          Fn.I64And();
+          Fn.LocalSet(WritePageLocal);
+          Require(Fn.Br(1), "Z2 W603 inline RW span TLB hit done");
+          Fn.End(); // $miss
+          if (IsW32) {
+            Fn.SetAddressMode(CodeEmitter::ModuleConfig {
+                CodeEmitter::TableIndexWidth::I32,
+                CodeEmitter::MemoryAddressWidth::I32});
+          }
+          if (SlowBranchDepth.has_value()) {
+            Require(Fn.Br(Fn.CurrentControlDepth() - *SlowBranchDepth),
+                    "Z2 W603 inline RW span TLB miss branch to slow arm");
+          } else {
+            Fn.I64Const(0);
+            Fn.LocalSet(DestLocal);
+          }
+          Fn.End(); // $done
         } else {
           // Z2 W374: Mixed RW span (S.HasWrite && S.HasRead) requires Perms&3 == 3.
           // WasmMruWrite* may hold a W-only (Perms=2) page from a pure-store probe,
@@ -1484,7 +1578,12 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
               static_assert(offsetof(WasmMemoryPageCacheEntry, EntryEpoch) ==
                             offsetof(WasmMemoryPageCacheEntry, Perms) + sizeof(uint32_t));
               const bool IsW32 = Context.SystemImports->UseMem32Table32;
-              const uint32_t EntryLocal = IsW32 ? WasmMemFastPtr32Local : WasmMemFastPtrLocal;
+              // Z2 W602: In wasm64 dual-stream span probes, Stream0 keeps its live
+              // hostPtr in WasmMemFastPtrLocal while Stream1 passes DestLocal =
+              // WasmMemFastValLocal. Reuse DestLocal (never WasmMemFastPtrLocal)
+              // for the TLB entry pointer so Stream1 cannot clobber Stream0's pointer
+              // and redirect Stream0 stores into WasmMemoryPageCache::Entries[].
+              const uint32_t EntryLocal = IsW32 ? WasmMemFastPtr32Local : DestLocal;
 
               Require(Fn.Block(), "Z3-w275 inline span read TLB done block");
               Require(Fn.Block(), "Z3-w275 inline span read TLB miss block");
