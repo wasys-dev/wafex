@@ -16772,6 +16772,152 @@ int main() {
                                       std::fflush(stdout);
                                       CHECK(CrossPageInvOk);
                                     }
+
+                                    // Step 75 (Z3 W487): Opt-in RebindSplitAudit + DecompressLZ77 Phase 1c + HistAdd64 zero-skip.
+                                    {
+                                      ColdProbeFallbackReuseSession RawS87(2048U, 64ULL * 1024ULL * 1024ULL);
+                                      RawS87.SetEnableInMemoryLZ(false);
+                                      RawS87.SetHotDecodedCapacity(0U);
+                                      ColdProbeFallbackReuseSession LZS87(2048U, 64ULL * 1024ULL * 1024ULL);
+                                      LZS87.SetEnableInMemoryLZ(true);
+                                      LZS87.SetHotDecodedCapacity(0U);
+                                      const bool AuditDefaultOff =
+                                          !RawS87.GetEnableRebindAudit() && !LZS87.GetEnableRebindAudit();
+                                      constexpr uint64_t kShiftDelta87 = 0x2000000000ULL;
+                                      auto MakeKV87 = [&](size_t Idx, uint64_t Shift) {
+                                        const auto& Sp = Samples[Idx];
+                                        ColdFrontendReuseKeyView KV {};
+                                        const uint64_t NewBase = 0x730000000000ULL + static_cast<uint64_t>(Idx) * 0x10000ULL + Shift;
+                                        const uint64_t Off = Sp.Key.EntryPC - Sp.Key.BasePC;
+                                        KV.GuestArch = Sp.Key.GuestArch;
+                                        KV.BasePC = NewBase;
+                                        KV.EntryPC = NewBase + Off;
+                                        KV.RegionCodeSize = Sp.Key.RegionCodeSize;
+                                        KV.DecodedBytes = Sp.Key.DecodedBytes;
+                                        KV.GuestBytesPtr = Sp.Key.GuestBytes.data();
+                                        KV.GuestBytesSize = Sp.Key.GuestBytes.size();
+                                        if (Sp.Key.HasPage2) {
+                                          KV.HasPage2 = true;
+                                          KV.Page2Base = NewBase + (Sp.Key.Page2Base - Sp.Key.BasePC);
+                                          KV.Page2Size = Sp.Key.Page2Size;
+                                          KV.Page2BytesPtr = Sp.P2Bytes.data();
+                                          KV.Page2BytesSize = Sp.P2Bytes.size();
+                                        }
+                                        KV.MaxInstructions = 64U;
+                                        KV.BudgetContextSafe = true;
+                                        KV.BudgetMemoryPages = 16ULL;
+                                        KV.EnableMultiblock = true;
+                                        KV.EnableTailChaining = true;
+                                        KV.HoistFastMemHelpers = true;
+                                        KV.InlineExternalTLB = true;
+                                        KV.RegionKind = FrontendRegionKind::MultiBlockJIT;
+                                        KV.CodePageEpoch = 449ULL;
+                                        KV.PageAuthFlags = 0x5ULL;
+                                        KV.SessionId = 8700ULL;
+                                        return KV;
+                                      };
+                                      std::vector<CapturedIRListSnapshot> DirSnaps87;
+                                      std::vector<uint64_t> DirSrcPCs87;
+                                      DirSnaps87.reserve(Samples.size());
+                                      DirSrcPCs87.reserve(Samples.size());
+                                      for (size_t I = 0U; I < Samples.size(); ++I) {
+                                        const auto KV = MakeKV87(I, 0ULL);
+                                        auto Mt = Samples[I].Meta;
+                                        Mt.SessionId = 8700ULL;
+                                        CapturedIRListSnapshot IRCopy;
+                                        CHECK(CapturedIRListSnapshot::CaptureIRListViewInto(
+                                            Samples[I].IR.RestoreIRListView(), Mt, IRCopy));
+                                        if (auto* H = IRCopy.RestoreIRListView().GetHeader()) {
+                                          H->OriginalRIP = KV.EntryPC;
+                                        }
+                                        CHECK(RawS87.RecordExactFrontendView(KV, IRCopy.RestoreIRListView(), Mt));
+                                        CHECK(LZS87.RecordExactFrontendView(KV, IRCopy.RestoreIRListView(), Mt));
+                                        (void)IRCopy.PrecomputeRebindPolicyMask(KV.EntryPC, true, KV.HasPage2);
+                                        DirSrcPCs87.push_back(KV.EntryPC);
+                                        DirSnaps87.push_back(std::move(IRCopy));
+                                      }
+                                      size_t GB87 = 0U, Raw87 = 0U, St87 = 0U, LZCnt87 = 0U;
+                                      LZS87.GetStorageBreakdown(GB87, Raw87, St87, LZCnt87);
+                                      CapturedIRListSnapshot OutDir87, OutRaw87, OutLZ87;
+                                      // Warmup pass sizes scratch buffers cleanly so timed audit pass has 0 allocs.
+                                      for (size_t I = 0U; I < Samples.size(); ++I) {
+                                        const auto KQ = MakeKV87(I, kShiftDelta87);
+                                        ColdFrontendSnapshotMeta OM {};
+                                        ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+                                        (void)TryRebindFrontendIRToPCInto(DirSnaps87[I], DirSrcPCs87[I], KQ.EntryPC, PiePol54, OutDir87);
+                                        (void)RawS87.TryReuseByContentBlindDifferentPCView(KQ, OutRaw87, OM, RR, &PiePol54);
+                                        (void)LZS87.TryReuseByContentBlindDifferentPCView(KQ, OutLZ87, OM, RR, &PiePol54);
+                                      }
+                                      const uint8_t* DirSD = OutDir87.Data.get();
+                                      const uint8_t* DirSL = OutDir87.ListData.get();
+                                      const uint8_t* RawSD = OutRaw87.Data.get();
+                                      const uint8_t* RawSL = OutRaw87.ListData.get();
+                                      const uint8_t* LZSD  = OutLZ87.Data.get();
+                                      const uint8_t* LZSL  = OutLZ87.ListData.get();
+                                      RawS87.SetEnableRebindAudit(true);
+                                      LZS87.SetEnableRebindAudit(true);
+                                      double DCopyMs = 0.0, DRelMs = 0.0, DFinMs = 0.0;
+                                      double RLookMs = 0.0, RCopyMs = 0.0, RRelMs = 0.0, RFinMs = 0.0;
+                                      double LLookMs = 0.0, LCopyMs = 0.0, LRelMs = 0.0, LFinMs = 0.0;
+                                      size_t DirOk87 = 0U, RawOk87 = 0U, LZOk87 = 0U, ExactCopy87 = 0U, Allocs87 = 0U;
+                                      for (size_t I = 0U; I < Samples.size(); ++I) {
+                                        const auto KQ = MakeKV87(I, kShiftDelta87);
+                                        RebindSplitAudit DA {};
+                                        const bool DOk = TryRebindFrontendIRToPCInto(
+                                            DirSnaps87[I], DirSrcPCs87[I], KQ.EntryPC, PiePol54, OutDir87, nullptr, &DA);
+                                        if (DOk) {
+                                          ++DirOk87;
+                                          DCopyMs += DA.CopyMs; DRelMs += DA.RelocMs; DFinMs += DA.FinalizeMs;
+                                        }
+                                        ColdFrontendSnapshotMeta OMR {}, OML {};
+                                        ReuseRejectReason RRR = ReuseRejectReason::CacheMiss;
+                                        ReuseRejectReason RRL = ReuseRejectReason::CacheMiss;
+                                        const bool ROk = RawS87.TryReuseByContentBlindDifferentPCView(KQ, OutRaw87, OMR, RRR, &PiePol54);
+                                        const bool LOk = LZS87.TryReuseByContentBlindDifferentPCView(KQ, OutLZ87, OML, RRL, &PiePol54);
+                                        if (ROk) {
+                                          ++RawOk87;
+                                          const auto RA = RawS87.GetLastRebindSplitAudit();
+                                          RLookMs += RA.LookupMs; RCopyMs += RA.CopyMs; RRelMs += RA.RelocMs; RFinMs += RA.FinalizeMs;
+                                        }
+                                        if (LOk) {
+                                          ++LZOk87;
+                                          const auto LA = LZS87.GetLastRebindSplitAudit();
+                                          LLookMs += LA.LookupMs; LCopyMs += LA.CopyMs; LRelMs += LA.RelocMs; LFinMs += LA.FinalizeMs;
+                                        }
+                                        if (ROk && LOk &&
+                                            OutRaw87.DataSize == OutLZ87.DataSize &&
+                                            OutRaw87.ListSize == OutLZ87.ListSize &&
+                                            std::memcmp(OutRaw87.DataPtr(), OutLZ87.DataPtr(), OutRaw87.DataSize) == 0 &&
+                                            std::memcmp(OutRaw87.ListPtr(), OutLZ87.ListPtr(), OutRaw87.ListSize) == 0) {
+                                          ++ExactCopy87;
+                                        }
+                                        if (OutDir87.Data.get() != DirSD || OutDir87.ListData.get() != DirSL ||
+                                            OutRaw87.Data.get() != RawSD || OutRaw87.ListData.get() != RawSL ||
+                                            OutLZ87.Data.get()  != LZSD  || OutLZ87.ListData.get()  != LZSL) {
+                                          ++Allocs87;
+                                        }
+                                      }
+                                      const double DivD = (DirOk87 > 0U) ? static_cast<double>(DirOk87) : 1.0;
+                                      const double DivR = (RawOk87 > 0U) ? static_cast<double>(RawOk87) : 1.0;
+                                      const double DivL = (LZOk87 > 0U)  ? static_cast<double>(LZOk87)  : 1.0;
+                                      const double DUs = (DCopyMs + DRelMs + DFinMs) * 1000.0 / DivD;
+                                      const double RUs = (RLookMs + RCopyMs + RRelMs + RFinMs) * 1000.0 / DivR;
+                                      const double LUs = (LLookMs + LCopyMs + LRelMs + LFinMs) * 1000.0 / DivL;
+                                      const bool Inv87 = RawS87.VerifyInternalInvariants() && LZS87.VerifyInternalInvariants();
+                                      std::printf("[AUDIT-W487-REBIND-SPLIT] mode=direct_raw n=%zu lookup_us=%.3f copy_us=%.3f reloc_us=%.3f fin_us=%.3f total_us=%.3f\n",
+                                                  DirOk87, 0.0, DCopyMs * 1000.0 / DivD, DRelMs * 1000.0 / DivD, DFinMs * 1000.0 / DivD, DUs);
+                                      std::printf("[AUDIT-W487-REBIND-SPLIT] mode=session_raw n=%zu lookup_us=%.3f copy_us=%.3f reloc_us=%.3f fin_us=%.3f total_us=%.3f\n",
+                                                  RawOk87, RLookMs * 1000.0 / DivR, RCopyMs * 1000.0 / DivR, RRelMs * 1000.0 / DivR, RFinMs * 1000.0 / DivR, RUs);
+                                      std::printf("[AUDIT-W487-REBIND-SPLIT] mode=session_lz n=%zu lz_slots=%zu lookup_us=%.3f copy_us=%.3f reloc_us=%.3f fin_us=%.3f total_us=%.3f\n",
+                                                  LZOk87, LZCnt87, LLookMs * 1000.0 / DivL, LCopyMs * 1000.0 / DivL, LRelMs * 1000.0 / DivL, LFinMs * 1000.0 / DivL, LUs);
+                                      std::printf("[PASS] Z3 W487 RebindAndGatherOpt: funcs=%zu lz_slots=%zu direct_total_us=%.3f raw_total_us=%.3f lz_total_us=%.3f lz_copy_us=%.3f rawfast_exp_ms=%.2f rawfast_ir_gather_ms=%.2f huff_only_exp_ms=%.2f huff_ir_gather_ms=%.2f rawfast_imp2_ms=%.2f audit_default_off=%d exact_copy=%zu/%zu inv_ok=%d steady_allocs=%zu\n",
+                                                  LZOk87, LZCnt87, DUs, RUs, LUs, LCopyMs * 1000.0 / DivL,
+                                                  RFExpMs, RFEA.IRGatherMs, HExp80, HEA.IRGatherMs, RFImp2Ms,
+                                                  AuditDefaultOff ? 1 : 0, ExactCopy87, LZOk87, Inv87 ? 1 : 0, Allocs87);
+                                      std::fflush(stdout);
+                                      CHECK(AuditDefaultOff && Inv87 && Allocs87 == 0U && LZCnt87 > 0U &&
+                                            RawOk87 == LZOk87 && RawOk87 == DirOk87 && ExactCopy87 == LZOk87 && LZOk87 > 1000U);
+                                    }
                                   }
                                 }
                               }
