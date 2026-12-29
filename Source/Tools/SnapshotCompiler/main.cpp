@@ -328,8 +328,14 @@ static uint32_t cold_decline_op_name_len;
 static uint32_t pre_ra_flags = 0u;
 static bool portable_jit = false;
 static bool portable_candidate = false;
-bool snapshot_use_entry_binding() {
-  return portable_jit && !cold_destination && !page2_staged && !branch_page_allowed &&
+static bool portable_cold_jit = false;
+static bool capture_cold_reason = false;
+static char post_ra_decline[96] {};
+bool snapshot_use_entry_binding(bool Multiblock) {
+  // Normal and fallback JIT profiles must never share a template namespace.
+  const bool admitted = Multiblock ? !cold_destination :
+      portable_cold_jit && cold_destination && !cold_probe_active && !cold_read_only;
+  return portable_jit && admitted && !page2_staged && !branch_page_allowed &&
          !in_batch_compile && !report_operations;
 }
 void snapshot_certify_entry_binding() { portable_candidate = true; }
@@ -583,6 +589,13 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
         !out.DecodedInstructions || (!multiblock && markers != out.DecodedInstructions) ||
         out.DecodedInstructions > r.count || !out.DecodedBytes || out.DecodedBytes > r.length || missing_reads) return 3;
     last_decoded_bytes = out.DecodedBytes;
+    if (capture_cold_reason) {
+      for (auto& c : post_ra_decline) c = 0;
+      if (!t.ShortCircuitedBeforeRA) {
+        copy_cold_identifier(post_ra_decline, 48u, out.PreRARejectReason.c_str(), true);
+        copy_cold_identifier(post_ra_decline + 48u, 48u, out.PreRARejectOpName.c_str(), false);
+      }
+    }
     if (t.ShortCircuitedBeforeRA && !compat32 && !multiblock && !cold_probe_active &&
         isa == WafexGuestIsaX86_64 && !cold_read_only && (page_auth_flags & 16ULL) == 0u && mode == 2u) {
       cold_header_relocations = t.ColdHeaderRelocations;
@@ -735,6 +748,13 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     return portable_jit;
   case 5u:
     return portable_candidate;
+  case 6u:
+    portable_cold_jit = arg == 1u;
+    portable_candidate = false;
+    return portable_cold_jit;
+  case 7u:
+    capture_cold_reason = arg == 1u;
+    return capture_cold_reason;
   default:
     return 0u;
   }
@@ -758,6 +778,13 @@ uint64_t pre_ra_cold_stats(uint32_t metric) {
   case 11u: return cold_expanded_header_relocations;
   case 12u: return cold_body_relocations.Count;
   default: {
+    if (capture_cold_reason && metric >= 128u && metric < 140u) {
+      uint64_t word = 0;
+      const uint32_t offset = (metric - 128u) * 8u;
+      for (unsigned i = 0; i < 8; ++i)
+        word |= uint64_t{static_cast<uint8_t>(post_ra_decline[offset + i])} << (8u * i);
+      return word;
+    }
     const uint32_t index = metric - 13u;
     if (index >= cold_body_relocations.Count) return 0u;
     const auto& fixup = cold_body_relocations.Entries[index];

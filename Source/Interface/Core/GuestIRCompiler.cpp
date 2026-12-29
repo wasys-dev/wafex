@@ -8,7 +8,7 @@
 std::vector<uint8_t>* snapshot_cold_destination();
 bool snapshot_cold_probe_active();
 bool snapshot_cold_read_only();
-bool snapshot_use_entry_binding();
+bool snapshot_use_entry_binding(bool Multiblock);
 void snapshot_certify_entry_binding();
 void snapshot_mark_cold_declined(const char* RejectReason, const char* RejectOpName);
 #endif
@@ -1459,9 +1459,9 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   bool EntryBinding = false;
 #if defined(WAFEX_SNAPSHOT_COMPILER) && defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
   EntryBinding = Arch == FEXCore::GuestArch::X86_64 && !Compat32 && !IsThumb &&
-                 memory_snapshot() && EnableMultiblock && EnableTailChaining &&
+                 memory_snapshot() && EnableTailChaining &&
                  LiveSpecGPRs.empty() && EntryPC == BasePC && Code && CodeSize &&
-                 CodeSize <= 4096ULL - (EntryPC & 4095ULL) && snapshot_use_entry_binding();
+                 CodeSize <= 4096ULL - (EntryPC & 4095ULL) && snapshot_use_entry_binding(EnableMultiblock);
 #endif
   const bool CacheActive = !EntryBinding && BlockCache.Enabled() && Code != nullptr && CodeSize > 0 && Impl_->PreRAProbe == nullptr;
   uint64_t CacheKeyHi = 0;
