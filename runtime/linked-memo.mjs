@@ -10,6 +10,9 @@ const PAGE_SIZE = 4096;
 const MEMORY_PAGE_SIZE = 65536;
 const MAX_GUEST_PC = 1n << 47n;
 const BRANCH_HINT_BUCKETS = 4096;
+const ADAPTIVE_EVIDENCE_STEP = 256;
+const ADAPTIVE_HISTORY_KEYS = 65536;
+const ADAPTIVE_MAX_LEVEL = 4;
 
 // A conservative filter: collisions may cause a lookup, but cannot hide a
 // hint. Fold all guest PC bits into the bucket so aligned PCs also distribute.
@@ -75,6 +78,7 @@ export function createLinkedMemo(imports, getMemory, {
   branchHints = false,
   expanded = false,
   largeWorkingSet = false,
+  adaptiveWorkingSet = false,
   shortBlocks = false,
   singleStepExactBytes = false,
   trackMissBreakdown = false,
@@ -89,6 +93,9 @@ export function createLinkedMemo(imports, getMemory, {
   if (branchHints && !twoPage) throw new TypeError('branchHints requires twoPage:true');
   if (typeof expanded !== 'boolean') throw new TypeError('expanded must be a boolean');
   if (typeof largeWorkingSet !== 'boolean') throw new TypeError('largeWorkingSet must be a boolean');
+  if (typeof adaptiveWorkingSet !== 'boolean') throw new TypeError('adaptiveWorkingSet must be a boolean');
+  if (adaptiveWorkingSet && (!expanded || largeWorkingSet))
+    throw new RangeError('adaptiveWorkingSet requires expanded:true and largeWorkingSet:false');
   if (typeof shortBlocks !== 'boolean') throw new TypeError('shortBlocks must be a boolean');
   if (typeof singleStepExactBytes !== 'boolean')
     throw new TypeError('singleStepExactBytes must be a boolean');
@@ -101,9 +108,11 @@ export function createLinkedMemo(imports, getMemory, {
   const minDecoded = shortBlocks || singleStepExactBytes ? 1 : 2;
   let shortHits = 0;
   const useLargeWorkingSet = expanded && largeWorkingSet;
-  const maxEntries = useLargeWorkingSet ? 32768 : expanded ? 16384 : MAX_ENTRIES;
-  const maxPayloadBytes = useLargeWorkingSet ? 64 * 1024 * 1024 :
+  const initialMaxEntries = useLargeWorkingSet ? 32768 : expanded ? 16384 : MAX_ENTRIES;
+  const initialMaxPayloadBytes = useLargeWorkingSet ? 64 * 1024 * 1024 :
     expanded ? 32 * 1024 * 1024 : MAX_PAYLOAD_BYTES;
+  let maxEntries = initialMaxEntries, maxPayloadBytes = initialMaxPayloadBytes;
+  let adaptiveLevel = 0, adaptiveEvidence = 0, adaptiveGrowths = 0;
 
   const compileSinglePage = imports.compile_snapshot;
   const compileTwoPageOriginal = imports.compile_snapshot_2page;
@@ -181,6 +190,9 @@ export function createLinkedMemo(imports, getMemory, {
   // Track the actual single/two-page cache key, not just its PC. This is
   // diagnostic history only and has the same independent bound as trackedPcs.
   const evictedKeys = trackMissBreakdown ? new Set() : null;
+  // Adaptive evidence must survive diagnostic resets, and is never collected
+  // unless the adaptive policy is enabled.
+  const adaptiveEvictedKeys = adaptiveWorkingSet ? new Set() : null;
   const missBreakdown = {
     uniquePcs: 0,
     uniquePcsSaturated: false,
@@ -416,10 +428,9 @@ export function createLinkedMemo(imports, getMemory, {
     }
   }
 
-  function evictOldest() {
-    if (!lruHead) return false;
-    const entry = lruHead;
-    if (evictedKeys && entry.kind !== 'branch-hint') {
+  function rememberEviction(entry) {
+    if (entry.kind === 'branch-hint') return;
+    if (evictedKeys) {
       evictedKeys.delete(entry.key);
       if (evictedKeys.size >= maxTrackedPcs) {
         evictedKeys.delete(evictedKeys.values().next().value);
@@ -427,6 +438,28 @@ export function createLinkedMemo(imports, getMemory, {
       }
       evictedKeys.add(entry.key);
     }
+    if (adaptiveEvictedKeys && adaptiveLevel < ADAPTIVE_MAX_LEVEL) {
+      adaptiveEvictedKeys.delete(entry.key);
+      if (adaptiveEvictedKeys.size >= ADAPTIVE_HISTORY_KEYS)
+        adaptiveEvictedKeys.delete(adaptiveEvictedKeys.values().next().value);
+      adaptiveEvictedKeys.add(entry.key);
+    }
+  }
+
+  function growWorkingSet() {
+    if (++adaptiveEvidence < ADAPTIVE_EVIDENCE_STEP) return;
+    adaptiveEvidence = 0;
+    ++adaptiveLevel;
+    ++adaptiveGrowths;
+    maxEntries = 16384 + 4096 * adaptiveLevel;
+    maxPayloadBytes = (32 + 8 * adaptiveLevel) * 1024 * 1024;
+    if (adaptiveLevel === ADAPTIVE_MAX_LEVEL) adaptiveEvictedKeys.clear();
+  }
+
+  function evictOldest() {
+    if (!lruHead) return false;
+    const entry = lruHead;
+    rememberEviction(entry);
     removeEntry(entry.key);
     ++capacityEvictions;
     return true;
@@ -475,7 +508,7 @@ export function createLinkedMemo(imports, getMemory, {
     return entry.wasm.byteLength;
   }
 
-  function recordJitMiss(reason, key, status) {
+  function recordJitMiss(reason, key, status, generation) {
     if (reason === 'key') ++jitMissKeyAbsent;
     else if (reason === 'input') ++jitMissInputChanged;
     else if (reason === 'context') ++jitMissContextChanged;
@@ -484,8 +517,11 @@ export function createLinkedMemo(imports, getMemory, {
     else if (reason === 'output') ++jitMissOutputUnavailable;
     // Status 5 is a page request, and other short statuses have no compiled
     // output. Count a key only once per capacity eviction, on real output.
-    if (reason === 'key' && evictedKeys && returnedLength(status) >= 8 && evictedKeys.delete(key))
-      ++jitMissAfterEviction;
+    if (reason === 'key' && generation === cacheGeneration && returnedLength(status) >= 8) {
+      if (evictedKeys?.delete(key)) ++jitMissAfterEviction;
+      if (adaptiveLevel < ADAPTIVE_MAX_LEVEL && adaptiveEvictedKeys?.delete(key))
+        growWorkingSet();
+    }
   }
 
   function branchHintKey(context) {
@@ -561,6 +597,7 @@ export function createLinkedMemo(imports, getMemory, {
     };
     entries.set(key, entry);
     if (kind !== 'branch-hint') evictedKeys?.delete(key);
+    if (kind !== 'branch-hint') adaptiveEvictedKeys?.delete(key);
     if (lruTail) lruTail.next = entry;
     else lruHead = entry;
     lruTail = entry;
@@ -610,9 +647,11 @@ export function createLinkedMemo(imports, getMemory, {
     }
     const branchInputCopy = branchContext ? (inputCopy ?? branchContext.input.slice()) : null;
 
+    const generation = cacheGeneration;
     const status = Reflect.apply(compileSinglePage, imports, arguments);
     captureAfterCall(status);
-    if (context && returnedLength(status) !== 5) recordJitMiss(missReason, context.pc, status);
+    if (context && returnedLength(status) !== 5)
+      recordJitMiss(missReason, context.pc, status, generation);
     const branchInputStillCurrent = returnedLength(status) === 5 && branchContext && branchInputCopy &&
       branchContext.memory.buffer.byteLength === branchContext.pages * MEMORY_PAGE_SIZE &&
       equalViewToCopy(branchContext.input, branchInputCopy);
@@ -679,9 +718,10 @@ export function createLinkedMemo(imports, getMemory, {
     const target = snapshotTarget(context);
     ++misses;
     ++twoPageMisses;
+    const generation = cacheGeneration;
     const status = Reflect.apply(compileTwoPageOriginal, imports, args);
     captureAfterCall(status);
-    if (returnedLength(status) !== 5) recordJitMiss(missReason, key, status);
+    if (returnedLength(status) !== 5) recordJitMiss(missReason, key, status, generation);
     const length = returnedLength(status);
     if (length === null || length < 8 || length === 5 || length > maxPayloadBytes ||
         length > context.capacity || pendingBranchPage !== 0n) return status;
@@ -759,6 +799,12 @@ export function createLinkedMemo(imports, getMemory, {
     get missBreakdown() { return {...missBreakdown}; },
     get expandedEnabled() { return expanded; },
     get largeWorkingSetEnabled() { return useLargeWorkingSet; },
+    get adaptiveWorkingSetEnabled() { return adaptiveWorkingSet; },
+    get adaptiveLevel() { return adaptiveLevel; },
+    get adaptiveEvidence() { return adaptiveEvidence; },
+    // Growths are cumulative; level and evidence reset on clear.
+    get adaptiveGrowths() { return adaptiveGrowths; },
+    get adaptiveTrackedEvictedKeys() { return adaptiveEvictedKeys?.size ?? 0; },
     get maxEntries() { return maxEntries; },
     get maxPayloadBytes() { return maxPayloadBytes; },
     resetMissBreakdown,
@@ -767,6 +813,10 @@ export function createLinkedMemo(imports, getMemory, {
       targetPages?.clear();
       sharedInputs?.clear();
       evictedKeys?.clear();
+      adaptiveEvictedKeys?.clear();
+      adaptiveLevel = adaptiveEvidence = 0;
+      maxEntries = initialMaxEntries;
+      maxPayloadBytes = initialMaxPayloadBytes;
       ++cacheGeneration;
       sharedInputBytes = 0;
       ownedPages = 0;
