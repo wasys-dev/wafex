@@ -133,10 +133,15 @@ selfModView.setBigUint64(Number(selfModFrame) + 24, pc, true);
 selfModView.setBigUint64(Number(selfModFrame) + 32 + 7 * 8, pc + 4n, true);
 selfModView.setBigUint64(Number(selfModFrame) + 32 + 6 * 8, 0xc1n, true);
 selfModView.setUint32(Number(selfModFrame) + 4112, 2, true);
+const selfModFlags = new Uint8Array(
+  selfModMemory.buffer, Number(selfModFrame) + 1008, 48);
+const flagsBeforeSelfModExit = selfModFlags.slice();
 selfModInstance.exports.run(selfModFrame);
 assert.equal(selfModWrites, 1, 'Stage 2 self-modifying store must reach begin/commit helper');
 assert.equal(selfModView.getBigUint64(Number(selfModFrame) + 24, true), pc + 3n,
   'committed self-modifying store must return at the next guest RIP');
+assert.deepEqual(Array.from(selfModFlags), Array.from(flagsBeforeSelfModExit),
+  'self-modifying exit must preserve the exact guest flag state');
 assert.equal(selfModView.getUint32(Number(selfModFrame) + 32, true), 0,
   'stale following instruction must not update EAX');
 assert.equal(selfModView.getUint32(Number(selfModFrame) + 32 + 1 * 8, true), 0,
@@ -158,7 +163,7 @@ const refreshedInstance = instantiateMemoryBlock(refreshedModule, selfModMemory,
 refreshedInstance.exports.run(selfModFrame);
 assert.equal(selfModView.getUint32(Number(selfModFrame) + 32 + 1 * 8, true), 1,
   're-dispatch must execute the newly written INC ECX bytes');
-console.log('MTRACK_STAGE2_SELF_MODIFYING_EXIT=PASS compiled=2 writes=1 stale-next-insn=0 redispatched-new-bytes=1');
+console.log('MTRACK_STAGE2_SELF_MODIFYING_EXIT=PASS compiled=2 writes=1 stale-next-insn=0 flags-preserved=1 redispatched-new-bytes=1');
 
 const tailOutput = compile('eb009090', true, {
   externalMMMTrackStage2: true,
