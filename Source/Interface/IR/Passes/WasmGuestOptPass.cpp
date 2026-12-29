@@ -128,6 +128,9 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
   Nodes.clear();
   thread_local std::vector<IR::Ref> ToRemove;
   ToRemove.clear();
+  thread_local std::vector<IR::Ref> DeadConsts;
+  if (DeadConsts.capacity() > 16384U) std::vector<IR::Ref>().swap(DeadConsts); else DeadConsts.clear();
+  bool HasLiveConstCand = false;
 
   // Exact BIT_IDENTICAL op-presence mask collected during Walk #1 (zero extra IR pass!).
   constexpr uint32_t RegHasBfe = 1u << 0;
@@ -186,11 +189,17 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
       const IR::IROps Op = Header->Op;
       if (Op == IR::OP_BFE) {
-        RegionMask |= RegHasBfe;
+        const auto* Bfe = CurrentIR.GetOp<IR::IROp_Bfe>(Node);
+        if (Bfe->Width == 32 && Bfe->lsb == 0 && Bfe->Src.IsPointer()) {
+          RegionMask |= RegHasBfe;
+        }
       } else if (Op == IR::OP_CONSTANT) {
         RegionMask |= RegHasConst | RegHasDeadConstCand;
+        DeadConsts.push_back(Node);
+        if (Node->GetUses() > 0) HasLiveConstCand = true;
       } else if (Op == IR::OP_ENTRYPOINTOFFSET || Op == IR::OP_LOADNZCV) {
         RegionMask |= RegHasDeadConstCand;
+        DeadConsts.push_back(Node);
       }
       if (IsWalk3Op(Op)) {
         RegionMask |= RegHasWalk3;
@@ -241,6 +250,8 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         auto C = IREmit->_Constant(Value);
         C.first->Header.Size = Header->Size;
         RegionMask |= RegHasConst | RegHasDeadConstCand;
+        DeadConsts.push_back(C.Node);
+        HasLiveConstCand = true;
         IREmit->ReplaceUsesWithAfter(Node, C.Node, Node);
         ToRemove.push_back(Node);
         CurrentIR = IREmit->ViewIR();
@@ -1502,7 +1513,7 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
     IREmit->ReplaceNodeArgument(TargetNode, ArgIdx, Inline.Node);
     CurrentIR = IREmit->ViewIR();
   };
-  if (RegionMask & RegHasConst) {
+  if ((RegionMask & RegHasConst) && HasLiveConstCand) {
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     (void)BlockHeader;
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
@@ -1587,27 +1598,13 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       }
     }
   }
-  } // if (RegionMask & RegHasConst)
-  if (RegionMask & RegHasDeadConstCand) {
-  thread_local std::vector<IR::Ref> DeadConsts;
-  DeadConsts.clear();
-  CurrentIR = IREmit->ViewIR();
-  for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
-    (void)BlockHeader;
-    for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
-      if ((Header->Op == IR::OP_CONSTANT || Header->Op == IR::OP_ENTRYPOINTOFFSET ||
-           Header->Op == IR::OP_LOADNZCV) &&
-          Node->GetUses() == 0) {
-        DeadConsts.push_back(Node);
-      }
-    }
-  }
+  } // if ((RegionMask & RegHasConst) && HasLiveConstCand)
+  // Walk #5 eliminated: DeadConsts was collected directly during Walk #1 + EmitFoldedConst!
   for (IR::Ref Node : DeadConsts) {
     if (Node->GetUses() == 0) {
       IREmit->Remove(Node);
     }
   }
-  } // if (RegionMask & RegHasDeadConstCand)
 }
 
 void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
@@ -1625,7 +1622,7 @@ uint32_t NormalizeWasmLocalContextForwardingWithHints(IR::IREmitter* IREmit) {
     IR::Ref Value;
     IR::Ref LastStoreNode {nullptr};
   };
-  std::array<CachedSlot, 64> ActiveStores {};
+  std::array<CachedSlot, 64> ActiveStores;
   size_t ActiveCount = 0;
   thread_local std::vector<IR::Ref> Nodes;
   Nodes.clear();
@@ -1712,7 +1709,6 @@ uint32_t NormalizeWasmLocalContextForwardingWithHints(IR::IREmitter* IREmit) {
       const auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
       switch (Header->Op) {
       case IR::OP_ADDWITHFLAGS:
-      case IR::OP_SUBWITHFLAGS:
       case IR::OP_ANDWITHFLAGS:
       case IR::OP_SUBNZCV:
       case IR::OP_ADDNZCV:
@@ -1720,6 +1716,13 @@ uint32_t NormalizeWasmLocalContextForwardingWithHints(IR::IREmitter* IREmit) {
       case IR::OP_TESTZ:
       case IR::OP_CARRYINVERT:
         CtxHints |= kCtxHintDeadFlagOp;
+        break;
+      case IR::OP_SUBWITHFLAGS:
+        CtxHints |= kCtxHintDeadFlagOp | kCtxHintFoldCand;
+        break;
+      case IR::OP_SUB:
+      case IR::OP_SELECT:
+        CtxHints |= kCtxHintFoldCand;
         break;
       case IR::OP_NZCVSELECT:
         CtxHints |= kCtxHintNZCVSelect;
@@ -1912,6 +1915,7 @@ uint32_t NormalizeWasmLocalContextForwardingWithHints(IR::IREmitter* IREmit) {
         ActiveCount = 0;
         break;
       case IR::OP_CONDJUMP: {
+        CtxHints |= kCtxHintFoldCand;
         const auto* CJ = CurrentIR.GetOp<IR::IROp_CondJump>(Node);
         if (!CJ->FromNZCV && (CJ->CompareSize == IR::OpSize::i32Bit || CJ->CompareSize == IR::OpSize::i64Bit)) {
           auto UnwrapVal = [&](IR::OrderedNodeWrapper W) -> IR::Ref {

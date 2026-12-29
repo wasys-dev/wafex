@@ -421,9 +421,14 @@ struct SMCIncomingIndex {
     IR::Ref FalseSource = nullptr;
   };
   IR::Ref FirstBlock = nullptr;
-  std::unordered_map<IR::Ref, Incoming> Edges;
+  static inline thread_local std::unordered_map<IR::Ref, Incoming> Edges;
 
   explicit SMCIncomingIndex(IR::IRListView &CurrentIR) {
+    if (Edges.bucket_count() > 4096U) {
+      std::unordered_map<IR::Ref, Incoming>().swap(Edges);
+    } else {
+      Edges.clear();
+    }
     const auto Add = [&](IR::OrderedNodeWrapper Target, IR::Ref Source, bool FalseEdge) {
       if (Target.IsInvalid()) return;
       auto &Edge = Edges[CurrentIR.GetNode(Target)];
@@ -460,7 +465,7 @@ struct SMCIncomingIndex {
   }
 };
 
-bool IsSMCFlagResultBlock(IR::IRListView &CurrentIR, IR::Ref TargetBlockNode, IR::Ref CodeNode) {
+bool IsSMCFlagResultBlock(IR::IRListView &CurrentIR, IR::Ref FirstBlock, IR::Ref TargetBlockNode, IR::Ref CodeNode) {
   if (TargetBlockNode == nullptr ||
       CurrentIR.GetOp<IR::IROp_Header>(TargetBlockNode)->Op != IR::OP_CODEBLOCK) {
     return false;
@@ -468,11 +473,7 @@ bool IsSMCFlagResultBlock(IR::IRListView &CurrentIR, IR::Ref TargetBlockNode, IR
   // A separately callable entry has an implicit incoming edge even when it
   // is not the first block; predecessor SSA values do not dominate that entry.
   if (CurrentIR.GetOp<IR::IROp_CodeBlock>(TargetBlockNode)->EntryPoint) return false;
-  for (auto [FirstBlock, Header] : CurrentIR.GetBlocks()) {
-    (void)Header;
-    if (TargetBlockNode == FirstBlock) return false;
-    break;
-  }
+  if (TargetBlockNode == FirstBlock) return false;
   uint32_t CodeIndex = 0;
   for (auto [Node, Header] : CurrentIR.GetCode(TargetBlockNode)) {
     ++CodeIndex;
@@ -730,8 +731,10 @@ void NormalizeWasmSMCBranches(IR::IREmitter *IREmit) {
   } else {
     Candidates.clear();
   }
+  IR::Ref FirstBlock = nullptr;
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     (void)BlockHeader;
+    if (!FirstBlock) FirstBlock = BlockNode;
     IR::Ref ExitNode = nullptr;
     IR::IROp_Header *ExitHeader = nullptr;
     if (!GetBlockExit(CurrentIR, BlockNode, ExitNode, ExitHeader) ||
@@ -741,7 +744,7 @@ void NormalizeWasmSMCBranches(IR::IREmitter *IREmit) {
 
     auto *Branch = CurrentIR.GetOp<IR::IROp_CondJump>(ExitNode);
     if (!Branch->FromNZCV || !IsSMCCompareBranchCondition(Branch->Cond) ||
-        !IsSMCFlagResultBlock(CurrentIR, BlockNode, ExitNode)) {
+        !IsSMCFlagResultBlock(CurrentIR, FirstBlock, BlockNode, ExitNode)) {
       continue;
     }
 
@@ -1276,7 +1279,7 @@ void NormalizeWasmFlagSelectsWithHints(IR::IREmitter* IREmit, uint32_t CtxHints)
   // Fold OP_SELECT comparing two operands and selecting between those same two operands into OP_WASMMINMAX,
   // and fold OP_AND + OP_CONDJUMP(EQ/NEQ, 0) into TSTZ/TSTNZ.
   thread_local std::vector<IR::Ref> FoldNodes;
-  FoldNodes.clear();
+  if (FoldNodes.capacity() > 16384U) std::vector<IR::Ref>().swap(FoldNodes); else FoldNodes.clear();
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     (void)BlockHeader;
     for (auto [CodeNode, OpHeader] : CurrentIR.GetCode(BlockNode)) {
@@ -1286,7 +1289,7 @@ void NormalizeWasmFlagSelectsWithHints(IR::IREmitter* IREmit, uint32_t CtxHints)
     }
   }
   thread_local std::vector<IR::Ref> DeadFoldOps;
-  DeadFoldOps.clear();
+  if (DeadFoldOps.capacity() > 4096U) std::vector<IR::Ref>().swap(DeadFoldOps); else DeadFoldOps.clear();
   for (IR::Ref Node : FoldNodes) {
     const size_t PrevDead = DeadFoldOps.size();
     const auto* H = CurrentIR.GetOp<IR::IROp_Header>(Node);

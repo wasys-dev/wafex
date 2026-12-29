@@ -15,6 +15,7 @@ enum CtxScanHints : uint32_t {
   kCtxHintDeadFlagOp = 1u << 0,
   kCtxHintNZCVSelect = 1u << 1,
   kCtxHintFormCtx = 1u << 2,
+  kCtxHintFoldCand = 1u << 3,
 };
 
 void ConfigureWasmPasses(IR::PassManager &PassManager);
