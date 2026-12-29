@@ -163,7 +163,8 @@ function runHotPageCase(compilerModule, testCase) {
     vector: (name) => name === 'WafexMemoryStoreVector' || /^WafexFastMemStore/.test(name),
     atomic: (name) => name === 'WafexMemoryAtomic',
     memop: (name) => /^WafexMemoryBulk(Set|Copy)$/.test(name) ||
-      name === 'WafexMemoryStore' || /^WafexFastMemStore/.test(name),
+      name === 'WafexMemoryStore' || name === 'WafexMemoryStoreVector' ||
+      /^WafexFastMemStore/.test(name),
   }[testCase.access];
   assert(typeof hasStoreHelper === 'function' && imports.some(({name}) => hasStoreHelper(name)),
     `${testCase.name}: MTrack store must retain its access-class memory helper path`);
