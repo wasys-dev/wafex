@@ -138,13 +138,56 @@ public:
       }
       Locals.clear();
       UsedTypes = std::move(Locals);
-      LocalRefOffsets.reserve(128);
+      AcquireLocalRefPool();
       return;
     }
     EmitLocalDeclarations(Body, Locals);
   }
+  ~FunctionEmitter() {
+    ReleaseLocalRefPool();
+  }
+  FunctionEmitter(const FunctionEmitter&) = delete;
+  FunctionEmitter& operator=(const FunctionEmitter&) = delete;
+  FunctionEmitter(FunctionEmitter&& Other) noexcept = delete;
+  FunctionEmitter& operator=(FunctionEmitter&&) = delete;
 
 private:
+  struct LocalRefPool {
+    std::array<fextl::vector<uint32_t>, 4> Slots;
+    uint8_t InUseMask = 0;
+  };
+  static LocalRefPool& GetLocalRefPool() noexcept {
+    thread_local LocalRefPool Pool;
+    return Pool;
+  }
+  void AcquireLocalRefPool() {
+    auto& Pool = GetLocalRefPool();
+    for (int I = 0; I < 4; ++I) {
+      const uint8_t Bit = static_cast<uint8_t>(1u << I);
+      if ((Pool.InUseMask & Bit) == 0u) {
+        Pool.InUseMask |= Bit;
+        LocalRefPoolSlot = static_cast<int8_t>(I);
+        LocalRefOffsets = &Pool.Slots[I];
+        if (LocalRefOffsets->capacity() > 65536u) {
+          fextl::vector<uint32_t>().swap(*LocalRefOffsets);
+        }
+        LocalRefOffsets->clear();
+        LocalRefTrackingValid = true;
+        return;
+      }
+    }
+    LocalRefPoolSlot = -1;
+    LocalRefOffsets = nullptr;
+    LocalRefTrackingValid = false;
+  }
+  void ReleaseLocalRefPool() noexcept {
+    if (LocalRefPoolSlot >= 0) {
+      auto& Pool = GetLocalRefPool();
+      Pool.InUseMask &= static_cast<uint8_t>(~(1u << LocalRefPoolSlot));
+      LocalRefPoolSlot = -1;
+      LocalRefOffsets = nullptr;
+    }
+  }
   static void EmitLocalDeclarations(CodeBuffer& Out, std::span<const ValType> Locals) {
     // The prefix counts runs, not locals. Coalesce adjacent types only so
     // all register and spill indices retain their original meaning.
@@ -165,10 +208,10 @@ private:
   }
 
   void EmitLocalOp(uint8_t Opcode, uint32_t PhysIndex) {
-    if (IsFirstUseLayout && LocalRefTrackingValid) {
+    if (LocalRefOffsets != nullptr && LocalRefTrackingValid) {
       const size_t Off = Body.Size();
       if (Off < UINT32_MAX && PhysIndex < 128) {
-        LocalRefOffsets.push_back(static_cast<uint32_t>(Off));
+        LocalRefOffsets->push_back(static_cast<uint32_t>(Off));
       } else if (Off >= UINT32_MAX) {
         LocalRefTrackingValid = false;
       }
@@ -176,8 +219,10 @@ private:
     Body.EmitOpcodeAndULEB128(Opcode, PhysIndex);
   }
   void TruncateBody(size_t NewSize) {
-    while (!LocalRefOffsets.empty() && LocalRefOffsets.back() >= NewSize) {
-      LocalRefOffsets.pop_back();
+    if (LocalRefOffsets != nullptr) {
+      while (!LocalRefOffsets->empty() && LocalRefOffsets->back() >= NewSize) {
+        LocalRefOffsets->pop_back();
+      }
     }
     Body.Truncate(NewSize);
   }
@@ -189,16 +234,16 @@ private:
   SavedLocalRefs CaptureLocalRefs(size_t SrcStart, size_t SrcEnd) {
     SavedLocalRefs Out {};
     Out.SrcStart = SrcStart;
-    if (!IsFirstUseLayout || !LocalRefTrackingValid) {
+    if (LocalRefOffsets == nullptr || !LocalRefTrackingValid) {
       return Out;
     }
-    size_t I = LocalRefOffsets.size();
-    while (I > 0 && LocalRefOffsets[I - 1] >= SrcStart) {
+    size_t I = LocalRefOffsets->size();
+    while (I > 0 && (*LocalRefOffsets)[I - 1] >= SrcStart) {
       --I;
     }
-    for (; I < LocalRefOffsets.size() && LocalRefOffsets[I] < SrcEnd; ++I) {
+    for (; I < LocalRefOffsets->size() && (*LocalRefOffsets)[I] < SrcEnd; ++I) {
       if (Out.Count < Out.Offsets.size()) {
-        Out.Offsets[Out.Count++] = LocalRefOffsets[I];
+        Out.Offsets[Out.Count++] = (*LocalRefOffsets)[I];
       } else {
         LocalRefTrackingValid = false;
         Out.Count = 0;
@@ -208,13 +253,13 @@ private:
     return Out;
   }
   void RestoreLocalRefs(const SavedLocalRefs& Saved, size_t DstStart) {
-    if (!IsFirstUseLayout || !LocalRefTrackingValid || Saved.Count == 0) {
+    if (LocalRefOffsets == nullptr || !LocalRefTrackingValid || Saved.Count == 0) {
       return;
     }
     for (size_t I = 0; I < Saved.Count; ++I) {
       const size_t NewOff = DstStart + (static_cast<size_t>(Saved.Offsets[I]) - Saved.SrcStart);
       if (NewOff < UINT32_MAX) {
-        LocalRefOffsets.push_back(static_cast<uint32_t>(NewOff));
+        LocalRefOffsets->push_back(static_cast<uint32_t>(NewOff));
       } else {
         LocalRefTrackingValid = false;
         break;
@@ -222,7 +267,7 @@ private:
     }
   }
   void TryGroupFirstUseLocals() {
-    if (!IsFirstUseLayout || !LocalRefTrackingValid || UsedTypes.size() <= 1 ||
+    if (LocalRefOffsets == nullptr || !LocalRefTrackingValid || UsedTypes.size() <= 1 ||
         NumParams + UsedTypes.size() > 128) {
       return;
     }
@@ -262,22 +307,22 @@ private:
       NextBase = static_cast<uint8_t>(NextBase + TypeCounts[Ti]);
     }
     std::array<uint8_t, 128> Remap {};
-    fextl::vector<ValType> Grouped;
-    Grouped.reserve(UsedTypes.size());
+    std::array<ValType, 128> Grouped {};
     std::array<uint8_t, 8> Cursor = TypeBase;
     for (size_t I = 0; I < UsedTypes.size(); ++I) {
       const size_t Ti = FindOrAddType(UsedTypes[I]);
       Remap[I] = Cursor[Ti]++;
     }
+    size_t GPos = 0;
     for (size_t Ti = 0; Ti < NumTypes; ++Ti) {
       for (uint8_t C = 0; C < TypeCounts[Ti]; ++C) {
-        Grouped.push_back(TypeOrder[Ti]);
+        Grouped[GPos++] = TypeOrder[Ti];
       }
     }
     const uint8_t* Data = Body.Ptr();
     const size_t BodySize = Body.Size();
     // Validate every recorded offset before mutating any byte (fail-closed).
-    for (const uint32_t Off : LocalRefOffsets) {
+    for (const uint32_t Off : *LocalRefOffsets) {
       if (static_cast<size_t>(Off) + 1 >= BodySize) {
         return;
       }
@@ -289,13 +334,13 @@ private:
         return;
       }
     }
-    for (const uint32_t Off : LocalRefOffsets) {
+    for (const uint32_t Off : *LocalRefOffsets) {
       const uint8_t OldPhys = Data[Off + 1];
       if (OldPhys >= NumParams && static_cast<size_t>(OldPhys - NumParams) < UsedTypes.size()) {
         Body.PatchByte(static_cast<size_t>(Off) + 1, Remap[OldPhys - NumParams]);
       }
     }
-    UsedTypes = std::move(Grouped);
+    UsedTypes.assign(Grouped.begin(), Grouped.begin() + GPos);
   }
 
   uint32_t LocalIndex(uint32_t Index) {
@@ -2920,8 +2965,9 @@ private:
   };
   fextl::vector<LocalMapping> LocalMap;
   fextl::vector<ValType> UsedTypes;
-  fextl::vector<uint32_t> LocalRefOffsets;
-  bool LocalRefTrackingValid = true;
+  fextl::vector<uint32_t>* LocalRefOffsets = nullptr;
+  int8_t LocalRefPoolSlot = -1;
+  bool LocalRefTrackingValid = false;
   fextl::vector<BranchHint> BranchHints;
   CodeBuffer Body;
   uint32_t NumParams = 0;

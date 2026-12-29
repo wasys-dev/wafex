@@ -9405,6 +9405,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   BlockHasMaskedVecOp.assign(Blocks.size(), 0);
   auto& BlockHasNZCVSelect = Scratch.BlockHasNZCVSelect;
   BlockHasNZCVSelect.assign(Blocks.size(), 0);
+  thread_local fextl::vector<uint8_t> BlockHasGprLoadContext;
+  CompileScratch::ResetVec(BlockHasGprLoadContext);
+  BlockHasGprLoadContext.assign(Blocks.size(), 0);
   bool HasWasmCheckAlign64 = false;
   for (uint32_t BlockIdx = 0; BlockIdx < Blocks.size(); ++BlockIdx) {
     auto& Block = Blocks[BlockIdx];
@@ -9544,6 +9547,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
       if (IROp->Op == IR::IROps::OP_LOADCONTEXT) {
         const auto* Load = IR.GetOp<IR::IROp_LoadContext>(CodeNode);
+        if (Load->Class == IR::RegClass::GPR) {
+          BlockHasGprLoadContext[BlockIdx] = 1;
+        }
         if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(IR::PhysicalRegister(CodeNode))) {
           bool IsSp = false;
           if (Load->Class == IR::RegClass::GPR) {
@@ -16111,9 +16117,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
 
       LiveAfterGpr.assign(BlockOps.size(), ~0u);
+      const bool RunElideExtLoad = CacheExtGPR && BlockHasGprLoadContext[BlockIndex] != 0;
       thread_local fextl::vector<uint32_t> CachedOpReadMasks;
       thread_local fextl::vector<uint32_t> CachedOpDefMasks;
-      if (CacheExtGPR) {
+      if (RunElideExtLoad) {
         CompileScratch::ResetVec(CachedOpReadMasks);
         CompileScratch::ResetVec(CachedOpDefMasks);
         CachedOpReadMasks.resize(BlockOps.size());
@@ -16123,7 +16130,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       for (size_t Rev = BlockOps.size(); Rev-- > 0;) {
         LiveAfterGpr[Rev] = Live;
         if (Rev < DeadFlagSkip.size() && DeadFlagSkip[Rev]) {
-          if (CacheExtGPR) {
+          if (RunElideExtLoad) {
             CachedOpReadMasks[Rev] = 0u;
             CachedOpDefMasks[Rev] = 0u;
           }
@@ -16132,7 +16139,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         const auto [OpNode, OpHeader] = BlockOps[Rev];
         const uint32_t DefMask = DefTempGPRMask(IR, OpNode, OpHeader);
         const uint32_t RawReadMask = ReadTempGPRMask(IR, OpNode, OpHeader);
-        if (CacheExtGPR) {
+        if (RunElideExtLoad) {
           CachedOpReadMasks[Rev] = RawReadMask;
           CachedOpDefMasks[Rev] = DefMask;
         }
@@ -16144,7 +16151,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         Live = (Live & ~DefMask) | ReadMask;
       }
 
-      if (CacheExtGPR) {
+      if (RunElideExtLoad) {
         auto IsSafeReadWriteAliasOp = [](IR::IROps Op) noexcept {
           switch (Op) {
           case IR::IROps::OP_ADD:
