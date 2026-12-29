@@ -571,6 +571,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   uint64_t IndirectAddrSlotMask = 0ULL;
   uint64_t IndirectMemSlotMask = 0ULL;
   std::optional<size_t> IndirectMemLoadRecord;
+  bool IndirectMemUsesRelocatedAddress = false;
   auto IsIndirectRegSlot = [&](uint8_t Slot) noexcept -> bool {
     return Slot < 64u && (IndirectRegSlotMask & (1ULL << Slot)) != 0ULL;
   };
@@ -1628,14 +1629,72 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         }
       }
       // A single guest instruction can use this checked load as its
-      // indirect JMP target. Require a GPR + plain displacement, no prior
-      // memory or architectural effects, and no entry-dependent literals.
+      // indirect target. In the RIP-relative case, trace the address back to
+      // exactly one full-width entry literal. The load itself remains a
+      // runtime memory read; its result is never a relocation.
       const auto AddrSlot = ResolveSsaSlot(LoadAddr);
       const bool PlainOffset = LoadOffset.IsInvalid() ||
           (LoadOffsetScale == 1u && IsPlainDisp64(LoadOffset));
-      if (*W == 8u && AddrSlot && IsIndirectAddrSlot(*AddrSlot) && PlainOffset &&
-          !BodyUsesEntry && !BodyUsesUntrackedEntry && TotalStores == 0u &&
-          Records.size() == LoadRecIdx + 1u &&
+      bool RipAddress = false;
+      if (*W == 8u && GuestInsns == 1u && Input.GuestCodeBytes > 0u &&
+          Input.GuestCodeBytes <= 15u && Input.EntryRIP > 0u &&
+          Input.EntryRIP < (1ULL << 47) && BodyUsesEntry &&
+          !BodyUsesUntrackedEntry && PlainOffset) {
+        // Accept only a sign-extended x86 disp32. Never reinterpret an
+        // arbitrary constant, truncated entry offset, or register as RIP.
+        const auto SignedDisp32 = [](uint64_t V) noexcept -> std::optional<int64_t> {
+          if (V <= 0x7fffffffULL) return static_cast<int64_t>(V);
+          if (V >= 0xffffffff80000000ULL) return -1 - static_cast<int64_t>(~V);
+          return std::nullopt;
+        };
+        const auto Offset = OffC ? SignedDisp32(OffC->Value) : std::optional<int64_t>{0};
+        uint8_t Slot = *Base;
+        size_t Before = LoadRecIdx;
+        int64_t Bias = 0;
+        std::optional<size_t> Root;
+        // Only full-width copies and adds of signed immediates preserve the
+        // provenance of an explicitly relocated entry literal.
+        while (Before && Slot >= kCir3TempSlotBase) {
+          const size_t At = --Before;
+          const auto& R = Records[At];
+          if (R.Dst != Slot) continue;
+          if (R.Width != 8u) break;
+          if (R.Op == static_cast<uint8_t>(Cir3Op::Copy) &&
+              R.FlagsMode == 0u && R.Src2 == 0u && R.Imm == 0u) {
+            Slot = R.Src;
+            continue;
+          }
+          if (R.Op == static_cast<uint8_t>(Cir3Op::Add) &&
+              R.FlagsMode == kCir3FlagImmMode && R.Src2 == 0u) {
+            const auto Disp = SignedDisp32(R.Imm);
+            if (!Disp) break;
+            Bias += *Disp; // At most kCir3MaxRecords signed 32-bit terms.
+            Slot = R.Src;
+            continue;
+          }
+          if (R.Op == static_cast<uint8_t>(Cir3Op::Const) &&
+              R.FlagsMode == kCir3FlagImmMode && RelocatableRecords[At]) Root = At;
+          break;
+        }
+        if (Root && Offset) {
+          bool UniqueRoot = true;
+          for (size_t I = 0u; I < LoadRecIdx; ++I) {
+            if (RelocatableRecords[I] && I != *Root) { UniqueRoot = false; break; }
+          }
+          const uint64_t Literal = Records[*Root].Imm;
+          if (UniqueRoot && Literal > 0u && Literal < (1ULL << 47)) {
+            const int64_t Effective = static_cast<int64_t>(Literal) + Bias + *Offset;
+            const int64_t Disp = Effective - static_cast<int64_t>(Input.EntryRIP) -
+                                 static_cast<int64_t>(Input.GuestCodeBytes);
+            RipAddress = Effective > 0 && Effective < (1LL << 47) &&
+                         Disp >= -0x80000000LL && Disp <= 0x7fffffffLL;
+          }
+        }
+      }
+      const bool RegAddress = AddrSlot && IsIndirectAddrSlot(*AddrSlot) &&
+                              !BodyUsesEntry && !BodyUsesUntrackedEntry;
+      if (*W == 8u && (RegAddress || RipAddress) && PlainOffset &&
+          TotalStores == 0u && Records.size() == LoadRecIdx + 1u &&
           Records[LoadRecIdx].Op == static_cast<uint8_t>(Cir3Op::Load)) {
         bool PurePrefix = true;
         for (size_t I = 0; I < LoadRecIdx; ++I) {
@@ -1650,6 +1709,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         }
         if (PurePrefix) {
           IndirectMemLoadRecord = LoadRecIdx;
+          IndirectMemUsesRelocatedAddress = RipAddress;
           IndirectMemSlotMask |= 1ULL << *Dst;
         }
       }
@@ -3768,7 +3828,8 @@ ColdIR2BExportResult ExportPreRAToCIR3(
           return Reject(Input.EntryRIP, "indirect_exit_unsupported", "ExitFunction");
         }
         if (IsIndirectMemSlot(*Slot)) {
-          if (GuestInsns != 1u || TotalStores != 0u || BodyUsesEntry ||
+          if (GuestInsns != 1u || TotalStores != 0u ||
+              (BodyUsesEntry && !IndirectMemUsesRelocatedAddress) ||
               BodyUsesUntrackedEntry || !IndirectMemLoadRecord) {
             return Reject(Input.EntryRIP, "indirect_memory_exit_unsupported", "ExitFunction");
           }
