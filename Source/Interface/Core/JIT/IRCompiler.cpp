@@ -12004,6 +12004,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 
     bool EmittedPrologueTable = false;
     if (EntryPointTargets.size() >= 5 && EntryPointTargets.size() <= 64) {
+      // Use the same immutable frame-entry base for hashing at compile time
+      // and at run time. I64ConstPcRel(entry, entry) reads that saved base
+      // only when capture selected PcFrame and initialization succeeded.
+      const bool RelativeTable = SystemImports.EnablePcRelocCapture && SystemImports.EnablePcFrame && !SystemImports.EnablePcGlobal;
       const size_t K = EntryPointTargets.size();
       size_t MinPow2 = 1;
       while (MinPow2 < K) {
@@ -12026,7 +12030,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               BucketToTarget.fill(-1);
               bool Collision = false;
               for (size_t i = 0; i < K; ++i) {
-                const uint32_t Bucket = static_cast<uint32_t>(((EntryPointTargets[i].GuestRIP * Mult) >> Shift) & Mask);
+                const uint64_t Key = RelativeTable ? EntryPointTargets[i].GuestRIP - GuestEntry : EntryPointTargets[i].GuestRIP;
+                const uint32_t Bucket = static_cast<uint32_t>(((Key * Mult) >> Shift) & Mask);
                 if (BucketToTarget[Bucket] >= 0) {
                   Collision = true;
                   break;
@@ -12064,6 +12069,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
         }
         Function.LocalGet(WasmActiveGuestRIPLocal);
+        if (RelativeTable) {
+          Function.I64ConstPcRel(GuestEntry, GuestEntry);
+          Function.I64Sub();
+        }
         if (ChosenMult != 1) {
           Function.I64Const(std::bit_cast<int64_t>(ChosenMult));
           Function.I64Mul();
@@ -12080,7 +12089,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         for (size_t t = 0; t < K; ++t) {
           Function.End();
           Function.LocalGet(WasmActiveGuestRIPLocal);
-          Function.NotePcRelDecline(static_cast<uint32_t>(WasmPcRelocDecline::IndirectEntryTable));
+          if (!RelativeTable) {
+            Function.NotePcRelDecline(static_cast<uint32_t>(WasmPcRelocDecline::IndirectEntryTable));
+          }
           Function.I64ConstPcRel(EntryPointTargets[t].GuestRIP, GuestEntry);
           Function.I64Ne();
           const uint32_t CurDepth = Function.CurrentControlDepth();

@@ -639,6 +639,10 @@ bool EmitIndirectEntryTableDispatch(LoweringContext& Context,
     }
   }
 
+  // PcFrameLocal is captured from the entry frame before any guest RIP changes.
+  // Hash offsets from that immutable base so relocation preserves buckets.
+  const bool RelativeTable = Context.SystemImports && Context.SystemImports->EnablePcRelocCapture &&
+                             Context.SystemImports->EnablePcFrame && !Context.SystemImports->EnablePcGlobal;
   size_t MinPow2 = 1;
   while (MinPow2 < K) {
     MinPow2 <<= 1;
@@ -662,7 +666,8 @@ bool EmitIndirectEntryTableDispatch(LoweringContext& Context,
           BucketToTarget.fill(-1);
           bool Collision = false;
           for (size_t i = 0; i < K; ++i) {
-            const uint32_t Bucket = static_cast<uint32_t>(((Targets[i].GuestRIP * Mult) >> Shift) & Mask);
+            const uint64_t Key = RelativeTable ? Targets[i].GuestRIP - Context.GuestEntry : Targets[i].GuestRIP;
+            const uint32_t Bucket = static_cast<uint32_t>(((Key * Mult) >> Shift) & Mask);
             if (BucketToTarget[Bucket] >= 0) {
               Collision = true;
               break;
@@ -704,6 +709,10 @@ bool EmitIndirectEntryTableDispatch(LoweringContext& Context,
   }
 
   Function.LocalGet(WasmScratchLocal1);
+  if (RelativeTable) {
+    Function.I64ConstPcRel(Context.GuestEntry, Context.GuestEntry);
+    Function.I64Sub();
+  }
   if (ChosenMult != 1) {
     Function.I64Const(std::bit_cast<int64_t>(ChosenMult));
     Function.I64Mul();
@@ -721,7 +730,9 @@ bool EmitIndirectEntryTableDispatch(LoweringContext& Context,
   for (size_t t = 0; t < K; ++t) {
     Function.End();
     Function.LocalGet(WasmScratchLocal1);
-    Function.NotePcRelDecline(static_cast<uint32_t>(WasmPcRelocDecline::IndirectEntryTable));
+    if (!RelativeTable) {
+      Function.NotePcRelDecline(static_cast<uint32_t>(WasmPcRelocDecline::IndirectEntryTable));
+    }
     Function.I64ConstPcRel(Targets[t].GuestRIP, Context.GuestEntry);
     Function.I64Ne();
     const uint32_t CurDepth = Function.CurrentControlDepth();
