@@ -272,7 +272,7 @@ function runPass(label, { useReuse, baseFlags, verify, cap, maxPerPass }) {
         }
       } catch (err) {
         ++traps;
-        console.log(`[Z3-W502-TRAP] label=${label} pass=${pass} i=${i} pc=0x${pc.toString(16)} size=${f.slice.length} elf=${f.label} vaddr=0x${f.vaddr.toString(16)} hex=${Buffer.from(f.slice.subarray(0, 32)).toString('hex')}`);
+        console.log(`[Z3-W502-TRAP] label=${label} pass=${pass} i=${i} pc=0x${pc.toString(16)} size=${f.slice.length} elf=${f.label} vaddr=0x${f.vaddr.toString(16)} hex=${Buffer.from(f.slice.subarray(0, 32)).toString('hex')} top=${String(err?.stack || err).split('\n').slice(0, 3).join(' | ')}`);
         if (!firstTrap) {
           firstTrap = { pass, i, pc: `0x${pc.toString(16)}`, size: f.slice.length, msg: String(err), stack: err?.stack };
         }

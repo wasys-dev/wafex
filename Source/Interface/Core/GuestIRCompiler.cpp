@@ -1224,6 +1224,27 @@ struct GuestIRCompiler::Impl {
           if (memory_snapshot() && Thread && Thread->CurrentFrame) {
             HitImports.NamedVectorConstants = Thread->CurrentFrame->Pointers.NamedVectorConstants;
           }
+          if (!ReusedView.PostRA()) {
+            const auto* H = ReusedView.GetHeader();
+            std::fprintf(
+                stderr,
+                "wafex-postra-diag: HIT pc=0x%llx p2=%u hits=%llu evict=%llu was_post_ra=%u ds=%zu ls=%zu dcap=%zu lcap=%zu csz=%zu doff=%zu loff=%zu hdr=%p hdr_op=%u hdr_postra=%u blk=%u orig_rip=0x%llx dec=%u cs_insns=%u\n",
+                static_cast<unsigned long long>(Region.EntryPC), SnapHasP2 ? 1U : 0U,
+                static_cast<unsigned long long>(g_snap_reuse.Hits),
+                static_cast<unsigned long long>(g_snap_reuse.Session->CacheStats().Evictions),
+                g_snap_reuse.Scratch.WasPostRA ? 1U : 0U,
+                g_snap_reuse.Scratch.DataSize, g_snap_reuse.Scratch.ListSize,
+                g_snap_reuse.Scratch.DataCapacity, g_snap_reuse.Scratch.ListCapacity,
+                g_snap_reuse.Scratch.CompactUsedBytes,
+                g_snap_reuse.Scratch.DataOffset, g_snap_reuse.Scratch.ListOffset,
+                static_cast<const void*>(H),
+                H ? static_cast<unsigned>(H->Header.Op) : 0U,
+                H ? static_cast<unsigned>(H->PostRA) : 0U,
+                H ? H->BlockCount : 0U,
+                static_cast<unsigned long long>(H ? H->OriginalRIP : 0ULL),
+                SnapMeta.DecodedInstructions, SnapMeta.CallSiteInsns);
+            std::fflush(stderr);
+          }
           OutCompilation = FEXCore::CPU::CompileWasm64IR(
               ReusedView, Region.EntryPC, false, std::nullopt, HitImports, FEXCore::IR::OpSize::i64Bit);
           if (!g_snap_reuse.Verify) {
@@ -1541,6 +1562,25 @@ struct GuestIRCompiler::Impl {
             }
           }
         }
+      }
+#endif
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+      if (!Generated.IRView || !Generated.IRView->PostRA()) {
+        const auto* H = Generated.IRView ? Generated.IRView->GetHeader() : nullptr;
+        std::fprintf(
+            stderr,
+            "wafex-postra-diag: MISS pc=0x%llx p2=%u hits=%llu evict=%llu verify_pend=%u has_view=%u hdr=%p hdr_op=%u hdr_postra=%u blk=%u orig_rip=0x%llx\n",
+            static_cast<unsigned long long>(Region.EntryPC), SnapHasP2 ? 1U : 0U,
+            static_cast<unsigned long long>(g_snap_reuse.Hits),
+            static_cast<unsigned long long>(g_snap_reuse.Session ? g_snap_reuse.Session->CacheStats().Evictions : 0ULL),
+            SnapReuseVerifyPending ? 1U : 0U,
+            Generated.IRView ? 1U : 0U,
+            static_cast<const void*>(H),
+            H ? static_cast<unsigned>(H->Header.Op) : 0U,
+            H ? static_cast<unsigned>(H->PostRA) : 0U,
+            H ? H->BlockCount : 0U,
+            static_cast<unsigned long long>(H ? H->OriginalRIP : 0ULL));
+        std::fflush(stderr);
       }
 #endif
       OutCompilation = FEXCore::CPU::CompileWasm64IR(
