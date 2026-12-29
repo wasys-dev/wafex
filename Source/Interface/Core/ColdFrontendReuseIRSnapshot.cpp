@@ -940,6 +940,8 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
     Rep.RejectReason = R;
     return Rep;
   };
+  const bool IsPostRA = IRView.PostRA();
+  bool SeenAnyEO = false;
 
   for (auto [BlockNode, BlockHeader] : IRView.GetBlocks()) {
     (void)BlockHeader;
@@ -963,10 +965,8 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
     uint32_t EntryRelCount = 0U;
     bool HasAnyConst = false;
     bool HasAnyEntryRel = false;
-    const bool IsPostRA = IRView.PostRA();
     // Swap-with-last keeps RegConsts holding ONLY live IsConst/IsEntryRel entries
     // (0-2 typical instead of saturating 32 dead slots — Z3 W484).
-    (void)IsPostRA;
     auto SetRegState = [&](uint32_t Off, bool IsConst, bool IsEntryRel) noexcept {
       if (!IsConst && !IsEntryRel) {
         if (RegConstCount == 0U) { return; }
@@ -1029,98 +1029,67 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
     auto IsGprClass = [](FEXCore::IR::RegClass C) noexcept -> bool {
       return C == FEXCore::IR::RegClass::GPRFixed || C == FEXCore::IR::RegClass::GPR;
     };
-    auto WrapperIsKnownConst = [&](FEXCore::IR::OrderedNodeWrapper W) noexcept -> bool {
-      const auto Ref = ChaseCopies(IRView, W);
-      if (Ref.IsInvalid()) {
-        return false;
-      }
+
+    // Single-pass Copy-chased ref classification (eliminates 2-3x redundant ChaseCopies — Z3 W485).
+    auto ClassifyRef = [&](FEXCore::IR::OrderedNodeWrapper Ref,
+                           bool& OutConst, bool& OutEntryRel,
+                           const FEXCore::IR::IROp_Header*& OutH) noexcept {
+      OutConst = false; OutEntryRel = false; OutH = nullptr;
+      if (Ref.IsInvalid()) { return; }
       if (Ref.IsImmediate()) {
-        if (IRView.PostRA()) {
+        if (IsPostRA && RegConstCount > 0U) {
           const auto P = FEXCore::IR::PhysicalRegister(Ref);
-          return IsGprClass(P.AsRegClass()) && IsRegKnownConst(PhysKey(P));
+          if (IsGprClass(P.AsRegClass())) {
+            const uint32_t K = PhysKey(P);
+            OutConst = IsRegKnownConst(K);
+            OutEntryRel = IsRegKnownEntryRel(K);
+          }
         }
-        return false;
+        return;
       }
       const auto* H = IRView.GetOp<FEXCore::IR::IROp_Header>(Ref);
-      if (!H) {
-        return false;
-      }
-      if (IsConstantOp(H->Op)) {
-        return true;
-      }
+      OutH = H;
+      if (!H) { return; }
+      if (IsConstantOp(H->Op)) { OutConst = true; return; }
+      if (IsEntrypointOffsetOp(H->Op)) { OutEntryRel = true; return; }
       if (H->Op == FEXCore::IR::IROps::OP_STOREREGISTER) {
         const auto* SR = IRView.GetOp<FEXCore::IR::IROp_StoreRegister>(Ref);
         if (SR) {
           const auto VRef = ChaseCopies(IRView, SR->Value);
           if (!VRef.IsInvalid() && !VRef.IsImmediate()) {
             const auto* VH = IRView.GetOp<FEXCore::IR::IROp_Header>(VRef);
-            if (VH && IsConstantOp(VH->Op)) {
-              return true;
-            }
-          } else if (VRef.IsImmediate() && IRView.PostRA()) {
+            if (VH && IsConstantOp(VH->Op)) { OutConst = true; return; }
+          } else if (VRef.IsImmediate() && IsPostRA && HasAnyConst) {
             const auto VP = FEXCore::IR::PhysicalRegister(VRef);
             if (IsGprClass(VP.AsRegClass()) && IsRegKnownConst(PhysKey(VP))) {
-              return true;
+              OutConst = true; return;
             }
           }
         }
       }
+      if (RegConstCount == 0U) { return; }
       if (H->Op == FEXCore::IR::IROps::OP_LOADREGISTER) {
         const auto* LR = IRView.GetOp<FEXCore::IR::IROp_LoadRegister>(Ref);
-        if (LR && IsRegKnownConst(
-                (static_cast<uint32_t>(LR->Class) << 8) | LR->Reg)) {
-          return true;
+        if (LR) {
+          const uint32_t K = (static_cast<uint32_t>(LR->Class) << 8) | LR->Reg;
+          OutConst = IsRegKnownConst(K); OutEntryRel = IsRegKnownEntryRel(K);
+          return;
         }
-      }
-      if (H->Op == FEXCore::IR::IROps::OP_LOADCONTEXT) {
+      } else if (H->Op == FEXCore::IR::IROps::OP_LOADCONTEXT) {
         const auto* LC = IRView.GetOp<FEXCore::IR::IROp_LoadContext>(Ref);
-        if (LC && IsRegKnownConst(0x10000U + LC->Offset)) {
-          return true;
+        if (LC) {
+          const uint32_t K = 0x10000U + LC->Offset;
+          OutConst = IsRegKnownConst(K); OutEntryRel = IsRegKnownEntryRel(K);
+          return;
         }
       }
-      if (IRView.PostRA()) {
+      if (IsPostRA) {
         const auto P = FEXCore::IR::PhysicalRegister(IRView.GetNode(Ref));
-        if (IsGprClass(P.AsRegClass()) && IsRegKnownConst(PhysKey(P))) {
-          return true;
+        if (IsGprClass(P.AsRegClass())) {
+          const uint32_t K = PhysKey(P);
+          OutConst = IsRegKnownConst(K); OutEntryRel = IsRegKnownEntryRel(K);
         }
       }
-      return false;
-    };
-    auto WrapperIsEntryRel = [&](FEXCore::IR::OrderedNodeWrapper W) noexcept -> bool {
-      const auto Ref = ChaseCopies(IRView, W);
-      if (Ref.IsInvalid()) {
-        return false;
-      }
-      if (Ref.IsImmediate()) {
-        if (!IRView.PostRA()) {
-          return false;
-        }
-        const auto P = FEXCore::IR::PhysicalRegister(Ref);
-        return IsGprClass(P.AsRegClass()) && IsRegKnownEntryRel(PhysKey(P));
-      }
-      const auto* H = IRView.GetOp<FEXCore::IR::IROp_Header>(Ref);
-      if (!H) {
-        return false;
-      }
-      if (IsEntrypointOffsetOp(H->Op)) {
-        return true;
-      }
-      if (H->Op == FEXCore::IR::IROps::OP_LOADREGISTER) {
-        const auto* LR = IRView.GetOp<FEXCore::IR::IROp_LoadRegister>(Ref);
-        return LR && IsRegKnownEntryRel(
-                         (static_cast<uint32_t>(LR->Class) << 8) | LR->Reg);
-      }
-      if (H->Op == FEXCore::IR::IROps::OP_LOADCONTEXT) {
-        const auto* LC = IRView.GetOp<FEXCore::IR::IROp_LoadContext>(Ref);
-        return LC && IsRegKnownEntryRel(0x10000U + LC->Offset);
-      }
-      if (IRView.PostRA()) {
-        const auto P = FEXCore::IR::PhysicalRegister(IRView.GetNode(Ref));
-        if (IsGprClass(P.AsRegClass()) && IsRegKnownEntryRel(PhysKey(P))) {
-          return true;
-        }
-      }
-      return false;
     };
 
     for (auto [Node, Op] : IRView.GetCode(BlockNode)) {
@@ -1128,244 +1097,207 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
         return Reject(FrontendPCRebindRejectReason::InvalidIR);
       }
       const auto O = Op->Op;
-      if (O == FEXCore::IR::IROps::OP_DUMMY) {
-        return Reject(FrontendPCRebindRejectReason::DummyOrUnsupportedOp);
-      }
-      if (O == FEXCore::IR::IROps::OP_PATCHABLEGUESTDATA ||
-          O == FEXCore::IR::IROps::OP_PATCHABLEGUESTRIP ||
-          O == FEXCore::IR::IROps::OP_PATCHABLEGUESTCRC) {
-        return Reject(FrontendPCRebindRejectReason::PatchableGuestOp);
-      }
-      if (O == FEXCore::IR::IROps::OP_BREAK) {
-        return Reject(FrontendPCRebindRejectReason::BreakOrFaultPC);
-      }
-      if (O == FEXCore::IR::IROps::OP_WASMSYSCALL) {
-        if (!Policy.AllowSyscall) {
+      switch (O) {
+        case FEXCore::IR::IROps::OP_DUMMY:
+          return Reject(FrontendPCRebindRejectReason::DummyOrUnsupportedOp);
+        case FEXCore::IR::IROps::OP_PATCHABLEGUESTDATA:
+        case FEXCore::IR::IROps::OP_PATCHABLEGUESTRIP:
+        case FEXCore::IR::IROps::OP_PATCHABLEGUESTCRC:
+          return Reject(FrontendPCRebindRejectReason::PatchableGuestOp);
+        case FEXCore::IR::IROps::OP_BREAK:
+          return Reject(FrontendPCRebindRejectReason::BreakOrFaultPC);
+        case FEXCore::IR::IROps::OP_WASMSYSCALL:
+          if (!Policy.AllowSyscall) {
+            return Reject(FrontendPCRebindRejectReason::SyscallOrThunk);
+          }
+          continue;
+        case FEXCore::IR::IROps::OP_SYSCALL:
+        case FEXCore::IR::IROps::OP_THUNK:
+        case FEXCore::IR::IROps::OP_CALLBACKRETURN:
+        case FEXCore::IR::IROps::OP_THREADREMOVECODEENTRY:
           return Reject(FrontendPCRebindRejectReason::SyscallOrThunk);
+        case FEXCore::IR::IROps::OP_VALIDATECODE:
+        case FEXCore::IR::IROps::OP_VALIDATECODEBYTES:
+          return Reject(FrontendPCRebindRejectReason::ValidateCodeBytes);
+        case FEXCore::IR::IROps::OP_ENTRYPOINTOFFSET:
+          SeenAnyEO = true;
+          ++Rep.NumEntrypointOffsets;
+          if (!Policy.AllowRipRelativeData && !Policy.AllowExact64Call) {
+            ++Rep.NumRipRelDataRefs;
+          }
+          if (IsPostRA) {
+            const auto P = FEXCore::IR::PhysicalRegister(Node);
+            if (IsGprClass(P.AsRegClass())) { SetRegState(PhysKey(P), false, true); }
+          }
+          continue;
+        case FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET:
+          SeenAnyEO = true;
+          ++Rep.NumInlineEntrypointOffsets;
+          ++InlineEODefs;
+          continue;
+        case FEXCore::IR::IROps::OP_COPY:
+          if (IsPostRA) {
+            const auto* CP = IRView.GetOp<FEXCore::IR::IROp_Copy>(Node);
+            const auto P = FEXCore::IR::PhysicalRegister(Node);
+            if (CP && IsGprClass(P.AsRegClass())) {
+              bool VC = false, VE = false; const FEXCore::IR::IROp_Header* VH = nullptr;
+              ClassifyRef(ChaseCopies(IRView, CP->Source), VC, VE, VH);
+              SetRegState(PhysKey(P), VC, VE);
+            }
+          }
+          continue;
+        case FEXCore::IR::IROps::OP_LOADREGISTER:
+          if (IsPostRA && RegConstCount > 0U) {
+            const auto* LR = IRView.GetOp<FEXCore::IR::IROp_LoadRegister>(Node);
+            const auto P = FEXCore::IR::PhysicalRegister(Node);
+            if (LR && IsGprClass(P.AsRegClass())) {
+              const uint32_t Key = (static_cast<uint32_t>(LR->Class) << 8) | LR->Reg;
+              SetRegState(PhysKey(P), IsRegKnownConst(Key), IsRegKnownEntryRel(Key));
+            }
+          }
+          continue;
+        case FEXCore::IR::IROps::OP_LOADCONTEXT:
+          if (IsPostRA && RegConstCount > 0U) {
+            const auto* LC = IRView.GetOp<FEXCore::IR::IROp_LoadContext>(Node);
+            const auto P = FEXCore::IR::PhysicalRegister(Node);
+            if (LC && IsGprClass(P.AsRegClass())) {
+              const uint32_t Key = 0x10000U + LC->Offset;
+              SetRegState(PhysKey(P), IsRegKnownConst(Key), IsRegKnownEntryRel(Key));
+            }
+          }
+          continue;
+        case FEXCore::IR::IROps::OP_STOREREGISTER: {
+          const auto* SR = IRView.GetOp<FEXCore::IR::IROp_StoreRegister>(Node);
+          if (SR) {
+            bool VC = false, VE = false; const FEXCore::IR::IROp_Header* VH = nullptr;
+            ClassifyRef(ChaseCopies(IRView, SR->Value), VC, VE, VH);
+            if (VH && IsEntrypointOffsetOp(VH->Op)) {
+              ++Rep.NumRipRelDataRefs;
+            }
+            if (IsPostRA) {
+              const auto Dest = FEXCore::IR::PhysicalRegister(Node);
+              if (IsGprClass(Dest.AsRegClass())) {
+                SetRegState(PhysKey(Dest), VC, VE);
+              }
+            }
+          }
+          continue;
         }
-        continue;
-      }
-      if (O == FEXCore::IR::IROps::OP_SYSCALL ||
-          O == FEXCore::IR::IROps::OP_THUNK ||
-          O == FEXCore::IR::IROps::OP_CALLBACKRETURN ||
-          O == FEXCore::IR::IROps::OP_THREADREMOVECODEENTRY) {
-        return Reject(FrontendPCRebindRejectReason::SyscallOrThunk);
-      }
-      if (O == FEXCore::IR::IROps::OP_VALIDATECODE ||
-          O == FEXCore::IR::IROps::OP_VALIDATECODEBYTES) {
-        return Reject(FrontendPCRebindRejectReason::ValidateCodeBytes);
-      }
-      if (O == FEXCore::IR::IROps::OP_ENTRYPOINTOFFSET) {
-        ++Rep.NumEntrypointOffsets;
-        // FEX GetRelocatedPC emits OP_ENTRYPOINTOFFSET for RIP-relative
-        // memory/data/LEA operands (and CallReturnAddress on call rel32).
-        if (!Policy.AllowRipRelativeData && !Policy.AllowExact64Call) {
-          ++Rep.NumRipRelDataRefs;
+        case FEXCore::IR::IROps::OP_STORECONTEXT: {
+          const auto* SC = IRView.GetOp<FEXCore::IR::IROp_StoreContext>(Node);
+          if (SC) {
+            bool VC = false, VE = false; const FEXCore::IR::IROp_Header* VH = nullptr;
+            ClassifyRef(ChaseCopies(IRView, SC->Value), VC, VE, VH);
+            if (VH && IsEntrypointOffsetOp(VH->Op)) {
+              ++Rep.NumRipRelDataRefs;
+            }
+            SetRegState(0x10000U + SC->Offset, VC, VE);
+          }
+          continue;
         }
-        if (IRView.PostRA()) {
-          const auto P = FEXCore::IR::PhysicalRegister(Node);
-          if (IsGprClass(P.AsRegClass())) { SetRegState(PhysKey(P), false, true); }
+        case FEXCore::IR::IROps::OP_EXITFUNCTION: {
+          const auto* Exit = IRView.GetOp<FEXCore::IR::IROp_ExitFunction>(Node);
+          if (!Exit || Exit->NewRIP.IsInvalid()) {
+            return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
+          }
+          if (Exit->PatchSiteAddress != 0 || Exit->PatchSiteSize != 0) {
+            return Reject(FrontendPCRebindRejectReason::PatchSiteNonZero);
+          }
+          const auto TargetRef = ChaseCopies(IRView, Exit->NewRIP);
+          if (Exit->Hint == FEXCore::IR::BranchHint::Call ||
+              !Exit->CallReturnAddress.IsInvalid() ||
+              !Exit->CallReturnBlock.IsInvalid()) {
+            ++Rep.NumCallExits;
+            if (!Policy.AllowExact64Call ||
+                Exit->Hint != FEXCore::IR::BranchHint::Call) {
+              return Reject(FrontendPCRebindRejectReason::CallExitDisallowed);
+            }
+            bool TgtConst = false, TgtEntryRel = false; const FEXCore::IR::IROp_Header* TgtH = nullptr;
+            ClassifyRef(TargetRef, TgtConst, TgtEntryRel, TgtH);
+            const auto RetR = ChaseCopies(IRView, Exit->CallReturnAddress);
+            bool RetConst = false, RetEntryRel = false; const FEXCore::IR::IROp_Header* RetH = nullptr;
+            if (!RetR.IsInvalid()) { ClassifyRef(RetR, RetConst, RetEntryRel, RetH); }
+            const bool TgtOk = TgtEntryRel || !TgtConst;
+            const bool RetBlockOk = Exit->CallReturnBlock.IsInvalid() || !RetR.IsInvalid();
+            const bool RetOk = RetR.IsInvalid() || RetEntryRel;
+            if (!TgtOk || !RetBlockOk || !RetOk) {
+              return Reject(FrontendPCRebindRejectReason::CallExitDisallowed);
+            }
+            if (TgtH && TgtH->Op == FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+              ++InlineEOExitUses;
+            }
+            if (RetH && RetH->Op == FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+              ++InlineEOExitUses;
+            }
+            if (TgtEntryRel) {
+              ++Rep.NumDirectExitTargets;
+            } else {
+              ++Rep.NumIndirectExits;
+            }
+            continue;
+          }
+          if (TargetRef.IsInvalid()) {
+            return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
+          }
+          bool TgtConst = false, TgtEntryRel = false; const FEXCore::IR::IROp_Header* TH = nullptr;
+          if (!TargetRef.IsImmediate()) {
+            TH = IRView.GetOp<FEXCore::IR::IROp_Header>(TargetRef);
+            if (!TH) {
+              return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
+            }
+            if (IsEntrypointOffsetOp(TH->Op)) {
+              if (TH->Op == FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+                ++InlineEOExitUses;
+              }
+              ++Rep.NumDirectExitTargets;
+              continue;
+            }
+          }
+          if (Exit->Hint == FEXCore::IR::BranchHint::Return) {
+            if (!TargetRef.IsImmediate() && (!TH || IsConstantOp(TH->Op))) {
+              return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
+            }
+            ++Rep.NumReturnExits;
+            continue;
+          }
+          ClassifyRef(TargetRef, TgtConst, TgtEntryRel, TH);
+          if (TgtConst) {
+            return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
+          }
+          if (Exit->Hint == FEXCore::IR::BranchHint::None) {
+            ++Rep.NumIndirectExits;
+          } else {
+            return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
+          }
+          continue;
         }
-        continue;
-      }
-      if (O == FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
-        ++Rep.NumInlineEntrypointOffsets;
-        ++InlineEODefs;
-        continue;
+        default:
+          break;
       }
       if (IsConstantOp(O)) {
-        // ZERO value-guessing: literal constants are ALWAYS kept verbatim.
         ++Rep.NumConstantsKeptVerbatim;
-        if (IRView.PostRA()) {
+        if (IsPostRA) {
           const auto P = FEXCore::IR::PhysicalRegister(Node);
           if (IsGprClass(P.AsRegClass())) { SetRegConst(PhysKey(P), true); }
         }
         continue;
       }
-      if (O == FEXCore::IR::IROps::OP_COPY) {
-        if (IRView.PostRA()) {
-          const auto* CP = IRView.GetOp<FEXCore::IR::IROp_Copy>(Node);
-          const auto P = FEXCore::IR::PhysicalRegister(Node);
-          if (CP && IsGprClass(P.AsRegClass())) {
-            SetRegState(PhysKey(P), WrapperIsKnownConst(CP->Source),
-                        WrapperIsEntryRel(CP->Source));
-          }
-        }
-        continue;
-      }
-      if (O == FEXCore::IR::IROps::OP_LOADREGISTER) {
-        if (IRView.PostRA()) {
-          const auto* LR = IRView.GetOp<FEXCore::IR::IROp_LoadRegister>(Node);
-          const auto P = FEXCore::IR::PhysicalRegister(Node);
-          if (LR && IsGprClass(P.AsRegClass())) {
-            const uint32_t Key =
-                (static_cast<uint32_t>(LR->Class) << 8) | LR->Reg;
-            SetRegState(PhysKey(P), IsRegKnownConst(Key), IsRegKnownEntryRel(Key));
-          }
-        }
-        continue;
-      }
-      if (O == FEXCore::IR::IROps::OP_LOADCONTEXT) {
-        if (IRView.PostRA()) {
-          const auto* LC = IRView.GetOp<FEXCore::IR::IROp_LoadContext>(Node);
-          const auto P = FEXCore::IR::PhysicalRegister(Node);
-          if (LC && IsGprClass(P.AsRegClass())) {
-            const uint32_t Key = 0x10000U + LC->Offset;
-            SetRegState(PhysKey(P), IsRegKnownConst(Key), IsRegKnownEntryRel(Key));
-          }
-        }
-        continue;
-      }
-      if (O == FEXCore::IR::IROps::OP_STOREREGISTER) {
-        const auto* SR = IRView.GetOp<FEXCore::IR::IROp_StoreRegister>(Node);
-        if (SR) {
-          const auto ValRef = ChaseCopies(IRView, SR->Value);
-          if (!ValRef.IsInvalid() && !ValRef.IsImmediate()) {
-            const auto* VH = IRView.GetOp<FEXCore::IR::IROp_Header>(ValRef);
-            if (VH && IsEntrypointOffsetOp(VH->Op)) {
+      // Fast-skip per-arg EO chase whenever no EntrypointOffset has been defined yet (Z3 W485).
+      if (SeenAnyEO) {
+        const uint8_t NumArgs = FEXCore::IR::GetRAArgs(O);
+        for (uint8_t A = 0U; A < NumArgs; ++A) {
+          const auto ArgW = Op->Args[A];
+          if (ArgW.IsInvalid() || ArgW.IsImmediate()) { continue; }
+          const auto ArgRef = ChaseCopies(IRView, ArgW);
+          if (!ArgRef.IsInvalid() && !ArgRef.IsImmediate()) {
+            const auto* AH = IRView.GetOp<FEXCore::IR::IROp_Header>(ArgRef);
+            if (AH && IsEntrypointOffsetOp(AH->Op)) {
               ++Rep.NumRipRelDataRefs;
             }
           }
-          if (IRView.PostRA()) {
-            const auto Dest = FEXCore::IR::PhysicalRegister(Node);
-            if (IsGprClass(Dest.AsRegClass())) {
-              SetRegState(PhysKey(Dest), WrapperIsKnownConst(SR->Value),
-                          WrapperIsEntryRel(SR->Value));
-            }
-          }
-        }
-        continue;
-      }
-      if (O == FEXCore::IR::IROps::OP_STORECONTEXT) {
-        const auto* SC = IRView.GetOp<FEXCore::IR::IROp_StoreContext>(Node);
-        if (SC) {
-          const auto ValRef = ChaseCopies(IRView, SC->Value);
-          if (!ValRef.IsInvalid() && !ValRef.IsImmediate()) {
-            const auto* VH = IRView.GetOp<FEXCore::IR::IROp_Header>(ValRef);
-            if (VH && IsEntrypointOffsetOp(VH->Op)) {
-              ++Rep.NumRipRelDataRefs;
-            }
-          }
-          SetRegState(0x10000U + SC->Offset, WrapperIsKnownConst(SC->Value),
-                      WrapperIsEntryRel(SC->Value));
-        }
-        continue;
-      }
-      if (O == FEXCore::IR::IROps::OP_EXITFUNCTION) {
-        const auto* Exit = IRView.GetOp<FEXCore::IR::IROp_ExitFunction>(Node);
-        if (!Exit || Exit->NewRIP.IsInvalid()) {
-          return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
-        }
-        if (Exit->PatchSiteAddress != 0 || Exit->PatchSiteSize != 0) {
-          return Reject(FrontendPCRebindRejectReason::PatchSiteNonZero);
-        }
-        if (Exit->Hint == FEXCore::IR::BranchHint::Call ||
-            !Exit->CallReturnAddress.IsInvalid() ||
-            !Exit->CallReturnBlock.IsInvalid()) {
-          ++Rep.NumCallExits;
-          if (!Policy.AllowExact64Call ||
-              Exit->Hint != FEXCore::IR::BranchHint::Call) {
-            return Reject(FrontendPCRebindRejectReason::CallExitDisallowed);
-          }
-          // Exact 64->64 MultiBlockJIT CALL allowed ONLY when:
-          //  - target is structurally Entry-relative (direct call rel32), OR
-          //  - target is dynamically loaded / non-constant (-fno-plt / vtable
-          //    indirect call),
-          //  AND any CallReturnBlock carries a CallReturnAddress (mirrors Wasm64
-          //    BranchOps invariant; CallReturnBlock is an internal IR node ID),
-          //  AND optional CallReturnAddress is structurally Entry-relative.
-          // Constant-proven targets (e.g. movabs rax, imm; call rax) are
-          // ALWAYS rejected!
-          const auto TgtR = ChaseCopies(IRView, Exit->NewRIP);
-          const auto RetR = ChaseCopies(IRView, Exit->CallReturnAddress);
-          const bool TgtEntryRel = WrapperIsEntryRel(Exit->NewRIP);
-          const bool TgtConst = WrapperIsKnownConst(Exit->NewRIP);
-          const bool TgtOk = TgtEntryRel || !TgtConst;
-          const bool RetBlockOk =
-              Exit->CallReturnBlock.IsInvalid() || !RetR.IsInvalid();
-          const bool RetOk =
-              RetR.IsInvalid() || WrapperIsEntryRel(Exit->CallReturnAddress);
-          if (!TgtOk || !RetBlockOk || !RetOk) {
-            return Reject(FrontendPCRebindRejectReason::CallExitDisallowed);
-          }
-          if (!TgtR.IsInvalid() && !TgtR.IsImmediate()) {
-            const auto* TgtH = IRView.GetOp<FEXCore::IR::IROp_Header>(TgtR);
-            if (TgtH && TgtH->Op == FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
-              ++InlineEOExitUses;
-            }
-          }
-          if (!RetR.IsInvalid() && !RetR.IsImmediate()) {
-            const auto* RetH = IRView.GetOp<FEXCore::IR::IROp_Header>(RetR);
-            if (RetH && RetH->Op == FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
-              ++InlineEOExitUses;
-            }
-          }
-          if (TgtEntryRel) {
-            ++Rep.NumDirectExitTargets;
-          } else {
-            ++Rep.NumIndirectExits;
-          }
-          continue;
-        }
-        const auto TargetRef = ChaseCopies(IRView, Exit->NewRIP);
-        if (TargetRef.IsInvalid()) {
-          return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
-        }
-        if (!TargetRef.IsImmediate()) {
-          const auto* TH = IRView.GetOp<FEXCore::IR::IROp_Header>(TargetRef);
-          if (!TH) {
-            return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
-          }
-          if (IsEntrypointOffsetOp(TH->Op)) {
-            if (TH->Op == FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
-              ++InlineEOExitUses;
-            }
-            ++Rep.NumDirectExitTargets;
-            continue;
-          }
-        }
-        // A real x86 `ret` (BranchHint::Return) pops its target from guest stack
-        // memory [rsp]. In Post-RA IR, PhysicalRegister(Node) returns Invalid
-        // for LoadMem, so an earlier OP_CONSTANT (e.g. `movl $1, (%rdx); ret`)
-        // that shared the same physical register ID leaves a stale IsConst bit
-        // in RegConsts (Z3 W450: 14/14 real-ELF ExitTargetUnproven rejects).
-        // Still fail closed if `ret`'s target chases directly to a constant op.
-        if (Exit->Hint == FEXCore::IR::BranchHint::Return) {
-          if (!TargetRef.IsImmediate()) {
-            const auto* TH = IRView.GetOp<FEXCore::IR::IROp_Header>(TargetRef);
-            if (!TH || IsConstantOp(TH->Op)) {
-              return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
-            }
-          }
-          ++Rep.NumReturnExits;
-          continue;
-        }
-        // Fail closed on ANY constant-proven exit target (e.g., movabs rax, imm; jmp rax).
-        if (WrapperIsKnownConst(Exit->NewRIP)) {
-          return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
-        }
-        if (Exit->Hint == FEXCore::IR::BranchHint::None) {
-          ++Rep.NumIndirectExits;
-        } else {
-          return Reject(FrontendPCRebindRejectReason::ExitTargetUnproven);
-        }
-        continue;
-      }
-
-      // Any non-ExitFunction / non-Copy op consuming EntrypointOffset is a
-      // RIP-relative data/code address computation (e.g. mov [rip+disp], lea [rip+disp]).
-      const uint8_t NumArgs = FEXCore::IR::GetRAArgs(O);
-      for (uint8_t A = 0U; A < NumArgs; ++A) {
-        const auto ArgRef = ChaseCopies(IRView, Op->Args[A]);
-        if (!ArgRef.IsInvalid() && !ArgRef.IsImmediate()) {
-          const auto* AH = IRView.GetOp<FEXCore::IR::IROp_Header>(ArgRef);
-          if (AH && IsEntrypointOffsetOp(AH->Op)) {
-            ++Rep.NumRipRelDataRefs;
-          }
         }
       }
-      // Kill any prior constant tracking on the destination register.
-      if (IRView.PostRA()) {
+      if (IsPostRA && RegConstCount > 0U) {
         const auto P = FEXCore::IR::PhysicalRegister(Node);
         if (IsGprClass(P.AsRegClass())) {
           SetRegConst(PhysKey(P), false);
@@ -7406,8 +7338,12 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
       }
       AlignD = SBase + DataOff;
       AlignL = SBase + ListOff;
-      std::memcpy(AlignD, RawD, EH.DataSize);
-      std::memcpy(AlignL, RawL, EH.ListSize);
+      if (AlignUp16(EH.DataSize) == EH.DataSize) {
+        std::memcpy(AlignD, RawD, static_cast<size_t>(EH.DataSize) + static_cast<size_t>(EH.ListSize));
+      } else {
+        std::memcpy(AlignD, RawD, EH.DataSize);
+        std::memcpy(AlignL, RawL, EH.ListSize);
+      }
     } else {
       if ((reinterpret_cast<uintptr_t>(RawD) % alignof(FEXCore::IR::IROp_Header)) == 0U) {
         AlignD = const_cast<uint8_t*>(RawD);

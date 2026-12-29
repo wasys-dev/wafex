@@ -10795,7 +10795,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     if (Blocks.size() >= 16 && GuestMemOpCount >= 32) {
       const uint32_t N = static_cast<uint32_t>(Blocks.size());
       struct SccScratch {
-        fextl::vector<fextl::vector<uint32_t>> RevSuccs;
+        // Z2 W567: Flat CSR reverse CFG (eliminates per-block heap vectors in Kosaraju SCC).
+        fextl::vector<uint32_t> RevSuccOff;
+        fextl::vector<uint32_t> RevSuccCursor;
+        fextl::vector<uint32_t> RevSuccData;
         fextl::vector<uint8_t> Visited;
         fextl::vector<uint32_t> Order;
         fextl::vector<std::pair<uint32_t, uint32_t>> Stack;
@@ -10804,16 +10807,22 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         fextl::vector<uint32_t> Work;
       };
       thread_local SccScratch Scratch;
-      auto& RevSuccs = Scratch.RevSuccs;
-      if (RevSuccs.size() < N) {
-        RevSuccs.resize(N);
+      auto& RevSuccOff = Scratch.RevSuccOff;
+      auto& RevSuccCursor = Scratch.RevSuccCursor;
+      auto& RevSuccData = Scratch.RevSuccData;
+      RevSuccOff.assign(N + 1u, 0u);
+      const size_t EdgeCount = ForwardSuccData.size();
+      for (size_t SI = 0; SI < EdgeCount; ++SI) {
+        ++RevSuccOff[ForwardSuccData[SI] + 1u];
       }
       for (uint32_t U = 0; U < N; ++U) {
-        RevSuccs[U].clear();
+        RevSuccOff[U + 1u] += RevSuccOff[U];
       }
+      RevSuccData.resize(EdgeCount);
+      RevSuccCursor.assign(RevSuccOff.begin(), RevSuccOff.begin() + N);
       for (uint32_t U = 0; U < N; ++U) {
         for (uint32_t SI = ForwardSuccOff[U], SE = ForwardSuccOff[U + 1u]; SI < SE; ++SI) {
-          RevSuccs[ForwardSuccData[SI]].push_back(U);
+          RevSuccData[RevSuccCursor[ForwardSuccData[SI]]++] = U;
         }
       }
       auto& Visited = Scratch.Visited;
@@ -10866,7 +10875,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           const uint32_t U = Work.back();
           Work.pop_back();
           ++Size;
-          for (uint32_t V : RevSuccs[U]) {
+          for (uint32_t RI = RevSuccOff[U], RE = RevSuccOff[U + 1u]; RI < RE; ++RI) {
+            const uint32_t V = RevSuccData[RI];
             if (Comp[V] < 0) {
               Comp[V] = Cid;
               Work.push_back(V);
