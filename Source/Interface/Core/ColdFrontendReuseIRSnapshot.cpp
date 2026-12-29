@@ -4234,6 +4234,134 @@ uint64_t HashParallel4Bytes64(const uint8_t* Data, size_t Size) noexcept {
   return H;
 }
 
+// Streaming 100% bit-identical producer for HashParallel4Bytes64 (Z3 W494).
+// Eliminates the second 10.9 MiB DRAM read pass in RawFast export!
+struct ParallelHash4Streamer {
+  static constexpr uint64_t kSeed0 = 0x9e3779b97f4a7c15ULL;
+  static constexpr uint64_t kSeed1 = 0xbf58476d1ce4e5b9ULL;
+  static constexpr uint64_t kSeed2 = 0x94d049bb133111ebULL;
+  static constexpr uint64_t kSeed3 = 0x517cc1b727220a95ULL;
+  static constexpr uint64_t kMul0  = 0x9e3779b97f4a7c55ULL;
+  static constexpr uint64_t kMul1  = 0xff51afd7ed558ccdULL;
+  static constexpr uint64_t kMul2  = 0xc4ceb9fe1a85ec53ULL;
+  static constexpr uint64_t kMul3  = 0xd6e8feb86659fd93ULL;
+  static constexpr uint64_t RotL(uint64_t X, unsigned S) noexcept {
+    return (X << S) | (X >> (64U - S));
+  }
+  uint64_t H0 {0}, H1 {0}, H2 {0}, H3 {0};
+  uint8_t Buf[32] {};
+  size_t BufLen {0};
+
+  explicit ParallelHash4Streamer(size_t TotalSize) noexcept
+      : H0(kSeed0 ^ static_cast<uint64_t>(TotalSize)),
+        H1(kSeed1 + static_cast<uint64_t>(TotalSize)),
+        H2(kSeed2 ^ (static_cast<uint64_t>(TotalSize) * kMul0)),
+        H3(kSeed3 - static_cast<uint64_t>(TotalSize)) {}
+
+  void Step32(const uint8_t* P) noexcept {
+    uint64_t W0 = 0ULL, W1 = 0ULL, W2 = 0ULL, W3 = 0ULL;
+    std::memcpy(&W0, P, 8U);
+    std::memcpy(&W1, P + 8U, 8U);
+    std::memcpy(&W2, P + 16U, 8U);
+    std::memcpy(&W3, P + 24U, 8U);
+    H0 = (RotL(H0, 23U) ^ W0) * kMul0;
+    H1 = (RotL(H1, 29U) ^ W1) * kMul1;
+    H2 = (RotL(H2, 31U) ^ W2) * kMul2;
+    H3 = (RotL(H3, 37U) ^ W3) * kMul3;
+  }
+
+  void UpdateOnly(const uint8_t* Src, size_t Len) noexcept {
+    if (Len == 0U) {
+      return;
+    }
+    size_t Off = 0U;
+    if (BufLen > 0U) {
+      const size_t Need = 32U - BufLen;
+      const size_t Take = (Len < Need) ? Len : Need;
+      std::memcpy(Buf + BufLen, Src, Take);
+      BufLen += Take;
+      Off += Take;
+      if (BufLen == 32U) {
+        Step32(Buf);
+        BufLen = 0U;
+      }
+    }
+    while (Off + 32U <= Len) {
+      Step32(Src + Off);
+      Off += 32U;
+    }
+    if (Off < Len) {
+      std::memcpy(Buf, Src + Off, Len - Off);
+      BufLen = Len - Off;
+    }
+  }
+
+  void CopyAndUpdate(uint8_t* Dst, const uint8_t* Src, size_t Len) noexcept {
+    if (Len == 0U) {
+      return;
+    }
+    size_t Off = 0U;
+    if (BufLen > 0U) {
+      const size_t Need = 32U - BufLen;
+      const size_t Take = (Len < Need) ? Len : Need;
+      std::memcpy(Dst, Src, Take);
+      std::memcpy(Buf + BufLen, Src, Take);
+      BufLen += Take;
+      Off += Take;
+      if (BufLen == 32U) {
+        Step32(Buf);
+        BufLen = 0U;
+      }
+    }
+    while (Off + 32U <= Len) {
+      uint64_t W0 = 0ULL, W1 = 0ULL, W2 = 0ULL, W3 = 0ULL;
+      std::memcpy(&W0, Src + Off, 8U);
+      std::memcpy(&W1, Src + Off + 8U, 8U);
+      std::memcpy(&W2, Src + Off + 16U, 8U);
+      std::memcpy(&W3, Src + Off + 24U, 8U);
+      std::memcpy(Dst + Off, &W0, 8U);
+      std::memcpy(Dst + Off + 8U, &W1, 8U);
+      std::memcpy(Dst + Off + 16U, &W2, 8U);
+      std::memcpy(Dst + Off + 24U, &W3, 8U);
+      H0 = (RotL(H0, 23U) ^ W0) * kMul0;
+      H1 = (RotL(H1, 29U) ^ W1) * kMul1;
+      H2 = (RotL(H2, 31U) ^ W2) * kMul2;
+      H3 = (RotL(H3, 37U) ^ W3) * kMul3;
+      Off += 32U;
+    }
+    if (Off < Len) {
+      const size_t Rem = Len - Off;
+      std::memcpy(Dst + Off, Src + Off, Rem);
+      std::memcpy(Buf, Src + Off, Rem);
+      BufLen = Rem;
+    }
+  }
+
+  [[nodiscard]] uint64_t Finalize() noexcept {
+    const uint8_t* P = Buf;
+    size_t Rem = BufLen;
+    while (Rem >= 8U) {
+      uint64_t W = 0ULL;
+      std::memcpy(&W, P, 8U);
+      H0 = (RotL(H0, 23U) ^ W) * kMul0;
+      P += 8U;
+      Rem -= 8U;
+    }
+    if (Rem > 0U) {
+      uint64_t Tail = 0ULL;
+      std::memcpy(&Tail, P, Rem);
+      H1 = (RotL(H1, 29U) ^ (Tail + kSeed0)) * kMul1;
+    }
+    uint64_t H = H0 ^ RotL(H1, 17U) ^ RotL(H2, 31U) ^ RotL(H3, 43U);
+    H ^= H >> 33;
+    H *= kMul1;
+    H ^= H >> 33;
+    H *= kMul2;
+    H ^= H >> 33;
+    return H;
+  }
+};
+
 size_t CompressLZ77Raw(const uint8_t* Src, size_t SrcLen, uint8_t* OutBuf) noexcept {
   // Fast MIT-clean byte-oriented LZ77: 2-way 8K hash table with base-offset
   // generation stamping (eliminates 64 KiB memset per call — Z3 W458),
@@ -6691,31 +6819,9 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
   constexpr size_t kSecHdrBytes = 32U; // 7x uint32_t + IRMode + pad[3].
   if (ExportWireMode_ == ExportWireMode::RawFast) {
     auto TEG0 = std::chrono::steady_clock::now();
-    OutBlob.resize(sizeof(PortableBatchHeader) + kSecHdrBytes + BlobCompBytes + HdrCompBytes + IRRawBytes);
+    const size_t PayloadBytes = kSecHdrBytes + BlobCompBytes + HdrCompBytes + IRRawBytes;
+    OutBlob.resize(sizeof(PortableBatchHeader) + PayloadBytes);
     uint8_t* BasePtr = OutBlob.data() + sizeof(PortableBatchHeader);
-    uint8_t* OutPtr = BasePtr + kSecHdrBytes;
-    std::memcpy(OutPtr, BlobCompPtr, BlobCompBytes); OutPtr += BlobCompBytes;
-    std::memcpy(OutPtr, HdrCompPtr, HdrCompBytes); OutPtr += HdrCompBytes;
-    for (const auto& ER : Entries) {
-      const auto& S = Slots_[ER.SlotIdx].Data.Snapshot;
-      if (ER.IRIsLZ) {
-        std::memcpy(OutPtr, S.CompactStorage.get() + S.DataOffset, ER.IRWireLen);
-        OutPtr += ER.IRWireLen;
-      } else {
-        const uint8_t* DPtr = S.DataPtr();
-        const uint8_t* LPtr = S.ListPtr();
-        if (LPtr == DPtr + S.DataSize) {
-          const size_t Tot = S.DataSize + S.ListSize;
-          std::memcpy(OutPtr, DPtr, Tot);
-          OutPtr += Tot;
-        } else {
-          std::memcpy(OutPtr, DPtr, S.DataSize); OutPtr += S.DataSize;
-          std::memcpy(OutPtr, LPtr, S.ListSize); OutPtr += S.ListSize;
-        }
-      }
-    }
-    LastExportAudit_.IRGatherMs =
-        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TEG0).count() / 1e6;
     const uint32_t BCount32 = static_cast<uint32_t>(WireBlobs.size());
     const uint32_t BRaw32 = static_cast<uint32_t>(BlobRawBytes);
     const uint32_t BComp32 = static_cast<uint32_t>(BlobCompBytes);
@@ -6731,14 +6837,41 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
     std::memcpy(BasePtr + 20U, &IRRaw32, 4U);
     std::memcpy(BasePtr + 24U, &IRComp32, 4U);
     BasePtr[28] = 0U; BasePtr[29] = 0U; BasePtr[30] = 0U; BasePtr[31] = 0U;
+    // Fused single-pass copy + streaming kPortableFlagParallelHash4 (eliminates
+    // the second 10.9 MiB DRAM read pass — 100% bit-identical Checksum64, Z3 W494).
+    ParallelHash4Streamer HS(PayloadBytes);
+    HS.UpdateOnly(BasePtr, kSecHdrBytes);
+    uint8_t* OutPtr = BasePtr + kSecHdrBytes;
+    HS.CopyAndUpdate(OutPtr, BlobCompPtr, BlobCompBytes); OutPtr += BlobCompBytes;
+    HS.CopyAndUpdate(OutPtr, HdrCompPtr, HdrCompBytes); OutPtr += HdrCompBytes;
+    for (const auto& ER : Entries) {
+      const auto& S = Slots_[ER.SlotIdx].Data.Snapshot;
+      if (ER.IRIsLZ) {
+        HS.CopyAndUpdate(OutPtr, S.CompactStorage.get() + S.DataOffset, ER.IRWireLen);
+        OutPtr += ER.IRWireLen;
+      } else {
+        const uint8_t* DPtr = S.DataPtr();
+        const uint8_t* LPtr = S.ListPtr();
+        if (LPtr == DPtr + S.DataSize) {
+          const size_t Tot = S.DataSize + S.ListSize;
+          HS.CopyAndUpdate(OutPtr, DPtr, Tot);
+          OutPtr += Tot;
+        } else {
+          HS.CopyAndUpdate(OutPtr, DPtr, S.DataSize); OutPtr += S.DataSize;
+          HS.CopyAndUpdate(OutPtr, LPtr, S.ListSize); OutPtr += S.ListSize;
+        }
+      }
+    }
+    LastExportAudit_.IRGatherMs =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TEG0).count() / 1e6;
+    auto TEChk0 = std::chrono::steady_clock::now();
     PortableBatchHeader BH {};
     BH.Magic = kPortableBatchMagic;
     BH.Version = kPortableBatchVersion;
     BH.EntryCount = static_cast<uint32_t>(Entries.size());
     BH.Flags = kPortableFlagBlobPoolLZ | kPortableFlagParallelHash4;
-    BH.TotalBytes = static_cast<uint64_t>(OutBlob.size() - sizeof(PortableBatchHeader));
-    auto TEChk0 = std::chrono::steady_clock::now();
-    BH.Checksum64 = HashParallel4Bytes64(BasePtr, static_cast<size_t>(BH.TotalBytes));
+    BH.TotalBytes = static_cast<uint64_t>(PayloadBytes);
+    BH.Checksum64 = HS.Finalize();
     LastExportAudit_.ChecksumMs =
         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TEChk0).count() / 1e6;
     std::memcpy(OutBlob.data(), &BH, sizeof(BH));
