@@ -544,6 +544,7 @@ jobs:
           node test/frame-entry-sb3.mjs "$RUNNER_TEMP/cir-compiler.wasm"
           node test/frame-entry-relative-table.mjs "$RUNNER_TEMP/cir-compiler.wasm"
           node test/frame-tail-target.mjs "$RUNNER_TEMP/cir-compiler.wasm"
+          node test/frame-tail-mru.mjs "$RUNNER_TEMP/cir-compiler.wasm"
           node test/cir-wasm/run-flags.mjs "$RUNNER_TEMP/cir-compiler.wasm" \
             "$RUNNER_TEMP/cir-execute.wasm" | tee "$RUNNER_TEMP/checks/cold-flags.log"
           node test/cir-wasm/bench.mjs "$RUNNER_TEMP/cir-compiler.wasm" \

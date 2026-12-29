@@ -5397,6 +5397,79 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         }
         Function.End();
       }
+      // Frame-bound modules cannot use private mutable globals. Probe the
+      // existing per-vCPU cache's two recent entries before the shared
+      // hash/probe helper. Keep the full epoch and binding checks: the
+      // entries contain absolute PCs and table slots, not module constants.
+      const bool UseFrameTailMru = SystemImports->EnablePcFrame && Pure64Bit && PrivateGlobalMIC == nullptr;
+      if (UseFrameTailMru) {
+        constexpr uint32_t Mru0 = offsetof(WasmTailCache, LastEntry0);
+        constexpr uint32_t Mru1 = offsetof(WasmTailCache, LastEntry1);
+        constexpr uint32_t KeyOff = offsetof(WasmTailCacheEntry, GuestRIP);
+        constexpr uint32_t SlotOff = offsetof(WasmTailCacheEntry, Slot);
+        // This hoisted path precedes the inline probe's pointer load.
+        // Snapshot the active binding here, including its nullable state.
+        Function.I64Const(0);
+        Function.LocalSet(CurEpLocal);
+        Require(Function.Block(), "Wasm64 frame tail MRU miss");
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load(TailCachePtrOffset), "Wasm64 frame tail cache pointer");
+        Function.LocalTee(SlotTmpLocal);
+        Function.I64Eqz();
+        Require(Function.BrIf(0), "Wasm64 frame tail null cache pointer");
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load(GlobalTailEpochPtrOffset), "Wasm64 frame tail epoch pointer");
+        Function.LocalTee(WasmScratchLocal2);
+        Function.I64Eqz();
+        Require(Function.BrIf(0), "Wasm64 frame tail null epoch pointer");
+        Function.LocalGet(WasmScratchLocal2);
+        Require(Function.I64Load(0), "Wasm64 frame tail epoch");
+        Function.LocalTee(CurEpLocal);
+        Function.I32WrapI64();
+        Function.I32Eqz();
+        Require(Function.BrIf(0), "Wasm64 frame tail zero epoch");
+        Function.LocalGet(SlotTmpLocal);
+        Require(Function.I64Load(offsetof(WasmTailCache, LocalEpoch)), "Wasm64 frame tail local epoch");
+        Function.LocalGet(CurEpLocal);
+        Function.I64Ne();
+        Require(Function.BrIf(0), "Wasm64 frame tail stale local epoch");
+
+        auto EmitFrameMruWay = [&](uint32_t Entry) {
+          Require(Function.Block(), "Wasm64 frame tail MRU way miss");
+          Function.LocalGet(SlotTmpLocal);
+          Require(Function.I64Load(Entry + KeyOff), "Wasm64 frame tail MRU key");
+          Function.LocalGet(WasmScratchLocal1);
+          Function.I64Ne();
+          Require(Function.BrIf(0), "Wasm64 frame tail MRU key mismatch");
+          Function.LocalGet(SlotTmpLocal);
+          Require(Function.I64Load(Entry + SlotOff), "Wasm64 frame tail MRU slot and epoch");
+          Function.LocalTee(WasmScratchLocal0);
+          Function.I64Const(32);
+          Function.I64ShrU();
+          Function.LocalGet(CurEpLocal);
+          Function.I32WrapI64();
+          Function.I64ExtendI32U();
+          Function.I64Ne();
+          Require(Function.BrIf(0), "Wasm64 frame tail MRU epoch mismatch");
+          Function.LocalGet(WasmScratchLocal0);
+          Function.I32WrapI64();
+          Function.I32Eqz();
+          Require(Function.BrIf(0), "Wasm64 frame tail MRU empty slot");
+          Function.LocalGet(WasmStateParameter);
+          Function.LocalGet(WasmScratchLocal0);
+          Function.I32WrapI64();
+          if (SystemImports->UseMem32Table32) {
+            EmitReturnCallIndirectI32Slot();
+          } else {
+            Function.I64ExtendI32U();
+            Function.ReturnCallIndirect(*SystemImports->TailBlockType);
+          }
+          Function.End();
+        };
+        EmitFrameMruWay(Mru0);
+        EmitFrameMruWay(Mru1);
+        Function.End();
+      }
       // Hoisted shared TailProbeHelper: preserves return_call_indirect in caller.
       const bool TailProbeI32 = SystemImports->UseMem32Table32;
       Function.LocalGet(WasmStateParameter);
@@ -5410,6 +5483,125 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         Function.I32Eqz();
       }
       Function.If();
+      if (UseFrameTailMru) {
+        // A helper may call out. Recheck its binding and full epoch, and
+        // require the returned slot to be present in the matching L2 set
+        // before publishing a recent entry. Otherwise leave the cache alone.
+        constexpr uint32_t Mru0 = offsetof(WasmTailCache, LastEntry0);
+        constexpr uint32_t Mru1 = offsetof(WasmTailCache, LastEntry1);
+        constexpr uint32_t KeyOff = offsetof(WasmTailCacheEntry, GuestRIP);
+        constexpr uint32_t SlotOff = offsetof(WasmTailCacheEntry, Slot);
+        constexpr uint32_t EpochOff = offsetof(WasmTailCacheEntry, Epoch);
+        constexpr uint32_t Entries = offsetof(WasmTailCache, Entries);
+        Require(Function.Block(), "Wasm64 frame tail MRU refill");
+        Function.LocalGet(CurEpLocal);
+        Function.I32WrapI64();
+        Function.I32Eqz();
+        Require(Function.BrIf(0), "Wasm64 frame tail MRU refill zero epoch");
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load(GlobalTailEpochPtrOffset), "Wasm64 frame tail refill epoch pointer");
+        Function.LocalGet(WasmScratchLocal2);
+        Function.I64Ne();
+        Require(Function.BrIf(0), "Wasm64 frame tail refill epoch pointer changed");
+        Function.LocalGet(WasmScratchLocal2);
+        Require(Function.I64Load(0), "Wasm64 frame tail refill epoch");
+        Function.LocalGet(CurEpLocal);
+        Function.I64Ne();
+        Require(Function.BrIf(0), "Wasm64 frame tail refill epoch changed");
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load(TailCachePtrOffset), "Wasm64 frame tail refill cache pointer");
+        Function.LocalGet(SlotTmpLocal);
+        Function.I64Ne();
+        Require(Function.BrIf(0), "Wasm64 frame tail refill cache changed");
+        Function.LocalGet(SlotTmpLocal);
+        Require(Function.I64Load(offsetof(WasmTailCache, LocalEpoch)), "Wasm64 frame tail refill local epoch");
+        Function.LocalGet(CurEpLocal);
+        Function.I64Ne();
+        Require(Function.BrIf(0), "Wasm64 frame tail refill stale local epoch");
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load(RipOffset), "Wasm64 frame tail refill RIP");
+        Function.LocalGet(WasmScratchLocal1);
+        Function.I64Ne();
+        Require(Function.BrIf(0), "Wasm64 frame tail refill RIP changed");
+
+        EmitTailCacheSetByteOffset(Function, WasmScratchLocal1);
+        Function.LocalGet(SlotTmpLocal);
+        Function.I64Add();
+        Function.LocalSet(WasmScratchLocal2);
+        auto EmitMatchingEntry = [&](uint32_t Entry) {
+          Function.LocalGet(WasmScratchLocal2);
+          Require(Function.I64Load(Entry + KeyOff), "Wasm64 frame tail refill key");
+          Function.LocalGet(WasmScratchLocal1);
+          Function.I64Eq();
+          Function.LocalGet(WasmScratchLocal2);
+          Require(Function.I32Load(Entry + SlotOff), "Wasm64 frame tail refill slot");
+          if (TailProbeI32) {
+            Function.LocalGet(WasmNZCVLocal);
+          } else {
+            Function.LocalGet(WasmScratchLocal0);
+            Function.I32WrapI64();
+          }
+          Function.I32Eq();
+          Function.I32And();
+          Function.LocalGet(WasmScratchLocal2);
+          Require(Function.I32Load(Entry + EpochOff), "Wasm64 frame tail refill entry epoch");
+          Function.LocalGet(CurEpLocal);
+          Function.I32WrapI64();
+          Function.I32Eq();
+          Function.I32And();
+        };
+        EmitMatchingEntry(Entries);
+        EmitMatchingEntry(Entries + static_cast<uint32_t>(sizeof(WasmTailCacheEntry)));
+        Function.I32Or();
+        Function.I32Eqz();
+        Require(Function.BrIf(0), "Wasm64 frame tail refill no matching L2 entry");
+
+        // Retain the previous recent entry only if it belongs to this epoch.
+        Function.LocalGet(SlotTmpLocal);
+        Require(Function.I64Load(Mru0 + SlotOff), "Wasm64 frame tail previous slot");
+        Function.LocalTee(WasmScratchLocal2);
+        Function.I64Const(32);
+        Function.I64ShrU();
+        Function.LocalGet(CurEpLocal);
+        Function.I32WrapI64();
+        Function.I64ExtendI32U();
+        Function.I64Eq();
+        Function.LocalGet(WasmScratchLocal2);
+        Function.I32WrapI64();
+        Function.I32Eqz();
+        Function.I32Eqz();
+        Function.I32And();
+        Function.LocalGet(SlotTmpLocal);
+        Require(Function.I64Load(Mru0 + KeyOff), "Wasm64 frame tail previous key");
+        Function.LocalGet(WasmScratchLocal1);
+        Function.I64Ne();
+        Function.I32And();
+        Function.If();
+        Function.LocalGet(SlotTmpLocal);
+        Function.LocalGet(SlotTmpLocal);
+        Require(Function.I64Load(Mru0 + KeyOff), "Wasm64 frame tail copy key");
+        Require(Function.I64Store(Mru1 + KeyOff), "Wasm64 frame tail save key");
+        Function.LocalGet(SlotTmpLocal);
+        Function.LocalGet(WasmScratchLocal2);
+        Require(Function.I64Store(Mru1 + SlotOff), "Wasm64 frame tail save slot and epoch");
+        Function.End();
+        Function.LocalGet(SlotTmpLocal);
+        Function.LocalGet(WasmScratchLocal1);
+        Require(Function.I64Store(Mru0 + KeyOff), "Wasm64 frame tail publish key");
+        Function.LocalGet(SlotTmpLocal);
+        Function.LocalGet(CurEpLocal);
+        Function.I64Const(32);
+        Function.I64Shl();
+        if (TailProbeI32) {
+          Function.LocalGet(WasmNZCVLocal);
+          Function.I64ExtendI32U();
+        } else {
+          Function.LocalGet(WasmScratchLocal0);
+        }
+        Function.I64Or();
+        Require(Function.I64Store(Mru0 + SlotOff), "Wasm64 frame tail publish slot and epoch");
+        Function.End();
+      }
       if (MicBase.has_value()) {
         EmitMicGuardAndRefillOnResolverHit(*MicBase, false, TailProbeI32, MicWay1Base, MicWay2Base, MicWay3Base);
       }
