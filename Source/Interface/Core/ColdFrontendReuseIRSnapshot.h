@@ -52,6 +52,10 @@ struct ExactDecodedPageSpans {
 inline constexpr uint32_t kSnapshotMarkerNone = 0U;
 inline constexpr uint32_t kSnapshotMarkerIsolatedRmw = 1U << 0;
 inline constexpr uint32_t kSnapshotMarkerIsolatedSplitStore = 1U << 1;
+// Optional un-inlined caller shape in the snapshot marker word. Bits [2,8)
+// hold the instruction count and [8,21) the byte length. Zero means no hint.
+inline constexpr unsigned kSnapshotCallerCountShift = 2;
+inline constexpr unsigned kSnapshotCallerLengthShift = 8;
 
 struct ColdFrontendSnapshotMeta {
   uint32_t DecodedInstructions {0};

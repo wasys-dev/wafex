@@ -973,16 +973,13 @@ struct GuestIRCompiler::Impl {
 #if defined(WAFEX_SNAPSHOT_COMPILER)
   // A trailing E8 byte alone is ambiguous: it can be part of a displacement
   // or immediate. Require a post-RA instruction boundary at exactly end - 5.
-  void FindDirectCall(const GuestRegionSpec& Region, const FEXCore::IR::IRListView& View,
-                      DirectCallSite& Site) {
-    const auto& Blocks = Thread->FrontendDecoder->GetDecodedBlockInfo()->Blocks;
-    if (Blocks.empty()) return;
-    const auto& B = Blocks.front();
-    if (B.Entry != Region.EntryPC || B.NumInstructions == 0 || B.NumInstructions >= 50 ||
-        B.Size < 5 || B.Size > Region.CodeSize || B.Entry < Region.BasePC ||
-        B.Entry - Region.BasePC > Region.CodeSize - B.Size) return;
-    const auto Offset = B.Size - 5;
-    const auto* Call = Region.Code + (B.Entry - Region.BasePC) + Offset;
+  void CheckDirectCall(const GuestRegionSpec& Region, const FEXCore::IR::IRListView& View,
+                       uint64_t Instructions, uint64_t Bytes, DirectCallSite& Site) {
+    if (Instructions == 0 || Instructions >= 50 || Bytes < 5 || Bytes > Region.CodeSize ||
+        Region.EntryPC < Region.BasePC ||
+        Region.EntryPC - Region.BasePC > Region.CodeSize - Bytes) return;
+    const auto Offset = Bytes - 5;
+    const auto* Call = Region.Code + (Region.EntryPC - Region.BasePC) + Offset;
     if (*Call != 0xe8) return;
     for (auto [Block, Header] : View.GetBlocks()) {
       (void)Header;
@@ -991,12 +988,20 @@ struct GuestIRCompiler::Impl {
             View.GetOp<FEXCore::IR::IROp_GuestOpcode>(Node)->GuestEntryOffset != Offset) continue;
         int32_t Disp {};
         std::memcpy(&Disp, Call + 1, sizeof(Disp));
-        const auto Target = B.Entry + B.Size + static_cast<uint64_t>(static_cast<int64_t>(Disp));
+        const auto Target = Region.EntryPC + Bytes + static_cast<uint64_t>(static_cast<int64_t>(Disp));
         if (Target >= (1ULL << 47)) return;
-        Site = {static_cast<uint32_t>(B.NumInstructions), static_cast<uint32_t>(B.Size), Target};
+        Site = {static_cast<uint32_t>(Instructions), static_cast<uint32_t>(Bytes), Target};
         return;
       }
     }
+  }
+
+  void FindDirectCall(const GuestRegionSpec& Region, const FEXCore::IR::IRListView& View,
+                      DirectCallSite& Site) {
+    const auto& Blocks = Thread->FrontendDecoder->GetDecodedBlockInfo()->Blocks;
+    if (Blocks.empty() || Blocks.front().Entry != Region.EntryPC) return;
+    const auto& B = Blocks.front();
+    CheckDirectCall(Region, View, B.NumInstructions, B.Size, Site);
   }
 #endif
 
@@ -1201,9 +1206,16 @@ struct GuestIRCompiler::Impl {
           const auto ReusedView = g_snap_reuse.Scratch.RestoreIRListView();
           // The decoder still describes the previous miss. Only the original
           // decode can certify a trailing E8 and its instruction boundary.
-          if (CallSite && SnapMeta.CallSiteInsns && !g_snap_reuse.Verify) {
-            *CallSite = {SnapMeta.CallSiteInsns, SnapMeta.CallSiteBytes, SnapMeta.CallSiteTarget};
-            if (snapshot_branch_page_allowed() && snapshot_try_request_branch_page(CallSite->Target)) {
+          if (CallSite && !g_snap_reuse.Verify && snapshot_branch_page_allowed()) {
+            const auto Flags = SnapMeta.SnapshotMarkerFlags;
+            const auto Insns = (Flags >> kSnapshotCallerCountShift) & 63U;
+            const auto Bytes = Flags >> kSnapshotCallerLengthShift;
+            if (Insns && Insns <= SnapMeta.DecodedInstructions &&
+                SnapMeta.ExactExceptionBoundaryPC >= Region.EntryPC &&
+                Bytes <= SnapMeta.ExactExceptionBoundaryPC - Region.EntryPC) {
+              CheckDirectCall(Region, ReusedView, Insns, Bytes, *CallSite);
+            }
+            if (CallSite->Instructions && snapshot_try_request_branch_page(CallSite->Target)) {
               ++g_snap_reuse.Status5Aborts;
               return false;
             }
@@ -1535,14 +1547,17 @@ struct GuestIRCompiler::Impl {
               MS.PageAuthFlags = SnapReuseKQ.PageAuthFlags;
               MS.CodePageEpoch = SnapReuseKQ.CodePageEpoch;
               MS.SessionId = SnapReuseKQ.SessionId;
-              if (CallSite) {
-                MS.CallSiteInsns = CallSite->Instructions;
-                MS.CallSiteBytes = CallSite->Bytes;
-                MS.CallSiteTarget = CallSite->Target;
-              }
               MS.SnapshotMarkerFlags =
                   (isolated_rmw() ? kSnapshotMarkerIsolatedRmw : kSnapshotMarkerNone) |
                   (isolated_split_store() ? kSnapshotMarkerIsolatedSplitStore : kSnapshotMarkerNone);
+              // Only the caller was decoded here. No callee code is present.
+              // Store its dimensions, never an address from the source process.
+              if (CallSite && CallSite->Instructions && CallSite->Instructions < 50U &&
+                  Sp.Page1Offset == 0U && CallSite->Bytes <= Sp.Page1SpanBytes &&
+                  CallSite->Bytes <= 4096U) {
+                MS.SnapshotMarkerFlags |= (CallSite->Instructions << kSnapshotCallerCountShift) |
+                                          (CallSite->Bytes << kSnapshotCallerLengthShift);
+              }
               Stored = g_snap_reuse.Session->RecordExactFrontendView(SnapReuseKQ, *Generated.IRView, MS);
             }
             if (Stored) {
