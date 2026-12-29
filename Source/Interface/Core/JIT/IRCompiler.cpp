@@ -9401,6 +9401,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
   };
   PreScanConstTracker ConstTracker {IR, Entry};
+  // Only an explicit 64-bit entry offset remains constant-relative when a
+  // frame-bound module is reused at another guest PC. Keep all other exits
+  // dynamic in both the CFG scan and the tail epilogue.
+  const auto ResolveExitRIP = [&](IR::OrderedNodeWrapper Value, uint64_t& Out) {
+    return SystemImports.EnablePcFrame
+      ? TryGetRIPConstant(IR, Value, GuestEntry, Out, true)
+      : ConstTracker.Resolve(Value, Out);
+  };
 
   bool HasPotentialGuestMem = false;
   bool HasPotentialGuestStore = false;
@@ -9738,7 +9746,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           HasReturnExit = true;
         }
         uint64_t ConstRIP = 0;
-        if (ConstTracker.Resolve(Exit->NewRIP, ConstRIP)) {
+        if (ResolveExitRIP(Exit->NewRIP, ConstRIP)) {
           ExitConstRIPs.push_back(ConstRIP);
           bool MatchedInternalEntry = false;
           for (const auto& Target : EntryPointTargets) {
@@ -10376,7 +10384,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         } else if (IROp->Op == IR::IROps::OP_EXITFUNCTION) {
           const auto* Exit = IR.GetOp<IR::IROp_ExitFunction>(CodeNode);
           uint64_t ConstRIP = 0;
-          const bool HasConstRIP = ConstTracker.Resolve(Exit->NewRIP, ConstRIP);
+          const bool HasConstRIP = ResolveExitRIP(Exit->NewRIP, ConstRIP);
           Blocks[BlockIdx].TermExitHasConstRIP = HasConstRIP;
           if (HasConstRIP && InternalExitTarget[BlockIdx] < 0) {
             for (const auto& Target : EntryPointTargets) {
@@ -11902,7 +11910,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       if (Blocks[Bi].TermOp == IR::IROps::OP_EXITFUNCTION) {
         const auto* Exit = IR.GetOp<IR::IROp_ExitFunction>(Blocks[Bi].TermNode);
         uint64_t DirectConstRIP = 0;
-        if (!TryGetRIPConstant(IR, Exit->NewRIP, GuestEntry, DirectConstRIP)) {
+        if (!TryGetRIPConstant(IR, Exit->NewRIP, GuestEntry, DirectConstRIP, SystemImports.EnablePcFrame)) {
           auto CheckTargetList = [&](const auto& Targets, bool FilterGuestEntry) {
             for (const auto& Target : Targets) {
               if (FilterGuestEntry && Target.GuestRIP == GuestEntry && EntryPointTargets.size() > 4) {

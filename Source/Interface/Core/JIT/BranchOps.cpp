@@ -2134,7 +2134,12 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
   Require(Exit->PatchSiteAddress == 0 && Exit->PatchSiteSize == 0, "Wasm64 JIT does not implement patchable guest exits");
 
   uint64_t ConstRIP = 0;
-  const bool HasConstRIP = TryResolveConstantValue(Exit->NewRIP, ConstRIP);
+  // A literal may equal GuestEntry at this compilation's PC without being
+  // relative to it. Frame-bound code can run at another PC; dispatch such
+  // targets using the evaluated runtime value instead of a self return_call.
+  const bool HasConstRIP = SystemImports && SystemImports->EnablePcFrame
+    ? TryGetRIPConstant(IR, Exit->NewRIP, GuestEntry, ConstRIP, true)
+    : TryResolveConstantValue(Exit->NewRIP, ConstRIP);
 
   if (!CheckTF && !WritesCsIdx && HasConstRIP && EntryPointTargets != nullptr) {
     for (const auto& Target : *EntryPointTargets) {

@@ -56,14 +56,18 @@ bool TryGetIntegerConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Valu
   return false;
 }
 
-bool TryGetRIPConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry, uint64_t& Out) {
-  if (TryGetIntegerConstant(IR, Value, Out)) {
+bool TryGetRIPConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry,
+                       uint64_t& Out, bool EntryRelativeOnly) {
+  if (!EntryRelativeOnly && TryGetIntegerConstant(IR, Value, Out)) {
     return true;
   }
   if (Value.IsInvalid() || Value.IsImmediate()) {
     return false;
   }
   const auto* Header = IR.GetOp<IR::IROp_Header>(Value);
+  if (EntryRelativeOnly && Header->Size != IR::OpSize::i64Bit) {
+    return false;
+  }
   if (Header->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
     const auto* Offset = IR.GetOp<IR::IROp_InlineEntrypointOffset>(Value);
     Out = GuestEntry + static_cast<uint64_t>(Offset->Offset);
