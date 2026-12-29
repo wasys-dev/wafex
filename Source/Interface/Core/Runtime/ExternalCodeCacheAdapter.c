@@ -694,6 +694,7 @@ int WafexExternalCodeCacheAdapterPrepareBlockV1(
       source_length == 0u) {
     return 0;
   }
+  adapter->lookup_prepared = 0u;
   if (source_length == 1u && decoded_count == 0u &&
       adapter->mtrack_prefetch_valid != 0u &&
       adapter->mtrack_prefetch_pc == guest_pc) {
@@ -765,6 +766,7 @@ int WafexExternalCodeCacheAdapterPrepareBlockV1(
     adapter->cache->prepared.source_hash_from_lookup = source_from_lookup;
     adapter->cache->prepared.proven_hash_len = proven_hash_len;
   }
+  adapter->lookup_prepared = 1u;
   return 1;
 }
 

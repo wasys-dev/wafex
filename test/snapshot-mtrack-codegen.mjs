@@ -53,6 +53,12 @@ const scalarModule = new WebAssembly.Module(scalarOn);
 const runtime = Object.fromEntries(WebAssembly.Module.imports(scalarModule)
   .filter(({module, kind}) => module === 'env' && kind === 'function')
   .map(({name}) => [name, () => 0n]));
+// FastMem helper instantiation binds the complete fallback ABI even when this
+// particular block only exercises a store miss.
+for (const name of ['WafexMemoryLoad', 'WafexMemoryStore',
+  'WafexMemoryLoadVector', 'WafexMemoryStoreVector']) {
+  runtime[name] ??= () => 0n;
+}
 runtime.WafexMemoryStore = (_address, _value, state, _width) => {
   ++preWriteCalls;
   new DataView(memory.buffer).setUint8(Number(state) + 1808, 0);
@@ -105,6 +111,10 @@ let selfModWrites = 0;
 const selfModRuntime = Object.fromEntries(WebAssembly.Module.imports(selfModModule)
   .filter(({module, kind}) => module === 'env' && kind === 'function')
   .map(({name}) => [name, () => 0n]));
+for (const name of ['WafexMemoryLoad', 'WafexMemoryStore',
+  'WafexMemoryLoadVector', 'WafexMemoryStoreVector']) {
+  selfModRuntime[name] ??= () => 0n;
+}
 selfModRuntime.WafexMemoryStore = (address, value, state, width) => {
   ++selfModWrites;
   assert.equal(Number(address), Number(pc + 4n),
