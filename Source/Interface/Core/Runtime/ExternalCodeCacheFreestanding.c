@@ -3809,11 +3809,27 @@ int WafexExtCacheInstallBlock(
       }
     }
   }
+#if defined(WAFEX_EXT_CACHE_TRANSIENT_RESERVE) && WAFEX_EXT_CACHE_TRANSIENT_RESERVE
+#if WAFEX_EXT_CACHE_CAP < 2u
+#error "A transient slot needs a second slot for persistent execution"
+#endif
+  // Single-dispatch installations share the host table with short-budget
+  // and writable-code executions. Leave one slot for the latter. Never
+  // discard the longer cached translation just to run a transient prefix.
+  // Use the usual stale-AS-first victim, link invalidation and release order.
+  // The ABI still permits smaller external pools, so keep the retry below.
+  if (can_persist && cache->active >= WAFEX_EXT_CACHE_CAP - 1u) {
+    if (!WafexExtCacheEvictOne(cache)) {
+      return WafexPersistentBlockError;
+    }
+  }
+#else
   if (can_persist && cache->active >= WAFEX_EXT_CACHE_CAP) {
     uint32_t victim = allocate_entry_slot(cache);
     (void)victim;
     flush_pending_releases(cache);
   }
+#endif
 
   uint64_t handle = 0u;
   uint64_t table_slot = 0u;
