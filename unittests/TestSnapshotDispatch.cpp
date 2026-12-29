@@ -467,8 +467,8 @@ void CacheDirectTarget(void* Opaque, uint64_t GuestPC, uint64_t Handle,
   ++H->CacheInsertions;
 }
 
-WafexPersistentDispatchHooks MakePersistentHooks(Harness& H,
-                                                 uint32_t Direct = 0u) {
+WafexPersistentDispatchHooks MakePersistentHooks(
+    Harness& H, uint32_t Direct = 0u, bool TailSourceHooks = false) {
   return {
     .version = WAFEX_PERSISTENT_DISPATCH_HOOKS_VERSION,
     .struct_size = sizeof(WafexPersistentDispatchHooks),
@@ -486,8 +486,8 @@ WafexPersistentDispatchHooks MakePersistentHooks(Harness& H,
     .cache_direct_target = CacheDirectTarget,
     .enable_direct_chaining = Direct,
     .stats = &H.Stats,
-    .bind_tail_source = BindTailSource,
-    .clear_tail_source = ClearTailSource,
+    .bind_tail_source = TailSourceHooks ? BindTailSource : nullptr,
+    .clear_tail_source = TailSourceHooks ? ClearTailSource : nullptr,
   };
 }
 
@@ -1151,7 +1151,7 @@ void TestMTrackStage2DirectLinkInvalidation() {
   H.MTrackStage2 = 1u;
   H.MTrackInvalidateAfterExecution = 2u;
   auto Hooks = MakePersistentHooks(
-      H, 3u | WAFEX_PERSISTENT_MTRACK_STAGE2);
+      H, 3u | WAFEX_PERSISTENT_MTRACK_STAGE2, true);
   auto MTrackHooks = MakeMTrackHooks();
   uint64_t GPR[16] {};
   uint64_t XMM[16][2] {};

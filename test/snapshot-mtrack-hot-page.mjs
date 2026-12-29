@@ -551,7 +551,7 @@ function runXaddWidthCase(compilerModule, width, mode) {
     );
     stats.begins++;
     stats.lengths.push(payload.length);
-    stats.kinds.push(accessKind);
+    stats.kinds.push(ACCESS_KIND[accessKind]);
     const token = nextToken++;
     readBytes(address, payload.length).set(payload);
     stats.commits++;
@@ -617,6 +617,10 @@ function runXaddWidthCase(compilerModule, width, mode) {
   const expectedTarget = encoding.next;
   setPageEntry(view, GUEST_PAGE0, DATA_BASE, 3);
   setPageEntry(view, GUEST_PAGE1, DATA_BASE + 0x1000, 3);
+  initializeFrame(frameWarm, pc);
+  runBlock('9c', pc, frameWarm, 1);
+  runBlock('415a', pc + 1n, frameWarm, 1);
+  const warmInitialFlags = view.getBigUint64(Number(frameWarm) + OFF_GPR + 10 * 8, true);
   initializeTarget();
   initializeFrame(frameWarm, xaddPC);
   runBlock(instructionBytes, xaddPC, frameWarm, instructionCount);
@@ -630,7 +634,14 @@ function runXaddWidthCase(compilerModule, width, mode) {
     `XADD${width} ${mode}: writable run must publish the next RIP`);
 
   if (mode === 'off') {
-    console.log(`WAFEX_XADD_WIDTH_${width}_OFF=PASS old=exact memory=exact rip=exact`);
+    const warmNextRip = xaddPC +
+      BigInt(byteWidth === 1 ? 4 : byteWidth === 2 ? 5 : byteWidth === 4 ? 4 : 5);
+    runBlock('9c', warmNextRip, frameWarm, 1);
+    runBlock('415a', warmNextRip + 1n, frameWarm, 1);
+    const warmActualFlags = view.getBigUint64(Number(frameWarm) + OFF_GPR + 10 * 8, true);
+    assert.equal(warmActualFlags, (warmInitialFlags & ~0x8d5n) | expectedStatusFlags,
+      `XADD${width} off: full RFLAGS must match x86 ADD semantics`);
+    console.log(`WAFEX_XADD_WIDTH_${width}_OFF=PASS old=exact memory=exact flags=exact rip=exact`);
     return;
   }
 
