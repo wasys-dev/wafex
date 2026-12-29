@@ -1540,6 +1540,11 @@ int main() {
           Sb.FinalizeMs, 100.0 * Sb.FinalizeMs / std::max(Sb.TotalMs, 0.01),
           Sb.BlkHdrMs, Sb.OpLoopMs, Sb.EpilogueMs, Sb.HelpersMs, Sb.FinishMs);
       std::printf(
+          "[PASS] Z2 W578 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=deadflagalu_prefix_skip_and_me_tls deadflagalu_ms=%.2f memeff_ms=%.2f h3_w524_folded=1 z3_w491_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.PassDeadFlagAluMs, Sb.PassMemEffMs);
+      std::printf(
           "[PASS] Z2 W577 Opt: funcs=%zu byte_exact=%zu/%zu "
           "target=flagsel_single_tls flagsel_ms=%.2f wasm_passes_ms=%.2f "
           "ext_fex_decode_ms=%.2f ra_post_ms=%.2f\n",

@@ -985,8 +985,8 @@ void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
     std::vector<IR::Ref> ToRemove;
   };
   thread_local DfScratch S;
-  S.Nodes.clear();
-  S.ToRemove.clear();
+  if (!S.Nodes.empty()) S.Nodes.clear();
+  if (!S.ToRemove.empty()) S.ToRemove.clear();
 
   static_assert((kDeadFlagOpFlags[static_cast<size_t>(IR::OP_GUESTOPCODE)] & kDfFlagNeutral) == 0u);
   static_assert((kDeadFlagOpFlags[static_cast<size_t>(IR::OP_STOREMEMTSO)] & kDfFlagNeutral) == 0u);
@@ -995,7 +995,9 @@ void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
   static_assert((kDeadFlagOpFlags[static_cast<size_t>(IR::OP_NEG)] & kDfFlagNeutral) == 0u);
 
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
-    S.Nodes.clear();
+    if (!S.Nodes.empty()) S.Nodes.clear();
+    // Z2 W578: Skip pushing ops strictly before the first kDfCand (backward loop
+    // only rewrites kDfCand entries, so earlier ops cannot affect any rewrite).
     bool BlockHasDeadCand = false;
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
       const uint8_t DfFlags = DeadFlagOpFlag(Header->Op);
@@ -1004,8 +1006,10 @@ void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
       }
       if ((DfFlags & kDfCand) != 0u) {
         BlockHasDeadCand = true;
+        S.Nodes.push_back({Node, const_cast<IR::IROp_Header*>(Header), DfFlags});
+      } else if (BlockHasDeadCand) {
+        S.Nodes.push_back({Node, const_cast<IR::IROp_Header*>(Header), DfFlags});
       }
-      S.Nodes.push_back({Node, const_cast<IR::IROp_Header*>(Header), DfFlags});
     }
     if (!BlockHasDeadCand) {
       continue;

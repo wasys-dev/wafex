@@ -167,12 +167,19 @@ void NormalizeWasmMemoryEffects(IR::IREmitter* IREmit) {
 
   // Keep a stable work list because this pass inserts a side-effecting
   // replacement and removes the original pure load.
-  thread_local fextl::vector<IR::Ref> LoadNodes;
-  LoadNodes.clear();
-  thread_local fextl::vector<IR::Ref> VectorElementLoadNodes;
-  VectorElementLoadNodes.clear();
-  thread_local fextl::vector<IR::Ref> VectorBroadcastLoadNodes;
-  VectorBroadcastLoadNodes.clear();
+  // Z2 W578: Combine 3 TLS vectors into single MeScratch struct.
+  struct MeScratch {
+    fextl::vector<IR::Ref> LoadNodes;
+    fextl::vector<IR::Ref> VectorElementLoadNodes;
+    fextl::vector<IR::Ref> VectorBroadcastLoadNodes;
+  };
+  thread_local MeScratch MeS;
+  auto& LoadNodes = MeS.LoadNodes;
+  auto& VectorElementLoadNodes = MeS.VectorElementLoadNodes;
+  auto& VectorBroadcastLoadNodes = MeS.VectorBroadcastLoadNodes;
+  if (!LoadNodes.empty()) LoadNodes.clear();
+  if (!VectorElementLoadNodes.empty()) VectorElementLoadNodes.clear();
+  if (!VectorBroadcastLoadNodes.empty()) VectorBroadcastLoadNodes.clear();
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     (void)BlockHeader;
     for (auto [CodeNode, Op] : CurrentIR.GetCode(BlockNode)) {

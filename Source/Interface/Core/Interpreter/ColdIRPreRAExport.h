@@ -24,6 +24,28 @@ struct PreRAExportSplitNs {
   uint64_t EmitSerializeNs = 0u;
   uint32_t SingleCalls = 0u;
   uint32_t Cir4Calls = 0u;
+  // W523 zero-overhead (Prof != nullptr only) Pass 1 op-bucket & decline-site audit.
+  uint64_t P1TotalOps = 0u;
+  uint64_t P1OpsNoop = 0u;
+  uint64_t P1OpsLoadReg = 0u;
+  uint64_t P1OpsStoreReg = 0u;
+  uint64_t P1OpsLoadCtx = 0u;
+  uint64_t P1OpsStoreCtx = 0u;
+  uint64_t P1OpsAlu = 0u;
+  uint64_t P1OpsMem = 0u;
+  uint64_t P1OpsVec = 0u;
+  uint64_t P1OpsFlag = 0u;
+  uint64_t P1OpsCtrl = 0u;
+  uint64_t P1OpsOther = 0u;
+  uint64_t P1OverflowUses = 0u;
+  uint64_t P1SweepCalls = 0u;
+  uint64_t P1PreScanMsChecks = 0u;
+  uint64_t P1Cir4Blks = 0u;
+  // Last reject site (1=ms_prescan, 2=ms_p1_vec, 3=ms_p1_atomic_cas,
+  // 4=ms_p1_pair_push_vnt, 5=ms_cir4_checkst, 6=gt128_blk_loop, 7=gt128_post_live, 8=gt128_blk_ovf).
+  uint32_t LastDeclSite = 0u;
+  uint32_t LastDeclRawStores = 0u;
+  uint32_t LastDeclBlks = 0u;
 };
 
 [[nodiscard]] ColdIR2BExportResult ExportPreRAToCIR3(
