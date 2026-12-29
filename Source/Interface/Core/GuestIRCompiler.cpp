@@ -900,12 +900,6 @@ struct GuestIRCompiler::Impl {
     // complete architectural flags at those boundaries.
     FEXCore::CPU::Wasm64::SetPreserveGuestBoundaryFlags(
         ExternalMMMTrackCodegenMode == 2u);
-    // Insert compile-only flag liveness sinks before entering PassManager so
-    // every dead-flag pass sees them. ContextAccessNormalization removes the
-    // sinks after flag elimination and before Wasm code generation.
-    if (ExternalMMMTrackCodegenMode == 2u) {
-      FEXCore::CPU::Wasm64::PrepareWasmStage2FlagLiveness(&Emitter);
-    }
     // Run FEXCore PassManager (ConfigureWasmPasses + RA) with non-x86 pruning.
     Thread->PassManager->Run(&Emitter, /*IsX86Guest=*/false);
     FEXCore::CPU::Wasm64::SetPreserveGuestBoundaryFlags(false);
