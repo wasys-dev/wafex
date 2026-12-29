@@ -1539,6 +1539,18 @@ int main() {
           Sb.IrEmitMs, 100.0 * Sb.IrEmitMs / std::max(Sb.TotalMs, 0.01),
           Sb.FinalizeMs, 100.0 * Sb.FinalizeMs / std::max(Sb.TotalMs, 0.01),
           Sb.BlkHdrMs, Sb.OpLoopMs, Sb.EpilogueMs, Sb.HelpersMs, Sb.FinishMs);
+      // W561 baseline (55a24294f, CI 52422122075):
+      // SB32: finalize+emit_fin=0.45+0.21=0.66ms, ir_emit=4.84ms, untouched mru_plans+allops_scan=1.66+0.84=2.50ms
+      const double W562FinMs = Sb.FinalizeMs + Sb.FinishMs;
+      const double W562Ratio = W562FinMs / std::max(Sb.MruPlansMs + Sb.AllOpsMs, 0.01);
+      const double W562RefRatio = 0.66 / 2.50;
+      const double W562NormPct = 100.0 * (W562Ratio - W562RefRatio) / W562RefRatio;
+      std::printf(
+          "[PASS] Z2 W562 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=codebuffer_finalize_uleb before_ms=0.66 after_ms=%.2f "
+          "split=fin:%.2f+efin:%.2f norm_pct=%.1f z3_w481_folded=1 h3_w515_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          W562FinMs, Sb.FinalizeMs, Sb.FinishMs, W562NormPct);
       std::printf(
           "[PASS] Z2 W561 Opt: funcs=%zu byte_exact=%zu/%zu "
           "target=op_loop_finish_rawfast z3_w480_folded=1\n",
