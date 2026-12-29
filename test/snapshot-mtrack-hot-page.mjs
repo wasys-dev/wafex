@@ -686,11 +686,14 @@ function runXaddWidthCase(compilerModule, width, mode) {
   assert.equal(stats.kinds[0], ACCESS_KIND.atomic,
     `XADD${width} ${mode}: access kind must remain atomic`);
 
+  let stage2ExitFlagBytes = '';
   if (stage2) {
     assert.equal(view.getBigUint64(Number(frameGuarded) + OFF_GPR, true), 0x1234n,
       `XADD${width} ${mode}: following instruction must not run after guarded commit`);
     assert.equal(view.getUint16(Number(frameGuarded) + OFF_FAULT + 4, true), 0x5802,
       `XADD${width} ${mode}: guarded commit must use the redispatch exit`);
+    stage2ExitFlagBytes = Array.from(new Uint8Array(memory.buffer, Number(frameGuarded) + 1008, 48),
+      (byte) => byte.toString(16).padStart(2, '0')).join('');
     for (let offset = OFF_FAULT; offset < OFF_FAULT + 6; ++offset)
       view.setUint8(Number(frameGuarded) + offset, 0);
   }
@@ -699,6 +702,9 @@ function runXaddWidthCase(compilerModule, width, mode) {
   runBlock('415a', guardedNextRip + 1n, frameGuarded, 1);
   const actualFlags = view.getBigUint64(Number(frameGuarded) + OFF_GPR + 10 * 8, true);
   const expectedFlags = (initialFlags & ~0x8d5n) | expectedStatusFlags;
+  if (stage2) {
+    console.log(`WAFEX_XADD_STAGE2_FLAG_TRACE width=${width} initial=0x${initialFlags.toString(16)} exit_frame=${stage2ExitFlagBytes} observed=0x${actualFlags.toString(16)} expected=0x${expectedFlags.toString(16)}`);
+  }
   assert.equal(actualFlags, expectedFlags,
     `XADD${width} ${mode}: full RFLAGS must match x86 ADD semantics`);
   const exactOperands = width === 32 ? ' input=3 old=10 memory=13' : '';
