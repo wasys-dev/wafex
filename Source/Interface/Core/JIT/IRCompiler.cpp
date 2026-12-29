@@ -14135,9 +14135,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.SHA256LocalBase = SHA256LocalBase;
     Context.SystemImports = &SystemImports;
     Context.RegionDeferredExtRetFlagKinds = RegionDeferredExtRetFlagKinds;
+    // Internal IR blocks have no guest entry offset of their own. Use the
+    // guest instruction marker that owns the block so memory faults in an
+    // internal block report the actual faulting guest instruction RIP.
     Context.CurrentGuestRIP = Block.Header->EntryPoint
       ? (GuestEntry + Block.Header->GuestEntryOffset)
-      : ResolveSignedGuestOffset(GuestEntry, static_cast<uint32_t>(Block.Header->GuestEntryOffset));
+      : BlockOwnerRIP[BlockIndex];
 #if defined(WAFEX_SNAPSHOT_COMPILER)
     struct ScopedRepEntryFlagsReset {
       ~ScopedRepEntryFlagsReset() noexcept { Wasm64::SetActiveRepEntryFlagsBase(0u); }
