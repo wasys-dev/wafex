@@ -105,10 +105,42 @@ public:
 };
 
 #if defined(WAFEX_SNAPSHOT_COMPILER)
+bool IsSnapshotGuestMemoryWrite(FEXCore::IR::IROps Op) {
+  using namespace FEXCore::IR;
+  switch (Op) {
+  case OP_STOREMEM:
+  case OP_STOREMEMPAIR:
+  case OP_STOREMEMTSO:
+  case OP_VSTOREVECTORELEMENT:
+  case OP_VSTORENONTEMPORAL:
+  case OP_VSTORENONTEMPORALPAIR:
+  case OP_VSTOREVECTORMASKED:
+  case OP_MEMSET:
+  case OP_MEMCPY:
+  case OP_PUSH:
+  case OP_PUSHTWO:
+  case OP_ATOMICSWAP:
+  case OP_ATOMICFETCHADD:
+  case OP_ATOMICFETCHSUB:
+  case OP_ATOMICFETCHAND:
+  case OP_ATOMICFETCHCLR:
+  case OP_ATOMICFETCHOR:
+  case OP_ATOMICFETCHXOR:
+  case OP_ATOMICFETCHNEG:
+  case OP_CAS:
+  case OP_CASPAIR:
+    return true;
+  default:
+    return false;
+  }
+}
+
 // Locate a load/store pair in one guest instruction before reporting or
 // lowering the block. FEX can discard a preceding flag producer if the
 // arithmetic overwrites its flags. Regenerate the prefix to make it live.
-uint32_t SnapshotLimit(const FEXCore::IR::IRListView& View, uint32_t Count, bool AllowAlignedFaultInMultiblock = false) {
+uint32_t SnapshotLimit(const FEXCore::IR::IRListView& View, uint32_t Count,
+                       bool AllowAlignedFaultInMultiblock = false,
+                       bool StopAfterGuestMemoryWrite = false) {
   using namespace FEXCore::IR;
   uint32_t Position = 0;
   const IROp_WasmLoadMemTSO* Load = nullptr;
@@ -121,12 +153,20 @@ uint32_t SnapshotLimit(const FEXCore::IR::IRListView& View, uint32_t Count, bool
   bool HasCheckAlignment = false;
   bool SawRmwInInsn = false;
   bool SawOtherMemInInsn = false;
+  bool SawGuestMemoryWriteInInsn = false;
   set_isolated_split_store(false);
   for (auto [Block, Header] : View.GetBlocks()) {
     (void)Header;
     for (auto [Node, Op] : View.GetCode(Block)) {
       switch (Op->Op) {
       case OP_GUESTOPCODE:
+        // A Stage 2 guarded write exits after the writing instruction. Keep
+        // that instruction at the end of the compiled prefix so FEX's flag
+        // liveness pass cannot discard PF/AF/NZCV values that the redispatch
+        // must publish before a later guest instruction overwrites them.
+        if (StopAfterGuestMemoryWrite && SawGuestMemoryWriteInInsn && Position < Count) {
+          return Position == 0 ? 1 : Position;
+        }
         ++Position;
         Load = nullptr;
         LoadBlock = nullptr;
@@ -138,6 +178,7 @@ uint32_t SnapshotLimit(const FEXCore::IR::IRListView& View, uint32_t Count, bool
         HasCheckAlignment = false;
         SawRmwInInsn = false;
         SawOtherMemInInsn = false;
+        SawGuestMemoryWriteInInsn = false;
         break;
       case OP_PUSHTWO:
       case OP_POPTWO:
@@ -247,6 +288,9 @@ uint32_t SnapshotLimit(const FEXCore::IR::IRListView& View, uint32_t Count, bool
         break;
       }
       default: break;
+      }
+      if (StopAfterGuestMemoryWrite && IsSnapshotGuestMemoryWrite(Op->Op)) {
+        SawGuestMemoryWriteInInsn = true;
       }
     }
   }
@@ -694,7 +738,8 @@ struct GuestIRCompiler::Impl {
       }
       if (memory_snapshot()) {
         const uint32_t Limit = SnapshotLimit(*Generated.IRView, OutDecodedInsns,
-                                             EnableMultiblock && Arch == FEXCore::GuestArch::X86_64);
+                                             EnableMultiblock && Arch == FEXCore::GuestArch::X86_64,
+                                             ExternalMMMTrackCodegenMode == 2u);
         if (!Limit || OutDecodedInsns > Region.MaxInstructions) {
           OutError = "Unsupported snapshot operand or instruction boundary";
           return false;
