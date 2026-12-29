@@ -46,8 +46,13 @@ export function createBoundedModuleReuse({
   if (maxSingleBytes > maxBytes)
     throw new RangeError('maxSingleBytes cannot exceed maxBytes');
 
-  const buckets = new Map();
-  const lru = new Map();
+  // At most 4096 bucket heads. The same entry links the collision chain
+  // and LRU, so a hit only rewires pointers, even under sustained churn.
+  let capacity = 2;
+  while (capacity < maxEntries * 2) capacity *= 2;
+  const buckets = new Array(capacity).fill(null);
+  const index = hash => (hash ^ (hash >>> 16)) & (capacity - 1);
+  let oldest = null, newest = null;
   // Snapshot shared or unaligned input once. Scratch stays local to this
   // synchronous lookup; only misses need storage that outlives the call.
   const scratch = new Uint8Array(maxSingleBytes);
@@ -76,9 +81,25 @@ export function createBoundedModuleReuse({
     clearedEntries: 0,
   };
 
+  function unlink(entry) {
+    if (entry.prev) entry.prev.next = entry.next;
+    else oldest = entry.next;
+    if (entry.next) entry.next.prev = entry.prev;
+    else newest = entry.prev;
+  }
+
+  function append(entry) {
+    entry.prev = newest;
+    entry.next = null;
+    if (newest) newest.next = entry;
+    else oldest = entry;
+    newest = entry;
+  }
+
   function touch(entry) {
-    lru.delete(entry);
-    lru.set(entry, true);
+    if (entry === newest) return;
+    unlink(entry);
+    append(entry);
   }
 
   function lookup(input) {
@@ -99,8 +120,8 @@ export function createBoundedModuleReuse({
       return {cacheable: false, bytes: null};
     }
     const hash = bucketKey(words, scratch, length);
-    const bucket = buckets.get(hash);
-    if (bucket) for (const entry of bucket) {
+    for (let entry = buckets[index(hash)]; entry; entry = entry.chain) {
+      if (entry.hash !== hash) continue;
       ++stats.fullComparisons;
       stats.comparisonBytes += length;
       if (!matches(entry, words, scratch, length)) continue;
@@ -125,12 +146,12 @@ export function createBoundedModuleReuse({
   }
 
   function evictOldest() {
-    const entry = lru.keys().next().value;
+    const entry = oldest;
     if (!entry) return false;
-    lru.delete(entry);
-    const bucket = buckets.get(entry.hash);
-    bucket?.delete(entry);
-    if (bucket?.size === 0) buckets.delete(entry.hash);
+    unlink(entry);
+    if (entry.prior) entry.prior.chain = entry.chain;
+    else buckets[index(entry.hash)] = entry.chain;
+    if (entry.chain) entry.chain.prior = entry.prior;
     --stats.entries;
     stats.bytes -= entry.bytes.byteLength;
     ++stats.evictions;
@@ -144,22 +165,23 @@ export function createBoundedModuleReuse({
       ++stats.oversized;
       return false;
     }
-    let bucket = buckets.get(hash);
-    if (bucket) for (const entry of bucket) {
+    const i = index(hash);
+    for (let entry = buckets[i]; entry; entry = entry.chain) {
+      if (entry.hash !== hash) continue;
       ++stats.fullComparisons;
       stats.comparisonBytes += bytes.byteLength;
       if (!sameBytes(entry.bytes, bytes)) continue;
       touch(entry);
       return false;
     }
-    while (lru.size >= maxEntries || stats.bytes + bytes.byteLength > maxBytes)
+    while (stats.entries >= maxEntries || stats.bytes + bytes.byteLength > maxBytes)
       if (!evictOldest()) return false;
-    bucket = buckets.get(hash);
-    if (!bucket) buckets.set(hash, bucket = new Set());
-    const entry = {hash, bytes, module,
+    // Eviction may have changed this bucket, including its head.
+    const entry = {hash, bytes, module, chain: buckets[i], prior: null, prev: null, next: null,
       words: new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.length >>> 2)};
-    bucket.add(entry);
-    lru.set(entry, true);
+    if (entry.chain) entry.chain.prior = entry;
+    buckets[i] = entry;
+    append(entry);
     ++stats.entries;
     stats.bytes += bytes.byteLength;
     stats.peakEntries = Math.max(stats.peakEntries, stats.entries);
@@ -169,10 +191,10 @@ export function createBoundedModuleReuse({
   }
 
   function clear() {
-    stats.clearedEntries += lru.size;
+    stats.clearedEntries += stats.entries;
     ++stats.clears;
-    buckets.clear();
-    lru.clear();
+    buckets.fill(null);
+    oldest = newest = null;
     scratch.fill(0);
     stats.entries = 0;
     stats.bytes = 0;
