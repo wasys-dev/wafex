@@ -1518,6 +1518,10 @@ struct GuestIRCompiler::Impl {
         }
       }
 #endif
+      // Consume the live post-RA view before cache admission can grow or
+      // recycle snapshot storage. Never publish a block that failed lowering.
+      OutCompilation = FEXCore::CPU::CompileWasm64IR(
+          *Generated.IRView, Region.EntryPC, false, std::nullopt, BlockImports, FEXCore::IR::OpSize::i64Bit);
 #if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
       if (SnapReuseEligible && !SnapReuseVerifyPending) {
         ++g_snap_reuse.Decodes;
@@ -1570,8 +1574,6 @@ struct GuestIRCompiler::Impl {
         }
       }
 #endif
-      OutCompilation = FEXCore::CPU::CompileWasm64IR(
-          *Generated.IRView, Region.EntryPC, false, std::nullopt, BlockImports, FEXCore::IR::OpSize::i64Bit);
 #if defined(WAFEX_FRONTEND_REUSE_HOOK)
       if (ReuseVerifyPending) {
         if (ReuseVerifyBody.size() == OutCompilation.FunctionBody.size() &&

@@ -350,6 +350,11 @@ void EmitValue(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR,
 
 void EmitUnsupported(const IR::IROp_Header* IROp) {
   Require(IROp != nullptr, "Wasm64 JIT received null IR opcode");
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  const auto Name = IR::GetName(IROp->Op);
+  std::fprintf(stderr, "wafex unsupported IR %u (%.*s)\n",
+               static_cast<unsigned>(IROp->Op), static_cast<int>(Name.size()), Name.data());
+#endif
   Require(false, "Wasm64 JIT does not implement IR opcode {}", IR::GetName(IROp->Op));
 }
 
