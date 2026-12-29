@@ -55,6 +55,7 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 // target only; stock compiler.wasm is completely untouched.
 #include "Interface/Core/ColdFrontendReuseIRSnapshot.h"
 #include <chrono>
+#include <cstdio>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -449,6 +450,13 @@ static void SnapshotTemplateStore(
     const size_t ModOff = Func0BodyOffset + static_cast<size_t>(R.ImmOffset);
     if (ModOff == 0U || ModOff < Func0BodyOffset || ModOff + 10U > WasmBytes.size() ||
         WasmBytes[ModOff - 1U] != 0x42U) {
+      ++g_snap_reuse.TemplateDeclines;
+      return;
+    }
+    uint8_t ExpectedSlot[10];
+    const uint64_t ExpectedTarget = Cap.BasePC + static_cast<uint64_t>(R.DeltaFromEntry);
+    CodeEmitter::CodeBuffer::EncodeSLEB128Fixed10(ExpectedSlot, std::bit_cast<int64_t>(ExpectedTarget));
+    if (std::memcmp(WasmBytes.data() + ModOff, ExpectedSlot, 10U) != 0) {
       ++g_snap_reuse.TemplateDeclines;
       return;
     }
@@ -2488,6 +2496,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   g_snap_reuse.PendingTpl.Active = false;
   bool TplVerifyPending = false;
   std::vector<uint8_t> TplVerifyBytes;
+  SnapshotReuseState::WasmTemplateEntry TplMeta {};
   if (g_snap_reuse.TemplateMode && g_snap_reuse.ActiveForRequest &&
       Arch == FEXCore::GuestArch::X86_64 && memory_snapshot() && !Compat32 &&
       EnableMultiblock && !IsThumb && LiveSpecGPRs.empty() &&
@@ -2497,7 +2506,6 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     size_t TplP2Size = 0U;
     const bool TplHasP2 = snapshot_has_page2() && snapshot_get_page2(&TplP2Base, &TplP2Size);
     const uint8_t* TplP2Ptr = TplHasP2 ? snapshot_get_page2_ptr() : nullptr;
-    SnapshotReuseState::WasmTemplateEntry TplMeta {};
     if (SnapshotTemplateTryPatch(
             EntryPC, Code, CodeSize, TplHasP2, TplP2Base, TplP2Ptr, TplP2Size,
             MaxInstructions, TplVerifyBytes, TplMeta)) {
@@ -2845,7 +2853,36 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
         ++g_snap_reuse.TemplateVerifyExact;
       } else {
         ++g_snap_reuse.TemplateVerifyMismatch;
+        if (g_snap_reuse.TemplateVerifyMismatch <= 5U) {
+          const size_t MinSz = TplVerifyBytes.size() < Result.WasmModuleBytes.size()
+              ? TplVerifyBytes.size() : Result.WasmModuleBytes.size();
+          size_t DiffOff = MinSz;
+          for (size_t I = 0U; I < MinSz; ++I) {
+            if (TplVerifyBytes[I] != Result.WasmModuleBytes[I]) { DiffOff = I; break; }
+          }
+          const size_t S = DiffOff >= 2U ? DiffOff - 2U : 0U;
+          std::fprintf(stderr,
+              "[Z3-TPL-DIFF] n=%llu pc=0x%llx sz_tpl=%zu sz_fresh=%zu diff=%zu f0=%zu relocs=%zu mem32=%d\n",
+              static_cast<unsigned long long>(g_snap_reuse.TemplateVerifyMismatch),
+              static_cast<unsigned long long>(EntryPC),
+              TplVerifyBytes.size(), Result.WasmModuleBytes.size(), DiffOff,
+              Func0BodyOffset, Compilation.PcRelocs.size(), UseMem32 ? 1 : 0);
+          std::fprintf(stderr, "[Z3-TPL-DIFF] tpl:");
+          for (size_t I = S; I < S + 14U && I < TplVerifyBytes.size(); ++I)
+            std::fprintf(stderr, " %02x", TplVerifyBytes[I]);
+          std::fprintf(stderr, " | fresh:");
+          for (size_t I = S; I < S + 14U && I < Result.WasmModuleBytes.size(); ++I)
+            std::fprintf(stderr, " %02x", Result.WasmModuleBytes[I]);
+          std::fprintf(stderr, "\n");
+        }
       }
+      TplVGuard.Active = false;
+      g_snap_reuse.TemplateVerifyActive = false;
+      snapshot_verify_candidate(false);
+      snapshot_replay_markers(
+          TplMeta.MarkerOffsets.empty() ? nullptr : TplMeta.MarkerOffsets.data(),
+          TplMeta.MarkerNormBits, TplMeta.MarkerCount,
+          (TplMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedRmw) != 0U);
       g_snap_reuse.LastHit = true;
     } else if (g_snap_reuse.PendingTpl.Active && !g_snap_reuse.TemplateVerifyActive) {
       if (CallSite.Instructions == 0U &&

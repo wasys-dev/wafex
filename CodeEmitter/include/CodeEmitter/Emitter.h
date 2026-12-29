@@ -2708,7 +2708,8 @@ private:
   void TryElideDeadLocalTeeBeforeSet(uint32_t TargetIndex) {
     if (LastDeadTeeOffset == SIZE_MAX || LastDeadTeeLocal != TargetIndex ||
         LastDeadTeeEnd > Body.Size() || (Body.Size() - LastDeadTeeEnd) > 24 ||
-        (!BranchHints.empty() && BranchHints.back().Offset >= LastDeadTeeOffset)) {
+        (!BranchHints.empty() && BranchHints.back().Offset >= LastDeadTeeOffset) ||
+        (PcRelocs && !PcRelocs->empty() && PcRelocs->back().ImmOffset >= LastDeadTeeOffset)) {
       ResetDeadTeeTracker();
       return;
     }

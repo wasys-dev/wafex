@@ -19508,6 +19508,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                                       IR.GetOp<IR::IROp_Constant>(CodeNode)->Constant & BitMask());
           break;
         case IR::IROps::OP_ENTRYPOINTOFFSET: {
+          if (Function.IsPcRelActive()) {
+            Context.SetKnownGPRConstant(IR::PhysicalRegister(CodeNode), std::nullopt);
+            break;
+          }
           const uint64_t Target =
             GuestEntry + static_cast<uint64_t>(IR.GetOp<IR::IROp_EntrypointOffset>(CodeNode)->Offset);
           Context.SetKnownGPRConstant(IR::PhysicalRegister(CodeNode), Target & BitMask());
