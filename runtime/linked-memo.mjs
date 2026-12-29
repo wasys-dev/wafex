@@ -9,6 +9,15 @@ const TWO_PAGE_BYTES = 4096;
 const PAGE_SIZE = 4096;
 const MEMORY_PAGE_SIZE = 65536;
 const MAX_GUEST_PC = 1n << 47n;
+const BRANCH_HINT_BUCKETS = 4096;
+
+// A conservative filter: collisions may cause a lookup, but cannot hide a
+// hint. Fold all guest PC bits into the bucket so aligned PCs also distribute.
+function branchHintBucket(pc) {
+  const n = Number(pc);
+  const folded = n ^ (n / 0x100000000);
+  return (folded ^ (folded >>> 12) ^ (folded >>> 24)) & (BRANCH_HINT_BUCKETS - 1);
+}
 
 function unsignedInteger(value) {
   if (typeof value === 'bigint') {
@@ -103,6 +112,9 @@ export function createLinkedMemo(imports, getMemory, {
     throw new TypeError('branchHints requires get_requested_branch_page');
   }
   const entries = new Map();
+  // Counts, rather than bits, keep colliding hints valid across eviction and
+  // replacement. The entry limit is at most 16384, so uint16 cannot overflow.
+  let branchHintBuckets = null;
   // The dispatcher stages many requests at the same offsets. Reuse only
   // the views, never their contents. A new memory buffer needs new views
   // even when growth left the previous shared buffer attached.
@@ -242,8 +254,8 @@ export function createLinkedMemo(imports, getMemory, {
     }
   }
 
-  function requestContext(args, allowHintOnly = false) {
-    const [pcArg, inputPtrArg, inputLengthArg, countPtrArg, outputPtrArg, capacityArg, limitArg] = args;
+  function requestContext(pcArg, inputPtrArg, inputLengthArg, countPtrArg, outputPtrArg,
+                          capacityArg, limitArg, allowHintOnly = false) {
     const pc = guestPc(pcArg);
     const inputPtr = unsignedInteger(inputPtrArg);
     const inputLength = unsignedInteger(inputLengthArg);
@@ -292,9 +304,8 @@ export function createLinkedMemo(imports, getMemory, {
     const flags = unsignedFlags(flagsArg);
     if (flags === null || (flags & TWO_PAGE_BRANCH_FLAG) === 0) return null;
 
-    const context = requestContext([
-      pcArg, inputPtrArg, inputLengthArg, countPtrArg, outputPtrArg, capacityArg, limitArg,
-    ]);
+    const context = requestContext(pcArg, inputPtrArg, inputLengthArg, countPtrArg,
+      outputPtrArg, capacityArg, limitArg);
     const pageBase = guestPc(pageBaseArg);
     const pagePtr = unsignedInteger(pagePtrArg);
     const pageLength = unsignedInteger(pageLengthArg);
@@ -334,7 +345,10 @@ export function createLinkedMemo(imports, getMemory, {
     entry.next = null;
     payloadBytes -= entry.payloadBytes;
     if (entry.kind === 'two-page') --twoPageEntryCount;
-    if (entry.kind === 'branch-hint') --branchHintEntryCount;
+    if (entry.kind === 'branch-hint') {
+      --branchHintEntryCount;
+      --branchHintBuckets[entry.hintBucket];
+    }
   }
 
   function evictOldest() {
@@ -443,7 +457,7 @@ export function createLinkedMemo(imports, getMemory, {
         flags: twoPageContext.flags,
         page: pageCopy,
       } : {}),
-      ...(kind === 'branch-hint' ? {requestedPage} : {}),
+      ...(kind === 'branch-hint' ? {requestedPage, hintBucket: branchHintBucket(context.pc)} : {}),
       payloadBytes: payload,
       prev: lruTail,
       next: null,
@@ -454,17 +468,26 @@ export function createLinkedMemo(imports, getMemory, {
     lruTail = entry;
     payloadBytes += payload;
     if (kind === 'two-page') ++twoPageEntryCount;
-    if (kind === 'branch-hint') ++branchHintEntryCount;
+    if (kind === 'branch-hint') {
+      ++branchHintEntryCount;
+      if (!branchHintBuckets) branchHintBuckets = new Uint16Array(BRANCH_HINT_BUCKETS);
+      ++branchHintBuckets[entry.hintBucket];
+    }
   }
 
-  function compileSnapshot(...args) {
+  // Keep the original zero-arity wrapper and pass through all arguments on a
+  // miss. The common hit path does not need a rest array or destructuring.
+  function compileSnapshot(pcArg = undefined, inputPtrArg, inputLengthArg, countPtrArg,
+                           outputPtrArg, capacityArg, limitArg) {
     clearPending();
-    const request = requestContext(args, branchHints);
+    const request = requestContext(pcArg, inputPtrArg, inputLengthArg, countPtrArg,
+      outputPtrArg, capacityArg, limitArg, branchHints);
     const context = request?.hintOnly ? null : request;
     const branchContext = branchHints && request && request.limit > 1 ? request : null;
     if (branchHints) {
       if (branchContext) {
-        const branchHit = tryBranchHint(branchContext);
+        const branchHit = branchHintEntryCount && branchHintBuckets[branchHintBucket(branchContext.pc)]
+          ? tryBranchHint(branchContext) : false;
         if (branchHit !== false) return branchHit;
         ++branchHintMisses;
       } else {
@@ -485,11 +508,11 @@ export function createLinkedMemo(imports, getMemory, {
       ++misses;
     } else {
       ++bypasses;
-      noteBypass(args[6]);
+      noteBypass(limitArg);
     }
     const branchInputCopy = branchContext ? (inputCopy ?? branchContext.input.slice()) : null;
 
-    const status = Reflect.apply(compileSinglePage, imports, args);
+    const status = Reflect.apply(compileSinglePage, imports, arguments);
     captureAfterCall(status);
     if (context && returnedLength(status) !== 5) recordJitMiss(missReason);
     const branchInputStillCurrent = returnedLength(status) === 5 && branchContext && branchInputCopy &&
@@ -638,6 +661,7 @@ export function createLinkedMemo(imports, getMemory, {
     resetMissBreakdown,
     clear() {
       entries.clear();
+      branchHintBuckets = null;
       inputView = inputWords = outputView = countView = null;
       lruHead = null;
       lruTail = null;
