@@ -77,6 +77,7 @@ export function createLinkedMemo(imports, getMemory, {
   shortBlocks = false,
   singleStepExactBytes = false,
   trackMissBreakdown = false,
+  protectHits = false,
   maxTrackedPcs = 65536,
 } = {}) {
   if (!imports || typeof imports.compile_snapshot !== 'function') {
@@ -92,6 +93,7 @@ export function createLinkedMemo(imports, getMemory, {
     throw new TypeError('singleStepExactBytes must be a boolean');
   if (typeof trackMissBreakdown !== 'boolean')
     throw new TypeError('trackMissBreakdown must be a boolean');
+  if (typeof protectHits !== 'boolean') throw new TypeError('protectHits must be a boolean');
   if (!Number.isSafeInteger(maxTrackedPcs) || maxTrackedPcs < 1 || maxTrackedPcs > 1048576)
     throw new RangeError('maxTrackedPcs must be an integer from 1 to 1048576');
   // Single-instruction snapshots remain bypassed unless their exact input
@@ -134,6 +136,13 @@ export function createLinkedMemo(imports, getMemory, {
   }
   let lruHead = null;
   let lruTail = null;
+  // Optional second-reference protection. Lists are disjoint: new entries
+  // enter probation, and only a fully validated module hit can promote one.
+  let protectedHead = null, protectedTail = null;
+  let protectedEntries = 0, protectedBytes = 0;
+  let protectedPromotions = 0, protectedDemotions = 0, protectedEvictions = 0;
+  const protectedEntryLimit = Math.floor(maxEntries / 2);
+  const protectedByteLimit = Math.floor(maxPayloadBytes / 2);
   let payloadBytes = 0;
   // A branch target often has many incoming edges. Index one immutable copy
   // per base, local to this memo. Older contents stay charged to their owners
@@ -332,7 +341,73 @@ export function createLinkedMemo(imports, getMemory, {
     return {...context, pageBase, pagePtr, pageLength, flags, page};
   }
 
+  function unlinkSegment(entry) {
+    if (entry.prev) entry.prev.next = entry.next;
+    else if (entry.protected) protectedHead = entry.next;
+    else lruHead = entry.next;
+    if (entry.next) entry.next.prev = entry.prev;
+    else if (entry.protected) protectedTail = entry.prev;
+    else lruTail = entry.prev;
+    entry.prev = entry.next = null;
+  }
+
+  function appendSegment(entry) {
+    const tail = entry.protected ? protectedTail : lruTail;
+    entry.prev = tail;
+    entry.next = null;
+    if (tail) tail.next = entry;
+    else if (entry.protected) protectedHead = entry;
+    else lruHead = entry;
+    if (entry.protected) protectedTail = entry;
+    else lruTail = entry;
+  }
+
+  function demoteProtected() {
+    const entry = protectedHead;
+    unlinkSegment(entry);
+    entry.protected = false;
+    --protectedEntries;
+    protectedBytes -= entry.protectedCharge;
+    entry.protectedCharge = 0;
+    appendSegment(entry);
+    ++protectedDemotions;
+  }
+
+  function touchProtected(entry) {
+    if (entry.protected) {
+      if (entry !== protectedTail) {
+        unlinkSegment(entry);
+        appendSegment(entry);
+      }
+      return;
+    }
+    // Charge shared input/target storage to each protected owner. This can
+    // overestimate the protected footprint, but never exceeds its budget.
+    const charge = entry.payloadBytes + (entry.inputSlot?.bytes.byteLength ?? 0) +
+      (entry.target?.bytes.byteLength ?? 0);
+    if (entry.kind !== 'branch-hint' && protectedEntryLimit > 0 && charge <= protectedByteLimit) {
+      unlinkSegment(entry);
+      entry.protected = true;
+      entry.protectedCharge = charge;
+      appendSegment(entry);
+      ++protectedEntries;
+      protectedBytes += charge;
+      ++protectedPromotions;
+      while (protectedEntries > protectedEntryLimit || protectedBytes > protectedByteLimit)
+        demoteProtected();
+      return;
+    }
+    if (entry !== lruTail) {
+      unlinkSegment(entry);
+      appendSegment(entry);
+    }
+  }
+
   function touch(entry) {
+    if (protectHits) {
+      touchProtected(entry);
+      return;
+    }
     if (entry === lruTail) return;
     if (entry.prev) entry.prev.next = entry.next;
     else lruHead = entry.next;
@@ -386,12 +461,20 @@ export function createLinkedMemo(imports, getMemory, {
     const entry = entries.get(key);
     if (!entry) return;
     entries.delete(key);
-    if (entry.prev) entry.prev.next = entry.next;
-    else lruHead = entry.next;
-    if (entry.next) entry.next.prev = entry.prev;
-    else lruTail = entry.prev;
-    entry.prev = null;
-    entry.next = null;
+    if (protectHits) {
+      unlinkSegment(entry);
+      if (entry.protected) {
+        --protectedEntries;
+        protectedBytes -= entry.protectedCharge;
+      }
+    } else {
+      if (entry.prev) entry.prev.next = entry.next;
+      else lruHead = entry.next;
+      if (entry.next) entry.next.prev = entry.prev;
+      else lruTail = entry.prev;
+      entry.prev = null;
+      entry.next = null;
+    }
     payloadBytes -= entry.payloadBytes;
     if (entry.inputSlot) releaseInput(entry.inputSlot);
     if (entry.kind === 'two-page') {
@@ -405,8 +488,11 @@ export function createLinkedMemo(imports, getMemory, {
   }
 
   function evictOldest() {
-    if (!lruHead) return false;
-    removeEntry(lruHead.key);
+    // Prefer probation; if it is empty, capacity must still be enforceable.
+    const victim = lruHead ?? (protectHits ? protectedHead : null);
+    if (!victim) return false;
+    if (victim.protected) ++protectedEvictions;
+    removeEntry(victim.key);
     ++capacityEvictions;
     return true;
   }
@@ -726,6 +812,12 @@ export function createLinkedMemo(imports, getMemory, {
     get jitMissOutputCapacity() { return jitMissOutputCapacity; },
     get jitMissOutputUnavailable() { return jitMissOutputUnavailable; },
     get capacityEvictions() { return capacityEvictions; },
+    get protectHitsEnabled() { return protectHits; },
+    get protectedEntries() { return protectedEntries; },
+    get protectedBytes() { return protectedBytes; },
+    get protectedPromotions() { return protectedPromotions; },
+    get protectedDemotions() { return protectedDemotions; },
+    get protectedEvictions() { return protectedEvictions; },
     get missBreakdownEnabled() { return trackMissBreakdown; },
     get missBreakdown() { return {...missBreakdown}; },
     get expandedEnabled() { return expanded; },
@@ -743,6 +835,8 @@ export function createLinkedMemo(imports, getMemory, {
       inputView = inputWords = outputView = countView = null;
       lruHead = null;
       lruTail = null;
+      protectedHead = protectedTail = null;
+      protectedEntries = protectedBytes = 0;
       payloadBytes = 0;
       twoPageEntryCount = 0;
       branchHintEntryCount = 0;
