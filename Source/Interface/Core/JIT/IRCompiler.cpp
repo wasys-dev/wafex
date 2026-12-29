@@ -20413,6 +20413,28 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     const bool CanAnyMxcsrRun =
       HasSSEFloatFastPathOp && Context.HasHoistedDefaultMxcsr && !CheckTF &&
       Context.FastMem != nullptr && !(Context.SystemImports && Context.SystemImports->NativeFloatMath);
+    // Z2 W580: L1-resident barrier table replacing 25-op || chain + out-of-line
+    // IR::GetHasDest() in op_loop's ExtractZeroOffBase lookahead scan.
+    static constexpr auto kSpanBaseBarrier = []() constexpr {
+      std::array<uint8_t, kTgpTableSize> T {};
+      for (const IR::IROps Op : {
+               IR::IROps::OP_JUMP, IR::IROps::OP_CONDJUMP, IR::IROps::OP_EXITFUNCTION,
+               IR::IROps::OP_THUNK, IR::IROps::OP_SYSCALL, IR::IROps::OP_WASMSYSCALL,
+               IR::IROps::OP_CALLBACKRETURN, IR::IROps::OP_CONTEXTCLEAR,
+               IR::IROps::OP_POP, IR::IROps::OP_POPTWO, IR::IROps::OP_PUSHTWO,
+               IR::IROps::OP_LOADMEMPAIR, IR::IROps::OP_LOADCONTEXTPAIR, IR::IROps::OP_CASPAIR,
+               IR::IROps::OP_DIV, IR::IROps::OP_UDIV, IR::IROps::OP_XGETBV, IR::IROps::OP_CPUID,
+               IR::IROps::OP_MEMCPY, IR::IROps::OP_MEMSET,
+               IR::IROps::OP_WASMREPMEMCPY32, IR::IROps::OP_WASMREPMEMSET32,
+               IR::IROps::OP_STORECONTEXT, IR::IROps::OP_STORECONTEXTPAIR,
+               IR::IROps::OP_STORECONTEXTINDEXED}) {
+        const size_t Idx = static_cast<size_t>(Op);
+        if (Idx < kTgpTableSize) {
+          T[Idx] = 1u;
+        }
+      }
+      return T;
+    }();
     // Z2 W561: kSpanInvOpFlags hoisted above the BlockIndex loop.
     // Z2 W574: Hoist loop-invariant fast-path flags/sizes out of the hot op_loop
     // and defer IsKnownZeroExt32Wrapper to the non-constant OP_STOREREGISTER branch.
@@ -20630,25 +20652,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         if (ExtractZeroOffBase(CodeNode, IROp, CurRaw, CurLocal) &&
             !(Context.CachedPageBaseValid && Context.CachedPageBaseRaw == CurRaw)) {
           uint32_t Hits = 1;
-          for (size_t K = Idx + 1; K < BlockOps.size(); ++K) {
+          for (size_t K = Idx + 1; K < BlockOpsSz; ++K) {
             const auto [KN, KH] = BlockOps[K];
-            if (KH->Op == IR::IROps::OP_JUMP || KH->Op == IR::IROps::OP_CONDJUMP ||
-                KH->Op == IR::IROps::OP_EXITFUNCTION || KH->Op == IR::IROps::OP_THUNK ||
-                KH->Op == IR::IROps::OP_SYSCALL || KH->Op == IR::IROps::OP_WASMSYSCALL ||
-                KH->Op == IR::IROps::OP_CALLBACKRETURN || KH->Op == IR::IROps::OP_CONTEXTCLEAR) {
-              break;
-            }
-            if (((IR::GetHasDest(KH->Op) || KH->Op == IR::IROps::OP_STOREREGISTER) &&
-                 IR::PhysicalRegister(KN).Raw == CurRaw) ||
-                KH->Op == IR::IROps::OP_POP || KH->Op == IR::IROps::OP_POPTWO ||
-                KH->Op == IR::IROps::OP_PUSHTWO || KH->Op == IR::IROps::OP_LOADMEMPAIR ||
-                KH->Op == IR::IROps::OP_LOADCONTEXTPAIR || KH->Op == IR::IROps::OP_CASPAIR ||
-                KH->Op == IR::IROps::OP_DIV || KH->Op == IR::IROps::OP_UDIV ||
-                KH->Op == IR::IROps::OP_XGETBV || KH->Op == IR::IROps::OP_CPUID ||
-                KH->Op == IR::IROps::OP_MEMCPY || KH->Op == IR::IROps::OP_MEMSET ||
-                KH->Op == IR::IROps::OP_WASMREPMEMCPY32 || KH->Op == IR::IROps::OP_WASMREPMEMSET32 ||
-                KH->Op == IR::IROps::OP_STORECONTEXT || KH->Op == IR::IROps::OP_STORECONTEXTPAIR ||
-                KH->Op == IR::IROps::OP_STORECONTEXTINDEXED) {
+            const size_t KOpIdx = static_cast<size_t>(KH->Op);
+            if (kSpanBaseBarrier[KOpIdx] ||
+                (((kTempGprMeta[KOpIdx] & 0x10u) != 0u || KH->Op == IR::IROps::OP_STOREREGISTER) &&
+                 IR::PhysicalRegister(KN).Raw == CurRaw)) {
               break;
             }
             uint32_t KRaw = 0, KLocal = 0;
@@ -20790,8 +20799,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                       "Wasm64 whole-span probe could not branch to fast arm");
               Function.End();
 
-              auto BuildSpanAlignSkipMask = [&](bool IsFastArm) -> fextl::vector<uint8_t> {
-                fextl::vector<uint8_t> SkipMask(BlockOps.size(), 0);
+              // Z2 W580: Reuse TLS skip-mask buffers and kTempGprMeta inside BuildSpanAlignSkipMask
+              // (zero heap allocs and zero out-of-line GetRAArgs/GetHasDest calls per whole-span).
+              thread_local fextl::vector<uint8_t> SlowAlignSkip;
+              thread_local fextl::vector<uint8_t> FastAlignSkip;
+              auto BuildSpanAlignSkipMask = [&](bool IsFastArm, fextl::vector<uint8_t>& SkipMask) {
+                SkipMask.assign(BlockOpsSz, 0);
                 auto IsXSaveTrigger = [&](IR::Ref Node) noexcept {
 #if defined(WAFEX_SNAPSHOT_COMPILER)
                   for (const auto& XProbe : XSaveEntryProbes) {
@@ -20859,7 +20872,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                     return MatchW(A->Src1) || MatchW(A->Src2);
                   }
                   default: {
-                    const uint8_t NumArgs = IR::GetRAArgs(H->Op);
+                    const uint8_t NumArgs = static_cast<uint8_t>(kTempGprMeta[static_cast<size_t>(H->Op)] & 0x0Fu);
                     for (uint8_t A = 0; A < NumArgs; ++A) {
                       if (MatchW(H->Args[A])) {
                         return true;
@@ -20882,7 +20895,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                     if (SkipMask[P]) continue;
                     if (OpReadsGPR(P, DstReg)) return false;
                     const auto [PN, PH] = BlockOps[P];
-                    if ((IR::GetHasDest(PH->Op) || PH->Op == IR::IROps::OP_STOREREGISTER) &&
+                    if (((kTempGprMeta[static_cast<size_t>(PH->Op)] & 0x10u) != 0u ||
+                         PH->Op == IR::IROps::OP_STOREREGISTER) &&
                         IR::PhysicalRegister(PN) == DstReg) {
                       return false;
                     }
@@ -20891,7 +20905,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                     if (SkipMask[P]) continue;
                     if (OpReadsGPR(P, DstReg)) return false;
                     const auto [PN, PH] = BlockOps[P];
-                    if ((IR::GetHasDest(PH->Op) || PH->Op == IR::IROps::OP_STOREREGISTER) &&
+                    if (((kTempGprMeta[static_cast<size_t>(PH->Op)] & 0x10u) != 0u ||
+                         PH->Op == IR::IROps::OP_STOREREGISTER) &&
                         IR::PhysicalRegister(PN) == DstReg) {
                       return true;
                     }
@@ -21052,14 +21067,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                     }
                     continue;
                   }
-                  if (IR::GetHasDest(KH->Op) || KH->Op == IR::IROps::OP_STOREREGISTER) {
+                  if ((kTempGprMeta[static_cast<size_t>(KH->Op)] & 0x10u) != 0u ||
+                      KH->Op == IR::IROps::OP_STOREREGISTER) {
                     InvalidateReg(IR::PhysicalRegister(KNode));
                   }
                 }
-                return SkipMask;
               };
-              const auto SlowAlignSkip = BuildSpanAlignSkipMask(false);
-              const auto FastAlignSkip = BuildSpanAlignSkipMask(true);
+              BuildSpanAlignSkipMask(false, SlowAlignSkip);
+              BuildSpanAlignSkipMask(true, FastAlignSkip);
 
               Context.Span.Mode = EmitMode::Slow;
               Context.Span.Next = 0;
