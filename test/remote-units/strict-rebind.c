@@ -199,6 +199,30 @@ int main(void) {
     assert(try_pc(pc, TEST_LEN) == WAFEX_CIR_STEP_FALLBACK_JIT);
     assert(sc.stats.strict_rebind_successes == 0u && sc.stats.auth_rejects == 1u);
 
+    // A pending JIT retry is not a barrier to independent, authorized code.
+    setup(pc, TEST_LEN, 1u, 1u); ++st.gen;
+    sc.force_jit_retry_valid = 1u;
+    sc.force_jit_retry_asid = st.asid;
+    sc.force_jit_retry_pc = pc + 8u;
+    assert(try_pc(pc, TEST_LEN) == WAFEX_CIR_STEP_EXECUTED);
+    assert(sc.rebind_unrelated_retry == 1u && sc.force_jit_retry_valid);
+    assert(WafexCirSidecarShouldBypassCold(&sc, pc + 8u));
+
+    setup(pc, TEST_LEN, 1u, 1u); ++st.gen;
+    sc.pending_promote_valid = 1u;
+    sc.pending_promote_asid = st.asid;
+    sc.pending_promote_pc = pc + 8u;
+    assert(try_pc(pc, TEST_LEN) == WAFEX_CIR_STEP_EXECUTED);
+    assert(sc.rebind_unrelated_promotion == 1u && sc.pending_promote_valid);
+    assert(WafexCirSidecarShouldBypassCold(&sc, pc + 8u));
+
+    setup(pc, TEST_LEN, 1u, 1u); ++st.gen;
+    sc.pending_promote_valid = 1u;
+    sc.pending_promote_asid = st.asid;
+    sc.pending_promote_pc = pc;
+    assert(try_pc(pc, TEST_LEN) == WAFEX_CIR_STEP_FALLBACK_JIT);
+    assert(sc.stats.strict_rebind_successes == 0u && sc.stats.auth_rejects == 1u);
+
     // Negative: fixtures, disabled mode, promotion/retry and multi-page records
     // never rebind, even when the bytes and coarse epoch still match.
     setup(pc, TEST_LEN, 0u, 1u); ++st.gen;

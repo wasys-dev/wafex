@@ -318,6 +318,8 @@ struct WafexCirSidecar {
     /* Appended: explicit opt-in, quiescent setter only. */
     uint32_t tail_path_enabled;
     uint32_t tail_path_pad;
+    uint64_t rebind_unrelated_retry;
+    uint64_t rebind_unrelated_promotion;
     /* WafexTailPathIndex counters. No PC or code bytes are exported. */
     uint64_t tail_path_stats[WafexTailPathCount];
 };
@@ -1499,7 +1501,13 @@ static inline int wafex_cir_try_strict_rebind(
         !sc->auth.get_coarse_code_gen || !sc->auth.strict_rebind_allowed ||
         !sc->auth.authorize_exec_block || !sc->auth.sync_and_get_epoch ||
         sc->compile_window_open || sc->jit_busy ||
-        sc->force_jit_retry_valid || sc->pending_promote_valid ||
+        /* A retry protects its original instruction. Unrelated same-ASID
+         * entries still have to pass every byte, PFN and epoch check below.
+         * Missing retry identity and cross-ASID handoff remain fail closed. */
+        (sc->force_jit_retry_valid && (!sc->force_jit_retry_pc ||
+            sc->force_jit_retry_pc == pc || sc->force_jit_retry_asid != live_asid)) ||
+        (sc->pending_promote_valid && (!sc->pending_promote_pc ||
+            sc->pending_promote_pc == pc || sc->pending_promote_asid != live_asid)) ||
         rec->promoted || !rec->valid || rec->source_kind != WAFEX_CIR_SRC_REAL_FEX_IR ||
         rec->format != WAFEX_CIR_FMT_CIR3 || !rec->has_guest_bytes || rec->has_pfn1 ||
         rec->asid != live_asid || rec->pc != pc || rec->pfn0 == 0ULL ||
@@ -1550,6 +1558,8 @@ static inline int wafex_cir_try_strict_rebind(
         return 0;
     }
 
+    if (sc->force_jit_retry_valid) ++sc->rebind_unrelated_retry;
+    if (sc->pending_promote_valid) ++sc->rebind_unrelated_promotion;
     /* CIR3 carries no linked-target authorization. Retimestamp only this
      * record after the full page check and stable-generation confirmation. */
     rec->code_gen = live_gen;
