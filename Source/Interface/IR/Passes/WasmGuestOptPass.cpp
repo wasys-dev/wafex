@@ -415,7 +415,8 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         RegionMask |= RegHasWalk3;
         Walk3Nodes.push_back(Node);
       }
-      if ((Flags & kAlgWalk2) != 0u) {
+      // Z2 W575: Gate Walk2/Walk4 arg-deref probes on RegHasBfe/RegHasConst (SSA defs precede uses).
+      if ((Flags & kAlgWalk2) != 0u && (RegionMask & RegHasBfe) != 0u) {
         if (const uint8_t CheckArgs = Walk2CheckArgs(Header, Node); CheckArgs != 0u) {
           for (uint8_t ArgIdx = 0; ArgIdx < CheckArgs; ++ArgIdx) {
             const auto Arg = Header->Args[ArgIdx];
@@ -427,7 +428,8 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
           }
         }
       }
-      if ((Flags & kAlgWalk4) != 0u && HasConstArgForWalk4(Header, Node)) {
+      if ((Flags & kAlgWalk4) != 0u && (RegionMask & RegHasConst) != 0u &&
+          HasConstArgForWalk4(Header, Node)) {
         Walk4Nodes.push_back(Node);
       }
       if ((Flags & kAlgWalk1) != 0u &&
@@ -449,9 +451,6 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
 
     for (IR::Ref Node : Nodes) {
       const auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
-      if (Header->Size != IR::OpSize::i32Bit && Header->Size != IR::OpSize::i64Bit) {
-        continue;
-      }
 
       auto TryIdentity = [&](IR::OrderedNodeWrapper Src1, IR::OrderedNodeWrapper Src2, bool AllowCommutativeZero) {
         if (Src1.IsInvalid() || !Src1.IsPointer() || Src2.IsInvalid() || !Src2.IsPointer()) {
@@ -741,6 +740,8 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
     // Z2 W531: Filter Walk3Nodes while preserving exact per-block Walk3Blocks ranges
     // (eliminates redundant full-IR BlkW3 re-scan whenever Walk #1 removes any node).
     if (!Walk3Blocks.empty() && !Walk3Nodes.empty()) {
+      const bool UseSingle = ToRemove.size() == 1u;
+      const IR::Ref Single = UseSingle ? ToRemove[0] : nullptr;
       const bool UseBin = ToRemove.size() > 8u;
       size_t NewNodeOut = 0;
       size_t NewBlkOut = 0;
@@ -748,9 +749,11 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         const uint32_t NewStart = static_cast<uint32_t>(NewNodeOut);
         for (uint32_t K = 0; K < Range.Count; ++K) {
           const IR::Ref R = Walk3Nodes[Range.Start + K];
-          const bool Removed = UseBin
-            ? std::binary_search(ToRemove.begin(), ToRemove.end(), R)
-            : IsInList(ToRemove, R);
+          const bool Removed = UseSingle
+            ? (R == Single)
+            : (UseBin
+                 ? std::binary_search(ToRemove.begin(), ToRemove.end(), R)
+                 : IsInList(ToRemove, R));
           if (!Removed) {
             Walk3Nodes[NewNodeOut++] = R;
           }
