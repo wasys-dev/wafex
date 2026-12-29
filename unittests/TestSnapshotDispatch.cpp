@@ -1034,7 +1034,8 @@ void TestMTrackRetriesInstallFailure() {
             &Run, &Hooks, &MTrackHooks) == WafexSlice);
   CHECK(H.MTrackBegins == 2 && H.MTrackAfterFetch == 2);
   CHECK(H.MTrackAfterCompile == 2 && H.MTrackBeforeEntry == 1);
-  CHECK(H.CompileCalls == 2 && H.PreparedCalls == 2);
+  // Each attempt prepares once before lookup and once after compilation.
+  CHECK(H.CompileCalls == 2 && H.PreparedCalls == 4);
   CHECK(H.PersistentInstallAttempts == 2 && H.PersistentInstalls == 1);
   CHECK(H.ActiveSlots == 1 && Run.retired == 1);
   CHECK(WafexPersistentDispatchReleaseAll(&Hooks) == 1);
