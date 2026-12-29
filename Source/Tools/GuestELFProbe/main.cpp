@@ -266,7 +266,17 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
     return false;
   }
   // Reserve enough pages for ELF + 32 MiB brk/mmap/stack + 3 MiB TailCache headroom (capped at 4096 pages = 256 MiB).
-  Out.MemoryPages = ComputeMemoryPages(MaxEnd);
+  // When opt-in ASLR bias (WAFEX_GUEST_ELF_LOAD_BIAS) is set on a PIE, size
+  // against the fixed 64 MiB bias ceiling so BudgetMemoryPages stays invariant
+  // across randomized load bases while always remaining >= ComputeMemoryPages(MaxEnd).
+  if (Out.LoadBias != 0ULL && std::getenv("WAFEX_GUEST_ELF_LOAD_BIAS") != nullptr &&
+      Out.LoadBias < 0x04000000ULL && MaxEnd >= Out.LoadBias) {
+    Out.MemoryPages = std::max(
+        ComputeMemoryPages(MaxEnd),
+        ComputeMemoryPages((MaxEnd - Out.LoadBias) + 0x04000000ULL));
+  } else {
+    Out.MemoryPages = ComputeMemoryPages(MaxEnd);
+  }
 
   // Statically discover call-return continuation PCs in executable segments so AOT batches
   // can pack both function entries and return continuations into a single Wasm module.
