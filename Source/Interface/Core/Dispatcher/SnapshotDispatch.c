@@ -4,6 +4,7 @@
 #include "ExternalDispatchBridge.h"
 #include "ExternalGuestIsa.h"
 #include "SnapshotFrame.h"
+#include <wafex/WafexExternalMMMTrack.h>
 
 _Static_assert(WAFEX_SNAPSHOT_DISPATCH_EXTENDED_SIZE == SnapshotExtendedSize,
                "SnapshotExtendedSize macro mismatch");
@@ -211,6 +212,48 @@ static unsigned fetch(struct WafexRun *run, uint64_t va, unsigned char *out, uns
     unsigned n = fetch_page(run, va, capacity, limit, writable, &src);
     if (n) __builtin_memcpy(out, src, n);
     return n;
+}
+
+static int snapshot_mtrack_hooks_available(
+    const struct WafexSnapshotDispatchHooks *hooks) {
+    return hooks &&
+           hooks->hooks_size >= WAFEX_SNAPSHOT_DISPATCH_MTRACK_V1_SIZE &&
+           hooks->mtrack_begin && hooks->mtrack_validate;
+}
+
+static int snapshot_mtrack_validate(
+    const struct WafexSnapshotDispatchHooks *hooks, void *opaque,
+    uint64_t pc, uint32_t phase) {
+    if (!snapshot_mtrack_hooks_available(hooks))
+        return WAFEX_MTRACK_DISPATCH_DISABLED;
+    return hooks->mtrack_validate(opaque, pc, phase);
+}
+
+static int consume_zero_progress_retry(unsigned *retries);
+static int synchronize(const struct WafexPersistentDispatchHooks *hooks,
+                       uint64_t *out_epoch, unsigned *out_need_flush);
+
+static int retry_mtrack_dispatch(
+    struct WafexSnapshotDispatchInstance *inst, const struct WafexRun *run,
+    const struct WafexPersistentDispatchHooks *hooks, uint64_t *epoch,
+    unsigned *need_flush, unsigned *force_bypass_next,
+    unsigned *zero_progress_retries, enum WafexStop *stop) {
+    uint64_t after = *epoch;
+    (void)run;
+    if (!synchronize(hooks, &after, need_flush)) {
+        *stop = WafexUnsupported;
+        return 0;
+    }
+    if (*need_flush) *force_bypass_next = 1u;
+    if (after != *epoch) {
+        *epoch = after;
+        inst->active_epoch = after;
+    }
+    if (!consume_zero_progress_retry(zero_progress_retries)) {
+        *stop = WafexSlice;
+        return 0;
+    }
+    return 1;
 }
 
 
@@ -906,12 +949,54 @@ static enum WafexStop dispatch(
             (run->budget < max_limit ? (unsigned)run->budget : max_limit);
         unsigned writable = 0;
         unsigned persistent_hit = 0;
+        unsigned mtrack_guarded = 0u;
+        unsigned mtrack_transient = 0u;
+        if (hooks && snapshot_mtrack_hooks_available(snapshot_hooks)) {
+            const int begin = snapshot_hooks->mtrack_begin(
+                hooks->opaque, run->pc, 15u);
+            if (begin == WAFEX_MTRACK_DISPATCH_GUARDED) {
+                mtrack_guarded = 1u;
+                limit = 1u;
+            } else if (begin == WAFEX_MTRACK_DISPATCH_TRANSIENT) {
+                mtrack_transient = 1u;
+                writable = 1u;
+                limit = 1u;
+            } else if (begin == WAFEX_MTRACK_DISPATCH_RETRY) {
+                if (!retry_mtrack_dispatch(inst, run, hooks, &epoch,
+                                           &need_flush, &force_bypass_next,
+                                           &zero_progress_retries, &stop))
+                    break;
+                continue;
+            } else if (begin == WAFEX_MTRACK_DISPATCH_ERROR) {
+                stop = WafexUnsupported;
+                break;
+            }
+        }
         const unsigned snapshot_capacity = hooks ? WAFEX_PERSISTENT_MAX_GUEST_BYTES : 128u;
         const unsigned char *code_src = 0;
         unsigned n = hooks
             ? fetch_page(run, run->pc, snapshot_capacity, &limit, &writable, &code_src)
             : fetch(run, run->pc, inst->snapshot, snapshot_capacity, &limit, &writable);
         if (!n) { stop = WafexFetchFault; break; }
+
+        if (mtrack_guarded != 0u) {
+            const int valid = snapshot_mtrack_validate(
+                snapshot_hooks, hooks->opaque, run->pc,
+                WAFEX_MTRACK_VALIDATE_AFTER_FETCH);
+            if (valid == WAFEX_MTRACK_DISPATCH_RETRY) {
+                if (!retry_mtrack_dispatch(inst, run, hooks, &epoch,
+                                           &need_flush, &force_bypass_next,
+                                           &zero_progress_retries, &stop))
+                    break;
+                continue;
+            }
+            if (valid != WAFEX_MTRACK_DISPATCH_GUARDED) {
+                mtrack_guarded = 0u;
+                mtrack_transient = 1u;
+                writable = 1u;
+                limit = 1u;
+            }
+        }
 
         uint64_t epoch_before = epoch;
         if (hooks && !inline_epoch_is_clean(inst, run, epoch)) {
@@ -962,6 +1047,15 @@ static enum WafexStop dispatch(
             count = 0;
             block_persistent = 0;
             if (!prepare_block(hooks, pc, 1, 0, writable)) {
+                if (mtrack_guarded != 0u) {
+                    if (!retry_mtrack_dispatch(inst, run, hooks, &epoch,
+                                               &need_flush,
+                                               &force_bypass_next,
+                                               &zero_progress_retries,
+                                               &stop))
+                        break;
+                    continue;
+                }
                 stop = WafexUnsupported;
                 break;
             }
@@ -1056,7 +1150,7 @@ static enum WafexStop dispatch(
                     }
                 }
                 if (lookup != WafexPersistentBlockReady) {
-                    unsigned bypass = writable || need_flush || force_bypass_next ||
+                    unsigned bypass = writable || mtrack_transient || need_flush || force_bypass_next ||
                                       budget_tail_single_steps;
                     if (bypass) limit = 1;
                     unsigned decoded_count = 0;
@@ -1102,6 +1196,26 @@ static enum WafexStop dispatch(
                                                          15u - n, &extra_limit, &writable);
                             if (!extra) { stop = WafexFetchFault; abort_dispatch = 1; break; }
                             n += extra;
+                            if (mtrack_guarded != 0u) {
+                                const int valid = snapshot_mtrack_validate(
+                                    snapshot_hooks, hooks->opaque, pc,
+                                    WAFEX_MTRACK_VALIDATE_AFTER_FETCH);
+                                if (valid == WAFEX_MTRACK_DISPATCH_RETRY) {
+                                    if (!retry_mtrack_dispatch(
+                                            inst, run, hooks, &epoch,
+                                            &need_flush, &force_bypass_next,
+                                            &zero_progress_retries, &stop))
+                                        abort_dispatch = 1u;
+                                    else
+                                        retry_outer = 1u;
+                                    break;
+                                }
+                                if (valid != WAFEX_MTRACK_DISPATCH_GUARDED) {
+                                    mtrack_guarded = 0u;
+                                    mtrack_transient = 1u;
+                                    writable = 1u;
+                                }
+                            }
                             uint64_t after_second_fetch = epoch;
                             if (!inline_epoch_is_clean(inst, run, epoch) &&
                                 !synchronize(hooks, &after_second_fetch, &need_flush)) {
@@ -1173,6 +1287,27 @@ static enum WafexStop dispatch(
                     }
                     if (hooks->stats) ++hooks->stats->compiles;
 
+                    if (mtrack_guarded != 0u) {
+                        const int valid = snapshot_mtrack_validate(
+                            snapshot_hooks, hooks->opaque, pc,
+                            WAFEX_MTRACK_VALIDATE_AFTER_COMPILE);
+                        if (valid == WAFEX_MTRACK_DISPATCH_RETRY) {
+                            if (!retry_mtrack_dispatch(
+                                    inst, run, hooks, &epoch, &need_flush,
+                                    &force_bypass_next, &zero_progress_retries,
+                                    &stop))
+                                break;
+                            retry_outer = 1u;
+                            break;
+                        }
+                        if (valid != WAFEX_MTRACK_DISPATCH_GUARDED) {
+                            mtrack_guarded = 0u;
+                            mtrack_transient = 1u;
+                            writable = 1u;
+                            limit = 1u;
+                        }
+                    }
+
                     uint64_t after_compile = epoch;
                     unsigned compile_flush = 0;
                     // C3-w236: Eliminate redundant synchronize() after every clean cold compile (~24.8K/py312 import).
@@ -1206,7 +1341,8 @@ static enum WafexStop dispatch(
                         if (cb > 0u && cb <= n && cb <= 0xffffu)
                             consumed_bytes = cb;
                     }
-                    if (used_branch_page2 != 0u && has_branch_page_hooks(hooks)) {
+                    if (used_branch_page2 != 0u && mtrack_guarded == 0u &&
+                        has_branch_page_hooks(hooks)) {
                         if (!hooks->prepare_block_2page(hooks->opaque, pc, n,
                                                         used_branch_page2,
                                                         decoded_count, writable)) {
@@ -1214,10 +1350,19 @@ static enum WafexStop dispatch(
                             break;
                         }
                     } else if (!prepare_block(hooks, pc, n, decoded_count, writable)) {
+                        if (mtrack_guarded != 0u) {
+                            if (!retry_mtrack_dispatch(
+                                    inst, run, hooks, &epoch, &need_flush,
+                                    &force_bypass_next, &zero_progress_retries,
+                                    &stop))
+                                break;
+                            retry_outer = 1u;
+                            break;
+                        }
                         stop = WafexUnsupported;
                         break;
                     }
-                    if (used_branch_page2 != 0u &&
+                    if (used_branch_page2 != 0u && mtrack_guarded == 0u &&
                         hooks->struct_size >= WAFEX_PERSISTENT_DISPATCH_HOOKS_RECORD_2PAGE_SIZE &&
                         hooks->record_consumed_source_2page) {
                         const unsigned char *page2_buf =
@@ -1238,7 +1383,7 @@ static enum WafexStop dispatch(
                             break;
                         }
                     }
-                    bypass = writable || need_flush || force_bypass_next || budget_tail_single_steps;
+                    bypass = writable || mtrack_transient || need_flush || force_bypass_next || budget_tail_single_steps;
                     if (bypass && decoded_count != 1) {
                         if (hooks->stats) ++hooks->stats->compile_failures;
                         stop = WafexUnsupported;
@@ -1250,6 +1395,15 @@ static enum WafexStop dispatch(
                         inst->compiled_wasm, (unsigned)compiled, limit, bypass, &handle,
                         &table_slot, &block, &count, &block_persistent);
                     if (installed != WafexPersistentBlockReady) {
+                        if (mtrack_guarded != 0u) {
+                            if (!retry_mtrack_dispatch(
+                                    inst, run, hooks, &epoch, &need_flush,
+                                    &force_bypass_next, &zero_progress_retries,
+                                    &stop))
+                                break;
+                            retry_outer = 1u;
+                            break;
+                        }
                         stop = WafexUnsupported;
                         break;
                     }
@@ -1272,7 +1426,8 @@ static enum WafexStop dispatch(
                     break;
                 }
             }
-            if (direct && !writable && block_persistent &&
+            if (direct && mtrack_guarded == 0u && !writable &&
+                block_persistent &&
                 (!table_slot || table_slot > 0xffffffffULL)) {
                 stop = WafexUnsupported;
                 break;
@@ -1301,8 +1456,29 @@ static enum WafexStop dispatch(
                 stop = WafexUnsupported;
                 break;
             }
+            if (mtrack_guarded != 0u) {
+                const int valid = snapshot_mtrack_validate(
+                    snapshot_hooks, hooks->opaque, pc,
+                    WAFEX_MTRACK_VALIDATE_BEFORE_ENTRY);
+                if (valid == WAFEX_MTRACK_DISPATCH_RETRY) {
+                    if (!block_persistent && hooks->release_block)
+                        hooks->release_block(hooks->opaque, handle, table_slot);
+                    if (!retry_mtrack_dispatch(
+                            inst, run, hooks, &epoch, &need_flush,
+                            &force_bypass_next, &zero_progress_retries, &stop))
+                        break;
+                    continue;
+                }
+                if (valid != WAFEX_MTRACK_DISPATCH_GUARDED) {
+                    if (!block_persistent && hooks->release_block)
+                        hooks->release_block(hooks->opaque, handle, table_slot);
+                    stop = WafexUnsupported;
+                    break;
+                }
+            }
             epoch_before = epoch;
-            if (direct && block_persistent && !writable && table_slot)
+            if (direct && mtrack_guarded == 0u && block_persistent &&
+                !writable && table_slot)
                 hooks->cache_direct_target(hooks->opaque, run->pc, handle,
                                            table_slot, epoch_before, after_install);
         }
@@ -1323,7 +1499,8 @@ static enum WafexStop dispatch(
             stop = WafexInterrupted;
             break;
         }
-        const unsigned dispatch_budget = direct && block_persistent && !writable &&
+        const unsigned dispatch_budget = mtrack_guarded != 0u ? 1u :
+            direct && block_persistent && !writable &&
             table_slot ? (direct_multiblock ?
                 (run->budget < WAFEX_SNAPSHOT_DISPATCH_MODE3_BUDGET_CAP ?
                     (unsigned)run->budget : WAFEX_SNAPSHOT_DISPATCH_MODE3_BUDGET_CAP) :
@@ -1334,7 +1511,7 @@ static enum WafexStop dispatch(
         if (hooks && !block_persistent && hooks->stats)
             ++hooks->stats->transient_steps;
         store32(inst, SnapshotBudget, dispatch_budget);
-        if (direct && block_persistent) {
+        if (direct && mtrack_guarded == 0u && block_persistent) {
             if (!writable && table_slot) {
                 sync_inline_wasm_tail_cache(inst, hooks, epoch);
                 inline_wasm_tail_cache_insert(inst, run->pc, table_slot, epoch);

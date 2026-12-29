@@ -7,6 +7,7 @@
 #include "GuestMemoryCache.h"
 #include "SnapshotFrame.h"
 #include "Dispatcher/SnapshotDispatch.h"
+#include <wafex/WafexExternalMMMTrack.h>
 #include <FEXCore/Core/CoreState.h>
 
 namespace {
@@ -15,6 +16,239 @@ using Frame = FEXCore::Core::CpuStateFrame;
 static_assert(sizeof(Frame) == SnapshotFrameSize && sizeof(uintptr_t) == 8);
 constinit WasmMemoryPageCache Cache {};
 uint64_t EpochShifted {}; // Pre-shifted (uint64_t{epoch} << 32), C1 W129.
+uint32_t ExternalMMMTrackEnabled {};
+uint32_t ExternalMMMTrackCodegenStarted {};
+
+extern "C" int kwfex_code_describe_page_v1(
+    void*, uint64_t, WafexMTrackPageDescV1*) __attribute__((weak));
+extern "C" WafexMTrackGuardResult kwfex_code_write_begin(
+    void*, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint32_t,
+    uint32_t, uint64_t*) __attribute__((weak));
+extern "C" WafexMTrackGuardResult kwfex_code_write_commit(
+    void*, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint32_t,
+    uint32_t) __attribute__((weak));
+
+struct MTrackWriteTransaction {
+  WafexMTrackPageDescV1 page {};
+  uint64_t token {};
+  uint64_t va {};
+  uint32_t access_kind {};
+  uint32_t active {};
+};
+
+int BeginMTrackWrite(Frame* F, uint64_t Address, uint32_t Width,
+                     uint32_t AccessKind,
+                     MTrackWriteTransaction* Transaction) noexcept {
+  if (Transaction) *Transaction = {};
+  if (!ExternalMMMTrackEnabled || !Transaction ||
+      kwfex_code_describe_page_v1 == nullptr ||
+      kwfex_code_write_begin == nullptr ||
+      kwfex_code_write_commit == nullptr) {
+    return 0;
+  }
+  if (Width == 0u || Address > UINT64_MAX - (uint64_t)Width + 1u) return -1;
+  const uint64_t LastAddress = Address + (uint64_t)Width - 1u;
+  const uint64_t FirstPage = Address & ~WasmMemoryPageMask;
+  const uint64_t LastPage = LastAddress & ~WasmMemoryPageMask;
+  const bool CrossesPage = FirstPage != LastPage;
+  for (uint32_t Attempt = 0u; Attempt < 4u; ++Attempt) {
+    WafexMTrackPageDescV1 FirstDescriptor {};
+    uint32_t HasFirstDescriptor = 0u;
+    uint32_t HasGuard = 0u;
+    uint32_t HasUnknownPage = 0u;
+    bool RetryDescribe = false;
+    for (uint64_t PageAddress = Address;;) {
+      WafexMTrackPageDescV1 Page {};
+      const int Described = kwfex_code_describe_page_v1(F, PageAddress, &Page);
+      if (Described < 0) {
+        RetryDescribe = true;
+      } else if (Described == 0) {
+        HasUnknownPage = 1u;
+      } else {
+        if (Page.va_page != (PageAddress & ~WasmMemoryPageMask) ||
+            Page.phys_pfn == 0 || Page.phys_pfn == UINT64_MAX ||
+            Page.reserved != 0 ||
+            (Page.flags & ~(WAFEX_MTRACK_PAGE_CODE_GUARD |
+                            WAFEX_MTRACK_PAGE_WRITE_PENDING)) != 0) {
+          return -1;
+        }
+        if (HasFirstDescriptor == 0u) {
+          FirstDescriptor = Page;
+          HasFirstDescriptor = 1u;
+        } else if (Page.asid != FirstDescriptor.asid) {
+          return -1;
+        }
+        if (Page.flags & (WAFEX_MTRACK_PAGE_CODE_GUARD |
+                          WAFEX_MTRACK_PAGE_WRITE_PENDING))
+          HasGuard = 1u;
+      }
+      if (PageAddress == LastPage) break;
+      PageAddress = (PageAddress & ~WasmMemoryPageMask) + WasmMemoryPageSize;
+    }
+    if (RetryDescribe) {
+      WafexFlushExternalMemoryCache(F);
+      continue;
+    }
+    if (HasGuard == 0u) return 0;
+    // The ABI's write_begin span starts at the actual store VA. If an earlier
+    // page cannot be described, the callback cannot safely identify the span.
+    if (HasFirstDescriptor == 0u || HasUnknownPage != 0u) return -1;
+
+    uint64_t Token = 0u;
+    const auto Result = kwfex_code_write_begin(
+        F, FirstDescriptor.asid, Address, FirstDescriptor.phys_pfn,
+        FirstDescriptor.mapping_gen, FirstDescriptor.content_gen, Width,
+        AccessKind, &Token);
+    if (Result == KWFEX_GUARD_TRANSIENT) {
+      // The transition has retired prior writable grants before it returns;
+      // clear Wafex's software translation cache in the same barrier.
+      WafexFlushExternalMemoryCache(F);
+      return 0;
+    }
+    if (Result == KWFEX_GUARD_RETRY_ONCE && Token != 0u) {
+      if (CrossesPage || Transaction->active != 0u) {
+        (void)kwfex_code_write_commit(
+            F, Token, FirstDescriptor.asid, Address,
+            FirstDescriptor.phys_pfn, FirstDescriptor.mapping_gen, 0u,
+            AccessKind);
+        WafexFlushExternalMemoryCache(F);
+        return -1;
+      }
+      Transaction->page = FirstDescriptor;
+      Transaction->token = Token;
+      Transaction->va = Address;
+      Transaction->access_kind = AccessKind;
+      Transaction->active = 1u;
+      WafexFlushExternalMemoryCache(F);
+      return 1;
+    }
+    if (Result != KWFEX_GUARD_REJECT) return -1;
+    // Mapping/content changed between describe and begin. Refresh the full
+    // span and retry before the first guest byte can be modified.
+    WafexFlushExternalMemoryCache(F);
+  }
+  return -1;
+}
+
+void RejectMTrackWrite(Frame* F, uint64_t Address) noexcept {
+  auto* Run = Control<WafexRun*>(F, SnapshotOwner);
+  if (Run) {
+    Run->fault_access = WafexWrite;
+    Run->fault_present = 1u;
+    Run->fault_address = Address;
+  }
+  auto& Fault = F->SynchronousFaultData;
+  Fault = {};
+  Fault.FaultToTopAndGeneratedException = true;
+  Fault.TrapNo = 14;
+  Fault.err_code = 6;
+  F->WasmMemoryFaultAddress = Address;
+}
+
+void ArmMTrackPostStore(Frame* F, uint64_t Address) noexcept {
+  auto& Fault = F->SynchronousFaultData;
+  Fault = {};
+  Fault.FaultToTopAndGeneratedException = true;
+  Fault.Signal = 0;
+  Fault.TrapNo = 0;
+  Fault.si_code = SnapshotSmcSiCode;
+  Fault.err_code = SnapshotSmcRedispatch;
+  F->WasmMemoryFaultAddress = Address;
+}
+
+void FinishMTrackWrite(Frame* F, MTrackWriteTransaction* Transaction,
+                       uint32_t WrittenLength) noexcept {
+  if (!Transaction || Transaction->active == 0u) return;
+  const auto Result = kwfex_code_write_commit(
+      F, Transaction->token, Transaction->page.asid, Transaction->va,
+      Transaction->page.phys_pfn, Transaction->page.mapping_gen,
+      WrittenLength, Transaction->access_kind);
+  Transaction->active = 0u;
+  WafexFlushExternalMemoryCache(F);
+  if (WrittenLength != 0u) {
+    (void)Result;
+    ArmMTrackPostStore(F, Transaction->va);
+  }
+}
+
+int PrepareMTrackBulkWrite(Frame* F, uint64_t Address,
+                           uint64_t TotalBytes) noexcept {
+  if (!ExternalMMMTrackEnabled || TotalBytes == 0u ||
+      kwfex_code_describe_page_v1 == nullptr ||
+      kwfex_code_write_begin == nullptr ||
+      kwfex_code_write_commit == nullptr) {
+    return 0;
+  }
+  if (Address > UINT64_MAX - (TotalBytes - 1u)) return -1;
+  const uint64_t LastAddress = Address + TotalBytes - 1u;
+  for (uint32_t Attempt = 0u; Attempt < 4u; ++Attempt) {
+    WafexMTrackPageDescV1 FirstDescriptor {};
+    uint32_t HasFirstDescriptor = 0u;
+    uint32_t HasGuard = 0u;
+    uint32_t HasUnknownPage = 0u;
+    bool RetryDescribe = false;
+    for (uint64_t PageAddress = Address;;) {
+      WafexMTrackPageDescV1 Page {};
+      const int Described = kwfex_code_describe_page_v1(F, PageAddress, &Page);
+      if (Described < 0) {
+        RetryDescribe = true;
+      } else if (Described == 0) {
+        HasUnknownPage = 1u;
+      } else {
+        if (Page.va_page != (PageAddress & ~WasmMemoryPageMask) ||
+            Page.phys_pfn == 0 || Page.phys_pfn == UINT64_MAX ||
+            Page.reserved != 0 ||
+            (Page.flags & ~(WAFEX_MTRACK_PAGE_CODE_GUARD |
+                            WAFEX_MTRACK_PAGE_WRITE_PENDING)) != 0) {
+          return -1;
+        }
+        if (HasFirstDescriptor == 0u) {
+          FirstDescriptor = Page;
+          HasFirstDescriptor = 1u;
+        } else if (Page.asid != FirstDescriptor.asid) {
+          return -1;
+        }
+        if (Page.flags & (WAFEX_MTRACK_PAGE_CODE_GUARD |
+                          WAFEX_MTRACK_PAGE_WRITE_PENDING))
+          HasGuard = 1u;
+      }
+      if ((PageAddress & ~WasmMemoryPageMask) ==
+          (LastAddress & ~WasmMemoryPageMask)) {
+        break;
+      }
+      PageAddress = (PageAddress & ~WasmMemoryPageMask) + WasmMemoryPageSize;
+    }
+    if (RetryDescribe) {
+      WafexFlushExternalMemoryCache(F);
+      continue;
+    }
+    if (HasGuard == 0u) return 0;
+    if (HasFirstDescriptor == 0u || HasUnknownPage != 0u ||
+        TotalBytes > UINT32_MAX) return -1;
+
+    uint64_t Token = 0u;
+    const auto Result = kwfex_code_write_begin(
+        F, FirstDescriptor.asid, Address, FirstDescriptor.phys_pfn,
+        FirstDescriptor.mapping_gen, FirstDescriptor.content_gen,
+        static_cast<uint32_t>(TotalBytes), WAFEX_MTRACK_ACCESS_BULK, &Token);
+    if (Result == KWFEX_GUARD_TRANSIENT) {
+      WafexFlushExternalMemoryCache(F);
+      return 0;
+    }
+    if (Result == KWFEX_GUARD_RETRY_ONCE && Token != 0u) {
+      // Bulk helpers cannot honor a one-store token. Cancel before any
+      // destination byte changes and keep the request stopped.
+      (void)kwfex_code_write_commit(
+          F, Token, FirstDescriptor.asid, Address, FirstDescriptor.phys_pfn,
+          FirstDescriptor.mapping_gen, 0u, WAFEX_MTRACK_ACCESS_BULK);
+      WafexFlushExternalMemoryCache(F);
+      return -1;
+    }
+    if (Result != KWFEX_GUARD_REJECT) return -1;
+    WafexFlushExternalMemoryCache(F);
+  }
+  return -1;
+}
 
 template<typename T>
 inline __attribute__((always_inline)) T Control(Frame* F, unsigned Offset) {
@@ -70,7 +304,22 @@ uint8_t* Resolve(Frame* F, uint64_t Address) {
     return Hit;
   }
   auto* Run = Control<WafexRun*>(F, SnapshotOwner);
-  constexpr auto Kind = ReadWrite ? WafexReadWrite : Write ? WafexWrite : WafexRead;
+  auto Kind = ReadWrite ? WafexReadWrite : Write ? WafexWrite : WafexRead;
+  bool GuardedReadForWrite = false;
+  if constexpr (ReadWrite && !ArmSmc) {
+    if (ExternalMMMTrackEnabled != 0u &&
+        kwfex_code_describe_page_v1 != nullptr) {
+      WafexMTrackPageDescV1 MTrackPage {};
+      if (kwfex_code_describe_page_v1(F, Address, &MTrackPage) > 0 &&
+          (MTrackPage.flags & WAFEX_MTRACK_PAGE_CODE_GUARD) != 0u &&
+          (MTrackPage.flags & WAFEX_MTRACK_PAGE_WRITE_PENDING) == 0u) {
+        // RMW's read half may observe a guarded page, but it cannot retain a
+        // read+write grant. The later store helper enters write_begin first.
+        Kind = WafexRead;
+        GuardedReadForWrite = true;
+      }
+    }
+  }
   const auto Grant = Run->resolve(Run->opaque, Address, Kind,
       Control<uint64_t>(F, SnapshotAccessPC), Control<uint32_t>(F, SnapshotCompleted));
   auto* Host = static_cast<uint8_t*>(Grant.base);
@@ -87,6 +336,14 @@ uint8_t* Resolve(Frame* F, uint64_t Address) {
   }
   const uint64_t Base = reinterpret_cast<uintptr_t>(Host);
   if (Base & WasmMemoryPageMask) __builtin_trap();
+  if (GuardedReadForWrite) {
+    if (Page) {
+      auto& E = Cache.Entries[WasmMemoryPageCache::Index(Page)];
+      if (E.GuestPage == Page) E = {};
+      ++Run->refills;
+    }
+    return Host + (Address & WasmMemoryPageMask);
+  }
   // Case B dual-VA SMC: Grant.present == 2 on a write grant signals that the
   // backing PFN holds active executable code. Never cache this write grant in
   // Cache.Entries[] so subsequent writes re-enter resolve(), and evict any
@@ -118,6 +375,21 @@ uint8_t* Resolve(Frame* F, uint64_t Address) {
         F->WasmMemoryFaultAddress = Address;
       }
       return Host + (Address & WasmMemoryPageMask);
+    }
+    if (ExternalMMMTrackEnabled != 0u &&
+        kwfex_code_describe_page_v1 != nullptr) {
+      WafexMTrackPageDescV1 MTrackPage {};
+      if (kwfex_code_describe_page_v1(F, Address, &MTrackPage) > 0 &&
+          (MTrackPage.flags & WAFEX_MTRACK_PAGE_WRITE_PENDING) != 0u) {
+        // A one-store token is never retained in the software TLB. The
+        // matching helper commits and flushes after the actual byte write.
+        if (Page) {
+          auto& E = Cache.Entries[WasmMemoryPageCache::Index(Page)];
+          if (E.GuestPage == Page) E = {};
+          ++Run->refills;
+        }
+        return Host + (Address & WasmMemoryPageMask);
+      }
     }
   }
   if (Page) {
@@ -177,8 +449,22 @@ template<bool Write, bool Atomic = false, bool ReadForWrite = false>
 uint64_t Access(uint64_t Address, uint64_t Value, Frame* F, uint32_t Width,
                 uint64_t Expected = 0, uint32_t Operation = 0) {
   if (Width != 1 && Width != 2 && Width != 4 && Width != 8) __builtin_trap();
+  MTrackWriteTransaction Transaction {};
+  if constexpr (Write) {
+    const int Begin = BeginMTrackWrite(
+        F, Address, Width, Atomic ? WAFEX_MTRACK_ACCESS_ATOMIC
+                                  : WAFEX_MTRACK_ACCESS_SCALAR,
+        &Transaction);
+    if (Begin < 0) {
+      RejectMTrackWrite(F, Address);
+      return 0;
+    }
+  }
   auto Bytes = Translate<Write || ReadForWrite, Atomic || ReadForWrite, Write || Atomic>(F, Address, Width);
-  if (!Bytes.First) return 0;
+  if (!Bytes.First) {
+    FinishMTrackWrite(F, &Transaction, 0u);
+    return 0;
+  }
   if constexpr (Atomic) {
     if (!(Address & (Width - 1))) {
       const uintptr_t Host = reinterpret_cast<uintptr_t>(Bytes.First);
@@ -190,9 +476,12 @@ uint64_t Access(uint64_t Address, uint64_t Value, Frame* F, uint32_t Width,
       case 4: Result = ExecuteFastPathAtomic<uint32_t>(Host, Value, Expected, Operation); break;
       case 8: Result = ExecuteFastPathAtomic<uint64_t>(Host, Value, Expected, Operation); break;
       }
-      if (!GuestAtomic::ShouldWriteAtomic(Result, Expected, Width, Operation)) {
+      const bool DidWrite = GuestAtomic::ShouldWriteAtomic(
+          Result, Expected, Width, Operation);
+      if (!DidWrite) {
         ClearUncommittedSmcFault(F);
       }
+      FinishMTrackWrite(F, &Transaction, DidWrite ? Width : 0u);
       return Result;
     }
   }
@@ -205,12 +494,14 @@ uint64_t Access(uint64_t Address, uint64_t Value, Frame* F, uint32_t Width,
     // UP execution with no callbacks or yields between the read and write.
     if (!GuestAtomic::ShouldWriteAtomic(Old, Expected, Width, Operation)) {
       ClearUncommittedSmcFault(F);
+      FinishMTrackWrite(F, &Transaction, 0u);
       return Old;
     }
     Value = GuestAtomic::ApplyAtomicOperation(Old, Value, Expected, Width, Operation);
   }
   if constexpr (Write) {
     for (unsigned i = 0; i < Width; ++i) Bytes[i] = static_cast<uint8_t>(Value >> (8 * i));
+    FinishMTrackWrite(F, &Transaction, Width);
   }
   return Old;
 }
@@ -218,14 +509,27 @@ uint64_t Access(uint64_t Address, uint64_t Value, Frame* F, uint32_t Width,
 template<bool Write>
 WasmGuestMemoryVector VectorAccess(uint64_t Address, WasmGuestMemoryVector Value, Frame* F, uint32_t Width) {
   if (!Width || Width > sizeof(Value) || (Width & (Width - 1))) __builtin_trap();
+  MTrackWriteTransaction Transaction {};
+  if constexpr (Write) {
+    const int Begin = BeginMTrackWrite(
+        F, Address, Width, WAFEX_MTRACK_ACCESS_VECTOR, &Transaction);
+    if (Begin < 0) {
+      RejectMTrackWrite(F, Address);
+      return {};
+    }
+  }
   auto Bytes = Translate<Write>(F, Address, Width);
-  if (!Bytes.First) return {};
+  if (!Bytes.First) {
+    FinishMTrackWrite(F, &Transaction, 0u);
+    return {};
+  }
   // Z2-w297: Direct __builtin_memcpy fast path (single v128 load/store on same-page,
   // two-slice memcpy on cross-page) replacing byte-by-byte ternary loop.
   auto* Lanes = reinterpret_cast<unsigned char*>(&Value);
   if (__builtin_expect(!Bytes.Second, 1)) {
     if constexpr (Write) __builtin_memcpy(Bytes.First, Lanes, Width);
     else __builtin_memcpy(Lanes, Bytes.First, Width);
+    if constexpr (Write) FinishMTrackWrite(F, &Transaction, Width);
     return Value;
   }
   const unsigned FirstLen = Bytes.Remaining < Width ? Bytes.Remaining : Width;
@@ -233,6 +537,7 @@ WasmGuestMemoryVector VectorAccess(uint64_t Address, WasmGuestMemoryVector Value
   if constexpr (Write) {
     __builtin_memcpy(Bytes.First, Lanes, FirstLen);
     __builtin_memcpy(Bytes.Second, Lanes + FirstLen, SecondLen);
+    FinishMTrackWrite(F, &Transaction, Width);
   } else {
     __builtin_memcpy(Lanes, Bytes.First, FirstLen);
     __builtin_memcpy(Lanes + FirstLen, Bytes.Second, SecondLen);
@@ -255,6 +560,10 @@ void StoreSlow(uint64_t Address, uint64_t Value, Frame* F, uint32_t Width) {
     // (FSTPT=10, 256-bit VMOVDQU/VMOVUPS=32, FXSAVE<=512, XSAVE/XSAVEOPT<=832). Validates every
     // page spanned by [Address, Address + Width) without mutating memory
     // or arming SMC redispatch.
+    if (PrepareMTrackBulkWrite(F, Address, Width) < 0) {
+      RejectMTrackWrite(F, Address);
+      return;
+    }
     (void)Translate<true, false, false>(F, Address, Width);
     return;
   }
@@ -294,6 +603,32 @@ void WafexFlushExternalMemoryTlb(void) {
   Cache.Clear();
 }
 
+extern "C" __attribute__((export_name("WafexSetExternalMMMTrackEnabledV1")))
+int WafexSetExternalMMMTrackEnabledV1(uint32_t Enabled) {
+  Enabled = Enabled != 0u ? 1u : 0u;
+  if (Enabled != 0u &&
+      (kwfex_code_describe_page_v1 == nullptr ||
+       kwfex_code_write_begin == nullptr ||
+       kwfex_code_write_commit == nullptr)) {
+    return 0;
+  }
+  if (ExternalMMMTrackCodegenStarted != 0u &&
+      Enabled != ExternalMMMTrackEnabled) {
+    return 0;
+  }
+  if (Enabled != ExternalMMMTrackEnabled) {
+    ExternalMMMTrackEnabled = Enabled;
+    WafexFlushExternalMemoryTlb();
+  }
+  return 1;
+}
+
+extern "C" __attribute__((export_name("WafexExternalMMMTrackEnabledV1")))
+uint32_t WafexExternalMMMTrackEnabledV1(void) {
+  ExternalMMMTrackCodegenStarted = 1u;
+  return ExternalMMMTrackEnabled;
+}
+
 // Carry the export names in memory.o. The external linker only needs
 // the provider object, even when the set of imported helpers grows.
 extern "C" __attribute__((export_name("WafexMemoryLoad")))
@@ -314,7 +649,8 @@ extern "C" __attribute__((export_name("WafexMemoryStore")))
 void WafexMemoryStore(uint64_t Address, uint64_t Value, Frame* F, uint32_t Width) {
   if (__builtin_expect(Control<uint32_t>(F, SnapshotReadForWrite) == 0, 1)) {
     uint8_t* Host = nullptr;
-    if (__builtin_expect(Width <= 8 && FastSamePageHit<true>(Address, Width, Host), 1)) {
+    if (__builtin_expect(ExternalMMMTrackEnabled == 0u && Width <= 8 &&
+                         FastSamePageHit<true>(Address, Width, Host), 1)) {
       if (Width == 8) { __builtin_memcpy(Host, &Value, 8); return; }
       if (Width == 4) { uint32_t V = Value; __builtin_memcpy(Host, &V, 4); return; }
       if (Width == 2) { uint16_t V = Value; __builtin_memcpy(Host, &V, 2); return; }
@@ -365,7 +701,8 @@ WasmGuestMemoryVector WafexMemoryLoadVector(uint64_t Address, Frame* F, uint32_t
 extern "C" __attribute__((export_name("WafexMemoryStoreVector")))
 void WafexMemoryStoreVector(uint64_t Address, WasmGuestMemoryVector Value, Frame* F, uint32_t Width) {
   uint8_t* Host = nullptr;
-  if (__builtin_expect(FastSamePageVectorHit<true>(Address, Width, Host), 1)) {
+  if (__builtin_expect(ExternalMMMTrackEnabled == 0u &&
+                       FastSamePageVectorHit<true>(Address, Width, Host), 1)) {
     if (Width == 16) { __builtin_memcpy(Host, &Value, 16); return; }
     if (Width == 8) { __builtin_memcpy(Host, &Value, 8); return; }
     if (Width == 4) { __builtin_memcpy(Host, &Value, 4); return; }
@@ -379,7 +716,8 @@ uint64_t WafexMemoryAtomic(uint64_t Address, uint64_t Value, uint64_t Expected,
                            Frame* F, uint32_t Width, uint32_t Operation) {
   if (__builtin_expect(!FEXCore::CPU::GuestAtomic::IsValidAtomicOperation(Operation), 0)) __builtin_trap();
   uint8_t* Host = nullptr;
-  if (FastSamePageAtomicHit(Address, Width, Host)) {
+  if (ExternalMMMTrackEnabled == 0u &&
+      FastSamePageAtomicHit(Address, Width, Host)) {
     const uintptr_t HostAddr = reinterpret_cast<uintptr_t>(Host);
     if (Width == 8) {
       return FEXCore::CPU::GuestAtomic::ExecuteFastPathAtomic<uint64_t>(HostAddr, Value, Expected, Operation);
@@ -403,8 +741,18 @@ WasmGuestMemoryVector WafexMemoryCAS128(uint64_t Address, WasmGuestMemoryVector 
     Fault.err_code = 0;
     return {};
   }
+  MTrackWriteTransaction Transaction {};
+  const int Begin = BeginMTrackWrite(
+      F, Address, 16u, WAFEX_MTRACK_ACCESS_ATOMIC, &Transaction);
+  if (Begin < 0) {
+    RejectMTrackWrite(F, Address);
+    return {};
+  }
   auto Bytes = Translate<true, true>(F, Address, 16);
-  if (!Bytes.First) return {};
+  if (!Bytes.First) {
+    FinishMTrackWrite(F, &Transaction, 0u);
+    return {};
+  }
   WasmGuestMemoryVector Old {};
   auto* OldBytes = reinterpret_cast<unsigned char*>(&Old);
   auto* ExpBytes = reinterpret_cast<unsigned char*>(&Expected);
@@ -416,8 +764,10 @@ WasmGuestMemoryVector WafexMemoryCAS128(uint64_t Address, WasmGuestMemoryVector 
   }
   if (Match) {
     for (unsigned i = 0; i < 16; ++i) Bytes[i] = DesBytes[i];
+    FinishMTrackWrite(F, &Transaction, 16u);
   } else {
     ClearUncommittedSmcFault(F);
+    FinishMTrackWrite(F, &Transaction, 0u);
   }
   return Old;
 }
@@ -432,6 +782,11 @@ uint64_t WafexMemoryBulkSet(uint64_t DstAddr, uint64_t Value, uint64_t Count,
   ElemWidth &= 0x7fffffffu;
   if (ElemWidth != 1 && ElemWidth != 2 && ElemWidth != 4 && ElemWidth != 8) __builtin_trap();
   if (Count == 0) return 0;
+  if (Count > UINT64_MAX / ElemWidth ||
+      PrepareMTrackBulkWrite(F, DstAddr, Count * ElemWidth) < 0) {
+    RejectMTrackWrite(F, DstAddr);
+    return Count;
+  }
 
   // C3-w120: Scalar uniform detection + shared unrolled SIMD128/u64 pattern fill for DF=0 and DF=1.
   const uint8_t FirstByte = static_cast<uint8_t>(Value & 0xFFu);
@@ -602,6 +957,10 @@ uint64_t WafexMemoryBulkCopy(uint64_t DstAddr, uint64_t SrcAddr, uint64_t Count,
   const uint32_t Shift = (ElemWidth == 1) ? 0u : (ElemWidth == 2) ? 1u : (ElemWidth == 4) ? 2u : 3u;
   const bool HasTotalBytes = Count <= (MaxU64 >> Shift);
   const uint64_t TotalBytes = HasTotalBytes ? (Count << Shift) : 0;
+  if (!HasTotalBytes || PrepareMTrackBulkWrite(F, DstAddr, TotalBytes) < 0) {
+    RejectMTrackWrite(F, DstAddr);
+    return Count;
+  }
 
   // Z2-w299: Streaming SIMD128 periodic fill for Gap in {2,4,8} (zero RAW doubling chain),
   // retaining exact log2-doubling for arbitrary periods (DF=0 & DF=1).

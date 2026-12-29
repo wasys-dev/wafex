@@ -247,6 +247,96 @@ static int adapter_page1_delta_valid(uint64_t p0, uint64_t p1) {
          (uint64_t)(-WAFEX_EXT_CACHE_ADAPTER_PAGE1_DELTA_MIN);
 }
 
+static int mtrack_page_equal(const struct WafexMTrackPageDescV1 *a,
+                             const struct WafexMTrackPageDescV1 *b) {
+  return a->asid == b->asid && a->va_page == b->va_page &&
+         a->phys_pfn == b->phys_pfn && a->mapping_gen == b->mapping_gen &&
+         a->content_gen == b->content_gen && a->flags == b->flags &&
+         a->reserved == b->reserved;
+}
+
+static int mtrack_metadata_valid(
+    const struct WafexMTrackBlockMetadataV1 *metadata, uint64_t guest_pc,
+    unsigned source_length, uint32_t writable_hint, uint32_t *out_guarded) {
+  uint32_t expected;
+  uint32_t has_guard = 0u;
+  if (out_guarded) *out_guarded = 0u;
+  if (metadata == 0 || metadata->struct_size < sizeof(*metadata) ||
+      metadata->abi_version != WAFEX_EXTERNALMM_MTRACK_ABI_V1 ||
+      metadata->reserved != 0u ||
+      metadata->page_count == 0u ||
+      metadata->page_count > WAFEX_MTRACK_MAX_PAGES || source_length == 0u) {
+    return 0;
+  }
+  expected = expected_page_count(guest_pc, source_length);
+  if (expected == 0u || expected > WAFEX_MTRACK_MAX_PAGES ||
+      metadata->page_count != expected) {
+    return 0;
+  }
+  for (uint32_t i = 0u; i < metadata->page_count; ++i) {
+    const struct WafexMTrackPageDescV1 *page = &metadata->pages[i];
+    const uint32_t known = WAFEX_MTRACK_PAGE_CODE_GUARD |
+                           WAFEX_MTRACK_PAGE_WRITE_PENDING;
+    const uint64_t va0 =
+        guest_pc & ~(uint64_t)(WAFEX_EXT_CACHE_ADAPTER_PAGE_SIZE - 1u);
+    const uint64_t page_delta =
+        (uint64_t)i * WAFEX_EXT_CACHE_ADAPTER_PAGE_SIZE;
+    if (va0 > UINT64_MAX - page_delta) return 0;
+    const uint64_t expected_va = va0 + page_delta;
+    if (page->asid != metadata->asid || page->va_page != expected_va ||
+        (page->va_page & (WAFEX_EXT_CACHE_ADAPTER_PAGE_SIZE - 1u)) != 0u ||
+        page->phys_pfn == 0u || page->phys_pfn == UINT64_MAX ||
+        page->reserved != 0u ||
+        (page->flags & ~known) != 0u ||
+        (page->flags & WAFEX_MTRACK_PAGE_WRITE_PENDING) != 0u) {
+      return 0;
+    }
+    if ((page->flags & WAFEX_MTRACK_PAGE_CODE_GUARD) != 0u) has_guard = 1u;
+    if ((metadata->effective_writable != 0u || writable_hint != 0u) &&
+        (page->flags & WAFEX_MTRACK_PAGE_CODE_GUARD) == 0u) {
+      return 0;
+    }
+  }
+  if (out_guarded) *out_guarded = has_guard;
+  return 1;
+}
+
+static int mtrack_metadata_matches_prefetch(
+    const struct WafexExternalCodeCacheAdapter *adapter, uint64_t guest_pc,
+    const struct WafexMTrackBlockMetadataV1 *metadata) {
+  if (!adapter || !metadata || adapter->mtrack_prefetch_valid == 0u ||
+      adapter->mtrack_prefetch_pc != guest_pc ||
+      metadata->asid != adapter->mtrack_prefetch_asid ||
+      metadata->mode != adapter->mtrack_prefetch_mode ||
+      metadata->global_code_gen != adapter->mtrack_prefetch_global_code_gen ||
+      metadata->page_count > adapter->mtrack_prefetch_page_count) {
+    return 0;
+  }
+  for (uint32_t i = 0u; i < metadata->page_count; ++i) {
+    if (!mtrack_page_equal(&metadata->pages[i],
+                           &adapter->mtrack_prefetch_pages[i])) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static void mtrack_retire_prefetch(
+    struct WafexExternalCodeCacheAdapter *adapter) {
+  if (adapter == 0 || adapter->cache == 0 ||
+      adapter->mtrack_prefetch_valid == 0u) {
+    return;
+  }
+  for (uint32_t i = 0u; i < adapter->mtrack_prefetch_page_count &&
+                       i < WAFEX_MTRACK_MAX_PAGES; ++i) {
+    const uint64_t pfn = adapter->mtrack_prefetch_pages[i].phys_pfn;
+    if (pfn != 0u && pfn != UINT64_MAX)
+      (void)WafexExtCacheInvalidatePhysRange(adapter->cache, pfn, pfn + 1u);
+  }
+  adapter->cache->prepared.valid = 0u;
+  adapter->mtrack_stale = 1u;
+}
+
 #if WAFEX_EXT_CACHE_CHAIN_CAP > 0u
 // Matches C3 W129 signed 24-bit page1_delta in trailing padding [117..119]
 // of WafexExtCacheEntry (0 falls back to contiguous +1 page).
@@ -298,6 +388,18 @@ int WafexExternalCodeCacheAdapterPrepareBlock(
   if (adapter == 0 || adapter->cache == 0 || adapter->describe_block == 0 ||
       source_length == 0u) {
     return 0;
+  }
+  if (adapter->mtrack_enabled != 0u) {
+    if (adapter->describe_block_v1 != 0 &&
+        WafexExternalCodeCacheAdapterPrepareBlockV1(
+            adapter, guest_pc, source_length, decoded_count, writable_hint)) {
+      adapter->lookup_prepared = decoded_count == 0u && source_length == 1u;
+      return 1;
+    }
+    // A legacy descriptor can carry no MTrack proof. It is usable only when
+    // the dispatcher has already selected the writable, one-instruction
+    // transient path; a read-only hint must never fall back to persistence.
+    if (writable_hint == 0u) return 0;
   }
   adapter_zero(&metadata, sizeof(metadata));
   if (!adapter->describe_block(adapter->describe_user_data, guest_pc,
@@ -531,6 +633,229 @@ int WafexExternalCodeCacheAdapterSetDeferCompileSourceHash(
   return 1;
 }
 
+int WafexExternalCodeCacheAdapterSetMTrackV1(
+    struct WafexExternalCodeCacheAdapter *adapter, uint32_t enabled,
+    WafexExternalCodeCacheDescribeBlockV1Fn describe_block,
+    void *describe_user_data,
+    WafexExternalCodeCacheMarkCodePagesAndCheckGenV1Fn mark_code_pages,
+    void *mark_code_pages_user_data)
+    WAFEX_EXT_CACHE_ADAPTER_SOURCE_NOEXCEPT {
+  if (adapter == 0 || adapter->cache == 0) return 0;
+  enabled = enabled != 0u ? 1u : 0u;
+  if (enabled != 0u && (describe_block == 0 || mark_code_pages == 0)) return 0;
+  adapter->mtrack_enabled = enabled;
+  adapter->describe_block_v1 = describe_block;
+  adapter->describe_block_v1_user_data = describe_user_data;
+  adapter->mark_code_pages_and_check_gen_v1 = mark_code_pages;
+  adapter->mark_code_pages_user_data = mark_code_pages_user_data;
+  adapter->mtrack_prefetch_valid = 0u;
+  adapter->mtrack_prefetch_guarded = 0u;
+  adapter->mtrack_stale = 0u;
+  adapter_zero(&adapter->mtrack_prefetch_metadata,
+               sizeof(adapter->mtrack_prefetch_metadata));
+  WafexExtCacheSetMTrackEnabled(adapter->cache, enabled);
+  return 1;
+}
+
+int WafexExternalCodeCacheAdapterPrepareBlockV1(
+    struct WafexExternalCodeCacheAdapter *adapter, uint64_t guest_pc,
+    unsigned source_length, uint32_t decoded_count, uint32_t writable_hint)
+    WAFEX_EXT_CACHE_ADAPTER_SOURCE_NOEXCEPT {
+  struct WafexMTrackBlockMetadataV1 metadata;
+  uint32_t guarded = 0u;
+  uint32_t source_len = 0u;
+  uint32_t source_valid = 0u;
+  uint64_t hash_lo = 0u, hash_hi = 0u;
+  const unsigned char *source_ptr = 0;
+  uint64_t source_serial = 0u;
+  uint8_t source_from_lookup = 0u;
+  uint16_t proven_hash_len = 0u;
+  if (adapter == 0 || adapter->cache == 0 ||
+      adapter->mtrack_enabled == 0u || adapter->describe_block_v1 == 0 ||
+      source_length == 0u) {
+    return 0;
+  }
+  if (source_length == 1u && decoded_count == 0u &&
+      adapter->mtrack_prefetch_valid != 0u &&
+      adapter->mtrack_prefetch_pc == guest_pc) {
+    // The initial cache lookup must validate every page that could hold the
+    // instruction bytes. The 15-byte prefetch descriptor already covers both
+    // pages at a boundary, so a one-byte lookup may not collapse it to page 0.
+    metadata = adapter->mtrack_prefetch_metadata;
+    guarded = adapter->mtrack_prefetch_guarded;
+  } else {
+    adapter_zero(&metadata, sizeof(metadata));
+    metadata.struct_size = sizeof(metadata);
+    metadata.abi_version = WAFEX_EXTERNALMM_MTRACK_ABI_V1;
+    if (!adapter->describe_block_v1(adapter->describe_block_v1_user_data,
+                                    guest_pc, source_length, &metadata) ||
+        !mtrack_metadata_valid(&metadata, guest_pc, source_length,
+                               writable_hint, &guarded)) {
+      ++adapter->metadata_failures;
+      mtrack_retire_prefetch(adapter);
+      return 0;
+    }
+  }
+  if (adapter->mtrack_prefetch_valid != 0u &&
+      adapter->mtrack_prefetch_pc == guest_pc &&
+      !mtrack_metadata_matches_prefetch(adapter, guest_pc, &metadata)) {
+    mtrack_retire_prefetch(adapter);
+    ++adapter->cache->stats.mtrack_generation_rejects;
+    return 0;
+  }
+  if (adapter->cache->prepared.valid != 0u &&
+      adapter->cache->prepared.as_id == metadata.asid &&
+      adapter->cache->prepared.mode == metadata.mode &&
+      adapter->cache->prepared.guest_pc == guest_pc &&
+      adapter->cache->prepared.source_hash_valid != 0u &&
+      adapter->cache->prepared.source_len == source_length) {
+    source_len = adapter->cache->prepared.source_len;
+    source_valid = 1u;
+    hash_lo = adapter->cache->prepared.source_hash_lo;
+    hash_hi = adapter->cache->prepared.source_hash_hi;
+    source_ptr = adapter->cache->prepared.source_ptr;
+    source_serial = adapter->cache->prepared.source_invalidation_serial;
+    source_from_lookup = adapter->cache->prepared.source_hash_from_lookup;
+    proven_hash_len = adapter->cache->prepared.proven_hash_len;
+  }
+  // Do not weaken the legacy writable hint unless every writable backing page
+  // carries the guard proof. The descriptor callback may also certify RX pages.
+  if ((writable_hint != 0u || metadata.effective_writable != 0u) &&
+      guarded == 0u) {
+    mtrack_retire_prefetch(adapter);
+    return 0;
+  }
+  metadata.effective_writable = 0u;
+  if (metadata.need_data_cache_flush != 0u ||
+      !adapter->mark_code_pages_and_check_gen_v1(
+          adapter->mark_code_pages_user_data, metadata.asid,
+          metadata.pages, metadata.page_count) ||
+      !WafexExtCachePrepareBlockMTrackV1(adapter->cache, &metadata, guest_pc,
+                                         decoded_count)) {
+    ++adapter->metadata_failures;
+    mtrack_retire_prefetch(adapter);
+    return 0;
+  }
+  if (source_valid != 0u) {
+    adapter->cache->prepared.source_len = source_len;
+    adapter->cache->prepared.source_hash_valid = source_valid;
+    adapter->cache->prepared.source_hash_lo = hash_lo;
+    adapter->cache->prepared.source_hash_hi = hash_hi;
+    adapter->cache->prepared.source_ptr = source_ptr;
+    adapter->cache->prepared.source_invalidation_serial = source_serial;
+    adapter->cache->prepared.source_hash_from_lookup = source_from_lookup;
+    adapter->cache->prepared.proven_hash_len = proven_hash_len;
+  }
+  return 1;
+}
+
+int WafexExternalCodeCacheAdapterBeginMTrackV1(
+    void *opaque, uint64_t guest_pc, unsigned maximum_instruction_bytes)
+    WAFEX_EXT_CACHE_ADAPTER_SOURCE_NOEXCEPT {
+  struct WafexExternalCodeCacheAdapter *adapter =
+      (struct WafexExternalCodeCacheAdapter *)opaque;
+  struct WafexMTrackBlockMetadataV1 metadata;
+  uint32_t guarded = 0u;
+  if (adapter == 0 || adapter->mtrack_enabled == 0u ||
+      adapter->describe_block_v1 == 0 ||
+      adapter->mark_code_pages_and_check_gen_v1 == 0) {
+    return WAFEX_MTRACK_DISPATCH_DISABLED;
+  }
+  adapter->mtrack_prefetch_valid = 0u;
+  adapter->mtrack_prefetch_guarded = 0u;
+  adapter->mtrack_stale = 0u;
+  if (maximum_instruction_bytes == 0u || maximum_instruction_bytes > 15u)
+    return WAFEX_MTRACK_DISPATCH_TRANSIENT;
+  adapter_zero(&metadata, sizeof(metadata));
+  metadata.struct_size = sizeof(metadata);
+  metadata.abi_version = WAFEX_EXTERNALMM_MTRACK_ABI_V1;
+  if (!adapter->describe_block_v1(adapter->describe_block_v1_user_data,
+                                  guest_pc, maximum_instruction_bytes,
+                                  &metadata) ||
+      !mtrack_metadata_valid(&metadata, guest_pc, maximum_instruction_bytes,
+                             0u, &guarded)) {
+    return WAFEX_MTRACK_DISPATCH_TRANSIENT;
+  }
+  if (metadata.effective_writable != 0u && guarded == 0u)
+    return WAFEX_MTRACK_DISPATCH_TRANSIENT;
+  if (!adapter->mark_code_pages_and_check_gen_v1(
+          adapter->mark_code_pages_user_data, metadata.asid, metadata.pages,
+          metadata.page_count)) {
+    return WAFEX_MTRACK_DISPATCH_RETRY;
+  }
+  adapter->mtrack_prefetch_pc = guest_pc;
+  adapter->mtrack_prefetch_len = maximum_instruction_bytes;
+  adapter->mtrack_prefetch_page_count = metadata.page_count;
+  adapter->mtrack_prefetch_asid = metadata.asid;
+  adapter->mtrack_prefetch_mode = metadata.mode;
+  adapter->mtrack_prefetch_global_code_gen = metadata.global_code_gen;
+  adapter->mtrack_prefetch_metadata = metadata;
+  for (uint32_t i = 0u; i < metadata.page_count; ++i)
+    adapter->mtrack_prefetch_pages[i] = metadata.pages[i];
+  adapter->mtrack_prefetch_guarded = 1u;
+  adapter->mtrack_prefetch_valid = 1u;
+  return WAFEX_MTRACK_DISPATCH_GUARDED;
+}
+
+int WafexExternalCodeCacheAdapterValidateMTrackV1(
+    void *opaque, uint64_t guest_pc, uint32_t phase)
+    WAFEX_EXT_CACHE_ADAPTER_SOURCE_NOEXCEPT {
+  struct WafexExternalCodeCacheAdapter *adapter =
+      (struct WafexExternalCodeCacheAdapter *)opaque;
+  struct WafexMTrackBlockMetadataV1 metadata;
+  uint32_t guarded = 0u;
+  if (adapter == 0 || adapter->mtrack_enabled == 0u ||
+      adapter->mtrack_prefetch_valid == 0u ||
+      adapter->mtrack_prefetch_guarded == 0u) {
+    return WAFEX_MTRACK_DISPATCH_DISABLED;
+  }
+  if (guest_pc != adapter->mtrack_prefetch_pc ||
+      (phase != WAFEX_MTRACK_VALIDATE_AFTER_FETCH &&
+       phase != WAFEX_MTRACK_VALIDATE_AFTER_COMPILE &&
+       phase != WAFEX_MTRACK_VALIDATE_BEFORE_ENTRY)) {
+    return WAFEX_MTRACK_DISPATCH_ERROR;
+  }
+  adapter_zero(&metadata, sizeof(metadata));
+  metadata.struct_size = sizeof(metadata);
+  metadata.abi_version = WAFEX_EXTERNALMM_MTRACK_ABI_V1;
+  if (!adapter->describe_block_v1(adapter->describe_block_v1_user_data,
+                                  guest_pc, adapter->mtrack_prefetch_len,
+                                  &metadata) ||
+      !mtrack_metadata_valid(&metadata, guest_pc,
+                             adapter->mtrack_prefetch_len, 0u, &guarded) ||
+      (metadata.effective_writable != 0u && guarded == 0u) ||
+      metadata.need_data_cache_flush != 0u || adapter->mtrack_stale != 0u ||
+      !mtrack_metadata_matches_prefetch(adapter, guest_pc, &metadata)) {
+    ++adapter->cache->stats.mtrack_generation_rejects;
+    mtrack_retire_prefetch(adapter);
+    return WAFEX_MTRACK_DISPATCH_RETRY;
+  }
+  if (!adapter->mark_code_pages_and_check_gen_v1(
+          adapter->mark_code_pages_user_data, metadata.asid, metadata.pages,
+          metadata.page_count)) {
+    ++adapter->cache->stats.mtrack_generation_rejects;
+    mtrack_retire_prefetch(adapter);
+    return WAFEX_MTRACK_DISPATCH_RETRY;
+  }
+  return WAFEX_MTRACK_DISPATCH_GUARDED;
+}
+
+int WafexExternalCodeCacheAdapterPopulateMTrackHooks(
+    struct WafexExternalCodeCacheAdapter *adapter,
+    struct WafexSnapshotDispatchHooks *snapshot_hooks)
+    WAFEX_EXT_CACHE_ADAPTER_SOURCE_NOEXCEPT {
+  if (adapter == 0 || adapter->mtrack_enabled == 0u ||
+      snapshot_hooks == 0 || adapter->describe_block_v1 == 0 ||
+      adapter->mark_code_pages_and_check_gen_v1 == 0 ||
+      snapshot_hooks->hooks_size < WAFEX_SNAPSHOT_DISPATCH_MTRACK_V1_SIZE) {
+    return 0;
+  }
+  snapshot_hooks->mtrack_begin = WafexExternalCodeCacheAdapterBeginMTrackV1;
+  snapshot_hooks->mtrack_validate =
+      WafexExternalCodeCacheAdapterValidateMTrackV1;
+  return 1;
+}
+
 #if WAFEX_PERSISTENT_DISPATCH_HOOKS_VERSION >= 3u
 // C3 W28 (#2335): PopulateHooks overrides out_hooks->opaque = adapter, so
 // take_evictions must unwrap adapter->cache instead of casting adapter directly
@@ -749,6 +1074,16 @@ int WafexExternalCodeCacheAdapterInstallBlock(
       adapter->cache->prepared.guest_pc != guest_pc ||
       adapter->cache->prepared.block_count == 0u ||
       adapter->cache->prepared.block_count > limit) {
+    return WafexPersistentBlockError;
+  }
+
+  if (adapter->mtrack_enabled != 0u && writable == 0u &&
+      adapter->mtrack_prefetch_valid != 0u &&
+      WafexExternalCodeCacheAdapterValidateMTrackV1(
+          adapter, guest_pc, WAFEX_MTRACK_VALIDATE_AFTER_COMPILE) !=
+          WAFEX_MTRACK_DISPATCH_GUARDED) {
+    clear_install_outputs(out_handle, out_table_slot, out_function, out_count,
+                          out_persistent);
     return WafexPersistentBlockError;
   }
 

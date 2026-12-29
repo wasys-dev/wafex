@@ -229,6 +229,10 @@ struct WasmSystemImports {
   // Opt-in inline FastMem TLB + L0 MRU check (flag 0x2000). Default false so
   // compile-heavy workloads keep compact WafexFastMem* helper calls.
   bool InlineExternalTLB = false;
+  // ExternalMM MTrack v1 compilation. Store-side L0/coalesced grants are
+  // omitted so guarded writes always reach the synchronous pre-store helper.
+  // Default false; callers may enable only before compiling guest blocks.
+  bool ExternalMMMTrackEnabled = false;
   // Opt-in: omit the redundant per-block entry cooperative budget/poll check
   // on provably acyclic DAG regions when an outer dispatcher enforces
   // budget==0 and poll between blocks (incompatible with tail chaining).

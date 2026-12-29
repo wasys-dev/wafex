@@ -2,6 +2,7 @@
 #include "Interface/Core/Dispatcher/ExternalDispatchBridge.h"
 #include "Interface/Core/TailCache.h"
 #include "Runtime/SnapshotFrame.h"
+#include <wafex/WafexExternalMMMTrack.h>
 
 #include <array>
 #include <cstdint>
@@ -65,6 +66,11 @@ struct Harness {
   uint32_t NeedSecondPage {};
   uint32_t SecondPageMissing {};
   uint32_t CompileCalls {};
+  uint32_t MTrackBegins {};
+  uint32_t MTrackAfterFetch {};
+  uint32_t MTrackAfterCompile {};
+  uint32_t MTrackBeforeEntry {};
+  uint32_t MTrackRetryAfterCompile {};
   std::array<uint32_t, 64> CompileLimits {};
   uint32_t CompileFailuresConfigured {};
   uint32_t PreparedCalls {};
@@ -428,6 +434,44 @@ WafexPersistentDispatchHooks MakePersistentHooks(Harness& H,
     .cache_direct_target = CacheDirectTarget,
     .enable_direct_chaining = Direct,
     .stats = &H.Stats,
+  };
+}
+
+int MTrackBegin(void* Opaque, uint64_t, unsigned MaximumInstructionBytes) noexcept {
+  auto* H = static_cast<Harness*>(Opaque);
+  ++H->MTrackBegins;
+  return MaximumInstructionBytes == 15u ? WAFEX_MTRACK_DISPATCH_GUARDED
+                                        : WAFEX_MTRACK_DISPATCH_ERROR;
+}
+
+int MTrackValidate(void* Opaque, uint64_t, uint32_t Phase) noexcept {
+  auto* H = static_cast<Harness*>(Opaque);
+  switch (Phase) {
+    case WAFEX_MTRACK_VALIDATE_AFTER_FETCH:
+      ++H->MTrackAfterFetch;
+      break;
+    case WAFEX_MTRACK_VALIDATE_AFTER_COMPILE:
+      ++H->MTrackAfterCompile;
+      if (H->MTrackRetryAfterCompile != 0u) {
+        --H->MTrackRetryAfterCompile;
+        return WAFEX_MTRACK_DISPATCH_RETRY;
+      }
+      break;
+    case WAFEX_MTRACK_VALIDATE_BEFORE_ENTRY:
+      ++H->MTrackBeforeEntry;
+      break;
+    default:
+      return WAFEX_MTRACK_DISPATCH_ERROR;
+  }
+  return WAFEX_MTRACK_DISPATCH_GUARDED;
+}
+
+WafexSnapshotDispatchHooks MakeMTrackHooks() {
+  return {
+    .hooks_size = WAFEX_SNAPSHOT_DISPATCH_MTRACK_V1_SIZE,
+    .reserved = 0,
+    .mtrack_begin = MTrackBegin,
+    .mtrack_validate = MTrackValidate,
   };
 }
 
@@ -865,6 +909,67 @@ void TestPersistentExplicitShutdownReleaseAll() {
   CHECK(WafexPersistentDispatchReleaseAll(&Hooks) == 1);
   CHECK(H.ReleaseAllCalls == 1 && H.ActiveSlots == 0 && !H.Entries[0].Valid);
 }
+
+void TestMTrackGuardedPersistentReuse() {
+  Harness H {};
+  ActiveHarness = &H;
+  H.Mode = BlockMode::RoundTrip;
+  auto Hooks = MakePersistentHooks(H);
+  auto MTrackHooks = MakeMTrackHooks();
+  uint64_t GPR[16] {};
+  uint64_t XMM[16][2] {};
+  uint64_t ST[8][2] {};
+  WafexX87 X87 {.st = ST};
+  WafexRun Run = MakeRun(H, 1, GPR, XMM, X87, 0x40b000, 0x202);
+
+  CHECK(WafexDispatchPersistentWithSnapshotHooks(
+            &Run, &Hooks, &MTrackHooks) == WafexSlice);
+  CHECK(Run.retired == 1 && Run.budget == 0);
+  CHECK(H.MTrackBegins == 1 && H.MTrackAfterFetch == 1);
+  CHECK(H.MTrackAfterCompile == 1 && H.MTrackBeforeEntry == 1);
+  CHECK(H.CompileCalls == 1 && H.CompileLimits[0] == 1);
+  CHECK(H.PersistentInstallAttempts == 1 && H.PersistentInstalls == 1);
+  CHECK(H.TransientInstalls == 0 && H.ActiveSlots == 1);
+
+  Run.budget = 1;
+  Run.retired = 0;
+  CHECK(WafexDispatchPersistentWithSnapshotHooks(
+            &Run, &Hooks, &MTrackHooks) == WafexSlice);
+  CHECK(H.CompileCalls == 1 && H.PersistentInstallAttempts == 1);
+  CHECK(H.PersistentLookups == 2 && H.ActiveSlots == 1);
+  CHECK(H.MTrackBeforeEntry == 2);
+
+  CHECK(WafexPersistentDispatchReleaseAll(&Hooks) == 1);
+  CHECK(H.ActiveSlots == 0);
+  ActiveHarness = nullptr;
+}
+
+void TestMTrackRetriesStaleCompileBeforeInstall() {
+  Harness H {};
+  ActiveHarness = &H;
+  H.Mode = BlockMode::RoundTrip;
+  H.MTrackRetryAfterCompile = 1;
+  auto Hooks = MakePersistentHooks(H);
+  auto MTrackHooks = MakeMTrackHooks();
+  uint64_t GPR[16] {};
+  uint64_t XMM[16][2] {};
+  uint64_t ST[8][2] {};
+  WafexX87 X87 {.st = ST};
+  WafexRun Run = MakeRun(H, 1, GPR, XMM, X87, 0x40b100, 0x202);
+
+  CHECK(WafexDispatchPersistentWithSnapshotHooks(
+            &Run, &Hooks, &MTrackHooks) == WafexSlice);
+  CHECK(H.MTrackBegins == 2 && H.MTrackAfterFetch == 2);
+  CHECK(H.MTrackAfterCompile == 2 && H.MTrackBeforeEntry == 1);
+  CHECK(H.CompileCalls == 2 && H.CompileLimits[0] == 1 &&
+        H.CompileLimits[1] == 1);
+  CHECK(H.PersistentInstallAttempts == 1 && H.PersistentInstalls == 1);
+  CHECK(H.ActiveSlots == 1 && Run.retired == 1);
+
+  CHECK(WafexPersistentDispatchReleaseAll(&Hooks) == 1);
+  CHECK(H.ActiveSlots == 0);
+  ActiveHarness = nullptr;
+}
 } // namespace
 
 int main() {
@@ -884,6 +989,8 @@ int main() {
   TestWritableAndOrderBFlushBypassPersistence();
   TestOrderBDuringCompileUsesTransientRetry();
   TestPersistentExplicitShutdownReleaseAll();
-  std::puts("TestSnapshotDispatch: budget, IRQ, and formal Mode0 dispatch passed; direct chaining disabled");
+  TestMTrackGuardedPersistentReuse();
+  TestMTrackRetriesStaleCompileBeforeInstall();
+  std::puts("TestSnapshotDispatch: budget, IRQ, and opt-in MTrack reuse passed; direct chaining disabled");
   return 0;
 }

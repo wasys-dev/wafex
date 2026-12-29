@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "SnapshotDispatch.h"
+#include <wafex/WafexExternalMMMTrack.h>
 
 #if defined(__has_include) && __has_include("ExternalDispatchBridge.h")
 #include "ExternalDispatchBridge.h"
@@ -463,6 +464,11 @@ struct WafexExtCacheStats {
   uint64_t unbind_all_calls;
   uint64_t rebind_hash_mismatches;
   uint64_t rebind_perm_or_mode_rejects;
+  // ExternalMM MTrack v1 counters. These remain zero unless explicitly enabled.
+  uint64_t mtrack_reusable_installs;
+  uint64_t mtrack_reusable_hits;
+  uint64_t mtrack_generation_rejects;
+  uint64_t mtrack_transient_rejects;
 #ifndef WAFEX_EXT_CACHE_DIAG_PC_SHIFT
 #define WAFEX_EXT_CACHE_DIAG_PC_SHIFT 0
 #endif
@@ -502,6 +508,14 @@ struct WafexExtCacheEntry {
 #endif
 };
 
+/* Per-slot MTrack metadata extends the existing cache entry without changing
+ * its packed 120-byte ABI or the trailing page-1 delta/batch-role bytes. */
+struct WafexExtCacheMTrackEntryV1 {
+  struct WafexMTrackPageDescV1 pages[WAFEX_EXT_CACHE_MAX_PAGES];
+  uint8_t valid;
+  uint8_t _pad[7];
+};
+
 // Set-associative lookup front cache. The entry index is only a hint: lookups
 // also validate the current entry key, code generation, page PFNs and page
 // generations before returning a handle. L1_CAP counts lines, not sets.
@@ -520,6 +534,7 @@ struct WafexExtCachePrepared {
   uint64_t guest_pc;
   uint64_t code_gen;
   struct WafexExtCachePage pages[WAFEX_EXT_CACHE_MAX_PAGES];
+  struct WafexMTrackPageDescV1 mtrack_pages[WAFEX_EXT_CACHE_MAX_PAGES];
   uint32_t page_count;
   uint32_t block_count;
   uint32_t effective_writable;
@@ -532,8 +547,10 @@ struct WafexExtCachePrepared {
   uint64_t source_invalidation_serial;
   uint8_t valid;
   uint8_t source_hash_from_lookup;
+  uint8_t mtrack_valid;
+  uint8_t mtrack_guarded;
   uint16_t proven_hash_len;
-  uint8_t _pad[4];
+  uint8_t _pad[2];
 };
 
 // An opt-in direct TailCache edge. Handles carry the module generation and
@@ -556,6 +573,8 @@ struct WafexExtCacheDirectLink {
 struct WafexExtCache {
   struct WafexExtCacheGlue glue;
   struct WafexExtCacheEntry entries[WAFEX_EXT_CACHE_CAP];
+  struct WafexExtCacheMTrackEntryV1
+      mtrack_entries[WAFEX_EXT_CACHE_CAP];
   uint32_t hash[WAFEX_EXT_CACHE_HASH_CAP];
   // Secondary index for immutable page-backed content. A retained entry has
   // exactly one owning address space; a validated fetch may rebind that owner.
@@ -621,7 +640,8 @@ struct WafexExtCache {
   uint8_t have_epoch;
   uint8_t need_data_cache_flush;
   uint8_t force_single_step;
-  uint8_t _pad1[5];
+  uint8_t mtrack_enabled;
+  uint8_t _pad1[4];
   struct WafexExtCachePrepared prepared;
 #if WAFEX_EXT_CACHE_BATCH_GROUPS
   // 1-based circular sibling ring linking co-compiled entries that share one
@@ -655,12 +675,20 @@ void WafexExtCacheInit(struct WafexExtCache *cache,
     WAFEX_EXT_CACHE_NOEXCEPT;
 void WafexExtCacheSetEnabled(struct WafexExtCache *cache, uint32_t enabled)
     WAFEX_EXT_CACHE_NOEXCEPT;
+/* Default-off opt-in for the versioned, exact per-page MTrack descriptors. */
+void WafexExtCacheSetMTrackEnabled(struct WafexExtCache *cache,
+                                   uint32_t enabled)
+    WAFEX_EXT_CACHE_NOEXCEPT;
 int WafexExtCachePrepareBlock(
     struct WafexExtCache *cache, uint64_t as_id, uint64_t mode,
     uint64_t guest_pc, uint64_t global_code_gen,
     const struct WafexExtCachePage *pages, uint32_t page_count,
     uint32_t block_count, uint32_t effective_writable,
     uint32_t need_data_cache_flush) WAFEX_EXT_CACHE_NOEXCEPT;
+int WafexExtCachePrepareBlockMTrackV1(
+    struct WafexExtCache *cache,
+    const struct WafexMTrackBlockMetadataV1 *metadata,
+    uint64_t guest_pc, uint32_t block_count) WAFEX_EXT_CACHE_NOEXCEPT;
 
 int WafexExtCachePopulateHooks(
     struct WafexExtCache *cache,

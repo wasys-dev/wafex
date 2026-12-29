@@ -1075,6 +1075,7 @@ static void retire_entry_unlink_only(struct WafexExtCache *cache, uint32_t idx,
   cache->entry_as_epoch[idx] = 0u;
 #endif
   e->valid = 0u;
+  cache->mtrack_entries[idx].valid = 0u;
   e->ref_bit = 0u;
   e->handle = 0u;
   e->table_slot = 0u;
@@ -1182,6 +1183,7 @@ static void retire_entry(struct WafexExtCache *cache, uint32_t idx,
 #endif
   uint64_t handle = e->handle;
   e->valid = 0u;
+  cache->mtrack_entries[idx].valid = 0u;
   e->ref_bit = 0u;
   e->handle = 0u;
   e->table_slot = 0u;
@@ -1320,6 +1322,7 @@ static uint32_t allocate_entry_slot(struct WafexExtCache *cache) {
 static void flush_all_entries(struct WafexExtCache *cache,
                               uint64_t new_code_gen) {
   uint32_t i = 0u;
+  zero_bytes(cache->mtrack_entries, sizeof(cache->mtrack_entries));
   // Global, address-space, overflow, and teardown flushes invalidate L1 in O(1).
   invalidate_l1(cache);
   // Flushes include entries retired in bulk, so clear all link slots before
@@ -1651,6 +1654,7 @@ static int entry_overlaps_va_range(const struct WafexExtCacheEntry *entry,
 }
 
 static inline int prepared_pages_match_entry(
+    const struct WafexExtCache *cache, uint32_t entry_index,
     const struct WafexExtCacheEntry *entry,
     const struct WafexExtCachePrepared *prepared) {
   const uint32_t pc = prepared->page_count;
@@ -1658,16 +1662,37 @@ static inline int prepared_pages_match_entry(
     return 0;
   }
   if (pc == 1u) {
-    return prepared->pages[0].guest_page_base == entry_va_start(entry) &&
-           prepared->pages[0].phys_pfn == entry->phys_pfn[0] &&
-           prepared->pages[0].page_generation == entry->page_generation[0];
-  }
-  for (uint32_t i = 0u; i < pc; ++i) {
-    const uint64_t expected_base = entry_page_base(entry, i);
-    if (prepared->pages[i].guest_page_base != expected_base ||
-        prepared->pages[i].phys_pfn != entry->phys_pfn[i] ||
-        prepared->pages[i].page_generation != entry->page_generation[i]) {
+    if (prepared->pages[0].guest_page_base != entry_va_start(entry) ||
+        prepared->pages[0].phys_pfn != entry->phys_pfn[0] ||
+        prepared->pages[0].page_generation != entry->page_generation[0]) {
       return 0;
+    }
+  } else {
+    for (uint32_t i = 0u; i < pc; ++i) {
+      const uint64_t expected_base = entry_page_base(entry, i);
+      if (prepared->pages[i].guest_page_base != expected_base ||
+          prepared->pages[i].phys_pfn != entry->phys_pfn[i] ||
+          prepared->pages[i].page_generation != entry->page_generation[i]) {
+        return 0;
+      }
+    }
+  }
+  if (prepared->mtrack_valid != cache->mtrack_entries[entry_index].valid) {
+    return 0;
+  }
+  if (prepared->mtrack_valid != 0u) {
+    for (uint32_t i = 0u; i < pc; ++i) {
+      const struct WafexMTrackPageDescV1 *p = &prepared->mtrack_pages[i];
+      const struct WafexMTrackPageDescV1 *cached =
+          &cache->mtrack_entries[entry_index].pages[i];
+      if (p->asid != cached->asid || p->va_page != cached->va_page ||
+          p->phys_pfn != cached->phys_pfn ||
+          p->mapping_gen != cached->mapping_gen ||
+          p->content_gen != cached->content_gen ||
+          p->flags != cached->flags || p->reserved != cached->reserved ||
+          p->reserved != 0u) {
+        return 0;
+      }
     }
   }
   return 1;
@@ -2047,7 +2072,7 @@ const struct WafexExtCacheEntry *WafexExtCacheFindPreparedEntry(
       entry->guest_pc != guest_pc || entry->handle != handle ||
       entry->table_slot != table_slot ||
       entry->code_gen != cache->prepared.code_gen ||
-      !prepared_pages_match_entry(entry, &cache->prepared)) {
+      !prepared_pages_match_entry(cache, idx, entry, &cache->prepared)) {
     return 0;
   }
   entry->ref_bit = 1u;
@@ -2423,6 +2448,17 @@ void WafexExtCacheSetEnabled(struct WafexExtCache *cache, uint32_t enabled) {
   if (!cache->enabled) {
     flush_all_entries(cache, cache->last_code_gen);
   }
+}
+
+void WafexExtCacheSetMTrackEnabled(struct WafexExtCache *cache,
+                                   uint32_t enabled) {
+  if (cache == 0) return;
+  const uint8_t next = enabled != 0u ? 1u : 0u;
+  if (cache->mtrack_enabled == next) return;
+  // A policy transition retires through the existing slot/link lifecycle.
+  // This avoids any old entry being interpreted under the new eligibility.
+  flush_all_entries(cache, cache->last_code_gen);
+  cache->mtrack_enabled = next;
 }
 
 #if WAFEX_EXT_CACHE_CHAIN_CAP > 0u
@@ -3144,6 +3180,10 @@ int WafexExtCachePrepareBlock(
         (pages[0].writable || pages[1].writable) ? 1u : 0u;
   }
   cache->prepared.page_count = eff_page_count;
+  cache->prepared.mtrack_valid = 0u;
+  cache->prepared.mtrack_guarded = 0u;
+  zero_bytes(cache->prepared.mtrack_pages,
+             sizeof(cache->prepared.mtrack_pages));
   cache->prepared.block_count = block_count;
   cache->prepared.effective_writable = effective_writable ? 1u : 0u;
   cache->prepared.need_data_cache_flush = need_data_cache_flush ? 1u : 0u;
@@ -3159,6 +3199,79 @@ int WafexExtCachePrepareBlock(
   if (need_data_cache_flush != 0u) {
     cache->need_data_cache_flush = 1u;
     cache->force_single_step = 1u;
+  }
+  return 1;
+}
+
+int WafexExtCachePrepareBlockMTrackV1(
+    struct WafexExtCache *cache,
+    const struct WafexMTrackBlockMetadataV1 *metadata,
+    uint64_t guest_pc, uint32_t block_count) {
+  struct WafexExtCachePage legacy_pages[WAFEX_EXT_CACHE_MAX_PAGES];
+  uint32_t has_guard = 0u;
+  uint32_t i;
+  if (cache == 0 || cache->mtrack_enabled == 0u || metadata == 0 ||
+      metadata->struct_size < sizeof(*metadata) ||
+      metadata->abi_version != WAFEX_EXTERNALMM_MTRACK_ABI_V1 ||
+      metadata->reserved != 0u || metadata->page_count == 0u ||
+      metadata->page_count > WAFEX_EXT_CACHE_MAX_PAGES) {
+    if (cache != 0) cache->stats.mtrack_transient_rejects += 1u;
+    return 0;
+  }
+  zero_bytes(legacy_pages, sizeof(legacy_pages));
+  for (i = 0u; i < metadata->page_count; ++i) {
+    const struct WafexMTrackPageDescV1 *p = &metadata->pages[i];
+    const uint32_t known_flags = WAFEX_MTRACK_PAGE_CODE_GUARD |
+                                 WAFEX_MTRACK_PAGE_WRITE_PENDING;
+    const uint64_t va0 = guest_pc & ~(WAFEX_EXT_CACHE_PAGE_SIZE - 1ull);
+    const uint64_t page_delta = (uint64_t)i * WAFEX_EXT_CACHE_PAGE_SIZE;
+    if (va0 > UINT64_MAX - page_delta) {
+      cache->stats.mtrack_transient_rejects += 1u;
+      return 0;
+    }
+    const uint64_t expected_va = va0 + page_delta;
+    if (p->asid != metadata->asid ||
+        p->va_page != expected_va ||
+        (p->va_page & (WAFEX_EXT_CACHE_PAGE_SIZE - 1ull)) != 0u ||
+        p->phys_pfn == 0u || p->phys_pfn == UINT64_MAX ||
+        p->reserved != 0u || (p->flags & ~known_flags) != 0u ||
+        (p->flags & WAFEX_MTRACK_PAGE_WRITE_PENDING) != 0u) {
+      cache->stats.mtrack_transient_rejects += 1u;
+      return 0;
+    }
+    if ((p->flags & WAFEX_MTRACK_PAGE_CODE_GUARD) != 0u) has_guard = 1u;
+    legacy_pages[i].guest_page_base = p->va_page;
+    legacy_pages[i].phys_pfn = p->phys_pfn;
+    legacy_pages[i].page_generation = p->content_gen;
+    legacy_pages[i].writable =
+        (p->flags & WAFEX_MTRACK_PAGE_CODE_GUARD) != 0u ? 1u : 0u;
+  }
+  // A writable descriptor is persistent only when every writable backing page
+  // is in CODE_GUARD and no page is pending or transient. The producer's
+  // effective_writable==0 also certifies immutable RX pages in a mixed block.
+  if (metadata->effective_writable != 0u) {
+    for (i = 0u; i < metadata->page_count; ++i) {
+      if ((metadata->pages[i].flags & WAFEX_MTRACK_PAGE_CODE_GUARD) == 0u) {
+        cache->stats.mtrack_transient_rejects += 1u;
+        return 0;
+      }
+    }
+  }
+  if (metadata->need_data_cache_flush != 0u) {
+    cache->stats.mtrack_transient_rejects += 1u;
+    return 0;
+  }
+  if (!WafexExtCachePrepareBlock(
+          cache, metadata->asid, metadata->mode, guest_pc,
+          metadata->global_code_gen, legacy_pages, metadata->page_count,
+          block_count, 0u, metadata->need_data_cache_flush)) {
+    cache->stats.mtrack_transient_rejects += 1u;
+    return 0;
+  }
+  cache->prepared.mtrack_valid = 1u;
+  cache->prepared.mtrack_guarded = has_guard != 0u ? 1u : 0u;
+  for (i = 0u; i < cache->prepared.page_count; ++i) {
+    cache->prepared.mtrack_pages[i] = metadata->pages[i];
   }
   return 1;
 }
@@ -3310,6 +3423,8 @@ WAFEX_EXT_CACHE_NOINLINE static int lookup_finish_with_resolve(
   *out_count = e->count;
   *out_writable = e->writable;
   cache->stats.hits += 1u;
+  if (cache->mtrack_entries[idx].valid != 0u)
+    cache->stats.mtrack_reusable_hits += 1u;
   return WafexPersistentBlockReady;
 }
 
@@ -3371,7 +3486,8 @@ WAFEX_EXT_CACHE_NOINLINE static int lookup_block_slow(
 
   struct WafexExtCacheEntry *e = &cache->entries[idx];
   if (e->code_gen != key_gen ||
-      (has_prepared && !prepared_pages_match_entry(e, &cache->prepared))) {
+      (has_prepared &&
+       !prepared_pages_match_entry(cache, idx, e, &cache->prepared))) {
     retire_entry(cache, idx, hash_pos, has_hash_pos);
     flush_pending_releases(cache);
     cache->stats.stale_replaces += 1u;
@@ -3410,6 +3526,8 @@ WAFEX_EXT_CACHE_NOINLINE static int lookup_block_slow(
   *out_count = e->count;
   *out_writable = e->writable;
   cache->stats.hits += 1u;
+  if (cache->mtrack_entries[idx].valid != 0u)
+    cache->stats.mtrack_reusable_hits += 1u;
   return WafexPersistentBlockReady;
 }
 
@@ -3435,7 +3553,7 @@ int WafexExtCacheLookupBlock(
       uint32_t l1_way = (uint32_t)(l1_packed >> 32);
       struct WafexExtCacheEntry *e = &cache->entries[idx];
       if (e->code_gen == cache->prepared.code_gen &&
-          prepared_pages_match_entry(e, &cache->prepared) &&
+          prepared_pages_match_entry(cache, idx, e, &cache->prepared) &&
           e->writable == 0u && e->count <= limit) {
         if (cache->glue.resolve_slot != 0) {
           cache->stats.l1_hits += 1u;
@@ -3462,6 +3580,8 @@ int WafexExtCacheLookupBlock(
           *out_count = e->count;
           *out_writable = 0u;
           cache->stats.hits += 1u;
+          if (cache->mtrack_entries[idx].valid != 0u)
+            cache->stats.mtrack_reusable_hits += 1u;
           return WafexPersistentBlockReady;
         }
       }
@@ -3521,7 +3641,8 @@ int WafexExtCacheLookupBlockWithSnapshot(
                entry->writable == 0u && entry->count <= limit &&
                entry->code_gen == cache->prepared.code_gen &&
                entry->fn != 0 && is_valid_slot(entry->table_slot) &&
-               prepared_pages_match_entry(entry, &cache->prepared) &&
+               prepared_pages_match_entry(cache, idx, entry,
+                                          &cache->prepared) &&
                out_handle != 0 && out_table_slot != 0 && out_fn != 0 &&
                out_count != 0 && out_writable != 0) {
       struct WafexExtCacheEntry *mut = &cache->entries[idx];
@@ -3544,6 +3665,8 @@ int WafexExtCacheLookupBlockWithSnapshot(
       *out_count = mut->count;
       *out_writable = 0u;
       cache->stats.hits += 1u;
+      if (cache->mtrack_entries[idx].valid != 0u)
+        cache->stats.mtrack_reusable_hits += 1u;
       if (cached_len == snapshot_length) {
         cache->prepared.proven_hash_len = 0u;
         cache->prepared.source_hash_lo = cached_lo;
@@ -3737,7 +3860,8 @@ int WafexExtCacheInstallBlock(
           dup->code_gen == key_gen && dup->count > block_count &&
           (!has_prepared ||
            (dup->page_count == cache->prepared.page_count &&
-            prepared_pages_match_entry(dup, &cache->prepared)))) {
+            prepared_pages_match_entry(cache, dup_idx, dup,
+                                       &cache->prepared)))) {
         // Never let a budget-truncated compile replace a strictly longer,
         // still-valid read-only block at the same (as_id, mode, guest_pc).
         // Execute the shorter block once as transient so the longer hot block
@@ -3832,6 +3956,8 @@ int WafexExtCacheInstallBlock(
   e->source_hash_hi = source_hash_hi;
   e->source_hash_valid = (uint8_t)source_hash_valid;
   e->bound_to_asid = 1u;
+  zero_bytes(&cache->mtrack_entries[idx],
+             sizeof(cache->mtrack_entries[idx]));
 
   if (has_prepared && cache->prepared.page_count > 0u) {
     e->page_count = cache->prepared.page_count;
@@ -3848,7 +3974,12 @@ int WafexExtCacheInstallBlock(
     for (; p < e->page_count && p < WAFEX_EXT_CACHE_MAX_PAGES; ++p) {
       e->phys_pfn[p] = cache->prepared.pages[p].phys_pfn;
       e->page_generation[p] = cache->prepared.pages[p].page_generation;
+      if (cache->prepared.mtrack_valid != 0u) {
+        cache->mtrack_entries[idx].pages[p] =
+            cache->prepared.mtrack_pages[p];
+      }
     }
+    cache->mtrack_entries[idx].valid = cache->prepared.mtrack_valid;
   } else {
     uint64_t p0 = guest_pc & ~(WAFEX_EXT_CACHE_PAGE_SIZE - 1ull);
     uint64_t end_pc = (len > 0u) ? (guest_pc + (uint64_t)len - 1ull) : guest_pc;
@@ -3886,6 +4017,9 @@ int WafexExtCacheInstallBlock(
   cache->batch_next[idx] = 0u;
 #endif
   e->valid = 1u;
+  if (cache->mtrack_entries[idx].valid != 0u) {
+    cache->stats.mtrack_reusable_installs += 1u;
+  }
   if (idx >= cache->active_hi) {
     cache->active_hi = idx + 1u;
   }

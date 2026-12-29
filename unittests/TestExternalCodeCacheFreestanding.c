@@ -178,7 +178,70 @@ int main(void) {
   // Enable cache.
   WafexExtCacheSetEnabled(cache, 1u);
 
-  // 2. Duplicate (as_id, pc) stale-retire.
+  // 2. Opt-in MTrack-v1 publication and exact generation match on re-entry.
+  WafexExtCacheSetMTrackEnabled(cache, 1u);
+  struct WafexMTrackBlockMetadataV1 mtrack;
+  memset(&mtrack, 0, sizeof(mtrack));
+  mtrack.struct_size = sizeof(mtrack);
+  mtrack.abi_version = WAFEX_EXTERNALMM_MTRACK_ABI_V1;
+  mtrack.page_count = 1u;
+  mtrack.effective_writable = 1u;
+  mtrack.asid = 1u;
+  mtrack.mode = 3u;
+  mtrack.global_code_gen = 2u;
+  mtrack.pages[0].asid = 1u;
+  mtrack.pages[0].va_page = 0x600000ull;
+  mtrack.pages[0].phys_pfn = 7000u;
+  mtrack.pages[0].mapping_gen = 9u;
+  mtrack.pages[0].content_gen = 4u;
+  mtrack.pages[0].flags = WAFEX_MTRACK_PAGE_CODE_GUARD;
+  assert(WafexExtCachePrepareBlockMTrackV1(cache, &mtrack, 0x600000ull,
+                                           1u) == 1);
+  assert(hooks.install_block(hooks.opaque, 0x600000ull, bytes, sizeof(bytes),
+                             1u, 0u, &h, &slot, &fn, &cnt, &pers) ==
+         WafexPersistentBlockReady);
+  assert(pers == 1u && cnt == 1u && cache->active == 1u);
+  assert(cache->mtrack_entries[cache->sparse_slots[0]].valid == 1u);
+  assert(cache->stats.mtrack_reusable_installs == 1u);
+  assert(WafexExtCachePrepareBlockMTrackV1(cache, &mtrack, 0x600000ull,
+                                           0u) == 1);
+  assert(hooks.lookup_block(hooks.opaque, 0x600000ull, 1u, &h, &slot, &fn,
+                            &cnt, &wr) == WafexPersistentBlockReady);
+  assert(cnt == 1u && wr == 0u && cache->stats.mtrack_reusable_hits == 1u);
+  mtrack.pages[0].content_gen += 1u;
+  assert(WafexExtCachePrepareBlockMTrackV1(cache, &mtrack, 0x600000ull,
+                                           1u) == 1);
+  assert(hooks.lookup_block(hooks.opaque, 0x600000ull, 1u, &h, &slot, &fn,
+                            &cnt, &wr) == WafexPersistentBlockMiss);
+  assert(cache->active == 0u && st.live_count == 0u);
+
+  // A two-page guarded block must revalidate both backing generations.
+  mtrack.page_count = 2u;
+  mtrack.pages[1].asid = 1u;
+  mtrack.pages[1].va_page = 0x601000ull;
+  mtrack.pages[1].phys_pfn = 7001u;
+  mtrack.pages[1].mapping_gen = 10u;
+  mtrack.pages[1].content_gen = 5u;
+  mtrack.pages[1].flags = WAFEX_MTRACK_PAGE_CODE_GUARD;
+  assert(WafexExtCachePrepareBlockMTrackV1(cache, &mtrack, 0x600000ull,
+                                           1u) == 1);
+  assert(hooks.install_block(hooks.opaque, 0x600000ull, bytes, sizeof(bytes),
+                             1u, 0u, &h, &slot, &fn, &cnt, &pers) ==
+         WafexPersistentBlockReady);
+  assert(pers == 1u && cache->active == 1u);
+  assert(WafexExtCachePrepareBlockMTrackV1(cache, &mtrack, 0x600000ull,
+                                           0u) == 1);
+  assert(hooks.lookup_block(hooks.opaque, 0x600000ull, 1u, &h, &slot, &fn,
+                            &cnt, &wr) == WafexPersistentBlockReady);
+  mtrack.pages[1].content_gen += 1u;
+  assert(WafexExtCachePrepareBlockMTrackV1(cache, &mtrack, 0x600000ull,
+                                           1u) == 1);
+  assert(hooks.lookup_block(hooks.opaque, 0x600000ull, 1u, &h, &slot, &fn,
+                            &cnt, &wr) == WafexPersistentBlockMiss);
+  assert(cache->active == 0u && st.live_count == 0u);
+  WafexExtCacheSetMTrackEnabled(cache, 0u);
+
+  // 3. Duplicate (as_id, pc) stale-retire.
   prepare_one(cache, 1, 0x401000, 101, 1, 0);
   assert(hooks.install_block(hooks.opaque, 0x401000, bytes, 4, 16, 0, &h, &slot,
                              &fn, &cnt, &pers) == WafexPersistentBlockReady);

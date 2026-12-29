@@ -11320,13 +11320,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   const bool HasX86Rsp = (UsedRegisters.GPRMask & (1u << FEXCore::X86State::REG_RSP)) != 0;
   const bool HasX86Rbp = (UsedRegisters.GPRMask & (1u << FEXCore::X86State::REG_RBP)) != 0;
   const bool HasX86StackPage =
-    HasHoistedPageCache &&
+    HasHoistedPageCache && !SystemImports.ExternalMMMTrackEnabled &&
     (HasX86Rsp || HasX86Rbp) &&
     EntryBlockHasStackPageOp &&
     StackPageOpCount >= 2;
   const bool HasX86RbpOnlyStackPage = HasX86StackPage && !HasX86Rsp;
   const bool HasArm64StackPage =
-    !HasX86StackPage && HasHoistedPageCache && CacheExtGPR &&
+    !HasX86StackPage && HasHoistedPageCache &&
+    !SystemImports.ExternalMMMTrackEnabled && CacheExtGPR &&
     (UsedRegisters.ExtGPRMask & (1u << 15)) != 0 &&
     EntryBlockHasArm64StackPageOp &&
     Arm64StackPageOpCount >= 2;
@@ -11418,7 +11419,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
     Function.End();
   }
-  const bool HasMruPageCache = HasHoistedPageCache && HasExplicitLoopBackEdge && !HasInlineableSyscall && !DisableMegaSccMru;
+  const bool HasMruPageCache = HasHoistedPageCache && HasExplicitLoopBackEdge &&
+      !HasInlineableSyscall && !DisableMegaSccMru &&
+      !SystemImports.ExternalMMMTrackEnabled;
   auto ResolveRegBaseIn = [&](const std::array<uint32_t, 64>& RegBaseLocals, IR::OrderedNodeWrapper W) noexcept -> uint32_t {
     if (W.IsInvalid()) {
       return UINT32_MAX;

@@ -45,6 +45,17 @@ typedef int (*WafexExternalCodeCacheDescribeBlockFn)(
     void *user_data, uint64_t guest_pc, unsigned source_length,
     struct WafexExternalCodeCacheBlockMetadata *out_metadata);
 
+/* Versioned descriptor callback. Unlike the legacy callback, this output is
+ * size/version tagged and carries both non-wrapping generations per page. */
+typedef int (*WafexExternalCodeCacheDescribeBlockV1Fn)(
+    void *user_data, uint64_t guest_pc, unsigned source_length,
+    struct WafexMTrackBlockMetadataV1 *out_metadata);
+typedef struct WafexMTrackBlockMetadataV1
+    WafexExternalCodeCacheBlockMetadataV1;
+typedef int (*WafexExternalCodeCacheMarkCodePagesAndCheckGenV1Fn)(
+    void *user_data, uint64_t asid,
+    const struct WafexMTrackPageDescV1 *pages, uint32_t page_count);
+
 // These callback signatures are the C1 side of the thin Z1 adapter. Z1's
 // enum status is preserved as an int: SLOT_OK is exactly zero, SLOT_FULL is
 // one, and every other value is failure. The small kwfex-side wrapper copies
@@ -123,6 +134,26 @@ struct WafexExternalCodeCacheAdapter {
   // not double-hash. Defaults to 0 (legacy full-window fallback in
   // CompileSnapshot).
   uint32_t defer_compile_source_hash;
+  // ExternalMM MTrack v1 is opt-in. The legacy callbacks and metadata remain
+  // the fallback for callers that do not install these versioned callbacks.
+  uint32_t mtrack_enabled;
+  uint32_t mtrack_prefetch_valid;
+  uint32_t mtrack_prefetch_guarded;
+  uint32_t mtrack_stale;
+  uint64_t mtrack_prefetch_pc;
+  uint32_t mtrack_prefetch_len;
+  uint32_t mtrack_prefetch_page_count;
+  struct WafexMTrackPageDescV1
+      mtrack_prefetch_pages[WAFEX_MTRACK_MAX_PAGES];
+  uint64_t mtrack_prefetch_asid;
+  uint64_t mtrack_prefetch_mode;
+  uint64_t mtrack_prefetch_global_code_gen;
+  struct WafexMTrackBlockMetadataV1 mtrack_prefetch_metadata;
+  WafexExternalCodeCacheDescribeBlockV1Fn describe_block_v1;
+  void *describe_block_v1_user_data;
+  WafexExternalCodeCacheMarkCodePagesAndCheckGenV1Fn
+      mark_code_pages_and_check_gen_v1;
+  void *mark_code_pages_user_data;
 };
 
 int WafexExternalCodeCacheAdapterInit(
@@ -140,6 +171,26 @@ int WafexExternalCodeCacheAdapterSetPersistentReuse(
     WAFEX_EXT_CACHE_ADAPTER_NOEXCEPT;
 int WafexExternalCodeCacheAdapterSetDeferCompileSourceHash(
     struct WafexExternalCodeCacheAdapter *adapter, uint32_t enabled)
+    WAFEX_EXT_CACHE_ADAPTER_NOEXCEPT;
+int WafexExternalCodeCacheAdapterSetMTrackV1(
+    struct WafexExternalCodeCacheAdapter *adapter, uint32_t enabled,
+    WafexExternalCodeCacheDescribeBlockV1Fn describe_block,
+    void *describe_user_data,
+    WafexExternalCodeCacheMarkCodePagesAndCheckGenV1Fn mark_code_pages,
+    void *mark_code_pages_user_data) WAFEX_EXT_CACHE_ADAPTER_NOEXCEPT;
+int WafexExternalCodeCacheAdapterPrepareBlockV1(
+    struct WafexExternalCodeCacheAdapter *adapter, uint64_t guest_pc,
+    unsigned source_length, uint32_t decoded_count, uint32_t writable_hint)
+    WAFEX_EXT_CACHE_ADAPTER_NOEXCEPT;
+int WafexExternalCodeCacheAdapterPopulateMTrackHooks(
+    struct WafexExternalCodeCacheAdapter *adapter,
+    struct WafexSnapshotDispatchHooks *snapshot_hooks)
+    WAFEX_EXT_CACHE_ADAPTER_NOEXCEPT;
+int WafexExternalCodeCacheAdapterBeginMTrackV1(
+    void *opaque, uint64_t guest_pc, unsigned maximum_instruction_bytes)
+    WAFEX_EXT_CACHE_ADAPTER_NOEXCEPT;
+int WafexExternalCodeCacheAdapterValidateMTrackV1(
+    void *opaque, uint64_t guest_pc, uint32_t phase)
     WAFEX_EXT_CACHE_ADAPTER_NOEXCEPT;
 int WafexExternalCodeCacheAdapterPopulateHooks(
     struct WafexExternalCodeCacheAdapter *adapter,

@@ -33,6 +33,7 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 #include <FEXCore/IR/IR.h>
 
 #include "Interface/IR/WasmPasses.h"
+#include <wafex/WafexExternalMMMTrack.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -47,6 +48,14 @@ namespace FEX {
 void ApplyWasmHostFeatures(FEXCore::HostFeatures& HostFeatures);
 } // namespace FEX
 #endif
+
+extern "C" uint32_t WafexExternalMMMTrackEnabledV1(void)
+    __attribute__((weak));
+
+static bool ExternalMMMTrackEnabledForCodegen() noexcept {
+  return WafexExternalMMMTrackEnabledV1 != nullptr &&
+         WafexExternalMMMTrackEnabledV1() != 0u;
+}
 
 #if defined(WAFEX_GUEST_IR_PROVIDE_STUBS)
 namespace FEXCore::CPU {
@@ -959,6 +968,15 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   Result.Arch = Arch;
   Result.EntryPC = EntryPC;
 
+  const bool ExternalMMMTrackEnabled =
+      memory_snapshot() && ExternalMMMTrackEnabledForCodegen();
+  if (ExternalMMMTrackEnabled) {
+    // Stage 1 publishes single-instruction guarded blocks only. Direct/tail
+    // links and multiblock emission remain gated until later race tests pass.
+    EnableTailChaining = false;
+    EnableMultiblock = false;
+  }
+
   if (!Impl_ || !Impl_->CtxImpl || !Impl_->Thread || !Impl_->Thread->PassManager) {
     Result.Error = "FEXCore context initialization failed";
     return Result;
@@ -1008,7 +1026,8 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
         (HoistFastMemHelpers ? (1ULL << 5) : 0ULL) |
         (ElideStraightlineBudgetCheck ? (1ULL << 6) : 0ULL) |
         (InlineExternalTLB ? (1ULL << 7) : 0ULL) |
-        (Compat32 ? (1ULL << 8) : 0ULL);
+        (Compat32 ? (1ULL << 8) : 0ULL) |
+        (ExternalMMMTrackEnabled ? (1ULL << 9) : 0ULL);
     CacheKeyHi = MixU64(MixU64(MixU64(MixU64(CodeSpanHashHi, WafexCodegenFingerprint), BasePC), EntryPC),
                         static_cast<uint64_t>(CodeSize));
     CacheKeyLo = MixU64(MixU64(MixU64(MixU64(CodeSpanHashLo, WafexCodegenAbiVersion), MemoryPages), MaxInstructions ^ (EnableMultiblock ? 0x1000u : 0u)),
@@ -1063,6 +1082,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   FEXCore::CPU::WasmSystemImports Imports {};
   Imports.DirectFlatGuestMemory = true;
   Imports.UseMem32Table32 = UseMem32;
+  Imports.ExternalMMMTrackEnabled = ExternalMMMTrackEnabled;
   Imports.ElideStraightlineBudgetCheck = ElideStraightlineBudgetCheck && !EnableTailChaining;
   Imports.EnableMultiblock = EnableMultiblock;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
@@ -1532,6 +1552,13 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
     return Result;
   }
 
+  const bool ExternalMMMTrackEnabled =
+      memory_snapshot() && ExternalMMMTrackEnabledForCodegen();
+  if (ExternalMMMTrackEnabled) {
+    EnableTailChaining = false;
+    EnableDirectModuleCalls = false;
+  }
+
   BatchCaptureState Capture;
 
   FEXCore::CPU::BatchModuleCodeManager::Config MgrCfg;
@@ -1550,6 +1577,7 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
   FEXCore::CPU::WasmSystemImports BaseImports {};
   BaseImports.DirectFlatGuestMemory = true;
   BaseImports.NativeFloatMath = true;
+  BaseImports.ExternalMMMTrackEnabled = ExternalMMMTrackEnabled;
   {
     static const bool UseRelaxedFma = []() {
       const char* DisableFma = std::getenv("WAFEX_DISABLE_RELAXED_FMA");
@@ -1760,6 +1788,13 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
     return Result;
   }
 
+  const bool ExternalMMMTrackEnabled = ExternalMMMTrackEnabledForCodegen();
+  if (ExternalMMMTrackEnabled) {
+    EnableTailChaining = false;
+    EnableDirectModuleCalls = false;
+    EnableMultiblock = false;
+  }
+
   static const bool UseRelaxedFma = []() {
     const char* DisableFma = std::getenv("WAFEX_DISABLE_RELAXED_FMA");
     return !(DisableFma && DisableFma[0] == '1');
@@ -1832,6 +1867,7 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
   FEXCore::CPU::WasmSystemImports Pass1Imports = TemplateImports;
   Pass1Imports.DirectFlatGuestMemory = false;
   Pass1Imports.UseMem32Table32 = UseMem32;
+  Pass1Imports.ExternalMMMTrackEnabled = ExternalMMMTrackEnabled;
   Pass1Imports.ElideStraightlineBudgetCheck = ElideStraightlineBudgetCheck && !EnableTailChaining;
   Pass1Imports.EnableMultiblock = EnableMultiblock;
   Pass1Imports.NativeFloatMath = !(Arch == FEXCore::GuestArch::X86_64 && memory_snapshot());
@@ -1921,6 +1957,7 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
   FEXCore::CPU::WasmSystemImports Pass2Imports {};
   Pass2Imports.DirectFlatGuestMemory = false;
   Pass2Imports.UseMem32Table32 = UseMem32;
+  Pass2Imports.ExternalMMMTrackEnabled = ExternalMMMTrackEnabled;
   Pass2Imports.ElideStraightlineBudgetCheck = ElideStraightlineBudgetCheck && !EnableTailChaining;
   Pass2Imports.EnableMultiblock = EnableMultiblock;
   Pass2Imports.NativeFloatMath = Pass1Imports.NativeFloatMath;

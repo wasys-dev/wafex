@@ -940,8 +940,23 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
   target_include_directories(TestSnapshotDispatch PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core
-    ${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Runtime)
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Runtime
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
   add_test(NAME SnapshotDispatch COMMAND TestSnapshotDispatch)
+
+  add_executable(TestExternalCodeCacheFreestanding
+    unittests/TestExternalCodeCacheFreestanding.c
+    Source/Interface/Core/Runtime/ExternalCodeCacheFreestanding.c)
+  target_include_directories(TestExternalCodeCacheFreestanding PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Dispatcher
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Runtime
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_compile_definitions(TestExternalCodeCacheFreestanding PRIVATE
+    WAFEX_EXT_CACHE_CAP=16384u)
+  add_test(NAME ExternalCodeCacheFreestanding
+    COMMAND TestExternalCodeCacheFreestanding)
 
   add_executable(TestPersistentBlockCache
     unittests/TestPersistentBlockCache.cpp

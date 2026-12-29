@@ -164,6 +164,7 @@ bool CanUseInlineExternalTLB(const LoweringContext& Context, GuestMemoryFaultEmi
          Context.SystemImports != nullptr &&
          Context.SystemImports->HoistFastMemHelpers &&
          Context.SystemImports->InlineExternalTLB &&
+         !Context.SystemImports->ExternalMMMTrackEnabled &&
          !Context.SystemImports->DirectFlatGuestMemory &&
          Context.HasHoistedPageCache &&
          Context.FastMem != nullptr &&

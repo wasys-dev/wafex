@@ -76,6 +76,17 @@ typedef int (*WafexSnapshotLookupBlockWithSnapshotFn)(
     uint64_t *out_table_slot, WafexSnapshotBlock *out_fn,
     unsigned *out_count, unsigned *out_writable) WAFEX_SNAPSHOT_DISPATCH_NOEXCEPT;
 
+/* Optional ExternalMM MTrack v1 hooks. They are called through the existing
+ * persistent-cache opaque pointer and read only when hooks_size covers them.
+ * begin runs before execute bytes are fetched; validate rechecks the captured
+ * page descriptors at each stated publication/entry boundary. */
+typedef int (*WafexSnapshotMTrackBeginFn)(
+    void *opaque, uint64_t guest_pc, unsigned maximum_instruction_bytes)
+    WAFEX_SNAPSHOT_DISPATCH_NOEXCEPT;
+typedef int (*WafexSnapshotMTrackValidateFn)(
+    void *opaque, uint64_t guest_pc, uint32_t phase)
+    WAFEX_SNAPSHOT_DISPATCH_NOEXCEPT;
+
 // Optional caller-owned, per-vCPU epoch-keyed resolved tail target cache.
 // Keeping this out of static .bss avoids cross-vCPU sharing and keeps the
 // Wasm dispatch stack frame under 128 B.
@@ -202,6 +213,11 @@ struct WafexSnapshotDispatchHooks {
     // Mutually exclusive: sum(reasons[0..3]) == tail_resolve_calls in Mode 1/3.
     // Size-gated by WAFEX_SNAPSHOT_DISPATCH_TAIL_MISS_REASONS_SIZE.
     uint64_t *tail_miss_reasons;
+    // Default-off ExternalMM MTrack v1. begin captures 1..2 page descriptors
+    // before fetch; validate checks generations after fetch/compile and before
+    // entry. Stage 1 remains single-instruction and never enables tail links.
+    WafexSnapshotMTrackBeginFn mtrack_begin;
+    WafexSnapshotMTrackValidateFn mtrack_validate;
 };
 
 #define WAFEX_SNAPSHOT_DISPATCH_LOOKUP_HOOKS_SIZE \
@@ -231,6 +247,12 @@ struct WafexSnapshotDispatchHooks {
 #define WAFEX_SNAPSHOT_DISPATCH_TAIL_MISS_REASONS_SIZE \
     (offsetof(struct WafexSnapshotDispatchHooks, tail_miss_reasons) + \
      sizeof(uint64_t *))
+#define WAFEX_SNAPSHOT_DISPATCH_MTRACK_BEGIN_SIZE \
+    (offsetof(struct WafexSnapshotDispatchHooks, mtrack_begin) + \
+     sizeof(WafexSnapshotMTrackBeginFn))
+#define WAFEX_SNAPSHOT_DISPATCH_MTRACK_V1_SIZE \
+    (offsetof(struct WafexSnapshotDispatchHooks, mtrack_validate) + \
+     sizeof(WafexSnapshotMTrackValidateFn))
 enum WafexTailMissReason {
     WafexTailMissBudgetZeroOrGate = 0u,
     WafexTailMissLookupLimitExceeded = 1u,

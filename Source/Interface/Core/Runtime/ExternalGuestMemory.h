@@ -10,6 +10,7 @@ extern "C" {
 // Zero OS/libc/STL imports; safe to call from freestanding Wasm hosts on
 // flush_tlb_all, flush_tlb_range, set_pgd, mprotect, or munmap.
 void WafexFlushExternalMemoryTlb(void);
+void WafexFlushExternalMemoryCache(void* frame);
 
 #ifdef __cplusplus
 }
