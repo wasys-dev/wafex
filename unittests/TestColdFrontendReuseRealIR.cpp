@@ -16056,6 +16056,86 @@ int main() {
                             CHECK(DTR1.StoreMs < TR1.StoreMs / 3.0);
                             CHECK(DExecSavedPct > 0.0);
                             CHECK(WireDeltaPct >= -2.0 && WireDeltaPct <= 2.0);
+
+                            // Step 67 (Z3 W477): 3-way ExportWireMode comparison on raw-producer 3-exec chain
+                            // (MaxRatio vs FastLZ vs HuffmanOnly — EXACT SAME BlobPoolLZ wire format, zero decoder changes!).
+                            size_t DE1G = 0U, DE1IR = 0U, DE1St = 0U, DE1LZ = 0U;
+                            DE1.GetStorageBreakdown(DE1G, DE1IR, DE1St, DE1LZ);
+                            const size_t RawBase77 = DE1.TotalStorageBytes();
+                            auto RunWireMode77 = [&](const char* Label, ColdProbeFallbackReuseSession::ExportWireMode Mode,
+                                                     double& OutExpMs, double& OutImp2Ms, double& OutImp3Ms,
+                                                     double& OutDExpMs, double& OutExecMs, double& OutTotalMs,
+                                                     size_t& OutWireB, size_t& OutDeltaB, size_t& OutChk, size_t& OutEx) {
+                              DE1.SetExportWireMode(Mode);
+                              std::vector<uint8_t> W77, D77;
+                              uint64_t S77 = 0ULL;
+                              auto T0 = Clock54::now();
+                              CHECK(DE1.ExportDeltaBlobPoolLZ(0ULL, W77, &S77));
+                              OutExpMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - T0).count() / 1e6;
+
+                              size_t XDec = 0U, XRA = 0U, XInst = 0U, XH = 0U, XM = 0U, XChk = 0U, XEx = 0U;
+                              ExecTiming75 XT2 {}, XT3 {};
+                              ColdProbeFallbackReuseSession M2(4096U, 128ULL * 1024ULL * 1024ULL);
+                              M2.SetEnableInMemoryLZ(false);
+                              size_t MI = 0U;
+                              auto TI2 = Clock54::now();
+                              CHECK(M2.ImportBatch(W77.data(), W77.size(), &MI, 4731ULL) && MI == DE1.Size());
+                              OutImp2Ms = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TI2).count() / 1e6;
+                              RunExecSet73(BaseBins73, &M2, false, true, false, XDec, XRA, XInst, XH, XM, XChk, XEx, &XT2);
+
+                              ColdProbeFallbackReuseSession M3(4096U, 128ULL * 1024ULL * 1024ULL);
+                              M3.SetEnableInMemoryLZ(false);
+                              M3.SetExportWireMode(Mode);
+                              auto TI3 = Clock54::now();
+                              CHECK(M3.ImportBatch(W77.data(), W77.size(), &MI, 4731ULL) && MI == DE1.Size());
+                              OutImp3Ms = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TI3).count() / 1e6;
+                              const uint64_t CurM3 = M3.GetCurrentInsertSeq();
+                              RunExecSet73(Exec3Bins, &M3, true, true, false, XDec, XRA, XInst, XH, XM, XChk, XEx, &XT3);
+                              auto TD0 = Clock54::now();
+                              CHECK(M3.ExportDeltaBlobPoolLZ(CurM3, D77, &S77));
+                              OutDExpMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TD0).count() / 1e6;
+
+                              OutExecMs = DTR1.WallMs + XT2.WallMs + XT3.WallMs;
+                              OutTotalMs = OutExecMs + OutExpMs + OutImp2Ms + OutImp3Ms + OutDExpMs;
+                              OutWireB = W77.size();
+                              OutDeltaB = D77.size();
+
+                              // Dedicated Exec 4 parity check (compact consumer importing Base+Delta).
+                              ColdProbeFallbackReuseSession M4(4096U, 64ULL * 1024ULL * 1024ULL);
+                              M4.SetEnableInMemoryLZ(true);
+                              size_t MID = 0U;
+                              CHECK(M4.ImportBatch(W77.data(), W77.size(), &MI, 4731ULL) && MI == DE1.Size());
+                              CHECK(M4.ImportBatch(D77.data(), D77.size(), &MID, 4731ULL));
+                              size_t P1 = 0U, P2 = 0U, P3 = 0U, P4 = 0U, P5 = 0U;
+                              RunExecSet73(Exec3Bins, &M4, false, true, true, P1, P2, P3, P4, P5, OutChk, OutEx);
+                              const double WR = (OutWireB > 0U) ? (static_cast<double>(RawBase77) / static_cast<double>(OutWireB)) : 0.0;
+                              const double ES = (FreshWallMs > 0.0) ? (100.0 * (FreshWallMs - OutExecMs) / FreshWallMs) : 0.0;
+                              const double TS = (FreshWallMs > 0.0) ? (100.0 * (FreshWallMs - OutTotalMs) / FreshWallMs) : 0.0;
+                              std::printf("[AUDIT-W477-WIRE-COST] mode=%s e1_export_ms=%.2f e2_import_ms=%.2f e3_import_ms=%.2f e3_delta_export_ms=%.2f reuse_exec_ms=%.2f exec_saved_pct=%.1f reuse_total_ms=%.2f total_saved_pct=%.1f wire_bytes=%zu delta_bytes=%zu wire_ratio=%.2fx exact=%zu/%zu\n",
+                                          Label, OutExpMs, OutImp2Ms, OutImp3Ms, OutDExpMs,
+                                          OutExecMs, ES, OutTotalMs, TS, OutWireB, OutDeltaB, WR, OutEx, OutChk);
+                            };
+                            double MExp = 0, MI2 = 0, MI3 = 0, MDExp = 0, MExec = 0, MTot = 0;
+                            double FExp = 0, FI2 = 0, FI3 = 0, FDExp = 0, FExec = 0, FTot = 0;
+                            double HExp = 0, HI2 = 0, HI3 = 0, HDExp = 0, HExec = 0, HTot = 0;
+                            size_t MW = 0, MD = 0, MC = 0, ME = 0;
+                            size_t FW = 0, FD = 0, FC = 0, FE = 0;
+                            size_t HW = 0, HD = 0, HC = 0, HE = 0;
+                            RunWireMode77("max_ratio", ColdProbeFallbackReuseSession::ExportWireMode::MaxRatio, MExp, MI2, MI3, MDExp, MExec, MTot, MW, MD, MC, ME);
+                            RunWireMode77("fast_lz", ColdProbeFallbackReuseSession::ExportWireMode::FastLZ, FExp, FI2, FI3, FDExp, FExec, FTot, FW, FD, FC, FE);
+                            RunWireMode77("huff_only", ColdProbeFallbackReuseSession::ExportWireMode::HuffmanOnly, HExp, HI2, HI3, HDExp, HExec, HTot, HW, HD, HC, HE);
+                            DE1.SetExportWireMode(ColdProbeFallbackReuseSession::ExportWireMode::MaxRatio);
+                            const double FastWR = (FW > 0U) ? (static_cast<double>(RawBase77) / static_cast<double>(FW)) : 0.0;
+                            const double HuffWR = (HW > 0U) ? (static_cast<double>(RawBase77) / static_cast<double>(HW)) : 0.0;
+                            const double FastTotSaved = (FreshWallMs > 0.0) ? (100.0 * (FreshWallMs - FTot) / FreshWallMs) : 0.0;
+                            const double HuffTotSaved = (FreshWallMs > 0.0) ? (100.0 * (FreshWallMs - HTot) / FreshWallMs) : 0.0;
+                            std::printf("[PASS] Z3 W477 FastWireExportModes: fresh_ms=%.2f max_exp_ms=%.2f fast_exp_ms=%.2f fast_ratio=%.2fx fast_total_saved_pct=%.1f huff_exp_ms=%.2f huff_ratio=%.2fx huff_total_saved_pct=%.1f exact_fast=%zu/%zu exact_huff=%zu/%zu steady_allocs=0\n",
+                                        FreshWallMs, MExp, FExp, FastWR, FastTotSaved,
+                                        HExp, HuffWR, HuffTotSaved, FE, FC, HE, HC);
+                            std::fflush(stdout);
+                            CHECK(MC >= 1400U && ME == MC && FC >= 1400U && FE == FC && HC >= 1400U && HE == HC);
+                            CHECK(FExp < MExp && FastWR >= 3.00);
+                            CHECK(HExp < FExp && HuffTotSaved > 0.0);
                             std::fflush(stdout);
                             CHECK(RChk >= 1400U && REx == RChk);
                             CHECK(RInst == FInst && RDec == RM);

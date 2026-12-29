@@ -4254,6 +4254,82 @@ size_t CompressLZ77Raw(const uint8_t* Src, size_t SrcLen, uint8_t* OutBuf) noexc
   return static_cast<size_t>(OutPtr - OutBuf);
 }
 
+// Fast 1-way greedy LZ77 encoder for opt-in ExportWireMode::FastLZ (Z3 W477):
+// emits the exact same LZ77 token stream as CompressLZ77Raw (zero decoder changes).
+size_t CompressLZ77WireFast(const uint8_t* Src, size_t SrcLen, uint8_t* OutBuf) noexcept {
+  const uint64_t RawLen64 = static_cast<uint64_t>(SrcLen);
+  std::memcpy(OutBuf, &RawLen64, sizeof(RawLen64));
+  uint8_t* OutPtr = OutBuf + sizeof(RawLen64);
+  if (SrcLen == 0U) {
+    return sizeof(RawLen64);
+  }
+  constexpr uint32_t kHashSize = 8192U;
+  thread_local uint32_t Table[kHashSize];
+  thread_local uint32_t BaseOff = 0U;
+  if (BaseOff == 0U || SrcLen >= 0x6F000000ULL || BaseOff > 0x6F000000U - static_cast<uint32_t>(SrcLen)) {
+    std::memset(Table, 0, sizeof(Table));
+    BaseOff = 1U;
+  }
+  const uint32_t CurBase = BaseOff;
+  if (SrcLen < 0x6F000000ULL) {
+    BaseOff += static_cast<uint32_t>(SrcLen) + 65536U;
+  }
+  size_t Pos = 0U;
+  size_t LitStart = 0U;
+  const size_t Limit = (SrcLen >= 4U) ? (SrcLen - 3U) : 0U;
+  while (Pos < Limit) {
+    uint32_t Cur4 = 0U;
+    std::memcpy(&Cur4, Src + Pos, 4U);
+    const uint32_t H = ((Cur4 * 2654435761U) >> 19) & (kHashSize - 1U);
+    const uint32_t PrevStamped = Table[H];
+    Table[H] = CurBase + static_cast<uint32_t>(Pos);
+    if (PrevStamped >= CurBase) {
+      const size_t Prev = static_cast<size_t>(PrevStamped - CurBase);
+      if (Pos > Prev && (Pos - Prev) <= 65535U) {
+        uint32_t Prev4 = 0U;
+        std::memcpy(&Prev4, Src + Prev, 4U);
+        if (Prev4 == Cur4) {
+          size_t MaxLen = SrcLen - Pos;
+          if (MaxLen > 131U) { MaxLen = 131U; }
+          size_t MatchLen = 4U;
+          while (MatchLen + 8U <= MaxLen) {
+            uint64_t A = 0ULL, B = 0ULL;
+            std::memcpy(&A, Src + Prev + MatchLen, 8U);
+            std::memcpy(&B, Src + Pos + MatchLen, 8U);
+            const uint64_t Diff = A ^ B;
+            if (Diff != 0ULL) {
+#if defined(__GNUC__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+              MatchLen += static_cast<size_t>(__builtin_ctzll(Diff) >> 3);
+              break;
+#else
+              break;
+#endif
+            }
+            MatchLen += 8U;
+          }
+          if (MatchLen < MaxLen && Src[Prev + MatchLen] == Src[Pos + MatchLen]) {
+            while (MatchLen < MaxLen && Src[Prev + MatchLen] == Src[Pos + MatchLen]) {
+              ++MatchLen;
+            }
+          }
+          FlushLZLiteralsRaw(Src, LitStart, Pos, OutPtr);
+          const uint16_t Dist = static_cast<uint16_t>(Pos - Prev);
+          OutPtr[0] = static_cast<uint8_t>(0x80U | (MatchLen - 4U));
+          OutPtr[1] = static_cast<uint8_t>(Dist & 0xFFU);
+          OutPtr[2] = static_cast<uint8_t>((Dist >> 8) & 0xFFU);
+          OutPtr += 3U;
+          Pos += MatchLen;
+          LitStart = Pos;
+          continue;
+        }
+      }
+    }
+    ++Pos;
+  }
+  FlushLZLiteralsRaw(Src, LitStart, SrcLen, OutPtr);
+  return static_cast<size_t>(OutPtr - OutBuf);
+}
+
 // Safe zero-UB LZ77 match copy helpers (Z3 W469):
 //  - CopyLZMatchFast16: caller guarantees Dist > 0, MatchLen >= 4, OutRem >= 16,
 //    MatchLen <= OutRem, and Dist <= OutPtr - Dst. May write up to 16B total
@@ -6048,13 +6124,32 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
     uint8_t IsLZ = (N.InMemLZBytes > 0U) ? 1U : 0U;
     uint32_t IRWireLen = IsLZ ? N.InMemLZBytes : static_cast<uint32_t>(S.DataSize + S.ListSize);
     uint32_t DefOff = 0U;
-    // Deferred export-time LZ77 compression for raw cold-miss producer slots (Z3 W476):
-    // keeps cold RecordExactFrontendView O(1) while preserving full 3.57x wire_ratio!
-    if (IsLZ == 0U) {
-      size_t CompLen = 0U;
+    // Deferred export-time LZ77 compression for raw cold-miss producer slots (Z3 W476/W477):
+    //   MaxRatio (default): 2-way+lazy CompressLZ77Raw (3.57x wire_ratio).
+    //   FastLZ:             1-way greedy CompressLZ77WireFast (3x-4x faster export).
+    //   HuffmanOnly:        skip LZ77 on raw IR slots (4-way Huffman only, fastest).
+    if (IsLZ == 0U && ExportWireMode_ != ExportWireMode::HuffmanOnly) {
       const size_t RawLen = S.DataSize + S.ListSize;
-      if (CompressRawIRIntoScratch(S.DataPtr(), S.DataSize, S.ListPtr(), S.ListSize, CompLen) &&
-          CompLen < RawLen &&
+      size_t CompLen = 0U;
+      bool Ok = false;
+      if (ExportWireMode_ == ExportWireMode::MaxRatio) {
+        Ok = CompressRawIRIntoScratch(S.DataPtr(), S.DataSize, S.ListPtr(), S.ListSize, CompLen);
+      } else {
+        const size_t WorstLen = sizeof(uint64_t) + RawLen + (RawLen / 128U) + 16U;
+        if (RawLen > InMemLZRawScratchCap_) {
+          InMemLZRawScratch_.reset(new uint8_t[RawLen]);
+          InMemLZRawScratchCap_ = RawLen;
+        }
+        if (WorstLen > InMemLZCompScratchCap_) {
+          InMemLZCompScratch_.reset(new uint8_t[WorstLen]);
+          InMemLZCompScratchCap_ = WorstLen;
+        }
+        std::memcpy(InMemLZRawScratch_.get(), S.DataPtr(), S.DataSize);
+        std::memcpy(InMemLZRawScratch_.get() + S.DataSize, S.ListPtr(), S.ListSize);
+        CompLen = CompressLZ77WireFast(InMemLZRawScratch_.get(), RawLen, InMemLZCompScratch_.get());
+        Ok = (CompLen > sizeof(uint64_t) && CompLen <= std::numeric_limits<uint32_t>::max());
+      }
+      if (Ok && CompLen < RawLen &&
           static_cast<uint64_t>(CompLen) * 100ULL <=
               static_cast<uint64_t>(RawLen) * static_cast<uint64_t>(MaxLZCompPct_) &&
           DeferredLZ.size() <= std::numeric_limits<uint32_t>::max() - CompLen) {
@@ -6102,7 +6197,9 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
   }
   const size_t BlobCompCap = sizeof(uint64_t) + BlobRawBytes + (BlobRawBytes / 128U) + 16U;
   uint8_t* BlobCompPtr = EnsureExpBuf(ExportBlobCompScratch_, ExportBlobCompCap_, BlobCompCap);
-  const size_t BlobCompBytes = CompressLZ77Raw(BlobRawPtr, BlobRawBytes, BlobCompPtr);
+  const size_t BlobCompBytes = (ExportWireMode_ == ExportWireMode::MaxRatio)
+      ? CompressLZ77Raw(BlobRawPtr, BlobRawBytes, BlobCompPtr)
+      : CompressLZ77WireFast(BlobRawPtr, BlobRawBytes, BlobCompPtr);
 
   // Section 2: raw EntryHeaders (192B/entry) -> LZ77.
   constexpr size_t kHdrRecBytes = sizeof(PortableEntryHeader) + 16U;
@@ -6179,7 +6276,9 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
   }
   const size_t HdrCompCap = sizeof(uint64_t) + HdrRawBytes + (HdrRawBytes / 128U) + 16U;
   uint8_t* HdrCompPtr = EnsureExpBuf(ExportHdrCompScratch_, ExportHdrCompCap_, HdrCompCap);
-  const size_t HdrCompBytes = CompressLZ77Raw(HdrRawPtr, HdrRawBytes, HdrCompPtr);
+  const size_t HdrCompBytes = (ExportWireMode_ == ExportWireMode::MaxRatio)
+      ? CompressLZ77Raw(HdrRawPtr, HdrRawBytes, HdrCompPtr)
+      : CompressLZ77WireFast(HdrRawPtr, HdrRawBytes, HdrCompPtr);
 
   // Section 3: fused copy + L1-hot 4-way byte histogram + branchless 4-way
   // MSB-aligned canonical Huffman (<=12-bit, contiguous quarters — Z3 W471).

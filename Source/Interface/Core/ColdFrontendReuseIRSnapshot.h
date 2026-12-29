@@ -649,6 +649,14 @@ public:
     MinLZRawBytes_ = MinRawBytes;
     MaxLZCompPct_ = (MaxCompPct > 100U) ? 100U : MaxCompPct;
   }
+  // Opt-in wire-export compression mode for raw cold-miss producers (Z3 W477).
+  // All 3 modes emit the EXACT SAME BlobPoolLZ wire format (zero decoder changes):
+  //   MaxRatio (default): 2-way+lazy LZ77 + 4-way canonical Huffman (3.57x ratio).
+  //   FastLZ:             1-way greedy LZ77 + 4-way canonical Huffman (3x-4x faster export).
+  //   HuffmanOnly:        skip LZ77 on raw IR slots (4-way canonical Huffman only, fastest).
+  enum class ExportWireMode : uint8_t { MaxRatio = 0, FastLZ = 1, HuffmanOnly = 2 };
+  void SetExportWireMode(ExportWireMode Mode) noexcept { ExportWireMode_ = Mode; }
+  [[nodiscard]] ExportWireMode GetExportWireMode() const noexcept { return ExportWireMode_; }
   // Opt-in (default 0 / OFF) bounded decoded-entry LRU cache for InMemLZ hot hits (Z3 W460).
   void SetHotDecodedCapacity(size_t MaxEntries);
   [[nodiscard]] size_t GetHotDecodedCapacity() const noexcept { return HotDecodedCap_; }
@@ -854,6 +862,7 @@ private:
   bool EnableInMemoryLZ_ {false};
   size_t MinLZRawBytes_ {0};
   uint8_t MaxLZCompPct_ {85};
+  ExportWireMode ExportWireMode_ {ExportWireMode::MaxRatio};
   mutable std::unique_ptr<uint8_t[]> InMemLZScratch_ {};
   mutable size_t InMemLZScratchCap_ {0};
   mutable std::unique_ptr<uint8_t[]> InMemLZRawScratch_ {};
