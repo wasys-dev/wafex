@@ -1539,6 +1539,13 @@ int main() {
           Sb.IrEmitMs, 100.0 * Sb.IrEmitMs / std::max(Sb.TotalMs, 0.01),
           Sb.FinalizeMs, 100.0 * Sb.FinalizeMs / std::max(Sb.TotalMs, 0.01),
           Sb.BlkHdrMs, Sb.OpLoopMs, Sb.EpilogueMs, Sb.HelpersMs, Sb.FinishMs);
+      // W564 baseline (f8ae30119, CI 52429373479):
+      // SB32: allops_scan=0.86ms (W561 baseline; mru_plans=1.66ms)
+      std::printf(
+          "[PASS] Z2 W565 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=allops_scan_resize allops_ms=%.2f h3_w517_518_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.AllOpsMs);
       // W563 baseline (a3f2e198f, CI 52426051264):
       // SB32: flagslive+tempgpr normalized against mru_plans+allops_scan.
       std::printf(

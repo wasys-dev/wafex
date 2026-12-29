@@ -2994,8 +2994,10 @@ try {
           const rawFastWire = runWireMode(3n);
           assert.equal(rawFastWire.exact, verified500.length);
           let sRawJ = 0, sRawNet = 0, sRawExec = 0, sRawDeser = 0;
-          const rawOrders = [["J", "R"], ["R", "J"], ["J", "R"]];
+          const rawNetPctSamples = [], rawDeserSamples = [];
+          const rawOrders = [["J", "R"], ["R", "J"], ["J", "R"], ["R", "J"], ["J", "R"]];
           for (const ord of rawOrders) {
+            let rJ = 0, rNet = 0, rDeser = 0;
             for (const arm of ord) {
               if (arm === "J") {
                 const ji = makeTrackedInst();
@@ -3007,7 +3009,8 @@ try {
                     const { r } = compileCounted(ji.inst, BASE_D, verified500[k], elfOpts);
                     assert(r && r.block);
                   }
-                  sRawJ += performance.now() - t0;
+                  rJ = performance.now() - t0;
+                  sRawJ += rJ;
                 } finally {
                   ji.inst.close();
                 }
@@ -3025,22 +3028,30 @@ try {
                     assert(r && r.block);
                   }
                   const t2 = performance.now();
-                  sRawDeser += t1 - t0;
+                  rDeser = t1 - t0;
+                  rNet = t2 - t0;
+                  sRawDeser += rDeser;
                   sRawExec += t2 - t1;
-                  sRawNet += t2 - t0;
+                  sRawNet += rNet;
                 } finally {
                   ri.inst.close();
                 }
               }
             }
+            rawDeserSamples.push(rDeser);
+            rawNetPctSamples.push(rJ > 0 ? ((rJ - rNet) / rJ) * 100 : 0);
           }
-          const avgRawJ = sRawJ / 3;
-          const avgRawNet = sRawNet / 3;
-          const avgRawExec = sRawExec / 3;
+          const medOf = (arr) => {
+            const s = [...arr].sort((a, b) => a - b);
+            return s[Math.floor(s.length / 2)];
+          };
+          const avgRawJ = sRawJ / rawOrders.length;
+          const avgRawNet = sRawNet / rawOrders.length;
+          const avgRawExec = sRawExec / rawOrders.length;
           const roRawNetSavedPct = avgRawJ > 0 ? ((avgRawJ - avgRawNet) / avgRawJ) * 100 : 0;
           const roRawExecSavedPct = avgRawJ > 0 ? ((avgRawJ - avgRawExec) / avgRawJ) * 100 : 0;
           console.log(
-            `PASS [REAL_ELF_WASM64_RAWFAST_WIRE] funcs=${verified500.length} rounds=3 max_bytes=${maxWire.bytes} huff_bytes=${huffWire.bytes} rawfast_bytes=${rawFastWire.bytes} rawfast_ser_ms=${rawFastWire.serMs.toFixed(2)} rawfast_deser_ms=${(sRawDeser / 3).toFixed(2)} rawfast_delta_ser_ms=${rawFastWire.deltaSer.toFixed(2)} ro_rawfast_exec_saved_pct=${roRawExecSavedPct.toFixed(1)} ro_rawfast_net_saved_pct=${roRawNetSavedPct.toFixed(1)} exact=${rawFastWire.exact}/${verified500.length}`
+            `PASS [REAL_ELF_WASM64_RAWFAST_WIRE] funcs=${verified500.length} rounds=${rawOrders.length} max_bytes=${maxWire.bytes} huff_bytes=${huffWire.bytes} rawfast_bytes=${rawFastWire.bytes} rawfast_ser_ms=${rawFastWire.serMs.toFixed(2)} rawfast_deser_ms=${(sRawDeser / rawOrders.length).toFixed(2)} med_rawfast_deser_ms=${medOf(rawDeserSamples).toFixed(2)} rawfast_delta_ser_ms=${rawFastWire.deltaSer.toFixed(2)} ro_rawfast_exec_saved_pct=${roRawExecSavedPct.toFixed(1)} ro_rawfast_net_saved_pct=${roRawNetSavedPct.toFixed(1)} med_ro_rawfast_net_saved_pct=${medOf(rawNetPctSamples).toFixed(1)} exact=${rawFastWire.exact}/${verified500.length}`
           );
         }
       }

@@ -9647,37 +9647,38 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // The guest instruction that owns each block, taken from the most recent
   // OP_GUESTOPCODE marker. Internal blocks carry no marker of their own, so
   // this is the only lowering-time source for their restart RIP.
+  const size_t NumScanBlocks = Blocks.size();
   auto& BlockOwnerRIP = Scratch.BlockOwnerRIP;
-  BlockOwnerRIP.assign(Blocks.size(), 0);
+  BlockOwnerRIP.resize(NumScanBlocks);
   auto& BlockFirstMarkerRIP = Scratch.BlockFirstMarkerRIP;
-  BlockFirstMarkerRIP.assign(Blocks.size(), 0);
+  BlockFirstMarkerRIP.resize(NumScanBlocks);
   auto& BlockGuestInsnCount = Scratch.BlockGuestInsnCount;
-  BlockGuestInsnCount.assign(Blocks.size(), 0);
+  BlockGuestInsnCount.resize(NumScanBlocks);
   uint64_t RunningMarkerRIP = 0;
   auto& UncondSucc = Scratch.UncondSucc;
-  UncondSucc.assign(Blocks.size(), std::nullopt);
+  UncondSucc.resize(NumScanBlocks);
   auto& ExitConstRIPs = Scratch.ExitConstRIPs;
   ExitConstRIPs.clear();
   auto& BlockDirtyRegisters = Scratch.BlockDirtyRegisters;
-  BlockDirtyRegisters.assign(Blocks.size(), GuestRegisterMask {});
+  BlockDirtyRegisters.resize(NumScanBlocks);
   GuestRegisterMask AllDirtyRegisters = DirtyRegisters;
   bool CanCacheExtGPR = true;
   bool CanCacheExtVec = true;
   uint32_t GuestMemOpCount = 0;
   auto& BlockMemOpCount = Scratch.BlockMemOpCount;
-  BlockMemOpCount.assign(Blocks.size(), 0);
+  BlockMemOpCount.resize(NumScanBlocks);
   auto& BlockStoreOpCount = Scratch.BlockStoreOpCount;
-  BlockStoreOpCount.assign(Blocks.size(), 0);
+  BlockStoreOpCount.resize(NumScanBlocks);
   auto& BlockHasMaskedVecOp = Scratch.BlockHasMaskedVecOp;
-  BlockHasMaskedVecOp.assign(Blocks.size(), 0);
+  BlockHasMaskedVecOp.resize(NumScanBlocks);
   auto& BlockHasNZCVSelect = Scratch.BlockHasNZCVSelect;
-  BlockHasNZCVSelect.assign(Blocks.size(), 0);
+  BlockHasNZCVSelect.resize(NumScanBlocks);
   auto& BlockHasFlagOp = Scratch.BlockHasFlagOp;
-  BlockHasFlagOp.assign(Blocks.size(), 0);
+  BlockHasFlagOp.resize(NumScanBlocks);
   auto& BlockHasShiftOp = Scratch.BlockHasShiftOp;
-  BlockHasShiftOp.assign(Blocks.size(), 0);
+  BlockHasShiftOp.resize(NumScanBlocks);
   auto& BlockHasLoadContext = Scratch.BlockHasLoadContext;
-  BlockHasLoadContext.assign(Blocks.size(), 0);
+  BlockHasLoadContext.resize(NumScanBlocks);
   bool HasWasmCheckAlign64 = false;
   for (uint32_t BlockIdx = 0; BlockIdx < Blocks.size(); ++BlockIdx) {
     auto& Block = Blocks[BlockIdx];
@@ -9691,7 +9692,19 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       BlockArm64SpDirty = false;
     }
     bool HasComplexExitOrString = false;
+    // Z2 W565: Inline per-BlockIdx init (all 12 arrays verified non_BlockIdx=0) avoids 12 assign/fill passes.
     BlockOwnerRIP[BlockIdx] = RunningMarkerRIP;
+    BlockFirstMarkerRIP[BlockIdx] = 0;
+    BlockGuestInsnCount[BlockIdx] = 0;
+    UncondSucc[BlockIdx] = std::nullopt;
+    BlockDirtyRegisters[BlockIdx] = GuestRegisterMask {};
+    BlockMemOpCount[BlockIdx] = 0;
+    BlockStoreOpCount[BlockIdx] = 0;
+    BlockHasMaskedVecOp[BlockIdx] = 0;
+    BlockHasNZCVSelect[BlockIdx] = 0;
+    BlockHasFlagOp[BlockIdx] = 0;
+    BlockHasShiftOp[BlockIdx] = 0;
+    BlockHasLoadContext[BlockIdx] = 0;
     for (auto [CodeNode, IROp] : IR.GetCode(Block.Node)) {
       Scratch.AllOps.emplace_back(CodeNode, IROp);
       const uint8_t OpFlags = kPreScanOpFlags[static_cast<size_t>(IROp->Op)];
