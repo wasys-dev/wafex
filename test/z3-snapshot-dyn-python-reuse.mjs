@@ -528,6 +528,12 @@ console.log(`[PASS] Z3 W501 SnapshotDynPythonHasPage2Reuse: modules=${JSON.strin
   const tplMut = runTplPass('tpl_mut16', { verify: true, mutateCount: 16 });
   const tplMutTail = runTplPass('tpl_mut_tail16', { verify: true, mutateTailCount: 16 });
   const tplWire = tplColdWire;
+  const tplInvalRange = runTplPass('tpl_before_range_inval', {});
+  assert.equal(tplInvalRange.d.tpl_hits, tplCold.d.tpl_recorded, 'must have live hits before selective op=3 invalidation');
+  // Selective op=3 page-range invalidation must clear templates fail-closed (no stale hits).
+  tc.ctrl(3, 0x10000000n, 4096);
+  const tplInvalAfterRange = runTplPass('tpl_after_range_inval', {});
+  assert.equal(tplInvalAfterRange.d.tpl_hits, 0, 'selective op=3 invalidation must clear stale template hits');
   const tplInval = runTplPass('tpl_inval', { invalidate: true });
   assert.equal(tplCold.after.lookups, 0, 'tpl_only must perform 0 FE lookups');
   assert.equal(tplCold.after.recorded, 0, 'tpl_only must perform 0 FE records');
@@ -581,6 +587,39 @@ console.log(`[PASS] Z3 W501 SnapshotDynPythonHasPage2Reuse: modules=${JSON.strin
     return { impOk, impMs, wallMs, compiled, failed, st };
   }
   const xiOn = runXInstTpl('xinst_on', tplWire, {});
+  // Z3 W502n: Measure pure steady-state post-import warm pass on the same fresh instance
+  // vs pass 0 (isolates V8 Liftoff warmup from template replay cost).
+  const xiWarmC = makeCompiler(reuseMod);
+  xiWarmC.ctrl(0, 1n, 4096);
+  xiWarmC.ctrl(2, 0n, 0);
+  xiWarmC.ctrl(10, 0n, 1);
+  xiWarmC.ctrl(11, 0n, 1 | 4);
+  assert(xiWarmC.importTplWire(tplWire), 'xiWarm import failed');
+  function runPassOn(ic, label) {
+    const biases = new Map();
+    for (const ms of modSpecs) biases.set(ms.label, freshBias());
+    const b = ic.getStats();
+    const t0 = performance.now();
+    for (let i = 0; i < allFuncs.length; ++i) {
+      const f = allFuncs[i];
+      const bias = biases.get(f.label);
+      ic.compileSlice(bias + BigInt(f.vaddr), f.slice, reqFlags, reqP2 => {
+        const p2Vaddr = Number(reqP2 - bias);
+        if (p2Vaddr >= f.seg.pVaddr && p2Vaddr < f.seg.pVaddr + f.seg.pFilesz) {
+          const off = f.seg.pOffset + (p2Vaddr - f.seg.pVaddr);
+          return f.buf.subarray(off, off + Math.min(4096, f.seg.pFilesz - (p2Vaddr - f.seg.pVaddr)));
+        }
+        return null;
+      }, null, i, null);
+    }
+    const ms = performance.now() - t0;
+    const a = ic.getStats();
+    console.log(`[Z3-W502N-XINST] label=${label} wall_ms=${ms.toFixed(2)} tpl_hits=${a.tpl_hits - b.tpl_hits} tpl_p2_peeks=${a.tpl_p2_peeks - b.tpl_p2_peeks} tpl_rec=${a.tpl_recorded - b.tpl_recorded}`);
+    return ms;
+  }
+  const xiColdMs = runPassOn(xiWarmC, 'xinst_pass1_cold');
+  const xiWarmMs = runPassOn(xiWarmC, 'xinst_pass2_warm');
+  void xiColdMs; void xiWarmMs;
   const xiVer = runXInstTpl('xinst_verify', tplWire, { verify: true });
   const badTplWire = Uint8Array.from(tplWire);
   badTplWire[badTplWire.length >> 1] ^= 0x01;
@@ -614,13 +653,34 @@ console.log(`[PASS] Z3 W501 SnapshotDynPythonHasPage2Reuse: modules=${JSON.strin
   }
   const e0Dv = new DataView(tplWire.buffer, tplWire.byteOffset, tplWire.byteLength);
   const wVer = e0Dv.getUint32(8, true);
+  const wCnt = e0Dv.getUint32(12, true);
   let e0Off = 40;
   let wPoolCount = 0;
+  let wPoolBytes = 0;
   if (wVer === 2) {
     wPoolCount = e0Dv.getUint32(e0Off, true); e0Off += 4;
     for (let p = 0; p < wPoolCount; ++p) {
-      const pl = e0Dv.getUint32(e0Off, true); e0Off += 4 + pl;
+      const pl = e0Dv.getUint32(e0Off, true);
+      wPoolBytes += 4 + pl;
+      e0Off += 4 + pl;
     }
+  }
+  {
+    let cur = e0Off, wasmB = 0, relB = 0, mkrB = 0, metaB = 0;
+    for (let i = 0; i < wCnt; ++i) {
+      const p1L = e0Dv.getUint32(cur + 72, true);
+      const p2L = e0Dv.getUint32(cur + 76, true);
+      const wL = e0Dv.getUint32(cur + 80, true);
+      const rC = e0Dv.getUint32(cur + 84, true);
+      const mC = e0Dv.getUint32(cur + 88, true);
+      const refB = wVer === 2 ? (8 + (p2L > 0 ? 8 : 0)) : (p1L + p2L);
+      metaB += 124 + (wVer === 2 ? refB : 0);
+      wasmB += wL;
+      relB += rC * 12;
+      mkrB += mC * 4;
+      cur += 124 + refB + wL + rC * 12 + mC * 4;
+    }
+    console.log(`[Z3-W502N-WIRE] ver=${wVer} total=${tplWire.length} entries=${wCnt} pool_cnt=${wPoolCount} pool_bytes=${wPoolBytes} wasm_bytes=${wasmB} reloc_bytes=${relB} marker_bytes=${mkrB} meta_bytes=${metaB}`);
   }
   const e0P1Len = e0Dv.getUint32(e0Off + 72, true);
   const e0P2Len = e0Dv.getUint32(e0Off + 76, true);

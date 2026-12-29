@@ -994,6 +994,7 @@ uint64_t snapshot_template_import_commit() {
   if (Pos != Len) return Fail(23U);
   SnapshotTemplateClear();
   g_snap_reuse.Templates.swap(Staged);
+  g_snap_reuse.TemplatePrefixIdx.reserve(g_snap_reuse.Templates.size());
   for (size_t Slot = 0U; Slot < g_snap_reuse.Templates.size(); ++Slot) {
     auto& E = g_snap_reuse.Templates[Slot];
     const uint32_t PLen = E.P1Len < 8U ? E.P1Len : 8U;
