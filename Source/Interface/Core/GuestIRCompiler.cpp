@@ -304,7 +304,7 @@ static bool SnapshotTemplateTryPatch(
     for (const auto& R : E.Relocs) {
       const uint64_t NewTarget = EntryPC + static_cast<uint64_t>(R.DeltaFromEntry);
       uint8_t Slot[10];
-      CodeEmitter::ByteBuffer::EncodeSLEB128Fixed10(Slot, std::bit_cast<int64_t>(NewTarget));
+      CodeEmitter::CodeBuffer::EncodeSLEB128Fixed10(Slot, std::bit_cast<int64_t>(NewTarget));
       std::memcpy(OutWasm.data() + R.ModuleOffset, Slot, 10U);
     }
     E.LastUse = g_snap_reuse.TemplateClock++;
@@ -1411,6 +1411,7 @@ struct GuestIRCompiler::Impl {
       bool SnapHasP2 = false;
       uint64_t SnapP2Base = 0ULL;
       size_t SnapP2Size = 0U;
+      const uint8_t* SnapP2Ptr = nullptr;
       bool SnapReuseVerifyPending = false;
       decltype(OutCompilation.FunctionBody) SnapReuseVerifyBody {};
       if (g_snap_reuse.ActiveForRequest && g_snap_reuse.Session &&
@@ -1419,7 +1420,7 @@ struct GuestIRCompiler::Impl {
           Region.AllowedIndirectTargets.empty() && Region.AllowedReturnTargets.empty() &&
           Region.Code && Region.CodeSize > 0U && Region.EntryPC == Region.BasePC) {
         SnapHasP2 = snapshot_has_page2() && snapshot_get_page2(&SnapP2Base, &SnapP2Size);
-        const uint8_t* SnapP2Ptr = SnapHasP2 ? snapshot_get_page2_ptr() : nullptr;
+        SnapP2Ptr = SnapHasP2 ? snapshot_get_page2_ptr() : nullptr;
         if (SnapHasP2 && (!SnapP2Ptr || SnapP2Size == 0U)) {
           ++g_snap_reuse.P2Skips;
           ++g_snap_reuse.Skipped;
@@ -1842,7 +1843,7 @@ struct GuestIRCompiler::Impl {
                   MS.CallSiteTarget = CallSite->Target;
                 }
               }
-              if (g_snap_reuse.TemplateMode && !SnapHasP2 || (g_snap_reuse.TemplateMode && SnapHasP2 && Sp.Page2SpanBytes > 0U)) {
+              if (g_snap_reuse.TemplateMode && (!SnapHasP2 || Sp.Page2SpanBytes > 0U)) {
                 auto& PT = g_snap_reuse.PendingTpl;
                 PT.Active = true;
                 PT.HasPage2 = SnapHasP2;
