@@ -508,6 +508,7 @@ jobs:
           WAFEX_SNAPSHOT_JOBS: '3'
           WAFEX_SNAPSHOT_CCACHE: '1'
           WAFEX_CIR_TRIAL_OUTPUT: ${{ runner.temp }}/cir-compiler.wasm
+          WAFEX_CIR_PRERA_OUTPUT: ${{ runner.temp }}/cir-prera-compiler.wasm
         run: |
           set -euo pipefail
           cmake --build /tmp/wafex-wasm64-build --parallel 3 --target FEXOfflineCompiler
@@ -526,6 +527,8 @@ jobs:
             "$core/Interpreter/ColdIR2BExecute.c" test/cir-wasm/execute.c -o "$RUNNER_TEMP/cir-execute.wasm"
           node test/cir-wasm/run.mjs "$RUNNER_TEMP/snapshot/compiler.wasm" \
             "$RUNNER_TEMP/cir-compiler.wasm" "$RUNNER_TEMP/cir-execute.wasm"
+          node test/cir-wasm/run-prera.mjs "$RUNNER_TEMP/snapshot/compiler.wasm" \
+            "$RUNNER_TEMP/cir-prera-compiler.wasm" "$RUNNER_TEMP/cir-execute.wasm"
           mkdir -p "$RUNNER_TEMP/checks"
           node test/cir-wasm/run-flags.mjs "$RUNNER_TEMP/cir-compiler.wasm" \
             "$RUNNER_TEMP/cir-execute.wasm" | tee "$RUNNER_TEMP/checks/cold-flags.log"
@@ -539,6 +542,7 @@ jobs:
           name: experimental-cir-${{ github.sha }}
           path: |
             ${{ runner.temp }}/cir-compiler.wasm
+            ${{ runner.temp }}/cir-prera-compiler.wasm
             ${{ runner.temp }}/cir-execute.wasm
             ${{ runner.temp }}/cir-linux/
           retention-days: 3

@@ -294,6 +294,25 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
                 else:
                     trial_objects[trial_objects.index(str(output / Path(obj).name))] = obj
             subprocess.run([*link, *trial_objects, *libs, "-o", str(dest)], cwd=root, check=True)
+    prera_trial = os.environ.get("WAFEX_CIR_PRERA_OUTPUT")
+    if prera_trial:
+        pdest = Path(prera_trial).resolve()
+        if pdest.is_relative_to(output.resolve()):
+            raise ValueError("Pre-RA CIR trial output must be outside the snapshot package")
+        with tempfile.TemporaryDirectory(dir=pdest.parent) as pscratch:
+            prera_objects = list(objects)
+            for src in (core / "GuestIRCompiler.cpp", tool / "main.cpp",
+                        core / "Interpreter/ColdIRPreRAExport.cpp"):
+                obj = str(Path(pscratch) / src.with_suffix(".o").name)
+                subprocess.run([*compile_jobs[0][:-4], "-DWAFEX_ENABLE_COLD_IR3=1",
+                                "-DWAFEX_EXPERIMENTAL_CIR_EXPORT=1",
+                                "-DWAFEX_EXPERIMENTAL_PRERA_CIR_EXPORT=1", "-c", str(src), "-o", obj],
+                               cwd=root, check=True)
+                if src.name == "ColdIRPreRAExport.cpp":
+                    prera_objects.append(obj)
+                else:
+                    prera_objects[prera_objects.index(str(output / Path(obj).name))] = obj
+            subprocess.run([*link, *prera_objects, *libs, "-o", str(pdest)], cwd=root, check=True)
     # Pure-Python post-link strip of unused exports and name section (H1 W214/W235).
     # Needed because Nix clang wrapper can re-inject --export-dynamic after
     # -Wl,--no-export-dynamic, leaving 11,327 exports & 1.47 MiB name section.
