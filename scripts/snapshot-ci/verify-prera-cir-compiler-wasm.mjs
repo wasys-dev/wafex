@@ -2939,10 +2939,16 @@ try {
           const huffWire = runWireMode(2n);
           assert.equal(maxWire.exact, verified500.length);
           assert.equal(huffWire.exact, verified500.length);
-          // Z2 W558: 3 rotated ABBA rounds of (jit_mb vs ro_huff) for clean jitter-free net %.
+          const medOf = (arr) => {
+            const s = [...arr].sort((a, b) => a - b);
+            return s[Math.floor(s.length / 2)];
+          };
+          // Z2 W569: 5 interleaved ABBA rounds of (jit_mb vs ro_huff) with mean + median.
           let sHuffJ = 0, sHuffNet = 0, sHuffExec = 0, sHuffDeser = 0;
-          const huffOrders = [["J", "H"], ["H", "J"], ["J", "H"]];
+          const huffNetPctSamples = [], huffDeserSamples = [];
+          const huffOrders = [["J", "H"], ["H", "J"], ["J", "H"], ["H", "J"], ["J", "H"]];
           for (const ord of huffOrders) {
+            let rJ = 0, rNet = 0, rDeser = 0;
             for (const arm of ord) {
               if (arm === "J") {
                 const ji = makeTrackedInst();
@@ -2954,7 +2960,8 @@ try {
                     const { r } = compileCounted(ji.inst, BASE_D, verified500[k], elfOpts);
                     assert(r && r.block);
                   }
-                  sHuffJ += performance.now() - t0;
+                  rJ = performance.now() - t0;
+                  sHuffJ += rJ;
                 } finally {
                   ji.inst.close();
                 }
@@ -2972,22 +2979,26 @@ try {
                     assert(r && r.block);
                   }
                   const t2 = performance.now();
-                  sHuffDeser += t1 - t0;
+                  rDeser = t1 - t0;
+                  rNet = t2 - t0;
+                  sHuffDeser += rDeser;
                   sHuffExec += t2 - t1;
-                  sHuffNet += t2 - t0;
+                  sHuffNet += rNet;
                 } finally {
                   hi.inst.close();
                 }
               }
             }
+            huffDeserSamples.push(rDeser);
+            huffNetPctSamples.push(rJ > 0 ? ((rJ - rNet) / rJ) * 100 : 0);
           }
-          const avgHuffJ = sHuffJ / 3;
-          const avgHuffNet = sHuffNet / 3;
-          const avgHuffExec = sHuffExec / 3;
+          const avgHuffJ = sHuffJ / huffOrders.length;
+          const avgHuffNet = sHuffNet / huffOrders.length;
+          const avgHuffExec = sHuffExec / huffOrders.length;
           const roHuffNetSavedPct = avgHuffJ > 0 ? ((avgHuffJ - avgHuffNet) / avgHuffJ) * 100 : 0;
           const roHuffExecSavedPct = avgHuffJ > 0 ? ((avgHuffJ - avgHuffExec) / avgHuffJ) * 100 : 0;
           console.log(
-            `PASS [REAL_ELF_WASM64_HUFF_WIRE] funcs=${verified500.length} rounds=3 max_bytes=${maxWire.bytes} huff_bytes=${huffWire.bytes} max_ser_ms=${maxWire.serMs.toFixed(2)} huff_ser_ms=${huffWire.serMs.toFixed(2)} max_deser_ms=${maxWire.deserMs.toFixed(2)} huff_deser_ms=${(sHuffDeser / 3).toFixed(2)} max_delta_ser_ms=${maxWire.deltaSer.toFixed(2)} huff_delta_ser_ms=${huffWire.deltaSer.toFixed(2)} ro_huff_exec_saved_pct=${roHuffExecSavedPct.toFixed(1)} ro_huff_net_saved_pct=${roHuffNetSavedPct.toFixed(1)} exact=${huffWire.exact}/${verified500.length}`
+            `PASS [REAL_ELF_WASM64_HUFF_WIRE] funcs=${verified500.length} rounds=${huffOrders.length} max_bytes=${maxWire.bytes} huff_bytes=${huffWire.bytes} max_ser_ms=${maxWire.serMs.toFixed(2)} huff_ser_ms=${huffWire.serMs.toFixed(2)} max_deser_ms=${maxWire.deserMs.toFixed(2)} huff_deser_ms=${(sHuffDeser / huffOrders.length).toFixed(2)} med_huff_deser_ms=${medOf(huffDeserSamples).toFixed(2)} max_delta_ser_ms=${maxWire.deltaSer.toFixed(2)} huff_delta_ser_ms=${huffWire.deltaSer.toFixed(2)} ro_huff_exec_saved_pct=${roHuffExecSavedPct.toFixed(1)} ro_huff_net_saved_pct=${roHuffNetSavedPct.toFixed(1)} med_ro_huff_net_saved_pct=${medOf(huffNetPctSamples).toFixed(1)} exact=${huffWire.exact}/${verified500.length}`
           );
           // Z2 W561: Paired live Wasm64 RawFast (Z3 W480 ExportWireMode::RawFast = 3) worker-to-worker
           // transfer benchmark (0 new Wasm exports, identical BlobPoolLZ wire decoder, 500/500 exact).
@@ -3041,10 +3052,6 @@ try {
             rawDeserSamples.push(rDeser);
             rawNetPctSamples.push(rJ > 0 ? ((rJ - rNet) / rJ) * 100 : 0);
           }
-          const medOf = (arr) => {
-            const s = [...arr].sort((a, b) => a - b);
-            return s[Math.floor(s.length / 2)];
-          };
           const avgRawJ = sRawJ / rawOrders.length;
           const avgRawNet = sRawNet / rawOrders.length;
           const avgRawExec = sRawExec / rawOrders.length;

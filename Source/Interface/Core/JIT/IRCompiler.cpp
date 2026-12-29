@@ -11923,16 +11923,74 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.LocalTee(WasmMruReadPageLocal);
     Function.LocalTee(WasmMruRead2PageLocal);
     Function.LocalSet(WasmMruWritePageLocal);
-    // Enable 4-bucket static-page MRU for loops with non-temporal vector stores
-    // (e.g. glibc __memcpy_sse2_unaligned_erms 4-stream +0x0/+0x1000/+0x2000/+0x3000 loop).
-    for (uint32_t Bi = 0; Bi < Blocks.size() && !HasMultiPageBucketMru; ++Bi) {
+    // Z2 W569: Fuse HasMultiPageBucketMru scan into AnalyzeBlockMruHints (eliminating a full
+    // extra IR.GetCode pass over every loop block) and record which blocks contain loads so
+    // QuadReadMru skips load-free loop blocks cleanly (100% byte-exact).
+    std::array<uint32_t, 8> TmpStoreBase {};
+    uint32_t TmpStoreCount = 0;
+    bool AnyLoopLoad = false;
+    uint64_t LoopLoadMask = 0;
+    std::array<uint32_t, 64> TmpRegBase {};
+    for (uint32_t Bi = 0; Bi < Blocks.size(); ++Bi) {
       if (!BlockInLoop[Bi]) {
         continue;
       }
-      for (auto [Node, Op] : IR.GetCode(Blocks[Bi].Node)) {
+      TmpStoreCount = 0;
+      TmpRegBase.fill(UINT32_MAX);
+      auto RecordStoreBase = [&](IR::OrderedNodeWrapper Addr) noexcept {
+        const uint32_t BaseLocal = ResolveRegBaseIn(TmpRegBase, Addr);
+        if (BaseLocal == UINT32_MAX || (HasHoistedStackPage && BaseLocal == StackBaseLocal)) {
+          return;
+        }
+        for (uint32_t I = 0; I < TmpStoreCount; ++I) {
+          if (TmpStoreBase[I] == BaseLocal) {
+            return;
+          }
+        }
+        if (TmpStoreCount < TmpStoreBase.size()) {
+          TmpStoreBase[TmpStoreCount++] = BaseLocal;
+        }
+      };
+      for (const auto [Node, Op] : BlockFullOps(Bi)) {
         if (Op->Op == IR::IROps::OP_VSTORENONTEMPORAL || Op->Op == IR::IROps::OP_VSTORENONTEMPORALPAIR) {
           HasMultiPageBucketMru = true;
           break;
+        }
+        if (Op->Op == IR::IROps::OP_LOADMEM || Op->Op == IR::IROps::OP_LOADMEMTSO ||
+            Op->Op == IR::IROps::OP_WASMLOADMEM || Op->Op == IR::IROps::OP_WASMLOADMEMTSO ||
+            Op->Op == IR::IROps::OP_LOADMEMPAIR || Op->Op == IR::IROps::OP_VLOADNONTEMPORAL) {
+          AnyLoopLoad = true;
+          if (Bi < 64u) {
+            LoopLoadMask |= (1ULL << Bi);
+          }
+        }
+        if (Op->Op == IR::IROps::OP_STOREMEM) {
+          RecordStoreBase(IR.GetOp<IR::IROp_StoreMem>(Node)->Addr);
+        } else if (Op->Op == IR::IROps::OP_STOREMEMTSO) {
+          RecordStoreBase(IR.GetOp<IR::IROp_StoreMemTSO>(Node)->Addr);
+        } else if (Op->Op == IR::IROps::OP_STOREMEMPAIR) {
+          RecordStoreBase(IR.GetOp<IR::IROp_StoreMemPair>(Node)->Addr);
+        } else {
+          UpdateRegBaseLocal(TmpRegBase, Node, Op);
+        }
+      }
+      if (HasMultiPageBucketMru) {
+        break;
+      }
+      for (uint32_t I = 0; I < TmpStoreCount; ++I) {
+        const uint32_t Base = TmpStoreBase[I];
+        bool Seen = false;
+        for (uint32_t J = 0; J < LoopStoreBaseCount; ++J) {
+          if (LoopStoreBaseLocals[J] == Base) {
+            Seen = true;
+            break;
+          }
+        }
+        if (!Seen && LoopStoreBaseCount < LoopStoreBaseLocals.size()) {
+          LoopStoreBaseLocals[LoopStoreBaseCount++] = Base;
+          if ((LoopStoreBaseCount & 1u) == 0u && LoopWriteSlot1Count < LoopWriteSlot1Locals.size()) {
+            LoopWriteSlot1Locals[LoopWriteSlot1Count++] = Base;
+          }
         }
       }
     }
@@ -11945,32 +12003,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       Function.LocalTee(WasmMruRead3PageLocal);
       Function.LocalSet(WasmMruRead4PageLocal);
     } else {
-      std::array<uint32_t, 8> TmpStoreBase {};
-      std::array<uint32_t, 8> TmpSlot1 {};
-      uint32_t TmpStoreCount = 0;
-      uint32_t TmpSlot1Count = 0;
-      for (uint32_t Bi = 0; Bi < Blocks.size(); ++Bi) {
-        if (!BlockInLoop[Bi]) {
-          continue;
-        }
-        AnalyzeBlockMruHints(Bi, TmpStoreBase, TmpStoreCount, TmpSlot1, TmpSlot1Count);
-        for (uint32_t I = 0; I < TmpStoreCount; ++I) {
-          const uint32_t Base = TmpStoreBase[I];
-          bool Seen = false;
-          for (uint32_t J = 0; J < LoopStoreBaseCount; ++J) {
-            if (LoopStoreBaseLocals[J] == Base) {
-              Seen = true;
-              break;
-            }
-          }
-          if (!Seen && LoopStoreBaseCount < LoopStoreBaseLocals.size()) {
-            LoopStoreBaseLocals[LoopStoreBaseCount++] = Base;
-            if ((LoopStoreBaseCount & 1u) == 0u && LoopWriteSlot1Count < LoopWriteSlot1Locals.size()) {
-              LoopWriteSlot1Locals[LoopWriteSlot1Count++] = Base;
-            }
-          }
-        }
-      }
       HasDualWriteMru = (LoopStoreBaseCount >= 2);
       if (HasDualWriteMru) {
         Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
@@ -11985,11 +12017,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       // sub-blocks reuse the loop's WriteMru slot (RW covers R) instead of burning
       // a duplicate QuadReadMru slot or missing into ProbeReadSpan.
       uint32_t QuadCount = 0;
-      for (uint32_t Bi = 0; Bi < Blocks.size() && QuadCount < 4; ++Bi) {
-        if (!BlockInLoop[Bi]) {
+      for (uint32_t Bi = 0; AnyLoopLoad && Bi < Blocks.size() && QuadCount < 4; ++Bi) {
+        if (!BlockInLoop[Bi] || (Bi < 64u && ((LoopLoadMask >> Bi) & 1ULL) == 0ULL)) {
           continue;
         }
-        std::array<uint32_t, 64> TmpRegBase {};
         TmpRegBase.fill(UINT32_MAX);
         auto RecordReadBase = [&](IR::OrderedNodeWrapper Addr) noexcept {
           const uint32_t BaseLocal = ResolveRegBaseIn(TmpRegBase, Addr);

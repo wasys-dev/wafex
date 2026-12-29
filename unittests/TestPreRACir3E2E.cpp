@@ -1540,6 +1540,11 @@ int main() {
           Sb.FinalizeMs, 100.0 * Sb.FinalizeMs / std::max(Sb.TotalMs, 0.01),
           Sb.BlkHdrMs, Sb.OpLoopMs, Sb.EpilogueMs, Sb.HelpersMs, Sb.FinishMs);
       std::printf(
+          "[PASS] Z2 W569 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=fused_mru_hints_and_huff_abba5 fn_pro_ms=%.2f mru_plans_ms=%.2f\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.FnProMs, Sb.MruPlansMs);
+      std::printf(
           "[PASS] Z2 W568 Opt: funcs=%zu byte_exact=%zu/%zu "
           "target=lazy_mru_opt_tables mru_plans_ms=%.2f defcond_ms=%.2f h3_w520_folded=1\n",
           Ok276, Exact276, Funcs.size(),
