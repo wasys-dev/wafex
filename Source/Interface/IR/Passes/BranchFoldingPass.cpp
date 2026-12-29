@@ -486,6 +486,16 @@ bool IsSMCFlagResultBlock(IR::IRListView &CurrentIR, IR::Ref FirstBlock, IR::Ref
   return CodeIndex == 3;
 }
 
+bool IsSMCFlagResultBlock(IR::IRListView &CurrentIR, IR::Ref TargetBlockNode, IR::Ref CodeNode) {
+  IR::Ref FirstBlock = nullptr;
+  for (auto [FB, Header] : CurrentIR.GetBlocks()) {
+    (void)Header;
+    FirstBlock = FB;
+    break;
+  }
+  return IsSMCFlagResultBlock(CurrentIR, FirstBlock, TargetBlockNode, CodeNode);
+}
+
 // This is deliberately limited to the full-SMC guard shape currently emitted
 // by the Wasm frontend. It preserves the producer and its materialized flags:
 // the failure edge can deopt, while the unique successful edge can compare the
