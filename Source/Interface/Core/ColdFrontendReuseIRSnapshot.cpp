@@ -5109,7 +5109,6 @@ bool DecompressCanonicalHuffRaw(const uint8_t* In, size_t InSize,
     static_cast<size_t>(O2 - LaneStart[2]),
     static_cast<size_t>(O3 - LaneStart[3]),
   };
-  Out[0] = O0; Out[1] = O1; Out[2] = O2; Out[3] = O3;
   const uint8_t* Ptr[4] = {P0, P1, P2, P3};
   const uint8_t* End[4] = {E0End, E1End, E2End, E3End};
   uint64_t BitBuf[4] = {
