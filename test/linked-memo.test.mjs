@@ -113,6 +113,70 @@ assert.equal(snapshot.singleStepExactBytesEnabled, false);
 assert.equal(snapshot.maxEntries, 4096);
 assert.equal(snapshot.maxPayloadBytes, 8 * 1024 * 1024);
 
+// A one-time scan evicts probationary entries before a repeatedly used set.
+{
+  assert.throws(() => createLinkedMemo(mock.imports, () => memory, {protectHits:1}), TypeError);
+  for (const protectHits of [false, true]) {
+    const m = new WebAssembly.Memory({initial:2});
+    const target = mockImports(m);
+    const {imports, snapshot:s} = createLinkedMemo(target.imports, () => m, {protectHits});
+    const bytes = Uint8Array.of(1, 2, 3, 4);
+    const request = i => compile(imports, {pc:0x1000000n + BigInt(i * 16), bytes}, m);
+    for (let i = 0; i < 64; ++i) {
+      assert.equal(request(i), MODULE.length);
+      assert.equal(request(i), MODULE.length);
+    }
+    for (let i = 64; i < 5064; ++i) assert.equal(request(i), MODULE.length);
+    const before = target.compiles;
+    for (let i = 0; i < 64; ++i) assert.equal(request(i), MODULE.length);
+    assert.equal(target.compiles - before, protectHits ? 0 : 64);
+    assert.equal(s.protectHitsEnabled, protectHits);
+    assert.equal(s.protectedEntries, protectHits ? 64 : 0);
+    assert.equal(s.protectedBytes, protectHits ? 64 * (bytes.length + MODULE.length) : 0);
+    assert.equal(s.promotions, protectHits ? 64 : 0);
+    assert.equal(s.demotions, 0);
+    s.clear();
+    assert.equal(s.protectedEntries, 0);
+    assert.equal(s.protectedBytes, 0);
+  }
+}
+
+// Both the entry and byte quotas apply to protected entries, including
+// shared inputs/targets; replacement must release the old segment charge.
+{
+  const m = new WebAssembly.Memory({initial:2});
+  const target = mockImports(m, {twoPageCompilesHint:true});
+  const {imports, snapshot:s} = createLinkedMemo(target.imports, () => m,
+    {protectHits:true, twoPage:true, branchHints:true});
+  const bytes = Uint8Array.of(0xe2, 2, 3, 4);
+  const pageBytes = new Uint8Array(PAGE_BYTES);
+  const request = () => compileTwoPage(imports, {bytes, pageBytes}, m);
+  assert.equal(compile(imports, {pc:0x2340n, bytes}, m), 5);
+  assert.equal(request(), MODULE.length);
+  assert.equal(compile(imports, {pc:0x2340n, bytes}, m), 5);
+  assert.equal(request(), MODULE.length);
+  assert.equal(s.protectedEntries, 2);
+  assert.equal(s.protectedBytes, 8 + bytes.length + MODULE.length + bytes.length + PAGE_BYTES);
+  pageBytes[PAGE_BYTES - 1] = 1;
+  assert.equal(request(), MODULE.length);
+  assert.equal(s.protectedEntries, 1);
+  assert.equal(s.protectedBytes, 8 + bytes.length);
+  s.clear();
+  assert.equal(s.bytes, 0);
+  assert.equal(s.sharedInputBytes, 0);
+
+  const small = Uint8Array.of(1, 2, 3, 4);
+  for (let i = 0; i < 2049; ++i) {
+    const pc = 0x1000000n + BigInt(i * 16);
+    assert.equal(compile(imports, {pc, bytes:small}, m), MODULE.length);
+    assert.equal(compile(imports, {pc, bytes:small}, m), MODULE.length);
+  }
+  assert.equal(s.protectedEntries, Math.floor(s.maxEntries / 2));
+  assert.equal(s.demotions, 1);
+  assert.ok(s.protectedBytes <= Math.floor(s.maxPayloadBytes / 2));
+  s.clear();
+}
+
 // JIT miss diagnostics separate absent PCs, changed input, changed settings,
 // and insufficient output capacity. Status-5 controls are excluded.
 const diagnosticMemory = new WebAssembly.Memory({initial:2, maximum:4});

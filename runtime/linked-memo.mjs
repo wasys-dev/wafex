@@ -79,6 +79,7 @@ export function createLinkedMemo(imports, getMemory, {
   expanded = false,
   largeWorkingSet = false,
   adaptiveWorkingSet = false,
+  protectHits = false,
   shortBlocks = false,
   singleStepExactBytes = false,
   trackMissBreakdown = false,
@@ -94,6 +95,7 @@ export function createLinkedMemo(imports, getMemory, {
   if (typeof expanded !== 'boolean') throw new TypeError('expanded must be a boolean');
   if (typeof largeWorkingSet !== 'boolean') throw new TypeError('largeWorkingSet must be a boolean');
   if (typeof adaptiveWorkingSet !== 'boolean') throw new TypeError('adaptiveWorkingSet must be a boolean');
+  if (typeof protectHits !== 'boolean') throw new TypeError('protectHits must be a boolean');
   if (adaptiveWorkingSet && (!expanded || largeWorkingSet))
     throw new RangeError('adaptiveWorkingSet requires expanded:true and largeWorkingSet:false');
   if (typeof shortBlocks !== 'boolean') throw new TypeError('shortBlocks must be a boolean');
@@ -147,6 +149,12 @@ export function createLinkedMemo(imports, getMemory, {
   }
   let lruHead = null;
   let lruTail = null;
+  // The global LRU remains authoritative. These lists additionally track
+  // probationary and protected entries when hit protection is enabled.
+  let probationHead = null, probationTail = null;
+  let protectedHead = null, protectedTail = null;
+  let protectedEntries = 0, protectedBytes = 0, unhitEntries = 0;
+  let promotions = 0, demotions = 0;
   let payloadBytes = 0;
   // A branch target often has many incoming edges. Index one immutable copy
   // per base, local to this memo. Older contents stay charged to their owners
@@ -356,16 +364,75 @@ export function createLinkedMemo(imports, getMemory, {
     return {...context, pageBase, pagePtr, pageLength, flags, page};
   }
 
+  function unlinkSegment(entry) {
+    const head = entry.protected ? protectedHead : probationHead;
+    const tail = entry.protected ? protectedTail : probationTail;
+    const nextHead = entry.segmentPrev ? head : entry.segmentNext;
+    const nextTail = entry.segmentNext ? tail : entry.segmentPrev;
+    if (entry.segmentPrev) entry.segmentPrev.segmentNext = entry.segmentNext;
+    if (entry.segmentNext) entry.segmentNext.segmentPrev = entry.segmentPrev;
+    if (entry.protected) {
+      protectedHead = nextHead;
+      protectedTail = nextTail;
+      --protectedEntries;
+      protectedBytes -= entry.protectionBytes;
+    } else {
+      probationHead = nextHead;
+      probationTail = nextTail;
+    }
+    entry.segmentPrev = entry.segmentNext = null;
+  }
+
+  function appendSegment(entry, protect) {
+    entry.protected = protect;
+    entry.segmentPrev = protect ? protectedTail : probationTail;
+    entry.segmentNext = null;
+    if (entry.segmentPrev) entry.segmentPrev.segmentNext = entry;
+    if (protect) {
+      if (!protectedHead) protectedHead = entry;
+      protectedTail = entry;
+      ++protectedEntries;
+      protectedBytes += entry.protectionBytes;
+    } else {
+      if (!probationHead) probationHead = entry;
+      probationTail = entry;
+    }
+  }
+
+  function protectHit(entry) {
+    if (!entry.hasHit) {
+      entry.hasHit = true;
+      --unhitEntries;
+    }
+    // Charge shared input and target bytes to every owner here. The bound
+    // stays valid when other owners are removed or replaced.
+    const byteLimit = Math.floor(maxPayloadBytes / 2);
+    if (!entry.protected && entry.protectionBytes > byteLimit) return;
+    if (entry.protected && entry === protectedTail) return;
+    const wasProtected = entry.protected;
+    unlinkSegment(entry);
+    appendSegment(entry, true);
+    if (!wasProtected) ++promotions;
+    while (protectedEntries > Math.floor(maxEntries / 2) || protectedBytes > byteLimit) {
+      const oldest = protectedHead;
+      unlinkSegment(oldest);
+      appendSegment(oldest, false);
+      ++demotions;
+    }
+  }
+
   function touch(entry) {
-    if (entry === lruTail) return;
-    if (entry.prev) entry.prev.next = entry.next;
-    else lruHead = entry.next;
-    if (entry.next) entry.next.prev = entry.prev;
-    entry.prev = lruTail;
-    entry.next = null;
-    if (lruTail) lruTail.next = entry;
-    else lruHead = entry;
-    lruTail = entry;
+    if (entry !== lruTail) {
+      if (entry.prev) entry.prev.next = entry.next;
+      else lruHead = entry.next;
+      if (entry.next) entry.next.prev = entry.prev;
+      entry.prev = lruTail;
+      entry.next = null;
+      if (lruTail) lruTail.next = entry;
+      else lruHead = entry;
+      lruTail = entry;
+    }
+    if (protectHits) protectHit(entry);
   }
 
   function retainInput(context, bytes) {
@@ -410,6 +477,10 @@ export function createLinkedMemo(imports, getMemory, {
     const entry = entries.get(key);
     if (!entry) return;
     entries.delete(key);
+    if (protectHits) {
+      if (!entry.hasHit) --unhitEntries;
+      unlinkSegment(entry);
+    }
     if (entry.prev) entry.prev.next = entry.next;
     else lruHead = entry.next;
     if (entry.next) entry.next.prev = entry.prev;
@@ -457,8 +528,10 @@ export function createLinkedMemo(imports, getMemory, {
   }
 
   function evictOldest() {
-    if (!lruHead) return false;
-    const entry = lruHead;
+    // Once every resident has been hit, use the global LRU even if some
+    // entries were demoted from the protected segment.
+    const entry = protectHits && unhitEntries ? (probationHead ?? lruHead) : lruHead;
+    if (!entry) return false;
     rememberEviction(entry);
     removeEntry(entry.key);
     ++capacityEvictions;
@@ -601,6 +674,12 @@ export function createLinkedMemo(imports, getMemory, {
     if (lruTail) lruTail.next = entry;
     else lruHead = entry;
     lruTail = entry;
+    if (protectHits) {
+      entry.protectionBytes = payload + (inputSlot?.bytes.byteLength ?? 0) + (target?.bytes.byteLength ?? 0);
+      entry.hasHit = false;
+      ++unhitEntries;
+      appendSegment(entry, false);
+    }
     payloadBytes += payload;
     if (kind === 'two-page') ++twoPageEntryCount;
     if (kind === 'branch-hint') {
@@ -800,6 +879,11 @@ export function createLinkedMemo(imports, getMemory, {
     get expandedEnabled() { return expanded; },
     get largeWorkingSetEnabled() { return useLargeWorkingSet; },
     get adaptiveWorkingSetEnabled() { return adaptiveWorkingSet; },
+    get protectHitsEnabled() { return protectHits; },
+    get protectedEntries() { return protectedEntries; },
+    get protectedBytes() { return protectedBytes; },
+    get promotions() { return promotions; },
+    get demotions() { return demotions; },
     get adaptiveLevel() { return adaptiveLevel; },
     get adaptiveEvidence() { return adaptiveEvidence; },
     // Growths are cumulative; level and evidence reset on clear.
@@ -824,6 +908,8 @@ export function createLinkedMemo(imports, getMemory, {
       inputView = inputWords = outputView = countView = null;
       lruHead = null;
       lruTail = null;
+      probationHead = probationTail = protectedHead = protectedTail = null;
+      protectedEntries = protectedBytes = unhitEntries = 0;
       payloadBytes = 0;
       twoPageEntryCount = 0;
       branchHintEntryCount = 0;
