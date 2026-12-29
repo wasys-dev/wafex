@@ -7183,13 +7183,15 @@ void ComputeFlagsLiveIn(
     fextl::vector<uint8_t> UseReturnSuccs;
   };
   thread_local FlagsLiveScratch FS;
-  auto& Gen = FS.Gen; Gen.assign(N, 0);
-  auto& Kill = FS.Kill; Kill.assign(N, 0);
-  auto& FixedLiveOut = FS.FixedLiveOut; FixedLiveOut.assign(N, 0);
-  auto& Succs = FS.Succs; Succs.assign(N, {-1, -1});
+  // Z2 W564: resize() instead of assign(N, 0) since the Bi loop writes every slot unconditionally.
+  auto& Gen = FS.Gen; Gen.resize(N);
+  auto& Kill = FS.Kill; Kill.resize(N);
+  auto& FixedLiveOut = FS.FixedLiveOut; FixedLiveOut.resize(N);
+  auto& Succs = FS.Succs; Succs.resize(N);
   auto& UseReturnSuccs = FS.UseReturnSuccs;
-  if (ReturnTargetsByBlock != nullptr) {
-    UseReturnSuccs.assign(N, 0);
+  const bool TrackReturnSuccs = (ReturnTargetsByBlock != nullptr);
+  if (TrackReturnSuccs) {
+    UseReturnSuccs.resize(N);
   } else {
     UseReturnSuccs.clear();
   }
@@ -7266,6 +7268,11 @@ void ComputeFlagsLiveIn(
   }();
 
   for (size_t Bi = 0; Bi < N; ++Bi) {
+    FixedLiveOut[Bi] = 0;
+    Succs[Bi] = {-1, -1};
+    if (TrackReturnSuccs) {
+      UseReturnSuccs[Bi] = 0;
+    }
     const std::span<const OpPair> Ops = AllOps.subspan(Blocks[Bi].OpStart, Blocks[Bi].OpTermLen);
     uint8_t BlockGen = 0;
     uint8_t BlockKill = 0;
@@ -7592,11 +7599,12 @@ void ComputeTempGPRLiveOut(
     fextl::vector<uint32_t> LiveIn;
   };
   thread_local TempGPRLiveScratch TS;
-  auto& Gen = TS.Gen; Gen.assign(N, 0);
-  auto& Kill = TS.Kill; Kill.assign(N, 0);
-  auto& FixedLiveOut = TS.FixedLiveOut; FixedLiveOut.assign(N, 0);
-  auto& Succs = TS.Succs; Succs.assign(N, {-1, -1});
-  auto& UseReturnSuccs = TS.UseReturnSuccs; UseReturnSuccs.assign(N, 0);
+  // Z2 W564: resize() instead of assign(N, 0) since the Bi loop writes every slot unconditionally.
+  auto& Gen = TS.Gen; Gen.resize(N);
+  auto& Kill = TS.Kill; Kill.resize(N);
+  auto& FixedLiveOut = TS.FixedLiveOut; FixedLiveOut.resize(N);
+  auto& Succs = TS.Succs; Succs.resize(N);
+  auto& UseReturnSuccs = TS.UseReturnSuccs; UseReturnSuccs.resize(N);
 
   auto LookupBlock = [&](IR::OrderedNodeWrapper Target) -> int32_t {
     if (Target.IsInvalid()) {
@@ -7606,6 +7614,9 @@ void ComputeTempGPRLiveOut(
   };
 
   for (size_t Bi = 0; Bi < N; ++Bi) {
+    FixedLiveOut[Bi] = 0;
+    Succs[Bi] = {-1, -1};
+    UseReturnSuccs[Bi] = 0;
     const std::span<const OpPair> Ops = AllOps.subspan(Blocks[Bi].OpStart, Blocks[Bi].OpTermLen);
     uint32_t BlockGen = 0;
     uint32_t BlockKill = 0;
@@ -7696,7 +7707,7 @@ void ComputeTempGPRLiveOut(
   }
 
   auto& LiveIn = TS.LiveIn; LiveIn.assign(N, 0);
-  LiveOut.assign(N, 0);
+  LiveOut.resize(N);
   bool Changed = true;
   while (Changed) {
     Changed = false;

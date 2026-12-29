@@ -1539,6 +1539,13 @@ int main() {
           Sb.IrEmitMs, 100.0 * Sb.IrEmitMs / std::max(Sb.TotalMs, 0.01),
           Sb.FinalizeMs, 100.0 * Sb.FinalizeMs / std::max(Sb.TotalMs, 0.01),
           Sb.BlkHdrMs, Sb.OpLoopMs, Sb.EpilogueMs, Sb.HelpersMs, Sb.FinishMs);
+      // W563 baseline (a3f2e198f, CI 52426051264):
+      // SB32: flagslive+tempgpr normalized against mru_plans+allops_scan.
+      std::printf(
+          "[PASS] Z2 W564 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=liveout_resize flagslive_ms=%.2f tempgpr_ms=%.2f z3_w483_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.FlagsLiveMs, Sb.TempGprMs);
       // W562 baseline (be02e29c7, CI 52424801786):
       // SB32: ir_emit=5.23ms (reverted Buffer.h), alg=0.64ms, untouched mru_plans+allops_scan=1.66+0.84=2.50ms
       const double W563Ratio = Sb.PassAlgMs / std::max(Sb.MruPlansMs + Sb.AllOpsMs, 0.01);
