@@ -34,7 +34,7 @@ done
 
 # New independent SSE2 / native x86 fixtures can opt in by filename.
 # ISA-specific self-checks requiring additional host features stay separate.
-cases=(call multiply division division64 atomic atomicpair bitops strings shiftflags vector sign pack float-arithmetic scalar-sqrt packed-sqrt scalar-convert scalarfp simd-compare shuffle pie cpuid stack counter ir-passes df1-rep-mem scalarfp-edge)
+cases=(call multiply multiply-flags division division64 atomic atomicpair bitops strings shiftflags vector sign pack float-arithmetic scalar-sqrt packed-sqrt scalar-convert scalarfp simd-compare shuffle pie cpuid stack counter ir-passes df1-rep-mem scalarfp-edge)
 for path in "$prototype_dir"/test/fixtures/elf-native-*.S; do
   [[ -f $path ]] || continue
   name=${path##*/elf-}
