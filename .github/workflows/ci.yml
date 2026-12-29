@@ -520,6 +520,7 @@ jobs:
           WAFEX_SNAPSHOT_CCACHE: '1'
           WAFEX_CIR_TRIAL_OUTPUT: ${{ runner.temp }}/cir-compiler.wasm
           WAFEX_FRONTEND_REUSE_COMPILER_OUTPUT: ${{ runner.temp }}/reuse-compiler.wasm
+          WAFEX_FRONTEND_REUSE_SYMS_OUTPUT: ${{ runner.temp }}/checks/reuse-compiler.syms.txt
         run: |
           set -euo pipefail
           cmake --build /tmp/wafex-wasm64-build --parallel 3 --target FEXOfflineCompiler
@@ -547,6 +548,13 @@ jobs:
           node test/z3-snapshot-dyn-python-reuse.mjs \
             "$RUNNER_TEMP/snapshot/compiler.wasm" "$RUNNER_TEMP/reuse-compiler.wasm" \
             | tee "$RUNNER_TEMP/checks/z3-w500-dyn-python.log"
+          if [ -f "$RUNNER_TEMP/checks/reuse-compiler.syms.txt" ]; then
+            echo "=== Z3 W502 SYMBOL MAP (e88feb4f) ==="
+            cat "$RUNNER_TEMP/checks/reuse-compiler.syms.txt"
+          fi
+          node test/z3-w502-eviction-churn-replay.mjs \
+            "$RUNNER_TEMP/reuse-compiler.wasm" \
+            | tee "$RUNNER_TEMP/checks/z3-w502-eviction-churn.log"
           sha256sum "$RUNNER_TEMP/reuse-compiler.wasm" | tee -a "$RUNNER_TEMP/checks/z3-w500-dyn-python.log"
       - name: Save experimental frontend-reuse compiler separately
         if: always() && needs.plan.outputs.snapshot == 'true'
@@ -556,6 +564,9 @@ jobs:
           path: |
             ${{ runner.temp }}/reuse-compiler.wasm
             ${{ runner.temp }}/checks/z3-w500-dyn-python.log
+            ${{ runner.temp }}/checks/z3-w502-eviction-churn.log
+            ${{ runner.temp }}/checks/reuse-compiler.syms.txt
+            ${{ runner.temp }}/checks/reuse-compiler.trap-disasm.txt
           retention-days: 7
           if-no-files-found: warn
       - name: Save experimental compiler separately from runtime snapshots
