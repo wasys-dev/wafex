@@ -189,9 +189,8 @@ export function inspectInstanceReuse(bytes, module, sharedMemory) {
 
 // The single-block compiler uses private mutable i64 inline-cache cells,
 // each initialized to 2^32 (not zero). Only admit that exact representation.
-// Expose the cells to the binder on a private copy of the module. Do not
-// change any function body, index, initializer, import, or guest-visible ABI.
-const MIC_INIT = 0x100000000n;
+// Append a private reset function without renumbering any existing index
+// or changing the guest entry, imports, initializers or function bodies.
 const MIC_CELL = [0x7e, 1, 0x42, 0x80, 0x80, 0x80, 0x80, 0x10, 0x0b];
 
 function micPlan(bytes, module, state, sharedMemory, boundTailTable) {
@@ -205,16 +204,20 @@ function micPlan(bytes, module, state, sharedMemory, boundTailTable) {
       state.hasElements || state.hasData) return null;
   // A shared tail table is owned by this binder, not the instance. Only
   // the exact table captured by its fixed import bag can be reused.
+  let importedFunctions = 0;
   for (const {kind, name, module: ns} of WebAssembly.Module.imports(module)) {
     if (ns !== 'env') return null;
     if (kind === 'memory' && name === 'memory') continue;
-    if (kind === 'function' && name.startsWith('Wafex')) continue;
+    if (kind === 'function' && name.startsWith('Wafex')) {
+      ++importedFunctions;
+      continue;
+    }
     if (kind === 'table' && boundTailTable && name === '__indirect_function_table') continue;
     return null;
   }
   const cursor = {offset: 8, end: bytes.length};
   const count = state.definedGlobals;
-  let start = 0, end = 0;
+  const vectors = [];
   while (cursor.offset < bytes.length) {
     const at = cursor.offset;
     const id = bytes[cursor.offset++];
@@ -222,6 +225,11 @@ function micPlan(bytes, module, state, sharedMemory, boundTailTable) {
     const size = readUleb(bytes, cursor);
     const pos = cursor.offset;
     skipBytes(cursor, size);
+    if (id === 1 || id === 3 || id === 7 || id === 10) {
+      const body = {offset: pos, end: cursor.offset};
+      const length = readUleb(bytes, body);
+      vectors.push({id, at, length, ...body});
+    }
     if (id === 6) {
       if (size !== 1 + count * MIC_CELL.length || bytes[pos] !== count) return null;
       for (let i = 0; i < count * MIC_CELL.length; ++i)
@@ -232,34 +240,46 @@ function micPlan(bytes, module, state, sharedMemory, boundTailTable) {
       if (size < 7 || bytes[pos] !== 1 || bytes[pos + 1] !== 3 ||
           bytes[pos + 2] !== 114 || bytes[pos + 3] !== 117 ||
           bytes[pos + 4] !== 110 || bytes[pos + 5] !== 0) return null;
-      start = at;
-      end = cursor.offset;
-      if (pos !== start + 2) return null;
     }
   }
-  if (!start) return null;
-  return {bytes, start, end, count};
+  if (vectors.length !== 4) return null;
+  return {bytes, vectors, count, importedFunctions};
 }
 
-function withMicExports({bytes, start, end, count}) {
-  // Single ASCII byte names A..`, one-byte global indices.
-  const size = end - start - 2 + count * 4;
-  const copy = new Uint8Array(bytes.length + count * 4 + (size >= 128 ? 1 : 0));
-  copy.set(bytes.subarray(0, start));
-  let pos = start;
-  copy[pos++] = 7;
-  if (size >= 128) copy[pos++] = (size & 127) | 128;
-  copy[pos++] = size >= 128 ? size >>> 7 : size;
-  copy[pos++] = 1 + count;
-  copy.set(bytes.subarray(start + 3, end), pos);
-  pos += end - start - 3;
-  for (let i = 0; i < count; ++i) {
-    copy[pos++] = 1;
-    copy[pos++] = 65 + i;
-    copy[pos++] = 3;
-    copy[pos++] = i;
+function uleb(n) {
+  return n < 128 ? [n] : [(n & 127) | 128, ...uleb(n >>> 7)];
+}
+
+function withMicReset({bytes, vectors, count, importedFunctions}) {
+  const [types, functions] = vectors;
+  const body = [0]; // no locals
+  const init = MIC_CELL.slice(2, -1);
+  for (let i = 0; i < count; ++i) body.push(...init, 0x24, i); // i64.const sentinel, global.set
+  body.push(0x0b);
+  const additions = [
+    [0x60, 0, 0], // () -> ()
+    uleb(types.length),
+    [1, 114, 0, ...uleb(importedFunctions + functions.length)], // export "r"
+    [...uleb(body.length), ...body],
+  ];
+  // Grow each vector by one. Preserve custom sections and handle both count
+  // and section-size LEB boundaries; never spread the original code bytes.
+  const parts = [];
+  let cursor = 0;
+  for (const [i, {id, at, length, offset, end}] of vectors.entries()) {
+    const items = uleb(length + 1);
+    const size = items.length + end - offset + additions[i].length;
+    parts.push(bytes.subarray(cursor, at), [id, ...uleb(size), ...items],
+               bytes.subarray(offset, end), additions[i]);
+    cursor = end;
   }
-  copy.set(bytes.subarray(end), pos);
+  parts.push(bytes.subarray(cursor));
+  const copy = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let pos = 0;
+  for (const part of parts) {
+    copy.set(part, pos);
+    pos += part.length;
+  }
   return new WebAssembly.Module(copy);
 }
 
@@ -271,7 +291,7 @@ export function createBoundedInstanceReuse({maxEntries = 256, resetMIC = false, 
   let oldest = null;
   let newest = null;
   let verdicts = new WeakMap();
-  const cells = new WeakMap();
+  const resets = new WeakMap();
   const stats = {
     deferredAudits: 0, micCandidates: 0, micPromotions: 0, micResetHits: 0, micFailures: 0,
     enabled: true, maxEntries, entries: 0, peakEntries: 0, hits: 0, misses: 0,
@@ -341,9 +361,9 @@ export function createBoundedInstanceReuse({maxEntries = 256, resetMIC = false, 
     if (!state.safe && !state.mic) return instantiate(module);
     if (state.idle) {
       const instance = remove(state);
-      const globals = cells.get(instance);
-      if (globals) {
-        for (let i = 0; i < globals.length; ++i) globals[i].value = MIC_INIT;
+      const reset = resets.get(instance);
+      if (reset) {
+        reset();
         ++stats.micResetHits;
       }
       ++stats.hits;
@@ -354,19 +374,14 @@ export function createBoundedInstanceReuse({maxEntries = 256, resetMIC = false, 
     if (plan) {
       try {
         if (!plan.compiled) {
-          plan.compiled = withMicExports(plan);
+          plan.compiled = withMicReset(plan);
           plan.bytes = null;
           ++stats.micPromotions;
         }
         const instance = instantiate(plan.compiled);
-        const globals = [];
-        for (let i = 0; i < plan.count; ++i) {
-          const g = instance.exports[String.fromCharCode(65 + i)];
-          if (!(g instanceof WebAssembly.Global) || g.value !== MIC_INIT)
-            throw Error('unexpected MIC initializer');
-          globals.push(g);
-        }
-        cells.set(instance, globals);
+        const reset = instance.exports.r;
+        if (typeof reset !== 'function' || reset.length !== 0) throw Error('invalid MIC reset');
+        resets.set(instance, reset);
         return instance;
       } catch {
         ++stats.micFailures;
@@ -378,7 +393,7 @@ export function createBoundedInstanceReuse({maxEntries = 256, resetMIC = false, 
 
   function release(module, instance) {
     const state = verdicts.get(module);
-    if (!state || state.idle || (!state.safe && (!state.mic || !cells.has(instance)))) return false;
+    if (!state || state.idle || (!state.safe && (!state.mic || !resets.has(instance)))) return false;
     if (stats.entries >= maxEntries) {
       remove(oldest);
       ++stats.evictions;
