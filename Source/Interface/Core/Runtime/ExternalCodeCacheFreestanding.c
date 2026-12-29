@@ -4301,7 +4301,16 @@ static int can_detach_write_batch(const struct WafexExtCache *cache,
       // A precise PFN report in the same drain does not advance the
       // coarse generation. Retire its targets after revocation below.
       if (ev->phys_pfn == ~0ULL) return 0;
-      if (ev->phys_pfn) break;
+      if (ev->phys_pfn) {
+        if (!ev->va_start && !ev->va_end) break;
+        // A physical range is expressed in bytes, with phys_pfn naming
+        // the first page only. Reject ambiguous encodings.
+        if (ev->va_start >= ev->va_end ||
+            ((ev->va_start | ev->va_end) & (WAFEX_EXT_CACHE_PAGE_SIZE - 1ull)) ||
+            ev->va_start / WAFEX_EXT_CACHE_PAGE_SIZE != ev->phys_pfn)
+          return 0;
+        break;
+      }
       if (ev->va_start || (ev->va_end && ev->va_end != ~0ULL)) return 0;
       newest_write = ev->seq;
       break;
@@ -4351,7 +4360,11 @@ int WafexExtCacheSyncInvalidation(void *opaque, uint64_t *out_epoch,
           // regardless of whether it preceded or followed the wildcard.
           for (uint32_t i = 0u; i < count; ++i) {
             const struct WafexExtCacheInvEvent *ev = &cache->event_buf[i];
-            if (ev->kind == WafexExtCacheInvKernelWrite && ev->phys_pfn)
+            if (ev->kind != WafexExtCacheInvKernelWrite || !ev->phys_pfn) continue;
+            if (ev->va_end)
+              (void)WafexExtCacheInvalidatePhysRange(
+                  cache, ev->phys_pfn, ev->va_end / WAFEX_EXT_CACHE_PAGE_SIZE);
+            else
               (void)invalidate_phys_pfn(cache, ev->phys_pfn);
           }
           cache->detached_batches++;

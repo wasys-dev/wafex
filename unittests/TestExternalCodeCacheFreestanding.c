@@ -516,7 +516,8 @@ int main(void) {
   st.cur_code_gen += 3;
   st.queued[0] = (struct WafexExtCacheInvEvent){
       .kind = WafexExtCacheInvKernelWrite, .seq = st.cur_code_gen - 1,
-      .as_id = 99, .phys_pfn = 6000u};
+      .as_id = 99, .phys_pfn = 5999u, .va_start = 5999ULL * 4096,
+      .va_end = 6001ULL * 4096};
   st.queued[1] = (struct WafexExtCacheInvEvent){
       .kind = WafexExtCacheInvKernelWrite, .seq = st.cur_code_gen,
       .as_id = 2, .va_end = UINT64_MAX};
