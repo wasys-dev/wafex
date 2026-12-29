@@ -6,6 +6,7 @@
 .text
 _start:
   stc
+  setc %cl
 #if defined(TEST_CMPXCHG8)
   mov %rbp, %rax
 fault_site:
