@@ -1049,18 +1049,22 @@ void PrepareWasmStage2FlagLiveness(IR::IREmitter* IREmit) {
   const IR::Ref SavedWriteCursor = IREmit->GetWriteCursor();
   for (IR::Ref Boundary : Boundaries) {
     IREmit->SetWriteCursorBefore(Boundary);
-    auto AddFlagSink = [&](IR::Ref Value) {
+    auto AddFlagSink = [&](IR::Ref Value, uint32_t Offset) {
       // This temporary state write is an observable use for FEX's dead-flag
       // analysis. The matching node is removed after that pass and before RA,
       // so Stage 2 keeps no per-writer flag-store cost on its execution path.
-      const IR::Ref Sink = IREmit->_StoreContextGPR(
-          IR::OpSize::i64Bit, Value, offsetof(FEXCore::Core::CPUState, rip)).Node;
+      // Keep each flag class at a distinct temporary offset so context-store
+      // analysis cannot alias independent PF/AF/NZCV uses.
+      const IR::Ref Sink = IREmit->_StoreContextGPR(IR::OpSize::i64Bit, Value, Offset).Node;
       Stage2FlagLivenessNodes.push_back(Sink);
       Stage2FlagLivenessNodes.push_back(Value);
     };
-    AddFlagSink(IREmit->_LoadNZCV().Node);
-    AddFlagSink(IREmit->_LoadPF(IR::OpSize::i64Bit).Node);
-    AddFlagSink(IREmit->_LoadAF(IR::OpSize::i64Bit).Node);
+    AddFlagSink(IREmit->_LoadNZCV().Node,
+                offsetof(FEXCore::Core::CPUState, gregs[0]));
+    AddFlagSink(IREmit->_LoadPF(IR::OpSize::i64Bit).Node,
+                offsetof(FEXCore::Core::CPUState, gregs[1]));
+    AddFlagSink(IREmit->_LoadAF(IR::OpSize::i64Bit).Node,
+                offsetof(FEXCore::Core::CPUState, gregs[2]));
   }
   IREmit->SetWriteCursor(SavedWriteCursor);
 }
