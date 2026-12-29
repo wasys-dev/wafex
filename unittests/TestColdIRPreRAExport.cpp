@@ -5092,6 +5092,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             struct W511Blob {
               std::vector<uint8_t> CirBytes;
               std::vector<uint8_t> GuestBytes;
+              std::vector<uint8_t> FullGuestBytes;
               uint64_t EntryPC = 0ULL;
               uint32_t GuestInsns = 0u;
               bool IsCir4 = false;
@@ -5518,6 +5519,9 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                     B511.IsCir4 = IsC4;
                     const auto* Gp = reinterpret_cast<const uint8_t*>(EntryPC);
                     B511.GuestBytes.assign(Gp, Gp + ScLen);
+                    if (CodeLen > 0u && CodeLen <= 512u) {
+                      B511.FullGuestBytes.assign(Gp, Gp + CodeLen);
+                    }
                     AllBlobs511.push_back(std::move(B511));
                     ++SidecarChecked; ++TotalSidecarChecked;
                     WafexCirSidecarInit(&ScElf, &EAuth, /*enabled=*/1u, /*promote_threshold=*/16u);
@@ -9957,25 +9961,25 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 // Pass A: prioritize cyclic CIR4 loops/back-edges from AllBlobs511
                 for (const auto& B : AllBlobs511) {
                   if (Nat518Pool.size() - PreOnlyEnd518 >= 1200u) break;
-                  if (B.GuestBytes.empty() || B.GuestBytes.size() > 512u || !B.IsCir4) continue;
+                  if (B.FullGuestBytes.empty() || B.FullGuestBytes.size() > 512u || !B.IsCir4) continue;
                   if (!SeenPc518.insert(B.EntryPC).second) continue;
                   if (IsC4Cyclic518(B.CirBytes)) {
-                    Nat518Pool.push_back(BenchFuncPair{B.CirBytes, {}, B.EntryPC, B.GuestBytes});
+                    Nat518Pool.push_back(BenchFuncPair{B.CirBytes, {}, B.EntryPC, B.FullGuestBytes});
                   }
                 }
-                // Pass B: fill remaining prioritized CIR4/CIR3 real ELF64 funcs up to 1800 extra candidates
+                // Pass B: fill remaining prioritized CIR4/CIR3 real ELF64 funcs up to 2400 extra candidates
                 for (const auto& B : AllBlobs511) {
                   if (Nat518Pool.size() - PreOnlyEnd518 >= 1600u) break;
-                  if (B.GuestBytes.empty() || B.GuestBytes.size() > 512u) continue;
+                  if (B.FullGuestBytes.empty() || B.FullGuestBytes.size() > 512u) continue;
                   if (!B.IsCir4) continue;
                   if (!SeenPc518.insert(B.EntryPC).second) continue;
-                  Nat518Pool.push_back(BenchFuncPair{B.CirBytes, {}, B.EntryPC, B.GuestBytes});
+                  Nat518Pool.push_back(BenchFuncPair{B.CirBytes, {}, B.EntryPC, B.FullGuestBytes});
                 }
                 for (const auto& B : AllBlobs511) {
                   if (Nat518Pool.size() - PreOnlyEnd518 >= 2400u) break;
-                  if (B.GuestBytes.empty() || B.GuestBytes.size() > 512u) continue;
+                  if (B.FullGuestBytes.empty() || B.FullGuestBytes.size() > 512u) continue;
                   if (!SeenPc518.insert(B.EntryPC).second) continue;
-                  Nat518Pool.push_back(BenchFuncPair{B.CirBytes, {}, B.EntryPC, B.GuestBytes});
+                  Nat518Pool.push_back(BenchFuncPair{B.CirBytes, {}, B.EntryPC, B.FullGuestBytes});
                 }
                 for (size_t PoolIdx518 = 0u; PoolIdx518 < Nat518Pool.size(); ++PoolIdx518) {
                   const auto& P = Nat518Pool[PoolIdx518];
