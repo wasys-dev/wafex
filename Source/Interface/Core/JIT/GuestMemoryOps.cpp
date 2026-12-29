@@ -451,8 +451,11 @@ void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitPro
         // therefore follows the post-instruction completed count, while the
         // generic fault path above is intentionally normalized at the
         // pre-instruction prefix.
-        if (snapshot_normalize_carry(Completed) !=
-            snapshot_normalize_carry(Completed + 1u)) {
+        // The deferred atomic check is emitted while visiting the following
+        // guest marker, but the marker table is snapshot metadata and can lag
+        // the post-RA/lowering flag state. Use the live polarity captured by
+        // the lowering at this exact boundary for the committed instruction.
+        if (snapshot_normalize_carry(Completed) != Context.PendingCarryInvert) {
           F.LocalGet(WasmNZCVLocal);
           F.I32Const(1 << 29);
           F.I32Xor();
