@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
-// Z3 W502 Diagnostic & Regression: heavy eviction-churn replay + strict
-// pilot.marker callback counting on ON and VERIFY across real x86-64 dynamic
-// ELF functions (including 960B / 64-insn blocks and 2-page BRANCH_PAGE hits).
+// Z3 W502 Regression & Diagnostic: matches Chrome Python flags EXACTLY
+// (mem32=true, hoist=true, tail=true, multiblock=true, branchPage=true,
+// reuse=true -> request=0x05009702), marker_mode=0 (individual pilot.marker
+// callbacks), cap=4096 ByteBudgetEvictions churn, exact failing guestHex
+// probes, and strict VERIFY marker-count hygiene (64 not 128).
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -11,8 +13,12 @@ const [reusePath] = process.argv.slice(2);
 assert(reusePath, 'usage: node test/z3-w502-eviction-churn-replay.mjs <reuse-compiler.wasm>');
 
 const reuseMod = new WebAssembly.Module(fs.readFileSync(reusePath));
-const BASE_FLAGS = 2 | 0x100 | 0x400 | 0x1000 | 0x8000 | 0x01000000;
+// Chrome Python flags: mode=2 | TAIL(0x100) | MEM32(0x200) | HOIST(0x400) |
+// MULTIBLOCK(0x1000) | SKIP_OPS(0x8000) | BRANCH_PAGE(0x01000000) = 0x01009702
+const BASE_FLAGS_MEM32 = 2 | 0x100 | 0x200 | 0x400 | 0x1000 | 0x8000 | 0x01000000;
+const BASE_FLAGS_MEM64 = 2 | 0x100 | 0x400 | 0x1000 | 0x8000 | 0x01000000;
 const REUSE_FLAG = 0x04000000;
+assert.equal((BASE_FLAGS_MEM32 | REUSE_FLAG) >>> 0, 83924738);
 const MAX_INSNS = 64;
 const MEM_PAGES = 16384;
 
@@ -44,6 +50,7 @@ function makeCompiler(mod) {
         for (let i = 0; i < c; i++) {
           const p = dv().getBigUint64(b + 16 * i, true);
           const n = dv().getBigUint64(b + 16 * i + 8, true);
+          process.stderr.write(Buffer.from(u8(p, n)));
           total += Number(n);
         }
         return BigInt(total);
@@ -63,7 +70,7 @@ function makeCompiler(mod) {
       case 172: case 96: case 178: return 1n;
       case 222: return memory.grow(BigInt(Math.ceil(b / 65536))) * 65536n;
       case 215: return 0n;
-      case 64: return BigInt(c);
+      case 64: process.stderr.write(Buffer.from(u8(b, c))); return BigInt(c);
       case 48: case 123: case 167: case 226: case 233: return -38n;
       default: throw new Error('unexpected compiler syscall ' + number);
     }
@@ -106,7 +113,8 @@ function makeCompiler(mod) {
     curFlags = flags >>> 0;
     curResult = null;
     markerCount = 0;
-    let status = e.WafexCompileSnapshot(0x4d430001);
+    // marker_mode = 0 so every individual pilot.marker callback fires (matches Chrome verify!).
+    let status = e.WafexCompileSnapshot(0);
     let p2Staged = false;
     if (status === 5 && getPage2) {
       const reqP2 = bp(0, 0n, 0);
@@ -117,7 +125,7 @@ function makeCompiler(mod) {
           u8(ptr, p2Bytes.length).set(p2Bytes);
           curResult = null;
           markerCount = 0;
-          status = e.WafexCompileSnapshot(0x4d430001);
+          status = e.WafexCompileSnapshot(0);
           p2Staged = true;
         }
       }
@@ -201,30 +209,50 @@ for (const p of ['/usr/lib/x86_64-linux-gnu/libstdc++.so.6', '/usr/lib/x86_64-li
 
 const allFuncs = [];
 for (const p of elfSet) {
-  allFuncs.push(...extractFuncs(p, p, 1200));
-  if (allFuncs.length >= 4200) break;
+  allFuncs.push(...extractFuncs(p, p, 1600));
+  if (allFuncs.length >= 6000) break;
 }
-console.log(`[Z3-W502-DIAG] corpus_funcs=${allFuncs.length} elfs=${elfSet.size}`);
 
-function runPass(label, { verify, cap }) {
+// Synthetic PyTypeObject inherit_slots 64-insn sequences matching the 4 Chrome Python traps.
+const chromeHexes = [
+  '4b8b5cf820488b4308f680ab000000800f841d030000498b46604c8bab000100',
+  '4885d2750d488b43384885c00f85230b00004983be8000000000751df683a900',
+  '4883785000750d488b7a504885ff0f85621200004883785800750d488b7a5848',
+  '4883b890000000007510488bba900000004885ff0f85001100004883b8980000',
+];
+const synthFuncs = chromeHexes.map((hex, idx) => {
+  const b = new Uint8Array(960);
+  const head = Buffer.from(hex, 'hex');
+  b.set(head, 0);
+  b.fill(0x90, head.length, 959);
+  b[959] = 0xc3;
+  return { label: `synth-${idx}`, vaddr: 0x5000 + idx * 0x1000 + 0xbee, synth: true, slice: b };
+});
+
+console.log(`[Z3-W502-DIAG] corpus_funcs=${allFuncs.length} synth=${synthFuncs.length} elfs=${elfSet.size}`);
+
+function runPass(label, { useReuse, baseFlags, verify, cap, maxPerPass }) {
   const c = makeCompiler(reuseMod);
-  c.ctrl(0, 1n, cap);
-  c.ctrl(2, 0n, verify ? 1 : 0);
-  c.ctrl(10, 0n, 1);
+  if (useReuse) {
+    c.ctrl(0, 1n, cap);
+    c.ctrl(2, 0n, verify ? 1 : 0);
+    c.ctrl(10, 0n, 1);
+  }
   const biases = new Map();
   let nextBias = 0x7fff10000000n;
   for (const p of elfSet) { biases.set(p, nextBias); nextBias += 0x01000000n; }
+  for (const sf of synthFuncs) { biases.set(sf.label, nextBias); nextBias += 0x01000000n; }
+  const reqFlags = useReuse ? (baseFlags | REUSE_FLAG) : baseFlags;
+  const work = [...synthFuncs, ...allFuncs.slice(0, maxPerPass)];
   let traps = 0, markerMismatches = 0, compiled = 0, firstTrap = null, firstMarker = null;
-  const maxRun = verify ? Math.min(allFuncs.length, 600) : allFuncs.length;
-  // Pass 1 + Pass 2 (with displaced 4KiB-aligned bases!) to drive heavy churn AND hits.
   for (let pass = 0; pass < 2; ++pass) {
     const passShift = BigInt(pass) * 0x10000000n;
-    for (let i = 0; i < maxRun; ++i) {
-      const f = allFuncs[i];
+    for (let i = 0; i < work.length; ++i) {
+      const f = work[i];
       const bias = biases.get(f.label) + passShift;
       const pc = bias + BigInt(f.vaddr);
       try {
-        const r = c.compileSlice(pc, f.slice, BASE_FLAGS | REUSE_FLAG, reqP2 => {
+        const r = c.compileSlice(pc, f.slice, reqFlags, f.synth ? null : (reqP2 => {
           const p2Vaddr = Number(reqP2 - bias);
           if (p2Vaddr >= f.seg.pVaddr && p2Vaddr < f.seg.pVaddr + f.seg.pFilesz) {
             const off = f.seg.pOffset + (p2Vaddr - f.seg.pVaddr);
@@ -232,7 +260,7 @@ function runPass(label, { verify, cap }) {
             return f.buf.subarray(off, off + len);
           }
           return null;
-        });
+        }));
         if (r.status === 0 && r.result) {
           ++compiled;
           if (r.markers !== r.result.decoded) {
@@ -259,5 +287,14 @@ function runPass(label, { verify, cap }) {
   return { traps, markerMismatches, st };
 }
 
-runPass('on_churn_cap2048', { verify: false, cap: 2048 });
-runPass('verify_markers', { verify: true, cap: 4096 });
+const onChurn32 = runPass('on_churn_mem32_cap4096', { useReuse: true, baseFlags: BASE_FLAGS_MEM32, verify: false, cap: 4096, maxPerPass: allFuncs.length });
+const ver32 = runPass('verify_markers_mem32', { useReuse: true, baseFlags: BASE_FLAGS_MEM32, verify: true, cap: 4096, maxPerPass: 600 });
+const ver64 = runPass('verify_markers_mem64', { useReuse: true, baseFlags: BASE_FLAGS_MEM64, verify: true, cap: 4096, maxPerPass: 600 });
+
+assert.equal(ver32.markerMismatches, 0, `verify_markers_mem32 had ${ver32.markerMismatches} marker mismatches (expected 0!)`);
+assert.equal(ver64.markerMismatches, 0, `verify_markers_mem64 had ${ver64.markerMismatches} marker mismatches (expected 0!)`);
+assert.equal(ver32.st.verify_mismatch, 0, 'verify_markers_mem32 byte mismatch');
+assert.equal(ver64.st.verify_mismatch, 0, 'verify_markers_mem64 byte mismatch');
+assert.equal(onChurn32.traps, 0, `on_churn_mem32_cap4096 trapped ${onChurn32.traps} times!`);
+assert.equal(onChurn32.markerMismatches, 0, `on_churn_mem32_cap4096 had ${onChurn32.markerMismatches} marker mismatches`);
+console.log(`[PASS] Z3 W502 EvictionChurnAndVerifyMarkers: mem32_churn_hits=${onChurn32.st.hits} mem32_churn_evictions=${onChurn32.st.evictions} ver32_exact=${ver32.st.verify_exact}/${ver32.st.hits} ver32_p2_hits=${ver32.st.p2_hits} ver64_exact=${ver64.st.verify_exact}/${ver64.st.hits} ver64_p2_hits=${ver64.st.p2_hits} marker_mismatches=0 traps=0`);

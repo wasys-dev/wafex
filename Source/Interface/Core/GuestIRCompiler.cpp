@@ -100,6 +100,9 @@ bool snapshot_try_request_branch_page(uint64_t target_pc);
 void snapshot_begin_leaf_batch();
 void snapshot_end_leaf_batch();
 void snapshot_reset_batch_region(uint64_t entry_pc);
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+void snapshot_verify_candidate(bool enabled);
+#endif
 #endif
 
 #if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
@@ -1200,6 +1203,20 @@ struct GuestIRCompiler::Impl {
             *OutDecodedBytes = ReusedSpan;
             set_snapshot_decoded_end(ReusedSpan);
           }
+          // Z3 W502: restore SnapshotLimit isolation flags on replay hit, and
+          // suppress host marker/operation callbacks during verify replay so
+          // only the fresh reference compilation reports telemetry (64 not 128).
+          set_isolated_rmw((SnapMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedRmw) != 0U);
+          set_isolated_split_store((SnapMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedSplitStore) != 0U);
+          struct VerifyCandidateGuard {
+            bool Active {false};
+            explicit VerifyCandidateGuard(bool On) : Active(On) {
+              if (Active) snapshot_verify_candidate(true);
+            }
+            ~VerifyCandidateGuard() {
+              if (Active) snapshot_verify_candidate(false);
+            }
+          } VerifyGuard(g_snap_reuse.Verify);
           if (OutTelemetry) {
             CollectIRTelemetry(ReusedView, *OutTelemetry, true, OutDecodedInsns, true);
           }
@@ -1511,6 +1528,9 @@ struct GuestIRCompiler::Impl {
               MS.PageAuthFlags = SnapReuseKQ.PageAuthFlags;
               MS.CodePageEpoch = SnapReuseKQ.CodePageEpoch;
               MS.SessionId = SnapReuseKQ.SessionId;
+              MS.SnapshotMarkerFlags =
+                  (isolated_rmw() ? kSnapshotMarkerIsolatedRmw : kSnapshotMarkerNone) |
+                  (isolated_split_store() ? kSnapshotMarkerIsolatedSplitStore : kSnapshotMarkerNone);
               Stored = g_snap_reuse.Session->RecordExactFrontendView(SnapReuseKQ, *Generated.IRView, MS);
             }
             if (Stored) {

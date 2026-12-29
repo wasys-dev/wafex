@@ -314,7 +314,9 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
                     r_objects.append(obj)
                 else:
                     r_objects[r_objects.index(str(output / Path(obj).name))] = obj
-            rlink = [*link, "-Wl,--export-if-defined=WafexFrontendReuseControl"]
+            # Keep function names in the isolated reuse trial for trap attribution.
+            rlink = [opt.replace("--strip-all", "--strip-debug") for opt in link]
+            rlink.append("-Wl,--export-if-defined=WafexFrontendReuseControl")
             subprocess.run([*rlink, *r_objects, *libs, "-o", str(rdest)], cwd=root, check=True)
             syms_out = os.environ.get("WAFEX_FRONTEND_REUSE_SYMS_OUTPUT")
             if syms_out:

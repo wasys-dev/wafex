@@ -5,6 +5,9 @@
 #include "GuestIRCompiler.h"
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/X86Enums.h>
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+#include <FEXCore/Utils/LogManager.h>
+#endif
 #include <cstdio>
 #include <cstring>
 
@@ -297,6 +300,28 @@ bool snapshot_is_rep_cmps_scas_at(uint64_t rip) {
 }
 
 static bool report_operations = true;
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+// Keep internal offsets available to lowering during verify replay while
+// suppressing candidate-only marker/op callbacks to the host (Z3 W502).
+void snapshot_verify_candidate(bool enabled) {
+  static bool saved_markers = true;
+  static bool saved_ops = true;
+  static bool active = false;
+  if (enabled) {
+    if (!active) {
+      saved_markers = report_markers;
+      saved_ops = report_operations;
+      active = true;
+    }
+    report_markers = false;
+    report_operations = false;
+  } else if (active) {
+    report_markers = saved_markers;
+    report_operations = saved_ops;
+    active = false;
+  }
+}
+#endif
 extern "C" __attribute__((import_module("pilot"), import_name("operation")))
 void record_operation(const char*, size_t);
 bool report_snapshot_operations() { return report_operations; }
@@ -509,7 +534,14 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   set_isolated_split_store(false);
   set_snapshot_decoded_end(0);
   last_decoded_bytes = 0u;
-  if (!compiler) compiler = std::make_unique<Wafex::GuestIR::GuestIRCompiler>();
+  if (!compiler) {
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+    LogMan::Throw::InstallHandler([](const char* msg) {
+      std::fprintf(stderr, "wafex-assert: %s\n", msg ? msg : "(null)");
+    });
+#endif
+    compiler = std::make_unique<Wafex::GuestIR::GuestIRCompiler>();
+  }
   const auto guest_arch = isa == WafexGuestIsaArm64 ? FEXCore::GuestArch::Arm64 : FEXCore::GuestArch::X86_64;
   const auto addr_mode = mem32_table32
       ? Wafex::GuestIR::WasmAddressMode::Mem32Table32
@@ -735,7 +767,14 @@ extern "C" __attribute__((export_name("WafexCompileRegionBatch"))) int compile_r
   reads = 0;
   if (!bind_snapshot(r.page_pc, r.bytes, r.page_length)) return 2;
   in_batch_compile = true;
-  if (!compiler) compiler = std::make_unique<Wafex::GuestIR::GuestIRCompiler>();
+  if (!compiler) {
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+    LogMan::Throw::InstallHandler([](const char* msg) {
+      std::fprintf(stderr, "wafex-assert: %s\n", msg ? msg : "(null)");
+    });
+#endif
+    compiler = std::make_unique<Wafex::GuestIR::GuestIRCompiler>();
+  }
   const auto addr_mode = mem32_table32
       ? Wafex::GuestIR::WasmAddressMode::Mem32Table32
       : Wafex::GuestIR::WasmAddressMode::Mem64Table64;
