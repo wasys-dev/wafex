@@ -11,6 +11,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 
 
 def _sha256_file(path):
@@ -267,12 +268,69 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
     _export_flags = [f"-Wl,--export-if-defined={sym}" for sym in _explicit_exports]
     # Replace --export-dynamic (3,171 dead funcs = 944.8 KiB Code + 779 KiB Export)
     # with explicit exports + --gc-sections + --strip-all (H1 W216: ~-3.22 MiB / -30.4%).
-    subprocess.run([*flags[:3], "-mreference-types", "-mtail-call", "-msimd128",
-                    "-flto=thin", "-fuse-ld=lld",
-                    "-Wl,--no-export-dynamic,--gc-sections,--strip-all,--thinlto-jobs=2",
-                    *_export_flags,
-                    "-Wl,--wrap=" + fetch, *objects, *libs, "-o", str(output / "compiler.wasm")],
+    link = [*flags[:3], "-mreference-types", "-mtail-call", "-msimd128",
+            "-flto=thin", "-fuse-ld=lld",
+            "-Wl,--no-export-dynamic,--gc-sections,--strip-all,--thinlto-jobs=2",
+            *_export_flags, "-Wl,--wrap=" + fetch]
+    subprocess.run([*link, *objects, *libs, "-o", str(output / "compiler.wasm")],
                    cwd=root, check=True)
+    # The experiment is a separate link. Do not modify the SDK compiler,
+    # its manifest, or any object included in the published snapshot.
+    trial = os.environ.get("WAFEX_CIR_TRIAL_OUTPUT")
+    if trial:
+        dest = Path(trial).resolve()
+        if dest.is_relative_to(output.resolve()):
+            raise ValueError("CIR trial output must be outside the snapshot package")
+        trial_explicit_exports = [
+            *_explicit_exports,
+            "WafexPreRAColdControl",
+            "WafexPreRAColdStats",
+        ]
+        trial_export_flags = [f"-Wl,--export-if-defined={sym}" for sym in trial_explicit_exports]
+        trial_link = [
+            *flags[:3], "-mreference-types", "-mtail-call", "-msimd128",
+            "-flto=thin", "-fuse-ld=lld",
+            "-Wl,--no-export-dynamic,--gc-sections,--strip-all,--thinlto-jobs=2",
+            *trial_export_flags, "-Wl,--wrap=" + fetch,
+        ]
+        with tempfile.TemporaryDirectory(dir=dest.parent) as scratch:
+            trial_objects = list(objects)
+            trial_sources = (
+                core / "GuestIRCompiler.cpp",
+                tool / "main.cpp",
+                core / "Interpreter/ColdIR2BExport.cpp",
+                core / "Interpreter/ColdIRPreRAExport.cpp",
+                core / "ColdFrontendReuseCache.cpp",
+                core / "ColdFrontendReuseIRSnapshot.cpp",
+            )
+            replace_names = {"GuestIRCompiler.cpp", "main.cpp"}
+            trial_obj_sha256 = {}
+            for src in trial_sources:
+                obj = str(Path(scratch) / src.with_suffix(".o").name)
+                subprocess.run([*compile_jobs[0][:-4], "-DWAFEX_ENABLE_COLD_IR3=1",
+                                "-DWAFEX_EXPERIMENTAL_CIR_EXPORT=1", "-c", str(src), "-o", obj],
+                               cwd=root, check=True)
+                trial_obj_sha256[Path(obj).name] = _sha256_file(Path(obj))
+                if src.name in replace_names:
+                    trial_objects[trial_objects.index(str(output / Path(obj).name))] = obj
+                else:
+                    trial_objects.append(obj)
+            subprocess.run([*trial_link, *trial_objects, *libs, "-o", str(dest)], cwd=root, check=True)
+            trial_manifest = {
+                "wafex_commit": _git_head(source.parent),
+                "fex_commit": _git_submodule_head(source.parent, "External/FEX"),
+                "cir_compiler_wasm_sha256": _sha256_file(dest),
+                "cir_compiler_wasm_bytes": dest.stat().st_size if dest.is_file() else 0,
+                "trial_objects_sha256": trial_obj_sha256,
+                "trial_exports": trial_explicit_exports,
+                "default_off_flags": 0,
+                "built_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+            manifest_path = dest.with_name(dest.stem + "-manifest.json")
+            manifest_text = json.dumps(trial_manifest, indent=2) + "\n"
+            manifest_path.write_text(manifest_text)
+            print("=== CIR TRIAL MANIFEST ===")
+            print(manifest_text, end="")
     # Pure-Python post-link strip of unused exports and name section (H1 W214/W235).
     # Needed because Nix clang wrapper can re-inject --export-dynamic after
     # -Wl,--no-export-dynamic, leaving 11,327 exports & 1.47 MiB name section.

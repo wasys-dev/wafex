@@ -17,6 +17,7 @@
 
 #include "SnapshotDispatch.h"
 #include "SnapshotFrame.h"
+#include "ColdIR2BExecute.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -39,6 +40,16 @@ extern "C" {
 #define WAFEX_CIR_SIDECAR_MAX_STEP 256u
 #define WAFEX_CIR_SIDECAR_STATUS_OK 0u
 #define WAFEX_CIR_SIDECAR_STATUS_ROLLBACK_FAILED 27u
+#ifndef WAFEX_CIR_GHOST_CAP
+#define WAFEX_CIR_GHOST_CAP 256u
+#endif
+#define WAFEX_CIR_GHOST_WAYS 4u
+#define WAFEX_CIR_GHOST_SET_COUNT (WAFEX_CIR_GHOST_CAP / WAFEX_CIR_GHOST_WAYS)
+#define WAFEX_CIR_GHOST_SET_MASK (WAFEX_CIR_GHOST_SET_COUNT - 1u)
+#if WAFEX_CIR_GHOST_CAP < WAFEX_CIR_GHOST_WAYS || \
+    (WAFEX_CIR_GHOST_CAP & (WAFEX_CIR_GHOST_CAP - 1u)) != 0u
+#error "WAFEX_CIR_GHOST_CAP must be a power of 2 >= WAFEX_CIR_GHOST_WAYS"
+#endif
 
 enum WafexCirStepResult {
     WAFEX_CIR_STEP_FALLBACK_JIT = 0,
@@ -46,20 +57,10 @@ enum WafexCirStepResult {
     WAFEX_CIR_STEP_FATAL = 2,
 };
 
-struct WafexCirMemOpsMirror {
-    void *ctx;
-    int (*read)(void *ctx, uint64_t addr, uint8_t width, uint64_t *out_val);
-    int (*probe_write)(void *ctx, uint64_t addr, uint8_t width);
-    int (*write)(void *ctx, uint64_t addr, uint8_t width, uint64_t val);
-};
-
-struct WafexCirExecResultMirror {
-    uint32_t status;
-    uint32_t completed_insns;
-    uint64_t next_rip;
-    uint32_t taken;
-    uint32_t committed_store;
-};
+/* Authoritative ABI types live in ColdIR2BExecute.h; aliases keep legacy
+ * `struct WafexCir*Mirror` spellings identical in both C11 and C++20. */
+#define WafexCirMemOpsMirror WafexColdIRMemOps
+#define WafexCirExecResultMirror WafexColdIR2BResult
 
 typedef int (*WafexCirExecFn)(uint8_t *frame, size_t frame_size,
                               const uint8_t *buf, size_t buf_len,
@@ -94,6 +95,10 @@ struct WafexCirPageAuthOps {
     struct WafexCirMemOpsMirror mem_ops;
     /* Optional override for testing; when NULL calls WafexColdIR2BExecute(). */
     WafexCirExecFn exec_fn;
+    /* Optional strict-rebind experiment hooks. Rebinding stays unavailable
+     * unless both are supplied by the host. */
+    int (*get_coarse_code_gen)(void *ctx, uint64_t *out_coarse_code_gen);
+    int (*strict_rebind_allowed)(void *ctx);
 };
 
 #ifndef WAFEX_CIR_SRC_FIXTURE
@@ -105,10 +110,9 @@ struct WafexCirPageAuthOps {
 #define WAFEX_CIR4_HDR_BYTES       24u
 #define WAFEX_CIR4_BLK_BYTES       24u
 #define WAFEX_CIR4_REC_BYTES       16u
-#define WAFEX_CIR4_MAX_BLOCKS      16u
-#define WAFEX_CIR4_MAX_STEPS       32u
 #define WAFEX_CIR4_MAX_RECS        128u
-#define WAFEX_CIR4_HDR_FLAG_SAFE_PRED 0x01u
+/* WAFEX_CIR4_MAX_BLOCKS, WAFEX_CIR4_MAX_STEPS, WAFEX_CIR4_HDR_FLAG_SAFE_PRED
+ * come solely from ColdIR2BExecute.h enums. */
 
 struct WafexCirSidecarRecord {
     uint8_t valid;
@@ -132,10 +136,26 @@ struct WafexCirSidecarRecord {
     uint64_t asid;
     uint64_t code_gen;
     uint64_t link_epoch;
+    uint64_t coarse_code_gen;
     uint64_t pfn0;
     uint64_t pfn1;
     uint8_t guest_bytes[WAFEX_CIR_SIDECAR_GUEST_MAX];
     uint8_t blob[WAFEX_CIR_SIDECAR_BLOB_MAX];
+};
+
+enum WafexCirPreExecAuthRejectReason {
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_NONE = 0u,
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_ASID = 1u,
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_CODE_GEN = 2u,
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_LINK_EPOCH = 3u,
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_INVALID_PFN = 4u,
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_SNAPSHOT_MISSING = 5u,
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_SNAPSHOT_SHORT = 6u,
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_GUEST_BYTES_CHANGED = 7u,
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_PTE_AUTH_FAILED = 8u,
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_PFN_MISMATCH = 9u,
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_OTHER = 10u,
+    WAFEX_CIR_PREEXEC_AUTH_REJECT_REASON_COUNT = 11u,
 };
 
 struct WafexCirSidecarStats {
@@ -165,6 +185,29 @@ struct WafexCirSidecarStats {
     uint64_t draft_rejected_auth;
     uint64_t draft_rejected_promote;
     uint64_t register_while_busy_violations;
+    /* First failing cause for TryExec pre-exec auth rejects only. Index 0 is
+     * reserved for NONE; the array is appended to preserve prior field offsets. */
+    uint64_t preexec_auth_reject[WAFEX_CIR_PREEXEC_AUTH_REJECT_REASON_COUNT];
+    /* Separate from the existing exec-stats ABI; success only. */
+    uint64_t strict_rebind_successes;
+    /* Optional capacity-eviction ghost heat counters. */
+    uint64_t ghost_evictions_saved;
+    uint64_t ghost_inherit_events;
+    uint64_t ghost_hits_inherited;
+    uint64_t ghost_slot_replacements;
+    uint64_t ghost_clears;
+};
+
+/* Experimental per-guest-PC committed CIR3 measurement. Kept separate from
+ * the long-standing sidecar counters and disabled by WafexCirSidecarInit. */
+struct WafexCirExecRangeStats {
+    uint32_t enabled;
+    uint32_t pad0;
+    uint64_t start_pc; /* Inclusive. */
+    uint64_t end_pc;   /* Exclusive. */
+    uint64_t cir3_blocks;
+    uint64_t guest_insns;
+    uint64_t vector_alu_blocks;
 };
 
 /* H3 W353 bounded handoff trace ring (exact before/after PC/budget/retired). */
@@ -186,6 +229,17 @@ struct WafexCirTraceEvent {
     uint64_t after_retired;
 };
 
+/* A ghost keeps only a heat hint. It never stores executable bytes or CIR. */
+struct WafexCirGhostHeat {
+    uint32_t valid;
+    uint32_t hits;
+    uint32_t guest_len;
+    uint32_t pad0;
+    uint64_t asid;
+    uint64_t pc;
+    uint64_t snapshot_digest;
+};
+
 struct WafexCirSidecar {
     uint32_t enabled;
     uint32_t promote_threshold;
@@ -197,6 +251,7 @@ struct WafexCirSidecar {
     uint32_t pad0;
     uint64_t force_jit_retry_asid;
     uint64_t force_jit_retry_pc;
+    uint64_t last_live_asid;
     uint32_t compile_window_open;
     uint32_t jit_busy;
     uint32_t cir_draft_valid;
@@ -222,6 +277,15 @@ struct WafexCirSidecar {
     uint32_t trace_head;
     uint32_t trace_count;
     struct WafexCirTraceEvent trace[WAFEX_CIR_TRACE_CAP];
+    /* Default-off and appended so existing member offsets remain stable. */
+    uint32_t strict_rebind_enabled;
+    /* Small per-sidecar FIFO ghost table, default-off and heat-only. */
+    uint32_t ghost_enabled;
+    uint32_t ghost_count;
+    uint8_t ghost_way_next[WAFEX_CIR_GHOST_SET_COUNT];
+    struct WafexCirGhostHeat ghost_heat[WAFEX_CIR_GHOST_CAP];
+    /* Appended experimental telemetry; existing member offsets stay stable. */
+    struct WafexCirExecRangeStats exec_range_stats;
 };
 
 static inline void wafex_cir_record_trace(struct WafexCirSidecar *sc,
@@ -250,6 +314,9 @@ static inline void wafex_cir_record_trace(struct WafexCirSidecar *sc,
     if (sc->trace_count < WAFEX_CIR_TRACE_CAP) ++sc->trace_count;
 }
 
+static inline uint16_t wafex_cir_rd16(const uint8_t *p) {
+    return (uint16_t)(((uint16_t)p[0]) | ((uint16_t)p[1] << 8));
+}
 static inline uint32_t wafex_cir_rd32(const uint8_t *p) {
     return ((uint32_t)p[0]) | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
@@ -288,6 +355,111 @@ static inline uint64_t wafex_cir_mix64(uint64_t x) {
     x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
     x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
     return x ^ (x >> 31);
+}
+
+static inline uint64_t wafex_cir_guest_snapshot_digest(const uint8_t *bytes,
+                                                        uint32_t len) {
+    uint64_t h = 14695981039346656037ULL;
+    for (uint32_t i = 0u; i < len; ++i) {
+        h = (h ^ (uint64_t)bytes[i]) * 1099511628211ULL;
+    }
+    return wafex_cir_mix64(h ^ ((uint64_t)len << 32));
+}
+
+static inline void wafex_cir_ghost_clear(struct WafexCirSidecar *sc) {
+    if (!sc) return;
+    if (sc->ghost_count != 0u) ++sc->stats.ghost_clears;
+    __builtin_memset(sc->ghost_heat, 0, sizeof(sc->ghost_heat));
+    __builtin_memset(sc->ghost_way_next, 0, sizeof(sc->ghost_way_next));
+    sc->ghost_count = 0u;
+}
+
+static inline int wafex_cir_ghost_key_matches(
+    const struct WafexCirGhostHeat *g, uint64_t asid, uint64_t pc,
+    uint32_t guest_len, uint64_t digest) {
+    return g->valid && g->asid == asid && g->pc == pc &&
+           g->guest_len == guest_len && g->snapshot_digest == digest;
+}
+
+static inline uint32_t wafex_cir_ghost_set(
+    uint64_t asid, uint64_t pc, uint32_t guest_len, uint64_t digest) {
+    const uint64_t key = asid ^ wafex_cir_mix64(pc) ^ digest ^
+                         ((uint64_t)guest_len << 32);
+    return (uint32_t)(wafex_cir_mix64(key) & WAFEX_CIR_GHOST_SET_MASK);
+}
+
+static inline void wafex_cir_ghost_remember(
+    struct WafexCirSidecar *sc, const struct WafexCirSidecarRecord *r) {
+    if (!sc || !sc->ghost_enabled || !r || !r->valid || r->promoted ||
+        r->source_kind != WAFEX_CIR_SRC_REAL_FEX_IR ||
+        r->format != WAFEX_CIR_FMT_CIR3 || !r->has_guest_bytes ||
+        r->guest_len == 0u || r->guest_len > WAFEX_CIR_SIDECAR_GUEST_MAX ||
+        r->pfn0 == 0ULL || r->blob_len < WAFEX_CIR_SIDECAR_MIN_BLOB ||
+        r->blob_len > WAFEX_CIR_SIDECAR_BLOB_MAX ||
+        r->blob[0] != 'C' || r->blob[1] != 'I' ||
+        r->blob[2] != 'R' || r->blob[3] != '3' ||
+        wafex_cir_rd32(r->blob + 4u) != r->blob_len ||
+        wafex_cir_rd64(r->blob + 8u) != r->pc ||
+        r->guest_insns == 0u || r->guest_insns > 64u || r->hits == 0u) {
+        return;
+    }
+    const uint64_t digest = wafex_cir_guest_snapshot_digest(r->guest_bytes,
+                                                            r->guest_len);
+    const uint32_t set = wafex_cir_ghost_set(r->asid, r->pc, r->guest_len, digest);
+    const uint32_t first = set * WAFEX_CIR_GHOST_WAYS;
+    uint32_t empty = WAFEX_CIR_SIDECAR_SLOT_NONE;
+    for (uint32_t way = 0u; way < WAFEX_CIR_GHOST_WAYS; ++way) {
+        const uint32_t i = first + way;
+        struct WafexCirGhostHeat *g = &sc->ghost_heat[i];
+        if (wafex_cir_ghost_key_matches(g, r->asid, r->pc, r->guest_len, digest)) {
+            if (r->hits > g->hits) g->hits = r->hits;
+            ++sc->stats.ghost_evictions_saved;
+            return;
+        }
+        if (!g->valid && empty == WAFEX_CIR_SIDECAR_SLOT_NONE) empty = i;
+    }
+    uint32_t slot = empty;
+    if (slot == WAFEX_CIR_SIDECAR_SLOT_NONE) {
+        const uint32_t way = sc->ghost_way_next[set] & (WAFEX_CIR_GHOST_WAYS - 1u);
+        sc->ghost_way_next[set] = (uint8_t)((way + 1u) & (WAFEX_CIR_GHOST_WAYS - 1u));
+        slot = first + way;
+        ++sc->stats.ghost_slot_replacements;
+    } else {
+        ++sc->ghost_count;
+    }
+    struct WafexCirGhostHeat *g = &sc->ghost_heat[slot];
+    g->valid = 1u;
+    g->hits = r->hits;
+    g->guest_len = r->guest_len;
+    g->pad0 = 0u;
+    g->asid = r->asid;
+    g->pc = r->pc;
+    g->snapshot_digest = digest;
+    ++sc->stats.ghost_evictions_saved;
+}
+
+static inline uint32_t wafex_cir_ghost_take(
+    struct WafexCirSidecar *sc, uint64_t asid, uint64_t pc,
+    const uint8_t *guest_bytes, uint32_t guest_len) {
+    if (!sc || !sc->ghost_enabled || !guest_bytes || guest_len == 0u ||
+        guest_len > WAFEX_CIR_SIDECAR_GUEST_MAX) {
+        return 0u;
+    }
+    const uint64_t digest = wafex_cir_guest_snapshot_digest(guest_bytes, guest_len);
+    const uint32_t first = wafex_cir_ghost_set(asid, pc, guest_len, digest) *
+                           WAFEX_CIR_GHOST_WAYS;
+    for (uint32_t way = 0u; way < WAFEX_CIR_GHOST_WAYS; ++way) {
+        const uint32_t i = first + way;
+        struct WafexCirGhostHeat *g = &sc->ghost_heat[i];
+        if (!wafex_cir_ghost_key_matches(g, asid, pc, guest_len, digest)) continue;
+        const uint32_t hits = g->hits;
+        __builtin_memset(g, 0, sizeof(*g));
+        if (sc->ghost_count) --sc->ghost_count;
+        ++sc->stats.ghost_inherit_events;
+        sc->stats.ghost_hits_inherited += hits;
+        return hits;
+    }
+    return 0u;
 }
 
 static inline uint32_t wafex_cir_pc_bucket(uint64_t asid, uint64_t pc) {
@@ -482,6 +654,7 @@ static inline void wafex_cir_detach_slot(struct WafexCirSidecar *sc,
     r->asid = 0ULL;
     r->code_gen = 0ULL;
     r->link_epoch = 0ULL;
+    r->coarse_code_gen = 0ULL;
     r->pfn0 = 0ULL;
     r->pfn1 = 0ULL;
     if (return_to_free && sc->free_top < WAFEX_CIR_SIDECAR_CAP) {
@@ -502,6 +675,7 @@ static inline void WafexCirSidecarFlush(struct WafexCirSidecar *sc) {
         sc->records[i].asid = 0ULL;
         sc->records[i].code_gen = 0ULL;
         sc->records[i].link_epoch = 0ULL;
+        sc->records[i].coarse_code_gen = 0ULL;
         sc->records[i].pfn0 = 0ULL;
         sc->records[i].pfn1 = 0ULL;
     }
@@ -511,12 +685,14 @@ static inline void WafexCirSidecarFlush(struct WafexCirSidecar *sc) {
     sc->force_jit_retry_valid = 0u;
     sc->force_jit_retry_asid = 0ULL;
     sc->force_jit_retry_pc = 0ULL;
+    sc->last_live_asid = 0ULL;
     sc->cir_draft_valid = 0u;
     sc->cir_draft_guest_len = 0u;
     sc->cir_draft_len = 0u;
     sc->cir_draft_pc = 0ULL;
     sc->cir_draft_slot = WAFEX_CIR_SIDECAR_SLOT_NONE;
     wafex_cir_reset_indices(sc);
+    if (sc->ghost_enabled) wafex_cir_ghost_clear(sc);
     ++sc->stats.table_flushes;
 }
 
@@ -574,6 +750,55 @@ static inline void WafexCirSidecarInit(struct WafexCirSidecar *sc,
     sc->promote_threshold = promote_threshold > 0u ? promote_threshold : 32u;
     sc->enabled = (enabled && auth && auth->sync_and_get_epoch &&
                    auth->authorize_exec_block) ? 1u : 0u;
+}
+
+/* Experimental only: enable before any record is published, so every eligible
+ * real CIR3 record receives a stable coarse-generation stamp at creation. */
+static inline int WafexCirSidecarSetStrictRebindEnabled(
+    struct WafexCirSidecar *sc, uint32_t enabled) {
+    if (!sc) return 0;
+    if (!enabled) {
+        sc->strict_rebind_enabled = 0u;
+        return 1;
+    }
+    if (!sc->auth.sync_and_get_epoch || !sc->auth.authorize_exec_block ||
+        !sc->auth.get_coarse_code_gen || !sc->auth.strict_rebind_allowed ||
+        sc->hash_used != 0u || sc->cir_draft_valid || sc->compile_window_open ||
+        sc->jit_busy) {
+        sc->strict_rebind_enabled = 0u;
+        return 0;
+    }
+    sc->strict_rebind_enabled = 1u;
+    return 1;
+}
+
+/* Independent heat-only experiment switch. Disabling forgets all ghosts. */
+static inline int WafexCirSidecarSetGhostEnabled(
+    struct WafexCirSidecar *sc, uint32_t enabled) {
+    if (!sc || enabled > 1u || sc->compile_window_open || sc->jit_busy) return 0;
+    if (sc->ghost_enabled == enabled) return 1;
+    sc->ghost_enabled = enabled;
+    if (!enabled) wafex_cir_ghost_clear(sc);
+    return 1;
+}
+
+/* Opt-in measurement is independently range-scoped; each setter call clears
+ * its counts. Changing it during the sensitive JIT window is refused. */
+static inline int WafexCirSidecarSetExecRangeStats(
+    struct WafexCirSidecar *sc, uint32_t enabled,
+    uint64_t start_pc, uint64_t end_pc) {
+    if (!sc || enabled > 1u || (enabled && start_pc >= end_pc) ||
+        sc->compile_window_open || sc->jit_busy) {
+        return 0;
+    }
+    sc->exec_range_stats.enabled = enabled;
+    sc->exec_range_stats.pad0 = 0u;
+    sc->exec_range_stats.start_pc = start_pc;
+    sc->exec_range_stats.end_pc = end_pc;
+    sc->exec_range_stats.cir3_blocks = 0ULL;
+    sc->exec_range_stats.guest_insns = 0ULL;
+    sc->exec_range_stats.vector_alu_blocks = 0ULL;
+    return 1;
 }
 
 /* Registers a CIR3 record ONLY after verifying CIR3 header, live kwfex page
@@ -638,7 +863,7 @@ static inline int wafex_cir_register_cir3_internal(
         ++sc->stats.auth_rejects;
         return 0;
     }
-    const uint32_t guest_insns = (uint32_t)cir3_bytes[34];
+    const uint32_t guest_insns = (uint32_t)wafex_cir_rd16(cir3_bytes + 34u);
     if (guest_insns == 0u || guest_insns > 64u) {
         ++sc->stats.auth_rejects;
         return 0;
@@ -649,7 +874,17 @@ static inline int wafex_cir_register_cir3_internal(
         ++sc->stats.auth_rejects;
         return 0;
     }
+    sc->last_live_asid = asid;
     if ((uint64_t)(guest_len - 1u) > UINT64_MAX - pc) {
+        ++sc->stats.auth_rejects;
+        return 0;
+    }
+    const int cross = ((pc & ~0xfffULL) != ((pc + (uint64_t)(guest_len - 1u)) & ~0xfffULL));
+    const int strict_stamp = sc->strict_rebind_enabled &&
+        source_kind == WAFEX_CIR_SRC_REAL_FEX_IR && !cross;
+    uint64_t coarse_code_gen = 0ULL;
+    if (strict_stamp &&
+        !sc->auth.get_coarse_code_gen(sc->auth.ctx, &coarse_code_gen)) {
         ++sc->stats.auth_rejects;
         return 0;
     }
@@ -660,10 +895,22 @@ static inline int wafex_cir_register_cir3_internal(
         ++sc->stats.auth_rejects;
         return 0;
     }
-    const int cross = ((pc & ~0xfffULL) != ((pc + (uint64_t)(guest_len - 1u)) & ~0xfffULL));
     if (cross && (pfn1 == 0ULL || pfn1 == 0xffffffffffffffffULL)) {
         ++sc->stats.auth_rejects;
         return 0;
+    }
+    if (strict_stamp) {
+        uint64_t asid_after = 0ULL, gen_after = 0ULL, epoch_after = 0ULL;
+        uint64_t coarse_after = 0ULL;
+        if (!sc->auth.sync_and_get_epoch(sc->auth.ctx, &asid_after,
+                                         &gen_after, &epoch_after) ||
+            asid_after != asid || gen_after != code_gen ||
+            epoch_after != link_epoch ||
+            !sc->auth.get_coarse_code_gen(sc->auth.ctx, &coarse_after) ||
+            coarse_after != coarse_code_gen) {
+            ++sc->stats.auth_rejects;
+            return 0;
+        }
     }
 
     uint32_t slot = wafex_cir_pc_hash_find(sc, asid, pc);
@@ -681,6 +928,7 @@ static inline int wafex_cir_register_cir3_internal(
         slot = sc->free_slots[--sc->free_top];
     } else {
         slot = wafex_cir_pick_victim_slot(sc);
+        wafex_cir_ghost_remember(sc, &sc->records[slot]);
         wafex_cir_detach_slot(sc, slot, 0);
         ++sc->stats.evictions;
     }
@@ -688,6 +936,8 @@ static inline int wafex_cir_register_cir3_internal(
         WafexCirSidecarDiscardDraft(sc);
     }
     wafex_cir_clear_transient_flags(sc, asid, pc);
+    const uint32_t inherited_hits = source_kind == WAFEX_CIR_SRC_REAL_FEX_IR
+        ? wafex_cir_ghost_take(sc, asid, pc, guest_bytes, guest_len) : 0u;
     struct WafexCirSidecarRecord *r = &sc->records[slot];
     r->valid = 1u;
     r->promoted = 0u;
@@ -698,7 +948,7 @@ static inline int wafex_cir_register_cir3_internal(
                          : WAFEX_CIR_SRC_FIXTURE;
     r->has_pfn1 = cross ? 1u : 0u;
     r->clock_ref = 0u;
-    r->hits = 0u;
+    r->hits = inherited_hits;
     r->guest_len = guest_len;
     r->blob_len = cir3_len;
     r->guest_insns = guest_insns;
@@ -706,6 +956,7 @@ static inline int wafex_cir_register_cir3_internal(
     r->asid = asid;
     r->code_gen = code_gen;
     r->link_epoch = link_epoch;
+    r->coarse_code_gen = strict_stamp ? coarse_code_gen : 0ULL;
     r->pfn0 = pfn0;
     r->pfn1 = cross ? pfn1 : 0xffffffffffffffffULL;
     __builtin_memcpy(r->guest_bytes, guest_bytes, guest_len);
@@ -771,9 +1022,9 @@ static inline int wafex_cir_validate_cir4_header(
     const uint8_t reserved = b[19];
     const uint32_t nrecs = wafex_cir_rd32(b + 20u);
     if (total != len || entry != pc) return 0;
-    if (nb == 0u || nb > WAFEX_CIR4_MAX_BLOCKS) return 0;
-    if (max_steps == 0u || max_steps > WAFEX_CIR4_MAX_STEPS) return 0;
-    if ((hdr_flags & WAFEX_CIR4_HDR_FLAG_SAFE_PRED) == 0u) return 0; /* Reject legacy CIR4! */
+    if (nb == 0u || nb > (uint32_t)WAFEX_CIR4_MAX_BLOCKS) return 0;
+    if (max_steps == 0u || max_steps > (uint32_t)WAFEX_CIR4_MAX_STEPS) return 0;
+    if (hdr_flags != (uint8_t)WAFEX_CIR4_HDR_FLAG_SAFE_PRED) return 0; /* Strict parity with ColdIR2BExecute. */
     if (reserved != 0u || nrecs > WAFEX_CIR4_MAX_RECS) return 0;
     const uint64_t expected = (uint64_t)WAFEX_CIR4_HDR_BYTES +
                               (uint64_t)nb * (uint64_t)WAFEX_CIR4_BLK_BYTES +
@@ -816,6 +1067,7 @@ static inline int WafexCirSidecarRegisterCir4Ex(
         ++sc->stats.auth_rejects;
         return 0;
     }
+    sc->last_live_asid = asid;
     if ((uint64_t)(guest_len - 1u) > UINT64_MAX - pc) {
         ++sc->stats.auth_rejects;
         return 0;
@@ -839,6 +1091,7 @@ static inline int WafexCirSidecarRegisterCir4Ex(
         slot = sc->free_slots[--sc->free_top];
     } else {
         slot = wafex_cir_pick_victim_slot(sc);
+        wafex_cir_ghost_remember(sc, &sc->records[slot]);
         wafex_cir_detach_slot(sc, slot, 0);
         ++sc->stats.evictions;
     }
@@ -890,8 +1143,12 @@ static inline int WafexCirSidecarShouldBypassCold(const struct WafexCirSidecar *
                                                   uint64_t pc) {
     if (!sc || !sc->enabled) return 0;
     if (sc->compile_bypass_cold) return 1;
-    if (sc->pending_promote_valid && sc->pending_promote_pc == pc) return 1;
-    if (sc->force_jit_retry_valid && sc->force_jit_retry_pc == pc) return 1;
+    if (sc->pending_promote_valid && sc->pending_promote_pc == pc &&
+        (sc->pending_promote_asid == 0ULL || sc->last_live_asid == 0ULL ||
+         sc->pending_promote_asid == sc->last_live_asid)) return 1;
+    if (sc->force_jit_retry_valid && sc->force_jit_retry_pc == pc &&
+        (sc->force_jit_retry_asid == 0ULL || sc->last_live_asid == 0ULL ||
+         sc->force_jit_retry_asid == sc->last_live_asid)) return 1;
     return 0;
 }
 
@@ -937,7 +1194,7 @@ static inline int WafexCirSidecarStageDraft(struct WafexCirSidecar *sc,
         ++sc->stats.draft_rejected_auth;
         return 0;
     }
-    const uint32_t guest_insns = (uint32_t)cir3_bytes[34];
+    const uint32_t guest_insns = (uint32_t)wafex_cir_rd16(cir3_bytes + 34u);
     if (guest_insns == 0u || guest_insns > 64u) {
         ++sc->stats.draft_rejected_auth;
         return 0;
@@ -1071,12 +1328,178 @@ static inline void wafex_cir_sync_run_from_frame(const uint8_t *frame,
 }
 
 #if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
-extern int WafexColdIR2BExecute(uint8_t *frame, size_t frame_size,
-                                const uint8_t *buf, size_t buf_len,
-                                uint32_t budget,
-                                const struct WafexCirMemOpsMirror *mem_ops,
-                                struct WafexCirExecResultMirror *out_result);
+/* WafexColdIR2BExecute declared solely in ColdIR2BExecute.h. */
 #endif
+
+/* Single-pass equivalent of TryExec's pre-PTE short-circuit predicates. */
+static inline enum WafexCirPreExecAuthRejectReason
+wafex_cir_preexec_auth_reject_reason(
+    const struct WafexCirSidecarRecord *rec,
+    uint64_t live_asid,
+    uint64_t live_gen,
+    uint64_t live_epoch,
+    const uint8_t *fetched_bytes,
+    unsigned fetched_len) {
+    if (!rec) return WAFEX_CIR_PREEXEC_AUTH_REJECT_OTHER;
+    if (rec->asid != live_asid) return WAFEX_CIR_PREEXEC_AUTH_REJECT_ASID;
+    if (rec->code_gen != live_gen) return WAFEX_CIR_PREEXEC_AUTH_REJECT_CODE_GEN;
+    if (rec->link_epoch != live_epoch) return WAFEX_CIR_PREEXEC_AUTH_REJECT_LINK_EPOCH;
+    if (rec->pfn0 == 0ULL) return WAFEX_CIR_PREEXEC_AUTH_REJECT_INVALID_PFN;
+    if (!fetched_bytes) return WAFEX_CIR_PREEXEC_AUTH_REJECT_SNAPSHOT_MISSING;
+    if (fetched_len < rec->guest_len) return WAFEX_CIR_PREEXEC_AUTH_REJECT_SNAPSHOT_SHORT;
+    if (rec->has_guest_bytes) {
+        for (uint32_t bi = 0u; bi < rec->guest_len; ++bi) {
+            if (fetched_bytes[bi] != rec->guest_bytes[bi])
+                return WAFEX_CIR_PREEXEC_AUTH_REJECT_GUEST_BYTES_CHANGED;
+        }
+    }
+    return WAFEX_CIR_PREEXEC_AUTH_REJECT_NONE;
+}
+
+/* Strict, opt-in recovery for harmless precise-epoch changes. It applies only
+ * to an immutable, single-page real-FEX CIR3 snapshot, and delegates the live
+ * RX/PTE/alias/physical-byte checks to the original host authorizer. */
+static inline int wafex_cir_try_strict_rebind(
+    struct WafexCirSidecar *sc,
+    struct WafexCirSidecarRecord *rec,
+    uint64_t pc,
+    uint64_t live_asid,
+    uint64_t live_gen,
+    uint64_t live_epoch,
+    const uint8_t *fetched_bytes,
+    unsigned fetched_len) {
+    if (!sc || !rec || !sc->strict_rebind_enabled ||
+        !sc->auth.get_coarse_code_gen || !sc->auth.strict_rebind_allowed ||
+        !sc->auth.authorize_exec_block || !sc->auth.sync_and_get_epoch ||
+        sc->compile_window_open || sc->jit_busy ||
+        sc->force_jit_retry_valid || sc->pending_promote_valid ||
+        rec->promoted || !rec->valid || rec->source_kind != WAFEX_CIR_SRC_REAL_FEX_IR ||
+        rec->format != WAFEX_CIR_FMT_CIR3 || !rec->has_guest_bytes || rec->has_pfn1 ||
+        rec->asid != live_asid || rec->pc != pc || rec->pfn0 == 0ULL ||
+        rec->pfn1 != 0xffffffffffffffffULL ||
+        rec->guest_len == 0u || rec->guest_len > WAFEX_CIR_SIDECAR_GUEST_MAX ||
+        (uint64_t)(rec->guest_len - 1u) > UINT64_MAX - pc ||
+        ((pc & ~0xfffULL) != ((pc + (uint64_t)(rec->guest_len - 1u)) & ~0xfffULL)) ||
+        !fetched_bytes || fetched_len < rec->guest_len ||
+        rec->blob_len < WAFEX_CIR_SIDECAR_MIN_BLOB ||
+        rec->blob_len > WAFEX_CIR_SIDECAR_BLOB_MAX ||
+        rec->blob[0] != 'C' || rec->blob[1] != 'I' ||
+        rec->blob[2] != 'R' || rec->blob[3] != '3' ||
+        wafex_cir_rd32(rec->blob + 4u) != rec->blob_len ||
+        wafex_cir_rd64(rec->blob + 8u) != rec->pc ||
+        wafex_cir_rd16(rec->blob + 34u) != rec->guest_insns ||
+        rec->guest_insns == 0u || rec->guest_insns > 64u ||
+        !sc->auth.strict_rebind_allowed(sc->auth.ctx)) {
+        return 0;
+    }
+    for (uint32_t i = 0u; i < rec->guest_len; ++i) {
+        if (fetched_bytes[i] != rec->guest_bytes[i]) return 0;
+    }
+
+    uint64_t coarse_before = 0ULL;
+    if (!sc->auth.get_coarse_code_gen(sc->auth.ctx, &coarse_before) ||
+        coarse_before != rec->coarse_code_gen) {
+        return 0;
+    }
+
+    uint64_t chk_pfn0 = 0ULL, chk_pfn1 = 0ULL;
+    if (!sc->auth.authorize_exec_block(
+            sc->auth.ctx, pc, rec->guest_len, rec->guest_bytes,
+            rec->pfn0, rec->pfn1, &chk_pfn0, &chk_pfn1) ||
+        chk_pfn0 != rec->pfn0 || chk_pfn1 != 0xffffffffffffffffULL) {
+        return 0;
+    }
+
+    uint64_t asid_after = 0ULL, gen_after = 0ULL, epoch_after = 0ULL;
+    uint64_t coarse_after = 0ULL;
+    if (sc->compile_window_open || sc->jit_busy ||
+        !sc->auth.strict_rebind_allowed(sc->auth.ctx) ||
+        !sc->auth.sync_and_get_epoch(sc->auth.ctx, &asid_after,
+                                     &gen_after, &epoch_after) ||
+        asid_after != live_asid || gen_after != live_gen ||
+        epoch_after != live_epoch ||
+        !sc->auth.get_coarse_code_gen(sc->auth.ctx, &coarse_after) ||
+        coarse_after != coarse_before || coarse_after != rec->coarse_code_gen) {
+        return 0;
+    }
+
+    /* CIR3 carries no linked-target authorization. Retimestamp only this
+     * record after the full page check and stable-generation confirmation. */
+    rec->code_gen = live_gen;
+    rec->link_epoch = live_epoch;
+    ++sc->stats.strict_rebind_successes;
+    return 1;
+}
+
+/* CIR3 is a single-basic-block stream of fixed 16-byte records. This
+ * conservative classifier recognizes vector arithmetic/logical/compare,
+ * lane-permute, extract/align, crypto/table, and vector shift operations.
+ * Loads, stores, moves, scalar conversions, and scalar-result extracts do not
+ * count as vector ALU. The blob is already accepted by CIR3 execution, but
+ * these bounds keep telemetry fail-closed if a test exec_fn is substituted. */
+static inline int wafex_cir3_blob_has_vector_alu(
+    const struct WafexCirSidecarRecord *rec) {
+    if (!rec || rec->format != WAFEX_CIR_FMT_CIR3 ||
+        rec->blob_len < (uint32_t)WAFEX_CIR3_HEADER_BYTES ||
+        rec->blob_len > WAFEX_CIR_SIDECAR_BLOB_MAX ||
+        rec->blob[0] != 'C' || rec->blob[1] != 'I' ||
+        rec->blob[2] != 'R' || rec->blob[3] != '3' ||
+        wafex_cir_rd32(rec->blob + 4u) != rec->blob_len) {
+        return 0;
+    }
+    const uint32_t rec_count = wafex_cir_rd32(rec->blob + 36u);
+    if (rec_count > (uint32_t)WAFEX_CIR3_MAX_RECORDS ||
+        (uint32_t)WAFEX_CIR3_HEADER_BYTES +
+                rec_count * (uint32_t)WAFEX_CIR3_RECORD_BYTES != rec->blob_len) {
+        return 0;
+    }
+    for (uint32_t i = 0u; i < rec_count; ++i) {
+        const uint8_t *oprec = rec->blob + (size_t)WAFEX_CIR3_HEADER_BYTES +
+            (size_t)i * (size_t)WAFEX_CIR3_RECORD_BYTES;
+        switch (oprec[0]) {
+        case WAFEX_CIR3_OP_VEC_XOR:
+        case WAFEX_CIR3_OP_VEC_AND:
+        case WAFEX_CIR3_OP_VEC_OR:
+        case WAFEX_CIR3_OP_VEC_ZIP_LO:
+        case WAFEX_CIR3_OP_VEC_ZIP_HI:
+        case WAFEX_CIR3_OP_VEC_CMPEQ_B:
+        case WAFEX_CIR3_OP_VEC_ADD_I:
+        case WAFEX_CIR3_OP_VEC_SUB_I:
+        case WAFEX_CIR3_OP_VEC_EXTR:
+        case WAFEX_CIR3_OP_VEC_BSL:
+        case WAFEX_CIR3_OP_VEC_SHIFT_I:
+            return 1;
+        case WAFEX_CIR3_OP_VEC_ALU_EXT:
+            /* fm 90/91 are vector immediates, not an ALU operation. */
+            if (oprec[5] < 90u) return 1;
+            break;
+        default:
+            break;
+        }
+    }
+    return 0;
+}
+
+/* Called only from TryExec's committed-success branch. CIR3 must report the
+ * full guest instruction count: a partial test executor result is excluded. */
+static inline void wafex_cir_note_committed_range_success(
+    struct WafexCirSidecar *sc,
+    const struct WafexCirSidecarRecord *rec,
+    uint64_t guest_pc,
+    uint32_t completed_insns) {
+    if (!sc || !rec) return;
+    struct WafexCirExecRangeStats *m = &sc->exec_range_stats;
+    if (!m->enabled ||
+        rec->source_kind != WAFEX_CIR_SRC_REAL_FEX_IR ||
+        rec->format != WAFEX_CIR_FMT_CIR3 ||
+        completed_insns == 0u || completed_insns != rec->guest_insns ||
+        guest_pc < m->start_pc || guest_pc >= m->end_pc) {
+        return;
+    }
+    ++m->cir3_blocks;
+    m->guest_insns += completed_insns;
+    if (wafex_cir3_blob_has_vector_alu(rec)) ++m->vector_alu_blocks;
+}
 
 /* Called directly by SnapshotDispatch.c on every real block entry after a
  * persistent JIT cache miss (covers ordinary CALL/JMP/loop transitions!). */
@@ -1097,7 +1520,7 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
         *out_stop = WafexInterrupted;
         return WAFEX_CIR_STEP_EXECUTED;
     }
-    if ((run->flags & 0x100ULL) != 0ULL) {
+    if ((run->flags & 0x100ULL) != 0ULL || frame[SnapshotFlags + 8u] != 0u) {
         return WAFEX_CIR_STEP_FALLBACK_JIT;
     }
     uint64_t live_asid = 0ULL, live_gen = 0ULL, live_epoch = 0ULL;
@@ -1106,38 +1529,48 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
         live_asid == 0ULL) {
         return WAFEX_CIR_STEP_FALLBACK_JIT;
     }
+    sc->last_live_asid = live_asid;
 
     const uint32_t slot = wafex_cir_pc_hash_find(sc, live_asid, run->pc);
     if (slot == WAFEX_CIR_SIDECAR_SLOT_NONE) return WAFEX_CIR_STEP_FALLBACK_JIT;
     struct WafexCirSidecarRecord *rec = &sc->records[slot];
 
     /* Fail-closed staleness, PFN identity & full-byte authorization check via kwfex. */
-    int auth_ok = (rec->asid == live_asid &&
-                   rec->code_gen == live_gen &&
-                   rec->link_epoch == live_epoch &&
-                   rec->pfn0 != 0ULL &&
-                   fetched_bytes != 0 &&
-                   fetched_len >= rec->guest_len);
-    if (auth_ok && rec->has_guest_bytes) {
-        for (uint32_t bi = 0u; bi < rec->guest_len; ++bi) {
-            if (fetched_bytes[bi] != rec->guest_bytes[bi]) { auth_ok = 0; break; }
-        }
+    enum WafexCirPreExecAuthRejectReason reject_reason =
+        wafex_cir_preexec_auth_reject_reason(rec, live_asid, live_gen,
+            live_epoch, fetched_bytes, fetched_len);
+    int rebound = 0;
+    if (reject_reason == WAFEX_CIR_PREEXEC_AUTH_REJECT_CODE_GEN ||
+        reject_reason == WAFEX_CIR_PREEXEC_AUTH_REJECT_LINK_EPOCH) {
+        rebound = wafex_cir_try_strict_rebind(
+            sc, rec, run->pc, live_asid, live_gen, live_epoch,
+            fetched_bytes, fetched_len);
+        if (rebound) reject_reason = WAFEX_CIR_PREEXEC_AUTH_REJECT_NONE;
     }
-    if (auth_ok) {
+    int auth_ok = reject_reason == WAFEX_CIR_PREEXEC_AUTH_REJECT_NONE;
+    if (auth_ok && !rebound) {
         uint64_t chk_pfn0 = 0ULL, chk_pfn1 = 0ULL;
         auth_ok = sc->auth.authorize_exec_block(
             sc->auth.ctx, run->pc, rec->guest_len,
             rec->has_guest_bytes ? rec->guest_bytes : fetched_bytes,
             rec->pfn0, rec->pfn1, &chk_pfn0, &chk_pfn1);
-        if (auth_ok && (chk_pfn0 != rec->pfn0 ||
-                        (rec->has_pfn1 && chk_pfn1 != rec->pfn1))) {
+        if (!auth_ok) {
+            reject_reason = WAFEX_CIR_PREEXEC_AUTH_REJECT_PTE_AUTH_FAILED;
+        } else if (chk_pfn0 != rec->pfn0 ||
+                   (rec->has_pfn1 && chk_pfn1 != rec->pfn1)) {
             auth_ok = 0;
+            reject_reason = WAFEX_CIR_PREEXEC_AUTH_REJECT_PFN_MISMATCH;
         }
     }
     if (!auth_ok) {
         wafex_cir_detach_slot(sc, slot, 1);
         ++sc->stats.invalidated_before_exec;
         ++sc->stats.auth_rejects;
+        if (reject_reason == WAFEX_CIR_PREEXEC_AUTH_REJECT_NONE ||
+            reject_reason >= WAFEX_CIR_PREEXEC_AUTH_REJECT_REASON_COUNT) {
+            reject_reason = WAFEX_CIR_PREEXEC_AUTH_REJECT_OTHER;
+        }
+        ++sc->stats.preexec_auth_reject[reject_reason];
         return WAFEX_CIR_STEP_FALLBACK_JIT;
     }
 
@@ -1212,9 +1645,20 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
             ++sc->stats.blocks_executed;
             sc->stats.insns_executed += cres.completed_insns;
         }
-        /* Drain post-retire invalidations and re-poll IRQ immediately. */
+        /* Independent opt-in measurement. This runs only after the CIR result
+         * and SnapshotFrame/guest retirement state were committed above. */
+        wafex_cir_note_committed_range_success(
+            sc, rec, tr_b_pc, cres.completed_insns);
+        /* Drain post-retire invalidations, eagerly detach stale entry, and re-poll IRQ. */
         uint64_t a2 = 0ULL, g2 = 0ULL, e2 = 0ULL;
-        (void)sc->auth.sync_and_get_epoch(sc->auth.ctx, &a2, &g2, &e2);
+        if (!sc->auth.sync_and_get_epoch(sc->auth.ctx, &a2, &g2, &e2) ||
+            a2 != live_asid || g2 != live_gen || e2 != live_epoch) {
+            if (rec->valid && rec->asid == live_asid && rec->pc == tr_b_pc &&
+                rec->code_gen == live_gen && rec->link_epoch == live_epoch) {
+                wafex_cir_detach_slot(sc, slot, 1);
+                ++sc->stats.invalidated_before_exec;
+            }
+        }
         if (run->irq && *run->irq) {
             *out_stop = WafexInterrupted;
         } else {
@@ -1241,12 +1685,23 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
 static inline int WafexCirSidecarNoteJitInstalled(struct WafexCirSidecar *sc,
                                                   uint64_t pc) {
     if (!sc || !sc->enabled) return 0;
-    if (sc->force_jit_retry_valid && sc->force_jit_retry_pc == pc) {
+    uint64_t live_asid = 0ULL, live_gen = 0ULL, live_epoch = 0ULL;
+    if (!sc->auth.sync_and_get_epoch ||
+        !sc->auth.sync_and_get_epoch(sc->auth.ctx, &live_asid, &live_gen, &live_epoch) ||
+        live_asid == 0ULL) {
+        return 0;
+    }
+    sc->last_live_asid = live_asid;
+    if (sc->force_jit_retry_valid && sc->force_jit_retry_pc == pc &&
+        (sc->force_jit_retry_asid == 0ULL || sc->force_jit_retry_asid == live_asid)) {
         sc->force_jit_retry_valid = 0u;
         sc->force_jit_retry_asid = 0ULL;
         sc->force_jit_retry_pc = 0ULL;
     }
-    if (!sc->pending_promote_valid || sc->pending_promote_pc != pc) return 0;
+    if (!sc->pending_promote_valid || sc->pending_promote_pc != pc ||
+        sc->pending_promote_asid != live_asid) {
+        return 0;
+    }
     const uint64_t p_asid = sc->pending_promote_asid;
     sc->pending_promote_valid = 0u;
     sc->pending_promote_asid = 0ULL;
