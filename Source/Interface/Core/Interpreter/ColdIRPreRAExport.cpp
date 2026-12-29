@@ -291,7 +291,7 @@ struct ResolvedConst {
   bool IsEntrypointOffset = false;
 };
 
-[[nodiscard]] std::optional<ResolvedConst> TryResolveConst(
+[[nodiscard]] std::optional<ResolvedConst> ResolveLiteral(
     const FEXCore::IR::IRListView& IR,
     FEXCore::IR::OrderedNodeWrapper Value,
     uint64_t EntryRIP) noexcept {
@@ -344,7 +344,7 @@ struct BlockEntry { FEXCore::IR::Ref Node; uint32_t ID; };
     const FEXCore::IR::IRListView& IR,
     FEXCore::IR::Ref BlockNode,
     uint64_t EntryRIP,
-    uint32_t& OutGuestOpcodes) noexcept {
+    uint32_t& OutGuestOpcodes, bool& Relative) noexcept {
   std::optional<uint64_t> ExitRIP;
   for (auto [CodeNode, IROp] : IR.GetCode(BlockNode)) {
     if (!IROp) return std::nullopt;
@@ -360,8 +360,10 @@ struct BlockEntry { FEXCore::IR::Ref Node; uint32_t ID; };
       if (E->PatchSiteAddress != 0 || E->PatchSiteSize != 0 ||
           !E->CallReturnAddress.IsInvalid() || !E->CallReturnBlock.IsInvalid() ||
           E->Hint != FEXCore::IR::BranchHint::None) return std::nullopt;
-      const auto T = TryResolveConst(IR, E->NewRIP, EntryRIP);
+      const auto T = ResolveLiteral(IR, E->NewRIP, EntryRIP);
       if (!T || !IsCanonicalRIP(T->Value)) return std::nullopt;
+      Relative = T->IsEntrypointOffset &&
+                 IR.GetOp<FEXCore::IR::IROp_Header>(E->NewRIP)->Size == FEXCore::IR::OpSize::i64Bit;
       ExitRIP = T->Value;
       continue;
     }
@@ -451,6 +453,19 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   if (Input.HasTrapFlag) {
     return Reject(Input.EntryRIP, "trap_flag_active");
   }
+
+  // Keep relocation evidence out of the wire format. Track literal provenance
+  // before arithmetic folding, including inline literals and narrow extracts.
+  // A location-dependent body is never eligible for header-only relocation.
+  bool BodyUsesEntry = false;
+  uint8_t HeaderRelocations = 0;
+  const auto TryResolveConst = [&BodyUsesEntry](const FEXCore::IR::IRListView& View,
+                                               FEXCore::IR::OrderedNodeWrapper Node,
+                                               uint64_t PC) noexcept {
+    const auto Literal = ResolveLiteral(View, Node, PC);
+    if (Literal && Literal->IsEntrypointOffset) BodyUsesEntry = true;
+    return Literal;
+  };
 
   BlockEntry Blocks[3]{};
   size_t BlockCount = 0u;
@@ -3279,11 +3294,13 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (!TN || !FN || *TN == Blocks[0].Node || *FN == Blocks[0].Node) {
         return Reject(Input.EntryRIP, "condjump_bad_target", "CondJump");
       }
-      const auto TR = TryParseExitStubBlock(IR, *TN, Input.EntryRIP, GuestInsns);
-      const auto FR = TryParseExitStubBlock(IR, *FN, Input.EntryRIP, GuestInsns);
+      bool TakenRelative = false, FallthroughRelative = false;
+      const auto TR = TryParseExitStubBlock(IR, *TN, Input.EntryRIP, GuestInsns, TakenRelative);
+      const auto FR = TryParseExitStubBlock(IR, *FN, Input.EntryRIP, GuestInsns, FallthroughRelative);
       if (!TR || !FR) return Reject(Input.EntryRIP, "condjump_non_stub_target", "CondJump");
       TermKind = static_cast<uint8_t>(Cir3TermKind::DirectJcc);
       CondKind = *Jcc;
+      if (TakenRelative && FallthroughRelative) HeaderRelocations = 7u;
       TakenRIP = *TR;
       FallthroughRIP = *FR;
       SawTerm = true;
@@ -3412,6 +3429,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         if (!TailOk) return Reject(Input.EntryRIP, "unsupported_ret_exit", "ExitFunction");
         if (PendingStoreRip) return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
         DropRecordIndices(Records, DropIdxs, DropCount);
+        HeaderRelocations = 1u;
         TermKind = static_cast<uint8_t>(Cir3TermKind::Ret);
         FallthroughRIP = 0u;
         TakenRIP = 0u;
@@ -3422,8 +3440,12 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (E->Hint != FEXCore::IR::BranchHint::None) {
         return Reject(Input.EntryRIP, "unsupported_exit_hint", "ExitFunction");
       }
-      const auto Target = TryResolveConst(IR, E->NewRIP, Input.EntryRIP);
+      const auto Target = ResolveLiteral(IR, E->NewRIP, Input.EntryRIP);
       if (!Target) return Reject(Input.EntryRIP, "indirect_exit_unsupported", "ExitFunction");
+      if (Target->IsEntrypointOffset &&
+          IR.GetOp<FEXCore::IR::IROp_Header>(E->NewRIP)->Size == FEXCore::IR::OpSize::i64Bit) {
+        HeaderRelocations = 5u;
+      }
       if (!IsCanonicalRIP(Target->Value)) return Reject(Input.EntryRIP, "non_canonical_exit_rip", "ExitFunction");
       if (PendingStoreRip) {
         if (*PendingStoreRip != Target->Value) return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
@@ -3480,6 +3502,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   Out.TermKind = TermKind;
   Out.CondKind = CondKind;
   Out.GuestInsns = static_cast<uint16_t>(EffInsns);
+  Out.HeaderRelocations = BodyUsesEntry ? 0u : HeaderRelocations;
   Out.RecordCount = RecCount;
   Out.Cir3Bytes.assign(Cir3StackBuf, Cir3StackBuf + TotalBytes);
   return Out;

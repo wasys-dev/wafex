@@ -175,6 +175,9 @@ struct ColdIR2BExportResult {
   std::vector<uint8_t> Cir3Bytes;
   std::string RejectReason;
   std::string RejectOpName;
+  // Pre-RA only, zero if any location dependence lacks a header fixup.
+  // Bits 0, 1, 2 correspond to the entry, fallthrough and taken RIP.
+  uint8_t HeaderRelocations = 0;
 };
 
 // Export a single-page, read-only CIR2b ("CIR3") region extending CIR2a with

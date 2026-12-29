@@ -53,6 +53,7 @@ struct IRPassTelemetry {
   uint32_t RARunCount {0};
   uint32_t VerifiedSnapshotReads {0};
   uint32_t VerifiedMarkerCount {0};
+  uint8_t ColdHeaderRelocations {0};
 };
 
 class ColdFrontendReuseCache;

@@ -1701,7 +1701,8 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     PreRACir3ModeOptions Opts {};
     std::string RejectReason;
     std::string RejectOpName;
-  } BuiltinCtx {Impl_->PreRACir3Mode, {}, {}};
+    uint8_t HeaderRelocations {0};
+  } BuiltinCtx {Impl_->PreRACir3Mode, {}, {}, 0};
 
   struct AutoProbeGuard {
     GuestIRCompiler::Impl* ImplPtr {nullptr};
@@ -1730,6 +1731,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       In.HasTrapFlag = C->Opts.HasTrapFlag;
       auto Exp = Wafex::ColdIR::ExportPreRAToCIR3(PreRAView, In);
       if (Exp.Success && !Exp.Cir3Bytes.empty()) {
+        C->HeaderRelocations = Exp.HeaderRelocations;
         return {true, std::move(Exp.Cir3Bytes)};
       }
       C->RejectReason = std::move(Exp.RejectReason);
@@ -1865,6 +1867,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       Result.PreRARejectOpName = std::move(BuiltinCtx.RejectOpName);
     }
     if (Result.Telemetry.ShortCircuitedBeforeRA) {
+      Result.Telemetry.ColdHeaderRelocations = BuiltinCtx.HeaderRelocations;
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
       if (auto* Dest = snapshot_cold_destination(); Dest != nullptr) {
         *Dest = PreRAPayload;
