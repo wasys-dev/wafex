@@ -343,25 +343,50 @@ static inline void wafex_cir_record_trace(struct WafexCirSidecar *sc,
 }
 
 static inline uint16_t wafex_cir_rd16(const uint8_t *p) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    uint16_t v;
+    __builtin_memcpy(&v, p, 2u);
+    return v;
+#else
     return (uint16_t)(((uint16_t)p[0]) | ((uint16_t)p[1] << 8));
+#endif
 }
 static inline uint32_t wafex_cir_rd32(const uint8_t *p) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    uint32_t v;
+    __builtin_memcpy(&v, p, 4u);
+    return v;
+#else
     return ((uint32_t)p[0]) | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+#endif
 }
 static inline uint64_t wafex_cir_rd64(const uint8_t *p) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    uint64_t v;
+    __builtin_memcpy(&v, p, 8u);
+    return v;
+#else
     return ((uint64_t)p[0]) | ((uint64_t)p[1] << 8) |
            ((uint64_t)p[2] << 16) | ((uint64_t)p[3] << 24) |
            ((uint64_t)p[4] << 32) | ((uint64_t)p[5] << 40) |
            ((uint64_t)p[6] << 48) | ((uint64_t)p[7] << 56);
+#endif
 }
 static inline void wafex_cir_wr32(uint8_t *p, uint32_t v) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    __builtin_memcpy(p, &v, 4u);
+#else
     p[0] = (uint8_t)(v & 0xffu);
     p[1] = (uint8_t)((v >> 8) & 0xffu);
     p[2] = (uint8_t)((v >> 16) & 0xffu);
     p[3] = (uint8_t)((v >> 24) & 0xffu);
+#endif
 }
 static inline void wafex_cir_wr64(uint8_t *p, uint64_t v) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    __builtin_memcpy(p, &v, 8u);
+#else
     p[0] = (uint8_t)(v & 0xffu);
     p[1] = (uint8_t)((v >> 8) & 0xffu);
     p[2] = (uint8_t)((v >> 16) & 0xffu);
@@ -370,12 +395,11 @@ static inline void wafex_cir_wr64(uint8_t *p, uint64_t v) {
     p[5] = (uint8_t)((v >> 40) & 0xffu);
     p[6] = (uint8_t)((v >> 48) & 0xffu);
     p[7] = (uint8_t)((v >> 56) & 0xffu);
+#endif
 }
 
 static inline uint32_t wafex_cir_pop8(uint8_t x) {
-    uint32_t n = 0u;
-    while (x) { n += (uint32_t)(x & 1u); x = (uint8_t)(x >> 1); }
-    return n;
+    return (uint32_t)__builtin_popcount((unsigned)x);
 }
 
 static inline uint64_t wafex_cir_mix64(uint64_t x) {
@@ -1898,7 +1922,9 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
             const uint64_t tr_b_pc = run->pc;
             const uint64_t tr_b_budget = run->budget;
             const uint64_t tr_b_retired = run->retired;
-            wafex_cir_wr64(frame + SnapshotRip, cres.next_rip);
+            if (sc->auth.exec_fn) {
+                wafex_cir_wr64(frame + SnapshotRip, cres.next_rip);
+            }
             if (defer_run_sync) {
                 run->pc = cres.next_rip;
             } else {
