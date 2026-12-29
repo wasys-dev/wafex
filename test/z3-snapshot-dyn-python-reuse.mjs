@@ -720,6 +720,68 @@ console.log(`[PASS] Z3 W501 SnapshotDynPythonHasPage2Reuse: modules=${JSON.strin
     new DataView(wPoolRef.buffer).setUint32(e0Off + 124, wPoolCount + 1, true);
     negPassed.push(checkRejectWire('bad_pool_ref', reSignTplWire(wPoolRef)));
   }
+  // 8b. Bad pool header count (v2, re-signed) -> rej=24
+  if (wVer === 2) {
+    const wPoolHdr = Uint8Array.from(tplWire);
+    new DataView(wPoolHdr.buffer).setUint32(40, 0x10001, true);
+    negPassed.push(checkRejectWire('bad_pool_hdr', reSignTplWire(wPoolHdr)));
+    // Z3 W502o: Re-encode exported v2 wire back to legacy Z3TPL001 v1 and verify full backward-compat import!
+    const poolSlices = [];
+    let pOff = 44;
+    for (let p = 0; p < wPoolCount; ++p) {
+      const pl = e0Dv.getUint32(pOff, true);
+      poolSlices.push(tplWire.subarray(pOff + 4, pOff + 4 + pl));
+      pOff += 4 + pl;
+    }
+    const v1Parts = [Uint8Array.from(tplWire.subarray(0, 40))];
+    new DataView(v1Parts[0].buffer).setUint32(8, 1, true); // ver=1
+    let cur = pOff;
+    for (let i = 0; i < wCnt; ++i) {
+      const p1L = e0Dv.getUint32(cur + 72, true);
+      const p2L = e0Dv.getUint32(cur + 76, true);
+      const wL = e0Dv.getUint32(cur + 80, true);
+      const rC = e0Dv.getUint32(cur + 84, true);
+      const mC = e0Dv.getUint32(cur + 88, true);
+      v1Parts.push(tplWire.subarray(cur, cur + 124));
+      let rCur = cur + 124;
+      const p1Id = e0Dv.getUint32(rCur, true), p1Off = e0Dv.getUint32(rCur + 4, true); rCur += 8;
+      v1Parts.push(poolSlices[p1Id].subarray(p1Off, p1Off + p1L));
+      if (p2L > 0) {
+        const p2Id = e0Dv.getUint32(rCur, true), p2Off = e0Dv.getUint32(rCur + 4, true); rCur += 8;
+        v1Parts.push(poolSlices[p2Id].subarray(p2Off, p2Off + p2L));
+      }
+      const tailLen = wL + rC * 12 + mC * 4;
+      v1Parts.push(tplWire.subarray(rCur, rCur + tailLen));
+      cur = rCur + tailLen;
+    }
+    const v1Total = v1Parts.reduce((s, a) => s + a.length, 0);
+    const v1Wire = new Uint8Array(v1Total);
+    let dst = 0;
+    for (const part of v1Parts) { v1Wire.set(part, dst); dst += part.length; }
+    reSignTplWire(v1Wire);
+    const v1c = makeCompiler(reuseMod);
+    v1c.ctrl(0, 1n, 4096); v1c.ctrl(2, 0n, 0); v1c.ctrl(10, 0n, 1); v1c.ctrl(11, 0n, 1 | 2 | 4);
+    assert(v1c.importTplWire(v1Wire), `v1 compat import failed (rej=${v1c.stat(30)})`);
+    const v1Biases = new Map();
+    for (const ms of modSpecs) v1Biases.set(ms.label, freshBias());
+    for (let i = 0; i < allFuncs.length; ++i) {
+      const f = allFuncs[i];
+      const bias = v1Biases.get(f.label);
+      v1c.compileSlice(bias + BigInt(f.vaddr), f.slice, reqFlags, reqP2 => {
+        const p2Vaddr = Number(reqP2 - bias);
+        if (p2Vaddr >= f.seg.pVaddr && p2Vaddr < f.seg.pVaddr + f.seg.pFilesz) {
+          const off = f.seg.pOffset + (p2Vaddr - f.seg.pVaddr);
+          return f.buf.subarray(off, off + Math.min(4096, f.seg.pFilesz - (p2Vaddr - f.seg.pVaddr)));
+        }
+        return null;
+      }, null, i, null);
+    }
+    const v1St = v1c.getStats();
+    assert(v1St.imported === tplCold.d.tpl_recorded && v1St.tpl_hits === tplCold.d.tpl_recorded &&
+      v1St.tpl_verify_exact === v1St.tpl_hits && v1St.tpl_verify_mismatch === 0,
+      `v1 compat verify failed: imp=${v1St.imported} hits=${v1St.tpl_hits} vex=${v1St.tpl_verify_exact} mis=${v1St.tpl_verify_mismatch}`);
+    console.log(`[PASS] Z3 W502o V1CompatRoundTrip: v1_bytes=${v1Wire.length} v2_bytes=${tplWire.length} saved_pct=${(100 * (v1Wire.length - tplWire.length) / v1Wire.length).toFixed(1)} verify=${v1St.tpl_verify_exact}/${v1St.tpl_hits}`);
+  }
   // 9. Corrupt 10-byte reloc slot inside entry 0 (re-signed) if RCount > 0
   if (e0RCount > 0) {
     const r0ModOff = e0Dv.getUint32(e0WOff + e0WLen, true);

@@ -170,7 +170,19 @@ function makeCompiler(mod) {
     return o;
   }
 
-  return { ctrl, compileSlice, getStats, heapStats: () => ({ reservedMaps, reservedBytes }) };
+  function exportTplWire() {
+    const len = Number(ctrl(12));
+    if (len <= 0) return new Uint8Array(0);
+    return Uint8Array.from(u8(ctrl(13), len));
+  }
+  function importTplWire(wire) {
+    const ptr = ctrl(14, 0n, wire.length);
+    if (ptr === 0n) return false;
+    u8(ptr, wire.length).set(wire);
+    return ctrl(15) === 1n;
+  }
+
+  return { ctrl, compileSlice, getStats, exportTplWire, importTplWire, heapStats: () => ({ reservedMaps, reservedBytes }) };
 }
 
 function parseExecSegments(elfPath) {
@@ -324,7 +336,7 @@ function runPass(label, { useReuse, baseFlags, verify, read = true, write = true
   console.log(`[Z3-W502-DIAG] label=${label} wall_ms=${wallMs} compiled=${compiled} traps=${traps} marker_mismatches=${markerMismatches} dup_marker_leaks=${dupMarkerLeaks} verify_vs_ref_diffs=${verifyVsRefDiffs} maps=${hs.reservedMaps} map_bytes=${hs.reservedBytes} stats=${JSON.stringify(st)}`);
   if (firstTrap) console.log(`[Z3-W502-FIRST-TRAP] ${JSON.stringify(firstTrap)}`);
   if (firstMarker) console.log(`[Z3-W502-FIRST-MARKER] ${JSON.stringify(firstMarker)}`);
-  return { wallMs, traps, markerMismatches, dupMarkerLeaks, verifyVsRefDiffs, markerMap, st };
+  return { wallMs, traps, markerMismatches, dupMarkerLeaks, verifyVsRefDiffs, markerMap, st, c };
 }
 
 const offChurn32 = runPass('off_churn_mem32', { useReuse: false, baseFlags: BASE_FLAGS_MEM32, verify: false, cap: 4096, maxPerPass: allFuncs.length });
@@ -362,6 +374,53 @@ assert(onTplOnly32.st.tpl_evictions > 0, `expected tpl_only cap4096 churn evicti
 assert.equal(onTplOnly32.st.codegen_saved, onTplOnly32.st.tpl_hits, 'tpl_only codegen_saved must equal tpl_hits');
 assert.equal(onTplOnly8k.traps, 0, `on_template_only_mem32_cap8192 trapped ${onTplOnly8k.traps} times!`);
 assert(onTplOnly8k.st.tpl_hits > 0 && onTplOnly8k.st.tpl_p2_peeks > 0 && onTplOnly8k.st.codegen_saved === onTplOnly8k.st.tpl_hits, 'tpl_only_8k must save codegen per hit and skip status-5 decodes via P2-peek');
+// Z3 W502o: Full 7,039-template / 10-ELF cross-instance Z3TPL001 v2 export/import stress + verify
+{
+  const te0 = performance.now();
+  const wire8k = onTplOnly8k.c.exportTplWire();
+  const exp8kMs = performance.now() - te0;
+  assert(wire8k.length > 40, `expected non-empty 8k wire, got ${wire8k.length}`);
+  const w8Dv = new DataView(wire8k.buffer, wire8k.byteOffset, wire8k.byteLength);
+  const w8Ver = w8Dv.getUint32(8, true);
+  const w8Cnt = w8Dv.getUint32(12, true);
+  const w8Pool = w8Ver === 2 ? w8Dv.getUint32(40, true) : 0;
+  const xi = makeCompiler(reuseMod);
+  xi.ctrl(0, 1n, 8192);
+  xi.ctrl(2, 0n, 0);
+  xi.ctrl(10, 0n, 1);
+  xi.ctrl(11, 0n, 1 | 2 | 4); // enable + byte-exact verify + template_only
+  const ti0 = performance.now();
+  const imp8kOk = xi.importTplWire(wire8k);
+  const imp8kMs = performance.now() - ti0;
+  assert(imp8kOk, `xinst_8k import failed (rej=${xi.getStats().tpl_imp_rej})`);
+  const verifyWork = [...synthFuncs, ...allFuncs.slice(0, 600)];
+  const xBiases = new Map();
+  let xNext = 0x7fff30000000n;
+  for (const p of elfSet) { xBiases.set(p, xNext); xNext += 0x01000000n; }
+  for (const sf of synthFuncs) { xBiases.set(sf.label, xNext); xNext += 0x01000000n; }
+  let xTraps = 0;
+  for (let i = 0; i < verifyWork.length; ++i) {
+    const f = verifyWork[i];
+    const bias = xBiases.get(f.label);
+    const pc = bias + BigInt(f.vaddr);
+    try {
+      xi.compileSlice(pc, f.slice, BASE_FLAGS_MEM32 | REUSE_FLAG, f.synth ? null : (reqP2 => {
+        const p2Vaddr = Number(reqP2 - bias);
+        if (p2Vaddr >= f.seg.pVaddr && p2Vaddr < f.seg.pVaddr + f.seg.pFilesz) {
+          const off = f.seg.pOffset + (p2Vaddr - f.seg.pVaddr);
+          return f.buf.subarray(off, off + Math.min(4096, f.seg.pFilesz - (p2Vaddr - f.seg.pVaddr)));
+        }
+        return null;
+      }));
+    } catch { ++xTraps; }
+  }
+  const xSt = xi.getStats();
+  assert.equal(xTraps, 0, 'xinst_8k trapped');
+  assert.equal(xSt.imported, onTplOnly8k.st.tpl_live_count, 'xinst_8k imported != live_count');
+  assert(xSt.tpl_hits > 0 && xSt.tpl_verify_exact === xSt.tpl_hits && xSt.tpl_verify_mismatch === 0,
+    `xinst_8k verify mismatch: hits=${xSt.tpl_hits} exact=${xSt.tpl_verify_exact} mis=${xSt.tpl_verify_mismatch}`);
+  console.log(`[PASS] Z3 W502o XInst8kStress: ver=${w8Ver} entries=${w8Cnt} pool=${w8Pool} live_bytes=${onTplOnly8k.st.tpl_live_bytes} wire_bytes=${wire8k.length} exp_ms=${exp8kMs.toFixed(1)} imp_ms=${imp8kMs.toFixed(1)} hits=${xSt.tpl_hits} peeks=${xSt.tpl_p2_peeks} verify=${xSt.tpl_verify_exact}/${xSt.tpl_hits} traps=0`);
+}
 assert.equal(verTpl32.traps, 0, 'verify_template_mem32 trapped');
 assert(verTpl32.st.tpl_hits > 0, `expected verify_template_mem32 tpl_hits > 0, got ${verTpl32.st.tpl_hits}`);
 assert.equal(verTpl32.st.tpl_verify_mismatch, 0, `verify_template_mem32 byte mismatch: ${verTpl32.st.tpl_verify_mismatch}`);
