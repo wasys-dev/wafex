@@ -20414,7 +20414,30 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       HasSSEFloatFastPathOp && Context.HasHoistedDefaultMxcsr && !CheckTF &&
       Context.FastMem != nullptr && !(Context.SystemImports && Context.SystemImports->NativeFloatMath);
     // Z2 W561: kSpanInvOpFlags hoisted above the BlockIndex loop.
-    for (size_t Idx = 0; Idx < BlockOps.size(); ++Idx) {
+    // Z2 W574: Hoist loop-invariant fast-path flags/sizes out of the hot op_loop
+    // and defer IsKnownZeroExt32Wrapper to the non-constant OP_STOREREGISTER branch.
+    const bool BlockFastOpOk =
+      !DeferredTail && !DeferredCondTail && !DeferredReturnFlags && !ColdRetTail && !DirectJumpTable;
+    const bool BlockFastStoreOk =
+      !HasDeferredSyscallR11 && !(Context.HasMruPageCache || Context.HasHoistedStackPage) &&
+      !ActiveMruPlan.has_value();
+    const size_t OpLoopDeadSkipSz = DeadFlagSkip.size();
+    const size_t OpLoopLiveAfterSz = LiveAfterGpr.size();
+    const size_t BlockMruLoadIdx =
+      (ActiveMruPlan.has_value() && BlockIndex == ActiveMruPlan->LoadBlock)
+        ? ActiveMruPlan->LoadIdx
+        : ((ActiveMruPlan.has_value() && ActiveMruPlan->IsSplit && BlockIndex == ActiveMruPlan->LastBlock)
+             ? ActiveMruPlan->B1LoadIdx
+             : std::numeric_limits<size_t>::max());
+    const bool BlockFastExitRipOk =
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+      ((SystemImports.DirectFlatGuestMemory || memory_snapshot()) && !CheckTF);
+#else
+      (SystemImports.DirectFlatGuestMemory && !CheckTF);
+#endif
+    const bool BlockHasMruPlan = ActiveMruPlan.has_value();
+    const size_t BlockOpsSz = BlockOps.size();
+    for (size_t Idx = 0; Idx < BlockOpsSz; ++Idx) {
       const auto [CodeNode, IROp] = BlockOps[Idx];
       // Z2 W553: Skip the 5 pure no-op markers unconditionally in 1 L1 load
       // (covers DeferredTail/CondTail/ColdRet/DirectJT/float blocks too).
@@ -20427,10 +20450,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       // Z2 W529: Real-ELF64 op_loop sub-profile showed 63.8% of visited ops are
       // `other` markers/inline constants. Fast-path guest-opcode RIP updates
       // and constants directly without entering EmitBlockOp.
-      if (!Context.SawTerminator && Context.SkipStackPushUntil == nullptr &&
-          Context.SkipStackPopOps == 0 && !DeferredTail && !DeferredCondTail &&
-          !DeferredReturnFlags && !ColdRetTail &&
-          !DirectJumpTable && CoalescedNTCount <= 1 &&
+      if (BlockFastOpOk && !Context.SawTerminator && Context.SkipStackPushUntil == nullptr &&
+          Context.SkipStackPopOps == 0 && CoalescedNTCount <= 1 &&
           Context.VerifiedAlign16BaseKey == 0 && Context.FlushedF32XmmMask == 0) {
         switch (IROp->Op) {
         case IR::IROps::OP_GUESTOPCODE:
@@ -20452,10 +20473,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           break;
         case IR::IROps::OP_CONSTANT:
         case IR::IROps::OP_ENTRYPOINTOFFSET:
-          if (!(Idx < DeadFlagSkip.size() && DeadFlagSkip[Idx]) &&
-              !(ActiveMruPlan.has_value() &&
-                ((BlockIndex == ActiveMruPlan->LoadBlock && Idx == ActiveMruPlan->LoadIdx) ||
-                 (ActiveMruPlan->IsSplit && BlockIndex == ActiveMruPlan->LastBlock && Idx == ActiveMruPlan->B1LoadIdx)))) {
+          if (!(Idx < OpLoopDeadSkipSz && DeadFlagSkip[Idx]) && Idx != BlockMruLoadIdx) {
             const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
             const uint64_t Mask = BitWidth == 64 ? ~uint64_t {0} : ((uint64_t {1} << BitWidth) - 1);
             const IR::PhysicalRegister DestReg(CodeNode);
@@ -20490,18 +20508,18 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
           break;
         case IR::IROps::OP_STOREREGISTER:
-          if (!Context.PendingGuestRIP && !HasDeferredSyscallR11 &&
-              !(Context.HasMruPageCache || Context.HasHoistedStackPage) &&
-              !ActiveMruPlan.has_value() && !(Idx < DeadFlagSkip.size() && DeadFlagSkip[Idx]) &&
+          if (BlockFastStoreOk && !Context.PendingGuestRIP &&
+              !(Idx < OpLoopDeadSkipSz && DeadFlagSkip[Idx]) &&
               IR::PhysicalRegister(CodeNode).AsRegClass() != IR::RegClass::FPRFixed
 #if defined(WAFEX_SNAPSHOT_COMPILER)
               && !PendingMaskedLoadDstLocal.has_value()
 #endif
           ) {
             const auto* Store = IR.GetOp<IR::IROp_StoreRegister>(CodeNode);
-            const uint32_t SrcMask = CheckTF ? 0u : TempGPRMaskForWrapper(IR, Store->Value);
+            const auto ValueWrapper = Store->Value;
+            const uint32_t SrcMask = CheckTF ? 0u : TempGPRMaskForWrapper(IR, ValueWrapper);
             Context.CurrentStoreValueDeadAfterOp =
-              SrcMask != 0u && Idx < LiveAfterGpr.size() &&
+              SrcMask != 0u && Idx < OpLoopLiveAfterSz &&
               (LiveAfterGpr[Idx] & SrcMask) == 0u;
             Context.Op_StoreRegister(CodeNode, IROp);
             Context.CurrentStoreValueDeadAfterOp = false;
@@ -20509,11 +20527,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             const uint64_t Mask = BitWidth == 64 ? ~uint64_t {0} : ((uint64_t {1} << BitWidth) - 1);
             const IR::PhysicalRegister DestReg(CodeNode);
             uint64_t Val = 0;
-            const auto ValueWrapper = Store->Value;
-            const bool SrcZExt32 = (IROp->Size == IR::OpSize::i32Bit) || Context.IsKnownZeroExt32Wrapper(ValueWrapper);
             if (Context.TryResolveConstantValue(ValueWrapper, Val)) {
               Context.SetKnownGPRConstant(DestReg, Val & Mask);
             } else {
+              const bool SrcZExt32 =
+                (IROp->Size == IR::OpSize::i32Bit) || Context.IsKnownZeroExt32Wrapper(ValueWrapper);
               const auto BasePage = Context.TryResolveReadOnlyBasePage(ValueWrapper);
               Context.SetKnownGPRConstant(DestReg, std::nullopt);
               Context.SetKnownReadOnlyBasePage(DestReg, BasePage);
@@ -20543,14 +20561,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
           break;
         case IR::IROps::OP_EXITFUNCTION:
-          if (!ActiveMruPlan.has_value() && !(Idx < DeadFlagSkip.size() && DeadFlagSkip[Idx]) &&
-              (!Context.PendingGuestRIP ||
-#if defined(WAFEX_SNAPSHOT_COMPILER)
-               ((SystemImports.DirectFlatGuestMemory || memory_snapshot()) && !CheckTF)
-#else
-               (SystemImports.DirectFlatGuestMemory && !CheckTF)
-#endif
-              )) {
+          if (!BlockHasMruPlan && !(Idx < OpLoopDeadSkipSz && DeadFlagSkip[Idx]) &&
+              (!Context.PendingGuestRIP || BlockFastExitRipOk)) {
             Context.Op_ExitFunction(CodeNode, IROp);
             if (Context.VerifiedSpanValid) {
               Context.VerifiedSpanValid = false;

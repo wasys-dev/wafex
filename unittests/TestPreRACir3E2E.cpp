@@ -1540,6 +1540,11 @@ int main() {
           Sb.FinalizeMs, 100.0 * Sb.FinalizeMs / std::max(Sb.TotalMs, 0.01),
           Sb.BlkHdrMs, Sb.OpLoopMs, Sb.EpilogueMs, Sb.HelpersMs, Sb.FinishMs);
       std::printf(
+          "[PASS] Z2 W574 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=op_loop_hoist_and_store_zext op_loop_ms=%.2f ir_emit_ms=%.2f\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.OpLoopMs, Sb.IrEmitMs);
+      std::printf(
           "[PASS] Z2 W573 Opt: funcs=%zu byte_exact=%zu/%zu "
           "target=deadflag_hoist_deferred deadflag_rmw_ms=%.2f ir_blkpre_ms=%.2f z3_w487_folded=1\n",
           Ok276, Exact276, Funcs.size(),
