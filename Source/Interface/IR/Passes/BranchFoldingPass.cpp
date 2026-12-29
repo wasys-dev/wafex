@@ -13,6 +13,7 @@
 namespace FEXCore::CPU::Wasm64 {
 namespace {
 thread_local bool PreserveGuestBoundaryFlags = false;
+thread_local std::vector<IR::Ref> Stage2FlagLivenessNodes;
 static_assert(sizeof(IR::IROp_Add) == sizeof(IR::IROp_AddWithFlags));
 static_assert(offsetof(IR::IROp_Add, Src1) == offsetof(IR::IROp_AddWithFlags, Src1));
 static_assert(offsetof(IR::IROp_Add, Src2) == offsetof(IR::IROp_AddWithFlags, Src2));
@@ -969,6 +970,110 @@ bool IsUnconditionalNZCVWriterOp(IR::IROps Op) {
 
 void SetPreserveGuestBoundaryFlags(bool Enabled) noexcept {
   PreserveGuestBoundaryFlags = Enabled;
+}
+
+namespace {
+bool IsStage2GuestMemoryWriter(IR::IROps Op) noexcept {
+  switch (Op) {
+  case IR::OP_STOREMEM:
+  case IR::OP_STOREMEMPAIR:
+  case IR::OP_STOREMEMTSO:
+  case IR::OP_VSTOREVECTORELEMENT:
+  case IR::OP_VSTORENONTEMPORAL:
+  case IR::OP_VSTORENONTEMPORALPAIR:
+  case IR::OP_VSTOREVECTORMASKED:
+  case IR::OP_MEMSET:
+  case IR::OP_MEMCPY:
+  case IR::OP_WASMREPMEMSET32:
+  case IR::OP_WASMREPMEMCPY32:
+  case IR::OP_PUSH:
+  case IR::OP_PUSHTWO:
+  case IR::OP_CACHELINEZERO:
+  case IR::OP_CACHELINECLEAR:
+  case IR::OP_CACHELINECLEAN:
+  case IR::OP_ATOMICSWAP:
+  case IR::OP_ATOMICFETCHADD:
+  case IR::OP_ATOMICFETCHSUB:
+  case IR::OP_ATOMICFETCHAND:
+  case IR::OP_ATOMICFETCHCLR:
+  case IR::OP_ATOMICFETCHOR:
+  case IR::OP_ATOMICFETCHXOR:
+  case IR::OP_ATOMICFETCHNEG:
+  case IR::OP_CAS:
+  case IR::OP_CASPAIR:
+  case IR::OP_RMWHANDLE:
+    return true;
+  default:
+    return false;
+  }
+}
+} // namespace
+
+void PrepareWasmStage2FlagLiveness(IR::IREmitter* IREmit) {
+  Stage2FlagLivenessNodes.clear();
+  if (!PreserveGuestBoundaryFlags || !IREmit) {
+    return;
+  }
+
+  auto CurrentIR = IREmit->ViewIR();
+  std::vector<IR::Ref> Boundaries;
+  for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
+    (void)BlockHeader;
+    bool SawGuestWriter = false;
+    for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
+      if (Header->Op == IR::OP_GUESTOPCODE) {
+        if (SawGuestWriter) {
+          Boundaries.push_back(Node);
+        }
+        SawGuestWriter = false;
+        continue;
+      }
+
+      if (IsStage2GuestMemoryWriter(Header->Op)) {
+        SawGuestWriter = true;
+        continue;
+      }
+
+      if (SawGuestWriter &&
+          (Header->Op == IR::OP_JUMP || Header->Op == IR::OP_CONDJUMP ||
+           Header->Op == IR::OP_EXITFUNCTION || Header->Op == IR::OP_ENDBLOCK)) {
+        Boundaries.push_back(Node);
+        SawGuestWriter = false;
+      }
+    }
+  }
+  if (Boundaries.empty()) {
+    return;
+  }
+
+  const IR::Ref SavedWriteCursor = IREmit->GetWriteCursor();
+  for (IR::Ref Boundary : Boundaries) {
+    IREmit->SetWriteCursorBefore(Boundary);
+    auto AddFlagSink = [&](IR::Ref Value) {
+      // This temporary state write is an observable use for FEX's dead-flag
+      // analysis. The matching node is removed after that pass and before RA,
+      // so Stage 2 keeps no per-writer flag-store cost on its execution path.
+      const IR::Ref Sink = IREmit->_StoreContextGPR(
+          IR::OpSize::i64Bit, Value, offsetof(FEXCore::Core::CPUState, rip)).Node;
+      Stage2FlagLivenessNodes.push_back(Sink);
+      Stage2FlagLivenessNodes.push_back(Value);
+    };
+    AddFlagSink(IREmit->_LoadNZCV().Node);
+    AddFlagSink(IREmit->_LoadPF().Node);
+    AddFlagSink(IREmit->_LoadAF().Node);
+  }
+  IREmit->SetWriteCursor(SavedWriteCursor);
+}
+
+void RemoveWasmStage2FlagLiveness(IR::IREmitter* IREmit) {
+  if (!IREmit) {
+    Stage2FlagLivenessNodes.clear();
+    return;
+  }
+  for (IR::Ref Node : Stage2FlagLivenessNodes) {
+    IREmit->Remove(Node);
+  }
+  Stage2FlagLivenessNodes.clear();
 }
 
 void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {

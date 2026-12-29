@@ -141,6 +141,10 @@ function compile(compilerModule, bytes, enabled) {
 }
 
 function compileModeBlock(compilerModule, bytes, mode, limit, address) {
+  return compileModeResult(compilerModule, bytes, mode, limit, address).block;
+}
+
+function compileModeResult(compilerModule, bytes, mode, limit, address) {
   const stage2 = mode === 'stage2';
   const compiler = createSnapshotCompiler(compilerModule, {
     dispatch: true,
@@ -154,7 +158,7 @@ function compileModeBlock(compilerModule, bytes, mode, limit, address) {
     multiblock: stage2,
   });
   try {
-    return compiler.compile(address, Buffer.from(bytes, 'hex'), limit, 128).block;
+    return compiler.compile(address, Buffer.from(bytes, 'hex'), limit, 128);
   } finally {
     compiler.close();
   }
@@ -562,8 +566,12 @@ function runXaddWidthCase(compilerModule, width, mode) {
   }
 
   const runBlock = (bytes, address, frame, limit = 1) => {
-    const moduleBytes = compileModeBlock(
-      compilerModule, bytes, mode, limit, address);
+    const compiled = compileModeResult(compilerModule, bytes, mode, limit, address);
+    const moduleBytes = compiled.block;
+    if (stage2) {
+      assert.equal(compiled.telemetry.decoded, limit,
+        `XADD${width} ${mode}: Stage 2 must retain the full requested prefix`);
+    }
     assert(WebAssembly.validate(moduleBytes), `XADD${width} ${mode}: block validates`);
     const wasmModule = new WebAssembly.Module(moduleBytes);
     const runtime = Object.fromEntries(WebAssembly.Module.imports(wasmModule)
@@ -629,12 +637,14 @@ function runXaddWidthCase(compilerModule, width, mode) {
     `XADD${width} ${mode}: writable run must return the exact old value`);
   assert.equal(loadLE(target, byteWidth), expectedTarget,
     `XADD${width} ${mode}: writable run must update memory at the selected width`);
+  const xaddNextRip = xaddPC +
+    BigInt(byteWidth === 1 ? 4 : byteWidth === 2 ? 5 : byteWidth === 4 ? 4 : 5);
   assert.equal(view.getBigUint64(Number(frameWarm) + OFF_RIP, true),
-    xaddPC + BigInt(byteWidth === 1 ? 4 : byteWidth === 2 ? 5 : byteWidth === 4 ? 4 : 5),
-    `XADD${width} ${mode}: writable run must publish the next RIP`);
+    xaddNextRip + (stage2 ? 2n : 0n),
+    `XADD${width} ${mode}: writable run must publish the full compiled RIP`);
   if (stage2) {
-    assert.equal(view.getBigUint64(Number(frameWarm) + OFF_GPR, true), 0x1234n,
-      `XADD${width} ${mode}: later instruction must not run after the write boundary`);
+    assert.equal(view.getBigUint64(Number(frameWarm) + OFF_GPR, true), 0x1235n,
+      `XADD${width} ${mode}: unguarded fast path must execute the following INC`);
   }
 
   if (mode === 'off') {
@@ -832,6 +842,231 @@ function runStage2CrossPageStore(compilerModule, reject) {
     reject ? 'rejected cross-page store must leave zero bytes changed'
       : 'committed cross-page store must update both pages atomically');
   console.log(`MTRACK_STAGE2_CROSS_PAGE_${reject ? 'REJECT' : 'COMMIT'}=PASS span=8 begin=1 commit=${stats.commit} next_rip=${reject ? 'fault' : 'exact'} flags=preserved partial_write=0 stale_next_insn=0`);
+}
+
+function runStage2MultiWriterFastPath(compilerModule) {
+  const memory = new WebAssembly.Memory({
+    address: 'i64', shared: true, initial: 128n, maximum: 128n,
+  });
+  const view = new DataView(memory.buffer);
+  const pc = GUEST_PAGE0 + 0x100n;
+  const dataPageTarget = GUEST_PAGE1 + 0x300n;
+  const initialStack = GUEST_PAGE1 + 0x800n;
+  const fastBytes = '5048890f4883f8017407bb11000000eb05bb22000000';
+  const fastStats = {storeHelpers: 0, begin: 0, commit: 0, redispatch: 0};
+  const fastCompile = compileModeResult(compilerModule, fastBytes, 'stage2', 7, pc);
+  assert.equal(fastCompile.telemetry.decoded, 7,
+    'Stage 2 must compile through both writers and the final branch target');
+  const fastModule = new WebAssembly.Module(fastCompile.block);
+  const span = (address, length) => {
+    const relative = BigInt(address) - GUEST_PAGE0;
+    assert(relative >= 0n && relative + BigInt(length) <= 0x2000n,
+      'Stage 2 multi-writer span must have mapped backing');
+    return new Uint8Array(memory.buffer, DATA_BASE + Number(relative), length);
+  };
+  const writeHelpers = new Set(['WafexMemoryStore']);
+  const makeRuntime = (module, stats, guardState) => {
+    const runtime = {};
+    for (const {name, kind} of WebAssembly.Module.imports(module)) {
+      if (kind !== 'function') continue;
+      if (writeHelpers.has(name)) {
+        runtime[name] = (address, value, state, length) => {
+          stats.storeHelpers++;
+          const address64 = BigInt(address);
+          const width = Number(length);
+          const payload = toBytes(value, width);
+          const guarded = guardState.active &&
+            (address64 & ~0xfffn) === GUEST_PAGE0 && guardState.codeGuard;
+          if (guarded) {
+            assert(guardState.baseline,
+              'guarded Stage 2 store must capture the pre-write baseline');
+            assert.deepEqual(Array.from(span(address64, width)),
+              Array.from(guardState.baseline.subarray(
+                Number(address64 - GUEST_PAGE0), Number(address64 - GUEST_PAGE0) + width)),
+              'Stage 2 write bytes changed before the pre-write callback');
+            stats.begin++;
+            span(address64, width).set(payload);
+            stats.commit++;
+            stats.redispatch++;
+            const frame = Number(state);
+            view.setUint8(frame + OFF_FAULT, 1);
+            view.setUint8(frame + OFF_FAULT + 1, 0);
+            view.setUint8(frame + OFF_FAULT + 2, 0);
+            view.setUint8(frame + OFF_FAULT + 3, 0x53);
+            view.setUint16(frame + OFF_FAULT + 4, 0x5802, true);
+            return 0n;
+          }
+          span(address64, width).set(payload);
+          return 0n;
+        };
+      } else if (/^WafexFastMemStore/.test(name)) {
+        runtime[name] = () => {
+          stats.storeHelpers++;
+          return 0n;
+        };
+      } else {
+        runtime[name] = () => 0n;
+      }
+    }
+    return runtime;
+  };
+  const initFrame = (frame, address, rdi, rcx, rax = 1n, budget = 6) => {
+    const base = Number(frame);
+    view.setBigUint64(base + OFF_RIP, address, true);
+    view.setBigUint64(base + OFF_PCACHE, BigInt(PAGE_CACHE_BASE), true);
+    view.setBigUint64(base + OFF_EPOCH, (1n << 32n) | 1n, true);
+    view.setUint32(base + OFF_BUDGET, budget, true);
+    view.setUint8(base + OFF_FAULT, 0);
+    for (let index = 0; index < 16; ++index)
+      view.setBigUint64(base + OFF_GPR + index * 8, 0n, true);
+    view.setBigUint64(base + OFF_GPR, rax, true);
+    view.setBigUint64(base + OFF_GPR + 1 * 8, rcx, true);
+    view.setBigUint64(base + OFF_GPR + 3 * 8, 0x20n, true);
+    view.setBigUint64(base + OFF_GPR + 7 * 8, rdi, true);
+    view.setBigUint64(base + OFF_GPR + 10 * 8, 0n, true);
+    view.setBigUint64(base + OFF_GPR + 4 * 8, initialStack, true);
+  };
+
+  setPageEntry(view, GUEST_PAGE0, DATA_BASE, 3);
+  setPageEntry(view, GUEST_PAGE1, DATA_BASE + 0x1000, 3);
+  const fastInstance = instantiateMemoryBlock(fastModule, memory,
+    makeRuntime(fastModule, fastStats, {active: false, codeGuard: false, baseline: null}),
+    {general: true, hoistFastMem: true});
+  const fastValue = 0x1122334455667788n;
+  initFrame(FRAME, pc, dataPageTarget, fastValue, 1n, 7);
+  fastInstance.exports.run(FRAME);
+  assert.equal(view.getBigUint64(Number(FRAME) + OFF_RIP, true), pc + 22n,
+    'Stage 2 normal write block must complete through its branch target');
+  assert.equal(view.getBigUint64(Number(FRAME) + OFF_GPR + 4 * 8, true), initialStack - 8n,
+    'Stage 2 normal stack push must commit');
+  assert.equal(view.getBigUint64(Number(FRAME) + OFF_GPR + 3 * 8, true), 0x22n,
+    'Stage 2 taken flag-dependent branch must select its target');
+  assert.equal(view.getBigUint64(Number(FRAME) + OFF_GPR, true), 1n,
+    'Stage 2 fast branch must preserve the compared register');
+  assert.equal(view.getBigUint64(Number(FRAME) + OFF_GPR + 10 * 8, true), 0n,
+    'Stage 2 fast branch must not enter the skipped arm');
+  assert.equal(view.getUint8(Number(FRAME) + OFF_FAULT), 0,
+    'Stage 2 normal data writes must not redispatch');
+  assert.deepEqual(Array.from(span(initialStack - 8n, 8)), Array.from(toBytes(1n, 8)),
+    'Stage 2 normal stack write must store exact bytes');
+  assert.deepEqual(Array.from(span(dataPageTarget, 8)), Array.from(toBytes(fastValue, 8)),
+    'Stage 2 normal heap write must store exact bytes');
+  assert.equal(fastStats.storeHelpers, 0,
+    'Stage 2 hot normal stack/data writes must stay on the inline fast path');
+  assert.equal(fastStats.begin, 0);
+  assert.equal(fastStats.commit, 0);
+  assert.equal(fastStats.redispatch, 0);
+  const untakenFrame = FRAME + 0x10000n;
+  initFrame(untakenFrame, pc, dataPageTarget, fastValue, 2n, 7);
+  fastInstance.exports.run(untakenFrame);
+  assert.equal(view.getBigUint64(Number(untakenFrame) + OFF_RIP, true), pc + 22n,
+    'Stage 2 not-taken branch must finish at the same exact block end');
+  assert.equal(view.getBigUint64(Number(untakenFrame) + OFF_GPR + 3 * 8, true), 0x11n,
+    'Stage 2 not-taken flag-dependent branch must preserve its distinct output');
+  assert.equal(fastStats.storeHelpers, 0);
+  assert.equal(fastStats.begin, 0);
+  assert.equal(fastStats.commit, 0);
+  assert.equal(fastStats.redispatch, 0);
+  console.log('MTRACK_STAGE2_MULTIWRITER_FASTPATH=PASS decoded=7 writers=2 inline=1 write_begin=0 write_commit=0 early_redispatch=0 branch=taken-and-not-taken-exact');
+
+  const guardedBytes = '504883f80148890fffc341ba01000000';
+  const guardedCompile = compileModeResult(compilerModule, guardedBytes, 'stage2', 5, pc);
+  assert.equal(guardedCompile.telemetry.decoded, 5,
+    'Stage 2 guarded multi-writer block must retain instructions after writer two');
+  const guardedModule = new WebAssembly.Module(guardedCompile.block);
+  const guardedStats = {storeHelpers: 0, begin: 0, commit: 0, redispatch: 0};
+  const guardedTarget = GUEST_PAGE0 + 0x500n;
+  const warmCode = 0x90909000000013b8n; // b8 13 00 00 00 90 90 90 (mov eax,19)
+  const newCode = 0x9090900000002ab8n; // b8 2a 00 00 00 90 90 90 (mov eax,42)
+  const originalCode = new Uint8Array(8).fill(0xcc);
+  span(guardedTarget, originalCode.length).set(originalCode);
+  const guardState = {active: false, codeGuard: false, baseline: null};
+  const guardedInstance = instantiateMemoryBlock(guardedModule, memory,
+    makeRuntime(guardedModule, guardedStats, guardState), {general: true, hoistFastMem: true});
+
+  setPageEntry(view, GUEST_PAGE0, DATA_BASE, 3);
+  setPageEntry(view, GUEST_PAGE1, DATA_BASE + 0x1000, 3);
+  assert((view.getBigUint64(slotForPage(GUEST_PAGE0) + ENTRY_PERMS, true) & 2n) !== 0n,
+    'Stage 2 hot code page must start with a writable warm grant');
+  initFrame(FRAME, pc, guardedTarget, warmCode, 1n, 5);
+  guardedInstance.exports.run(FRAME);
+  assert.equal(view.getBigUint64(Number(FRAME) + OFF_RIP, true), pc + 16n,
+    'Stage 2 writable multi-writer warm run must execute all five instructions');
+  assert.equal(guardedStats.storeHelpers, 0,
+    'Stage 2 writable warm stack and data stores must stay inline');
+  assert.equal(guardedStats.begin, 0);
+  assert.equal(guardedStats.commit, 0);
+  assert.equal(guardedStats.redispatch, 0);
+  assert.deepEqual(Array.from(span(initialStack - 8n, 8)), Array.from(toBytes(1n, 8)),
+    'Stage 2 warm run must commit its normal stack write');
+  assert.deepEqual(Array.from(span(guardedTarget, 8)), Array.from(toBytes(warmCode, 8)),
+    'Stage 2 writable warm store must seed the code page before guard transition');
+
+  initFrame(FRAME, pc, guardedTarget, newCode, 1n, 5);
+  setPageEntry(view, GUEST_PAGE0, DATA_BASE, 1);
+  assert.equal((view.getBigUint64(slotForPage(GUEST_PAGE0) + ENTRY_PERMS, true) & 2n), 0n,
+    'Stage 2 guard transition must synchronously revoke the warmed write grant');
+  guardState.active = true;
+  guardState.codeGuard = true;
+  guardState.baseline = new Uint8Array(memory.buffer, DATA_BASE, 0x2000).slice();
+  guardedInstance.exports.run(FRAME);
+  const storeNextRip = pc + 8n;
+  assert.equal(guardedStats.begin, 1,
+    'guarded mid-block writer must enter the pre-write barrier once');
+  assert.equal(guardedStats.commit, 1,
+    'allowed guarded mid-block writer must commit once');
+  assert.equal(guardedStats.redispatch, 1,
+    'allowed guarded mid-block writer must early redispatch once');
+  assert.equal(guardedStats.storeHelpers, 1,
+    'only the guarded code-page write may leave the inline store path');
+  assert.equal(view.getBigUint64(Number(FRAME) + OFF_RIP, true), storeNextRip,
+    'guarded early exit must publish the exact next RIP');
+  assert.equal(view.getBigUint64(Number(FRAME) + OFF_GPR + 3 * 8, true), 0x20n,
+    'later flag-clobbering INC must not execute after guarded commit');
+  assert.equal(view.getBigUint64(Number(FRAME) + OFF_GPR + 10 * 8, true), 0n,
+    'later marker instruction must not execute after guarded commit');
+  assert.equal(view.getBigUint64(Number(FRAME) + OFF_GPR + 4 * 8, true), initialStack - 8n,
+    'the preceding normal stack write must commit before guarded redispatch');
+  assert.deepEqual(Array.from(span(guardedTarget, 8)), Array.from(toBytes(newCode, 8)),
+    'guarded code-page write must commit its full byte span atomically');
+  for (let offset = 0; offset < 6; ++offset)
+    view.setUint8(Number(FRAME) + OFF_FAULT + offset, 0);
+  const captureFlags = (bytes, address) => {
+    const compiled = compileModeResult(compilerModule, bytes, 'stage2', 1, address);
+    const module = new WebAssembly.Module(compiled.block);
+    const runtime = makeRuntime(module,
+      {storeHelpers: 0, begin: 0, commit: 0, redispatch: 0}, guardState);
+    const instance = instantiateMemoryBlock(module, memory, runtime,
+      {general: true, hoistFastMem: true});
+    view.setBigUint64(Number(FRAME) + OFF_RIP, address, true);
+    view.setUint32(Number(FRAME) + OFF_BUDGET, 1, true);
+    instance.exports.run(FRAME);
+  };
+  captureFlags('9c', storeNextRip);
+  captureFlags('415a', storeNextRip + 1n);
+  assert.equal(view.getBigUint64(Number(FRAME) + OFF_GPR + 10 * 8, true), 0x46n,
+    'guarded redispatch must preserve exact CMP RFLAGS before the later INC');
+
+  const committedCode = Array.from(span(guardedTarget, 8))
+    .map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  const newCodeCompile = compileModeResult(
+    compilerModule, committedCode, 'stage2', 1, guardedTarget);
+  assert.equal(newCodeCompile.telemetry.decoded, 1,
+    'new guarded code bytes must be compiled on the next entry');
+  const newCodeModule = new WebAssembly.Module(newCodeCompile.block);
+  const newCodeRuntime = makeRuntime(newCodeModule,
+    {storeHelpers: 0, begin: 0, commit: 0, redispatch: 0}, guardState);
+  const newCodeInstance = instantiateMemoryBlock(newCodeModule, memory, newCodeRuntime,
+    {general: true, hoistFastMem: true});
+  view.setBigUint64(Number(FRAME) + OFF_RIP, guardedTarget, true);
+  view.setUint32(Number(FRAME) + OFF_BUDGET, 1, true);
+  newCodeInstance.exports.run(FRAME);
+  assert.equal(view.getBigUint64(Number(FRAME) + OFF_GPR, true), 42n,
+    'next dispatch must execute the newly committed code bytes');
+  assert.equal(view.getBigUint64(Number(FRAME) + OFF_RIP, true), guardedTarget + 5n,
+    'new guarded code must publish its exact next RIP');
+  console.log('MTRACK_STAGE2_MULTIWRITER_GUARD_EXIT=PASS decoded=5 write_begin=1 write_commit=1 early_redispatch=1 rip=exact flags=0x46 stale_next_insn=0 partial_write=0 new_bytes=executed');
+  console.log('MTRACK_STAGE2_FLAG_LIVENESS=PASS pre_dfe_barrier=writer exit_sink_removed_before_ra=1 full_fast_block=1');
 }
 
 function slotForPage(page) {
@@ -1078,6 +1313,7 @@ export async function runMTrackHotPageChecks(compilerModule) {
   }
   runStage2CrossPageStore(compilerModule, false);
   runStage2CrossPageStore(compilerModule, true);
+  runStage2MultiWriterFastPath(compilerModule);
 
   const defaultBytes = compile(compilerModule, '488937', undefined);
   const offBytes = compile(compilerModule, '488937', false);

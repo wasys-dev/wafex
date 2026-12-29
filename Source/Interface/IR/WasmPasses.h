@@ -5,11 +5,14 @@
 
 namespace FEXCore::IR {
 class PassManager;
+class IREmitter;
 }
 
 namespace FEXCore::CPU::Wasm64 {
 void ConfigureWasmPasses(IR::PassManager &PassManager);
 void SetPreserveGuestBoundaryFlags(bool Enabled) noexcept;
+void PrepareWasmStage2FlagLiveness(IR::IREmitter *IREmit);
+void RemoveWasmStage2FlagLiveness(IR::IREmitter *IREmit);
 void NormalizeWasmVectors(IR::IREmitter *IREmit);
 void NormalizeWasmMemoryEffects(IR::IREmitter *IREmit);
 void NormalizeWasmX87ControlWords(IR::IREmitter *IREmit);
