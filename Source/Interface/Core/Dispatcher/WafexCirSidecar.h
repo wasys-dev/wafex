@@ -213,6 +213,15 @@ struct WafexCirSidecarStats {
     uint64_t chain_cross_page_hits;
     /* H3 W538: once-validated CIR3 fast-path executions (appended). */
     uint64_t preval_hits;
+    /* H3 W546: in-chain strict rebind & early-exit attribution (appended). */
+    uint64_t chain_rebind_hits;
+    uint64_t chain_exit_miss;
+    uint64_t chain_exit_promoted;
+    uint64_t chain_exit_stale_epoch;
+    uint64_t chain_exit_auth_fail;
+    uint64_t chain_exit_budget;
+    uint64_t chain_exit_max_steps;
+    uint64_t chain_exit_other;
 };
 
 /* Experimental per-guest-PC committed CIR3 measurement. Kept separate from
@@ -1477,6 +1486,24 @@ static inline void wafex_cir_sync_run_from_frame(const uint8_t *frame,
 /* WafexColdIR2BExecute declared solely in ColdIR2BExecute.h. */
 #endif
 
+static inline int wafex_cir_bytes_equal(const uint8_t *a,
+                                        const uint8_t *b,
+                                        uint32_t len) {
+    uint32_t i = 0u;
+    while (i + 8u <= len) {
+        uint64_t va = 0ULL, vb = 0ULL;
+        __builtin_memcpy(&va, a + i, 8u);
+        __builtin_memcpy(&vb, b + i, 8u);
+        if (va != vb) return 0;
+        i += 8u;
+    }
+    while (i < len) {
+        if (a[i] != b[i]) return 0;
+        ++i;
+    }
+    return 1;
+}
+
 /* Single-pass equivalent of TryExec's pre-PTE short-circuit predicates. */
 static inline enum WafexCirPreExecAuthRejectReason
 wafex_cir_preexec_auth_reject_reason(
@@ -1493,11 +1520,9 @@ wafex_cir_preexec_auth_reject_reason(
     if (rec->pfn0 == 0ULL) return WAFEX_CIR_PREEXEC_AUTH_REJECT_INVALID_PFN;
     if (!fetched_bytes) return WAFEX_CIR_PREEXEC_AUTH_REJECT_SNAPSHOT_MISSING;
     if (fetched_len < rec->guest_len) return WAFEX_CIR_PREEXEC_AUTH_REJECT_SNAPSHOT_SHORT;
-    if (rec->has_guest_bytes) {
-        for (uint32_t bi = 0u; bi < rec->guest_len; ++bi) {
-            if (fetched_bytes[bi] != rec->guest_bytes[bi])
-                return WAFEX_CIR_PREEXEC_AUTH_REJECT_GUEST_BYTES_CHANGED;
-        }
+    if (rec->has_guest_bytes &&
+        !wafex_cir_bytes_equal(fetched_bytes, rec->guest_bytes, rec->guest_len)) {
+        return WAFEX_CIR_PREEXEC_AUTH_REJECT_GUEST_BYTES_CHANGED;
     }
     return WAFEX_CIR_PREEXEC_AUTH_REJECT_NONE;
 }
@@ -1538,8 +1563,8 @@ static inline int wafex_cir_try_strict_rebind(
         !sc->auth.strict_rebind_allowed(sc->auth.ctx)) {
         return 0;
     }
-    for (uint32_t i = 0u; i < rec->guest_len; ++i) {
-        if (fetched_bytes[i] != rec->guest_bytes[i]) return 0;
+    if (!wafex_cir_bytes_equal(fetched_bytes, rec->guest_bytes, rec->guest_len)) {
+        return 0;
     }
 
     uint64_t coarse_before = 0ULL;
@@ -1574,6 +1599,76 @@ static inline int wafex_cir_try_strict_rebind(
     rec->code_gen = live_gen;
     rec->link_epoch = live_epoch;
     ++sc->stats.strict_rebind_successes;
+    return 1;
+}
+
+/* H3 W546: strict in-chain recovery for harmless precise-epoch changes
+ * (chain_mode >= 3 only). Enforces the exact same single-page, real-FEX CIR3,
+ * coarse_code_gen, single-vCPU, full live PTE/alias/byte authorize_exec_block,
+ * and post-auth epoch-stability checks as wafex_cir_try_strict_rebind(). */
+static inline int wafex_cir_try_strict_rebind_inchain(
+    struct WafexCirSidecar *sc,
+    struct WafexCirSidecarRecord *rec,
+    uint64_t pc,
+    uint64_t live_asid,
+    uint64_t live_gen,
+    uint64_t live_epoch,
+    uint64_t *out_pfn0) {
+    if (!sc || !rec || !sc->strict_rebind_enabled ||
+        !sc->auth.get_coarse_code_gen || !sc->auth.strict_rebind_allowed ||
+        !sc->auth.authorize_exec_block || !sc->auth.sync_and_get_epoch ||
+        sc->compile_window_open || sc->jit_busy ||
+        sc->force_jit_retry_valid || sc->pending_promote_valid ||
+        rec->promoted || !rec->valid || rec->source_kind != WAFEX_CIR_SRC_REAL_FEX_IR ||
+        rec->format != WAFEX_CIR_FMT_CIR3 || !rec->has_guest_bytes || rec->has_pfn1 ||
+        rec->asid != live_asid || rec->pc != pc || rec->pfn0 == 0ULL ||
+        rec->pfn1 != 0xffffffffffffffffULL ||
+        rec->guest_len == 0u || rec->guest_len > WAFEX_CIR_SIDECAR_GUEST_MAX ||
+        (uint64_t)(rec->guest_len - 1u) > UINT64_MAX - pc ||
+        ((pc & ~0xfffULL) != ((pc + (uint64_t)(rec->guest_len - 1u)) & ~0xfffULL)) ||
+        rec->blob_len < WAFEX_CIR_SIDECAR_MIN_BLOB ||
+        rec->blob_len > WAFEX_CIR_SIDECAR_BLOB_MAX ||
+        rec->blob[0] != 'C' || rec->blob[1] != 'I' ||
+        rec->blob[2] != 'R' || rec->blob[3] != '3' ||
+        wafex_cir_rd32(rec->blob + 4u) != rec->blob_len ||
+        wafex_cir_rd64(rec->blob + 8u) != rec->pc ||
+        wafex_cir_rd16(rec->blob + 34u) != rec->guest_insns ||
+        rec->guest_insns == 0u || rec->guest_insns > 64u ||
+        !sc->auth.strict_rebind_allowed(sc->auth.ctx)) {
+        return 0;
+    }
+
+    uint64_t coarse_before = 0ULL;
+    if (!sc->auth.get_coarse_code_gen(sc->auth.ctx, &coarse_before) ||
+        coarse_before != rec->coarse_code_gen) {
+        return 0;
+    }
+
+    uint64_t chk_pfn0 = 0ULL, chk_pfn1 = 0ULL;
+    if (!sc->auth.authorize_exec_block(
+            sc->auth.ctx, pc, rec->guest_len, rec->guest_bytes,
+            rec->pfn0, rec->pfn1, &chk_pfn0, &chk_pfn1) ||
+        chk_pfn0 != rec->pfn0 || chk_pfn1 != 0xffffffffffffffffULL) {
+        return 0;
+    }
+
+    uint64_t asid_after = 0ULL, gen_after = 0ULL, epoch_after = 0ULL;
+    uint64_t coarse_after = 0ULL;
+    if (sc->compile_window_open || sc->jit_busy ||
+        !sc->auth.strict_rebind_allowed(sc->auth.ctx) ||
+        !sc->auth.sync_and_get_epoch(sc->auth.ctx, &asid_after,
+                                     &gen_after, &epoch_after) ||
+        asid_after != live_asid || gen_after != live_gen ||
+        epoch_after != live_epoch ||
+        !sc->auth.get_coarse_code_gen(sc->auth.ctx, &coarse_after) ||
+        coarse_after != coarse_before || coarse_after != rec->coarse_code_gen) {
+        return 0;
+    }
+
+    rec->code_gen = live_gen;
+    rec->link_epoch = live_epoch;
+    ++sc->stats.strict_rebind_successes;
+    if (out_pfn0) *out_pfn0 = chk_pfn0;
     return 1;
 }
 
@@ -1862,13 +1957,16 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
     const uint64_t chain_page0 = run->pc & ~0xfffULL;
     const uint64_t chain_pfn0 = rec->pfn0;
     const uint32_t chain_mode = sc->chain_enabled;
-    const uint32_t chain_max = (chain_mode >= 2u) ? 256u : 32u;
-    uint64_t auth_pages_va[16];
-    uint64_t auth_pages_pfn[16];
-    auth_pages_va[0] = chain_page0;
-    auth_pages_pfn[0] = chain_pfn0;
+    const uint32_t chain_max = (chain_mode >= 3u) ? 512u : ((chain_mode >= 2u) ? 256u : 32u);
+    uint64_t auth_pages_va[32];
+    uint64_t auth_pages_pfn[32];
     uint32_t auth_pages_cnt = 1u;
-    uint32_t last_auth_idx = 0u;
+    if (chain_mode >= 2u) {
+        __builtin_memset(auth_pages_pfn, 0, sizeof(auth_pages_pfn));
+        const uint32_t aidx0 = (uint32_t)((chain_page0 >> 12) & 31u);
+        auth_pages_va[aidx0] = chain_page0;
+        auth_pages_pfn[aidx0] = chain_pfn0;
+    }
     uint32_t chain_steps = 0u;
     const int defer_run_sync = (chain_mode >= 3u);
 
@@ -1958,8 +2056,10 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
             }
             /* Independent opt-in measurement. This runs only after the CIR result
              * and SnapshotFrame/guest retirement state were committed above. */
-            wafex_cir_note_committed_range_success(
-                sc, rec, tr_b_pc, cres.completed_insns);
+            if (sc->exec_range_stats.enabled) {
+                wafex_cir_note_committed_range_success(
+                    sc, rec, tr_b_pc, cres.completed_insns);
+            }
             /* Drain post-retire invalidations, eagerly detach stale entry, and re-poll IRQ.
              * H3 W541: in chain_mode>=3 on a prevalidated zero-write CIR3 block
              * (pad0 & 0x82 == 0x80, no exec_fn override), no guest store/SMC/PT
@@ -1979,118 +2079,155 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
                     wafex_cir_detach_slot(sc, slot, 1);
                     ++sc->stats.invalidated_before_exec;
                 }
+                if (chain_mode != 0u) ++sc->stats.chain_exit_stale_epoch;
                 if (defer_run_sync) wafex_cir_sync_run_from_frame(frame, run);
                 *out_stop = (run->irq && *run->irq) ? WafexInterrupted : WafexSlice;
                 return WAFEX_CIR_STEP_EXECUTED;
             }
             if (run->irq && *run->irq) {
+                if (chain_mode != 0u) ++sc->stats.chain_exit_other;
                 if (defer_run_sync) wafex_cir_sync_run_from_frame(frame, run);
                 *out_stop = WafexInterrupted;
                 return WAFEX_CIR_STEP_EXECUTED;
             }
-            /* H3 W535/W536: opt-in CIR->CIR direct chain (MIT).
+            /* H3 W535/W536/W545/W546: opt-in CIR->CIR direct chain (MIT).
              * mode 1: same-page/same-epoch, max 32 steps.
-             * mode 2: cross-page (stack-local 8-page auth cache) + 1-slot hint, max 128 steps.
+             * mode 2: cross-page (direct-mapped 32-page auth cache) + 1-slot hint, max 256 steps.
+             * mode 3: +deferred run sync + 2-way hint + in-chain strict rebind, max 512 steps.
              * Breaks cleanly to outer dispatch on any miss, promotion, cross-page block,
-             * epoch change, IRQ/TF, or auth failure. */
-            if (chain_mode != 0u && !rec->has_pfn1 && chain_pfn0 != 0ULL &&
-                chain_steps < chain_max && run->budget > 0u &&
-                (run->flags & 0x100ULL) == 0ULL && frame[SnapshotFlags + 8u] == 0u &&
-                !(sc->force_jit_retry_valid && sc->force_jit_retry_pc == run->pc &&
-                  (sc->force_jit_retry_asid == 0ULL || sc->force_jit_retry_asid == live_asid))) {
-                const uint64_t cur_page = tr_b_pc & ~0xfffULL;
-                const uint64_t next_page = run->pc & ~0xfffULL;
-                if (chain_mode >= 2u || next_page == chain_page0) {
-                    uint32_t next_slot = WAFEX_CIR_SIDECAR_SLOT_NONE;
-                    int used_hint = 0;
-                    if (chain_mode >= 2u) {
-                        const uint32_t hint = sc->chain_hint[slot];
-                        if (hint != 0u && hint <= WAFEX_CIR_SIDECAR_CAP) {
-                            const uint32_t hslot = hint - 1u;
-                            const struct WafexCirSidecarRecord *hr = &sc->records[hslot];
-                            if (hr->valid && hr->asid == live_asid && hr->pc == run->pc) {
-                                next_slot = hslot;
-                                used_hint = 1;
-                            }
-                        }
-                        if (next_slot == WAFEX_CIR_SIDECAR_SLOT_NONE && chain_mode >= 3u) {
-                            const uint32_t hint2 = sc->chain_hint2[slot];
-                            if (hint2 != 0u && hint2 <= WAFEX_CIR_SIDECAR_CAP) {
-                                const uint32_t hslot2 = hint2 - 1u;
-                                const struct WafexCirSidecarRecord *hr2 = &sc->records[hslot2];
-                                if (hr2->valid && hr2->asid == live_asid && hr2->pc == run->pc) {
-                                    next_slot = hslot2;
+             * coarse-epoch change, IRQ/TF, or auth failure. */
+            if (chain_mode != 0u) {
+                if (run->budget == 0u) {
+                    ++sc->stats.chain_exit_budget;
+                } else if (chain_steps >= chain_max) {
+                    ++sc->stats.chain_exit_max_steps;
+                } else if (rec->has_pfn1 || chain_pfn0 == 0ULL ||
+                           (run->flags & 0x100ULL) != 0ULL || frame[SnapshotFlags + 8u] != 0u ||
+                           (sc->force_jit_retry_valid && sc->force_jit_retry_pc == run->pc &&
+                            (sc->force_jit_retry_asid == 0ULL || sc->force_jit_retry_asid == live_asid))) {
+                    ++sc->stats.chain_exit_other;
+                } else {
+                    const uint64_t cur_page = tr_b_pc & ~0xfffULL;
+                    const uint64_t next_page = run->pc & ~0xfffULL;
+                    if (chain_mode < 2u && next_page != chain_page0) {
+                        ++sc->stats.chain_exit_other;
+                    } else {
+                        uint32_t next_slot = WAFEX_CIR_SIDECAR_SLOT_NONE;
+                        int used_hint = 0;
+                        if (chain_mode >= 2u) {
+                            const uint32_t hint = sc->chain_hint[slot];
+                            if (hint != 0u && hint <= WAFEX_CIR_SIDECAR_CAP) {
+                                const uint32_t hslot = hint - 1u;
+                                const struct WafexCirSidecarRecord *hr = &sc->records[hslot];
+                                if (hr->valid && hr->asid == live_asid && hr->pc == run->pc) {
+                                    next_slot = hslot;
                                     used_hint = 1;
                                 }
                             }
-                        }
-                    }
-                    if (next_slot == WAFEX_CIR_SIDECAR_SLOT_NONE) {
-                        next_slot = wafex_cir_pc_hash_find(sc, live_asid, run->pc);
-                    }
-                    if (next_slot != WAFEX_CIR_SIDECAR_SLOT_NONE) {
-                        struct WafexCirSidecarRecord *next_rec = &sc->records[next_slot];
-                        if (next_rec->valid && !next_rec->promoted && !next_rec->has_pfn1 &&
-                            next_rec->hits < sc->promote_threshold &&
-                            next_rec->asid == live_asid &&
-                            next_rec->code_gen == live_gen &&
-                            next_rec->link_epoch == live_epoch &&
-                            next_rec->pfn0 != 0ULL) {
-                            int page_ok = 0;
-                            if (chain_mode < 2u) {
-                                page_ok = (next_rec->pfn0 == chain_pfn0);
-                            } else {
-                                if (auth_pages_va[last_auth_idx] == next_page) {
-                                    page_ok = (auth_pages_pfn[last_auth_idx] == next_rec->pfn0);
-                                } else {
-                                    for (uint32_t k = 0u; k < auth_pages_cnt; ++k) {
-                                        if (auth_pages_va[k] == next_page) {
-                                            last_auth_idx = k;
-                                            page_ok = (auth_pages_pfn[k] == next_rec->pfn0);
-                                            break;
-                                        }
-                                    }
-                                }
-                                if (!page_ok && auth_pages_cnt < 16u &&
-                                    next_rec->has_guest_bytes &&
-                                    sc->auth.authorize_exec_block) {
-                                    uint64_t cp0 = 0ULL, cp1 = 0ULL;
-                                    if (sc->auth.authorize_exec_block(
-                                            sc->auth.ctx, run->pc, next_rec->guest_len,
-                                            next_rec->guest_bytes, next_rec->pfn0,
-                                            next_rec->pfn1, &cp0, &cp1) &&
-                                        cp0 == next_rec->pfn0) {
-                                        uint64_t a3 = 0ULL, g3 = 0ULL, e3 = 0ULL;
-                                        if (sc->auth.sync_and_get_epoch(sc->auth.ctx, &a3, &g3, &e3) &&
-                                            a3 == live_asid && g3 == live_gen && e3 == live_epoch) {
-                                            auth_pages_va[auth_pages_cnt] = next_page;
-                                            auth_pages_pfn[auth_pages_cnt] = cp0;
-                                            last_auth_idx = auth_pages_cnt;
-                                            ++auth_pages_cnt;
-                                            page_ok = 1;
-                                        }
+                            if (next_slot == WAFEX_CIR_SIDECAR_SLOT_NONE && chain_mode >= 3u) {
+                                const uint32_t hint2 = sc->chain_hint2[slot];
+                                if (hint2 != 0u && hint2 <= WAFEX_CIR_SIDECAR_CAP) {
+                                    const uint32_t hslot2 = hint2 - 1u;
+                                    const struct WafexCirSidecarRecord *hr2 = &sc->records[hslot2];
+                                    if (hr2->valid && hr2->asid == live_asid && hr2->pc == run->pc) {
+                                        next_slot = hslot2;
+                                        used_hint = 1;
                                     }
                                 }
                             }
-                            if (page_ok) {
-                                if (chain_mode >= 2u) {
-                                    const uint32_t enc = next_slot + 1u;
-                                    if (chain_mode >= 3u) {
-                                        if (sc->chain_hint[slot] != enc) {
-                                            sc->chain_hint2[slot] = sc->chain_hint[slot];
-                                            sc->chain_hint[slot] = enc;
+                        }
+                        if (next_slot == WAFEX_CIR_SIDECAR_SLOT_NONE) {
+                            next_slot = wafex_cir_pc_hash_find(sc, live_asid, run->pc);
+                        }
+                        if (next_slot == WAFEX_CIR_SIDECAR_SLOT_NONE) {
+                            ++sc->stats.chain_exit_miss;
+                        } else {
+                            struct WafexCirSidecarRecord *next_rec = &sc->records[next_slot];
+                            if (!next_rec->valid || next_rec->asid != live_asid) {
+                                ++sc->stats.chain_exit_miss;
+                            } else if (next_rec->promoted || next_rec->hits >= sc->promote_threshold) {
+                                ++sc->stats.chain_exit_promoted;
+                            } else if (next_rec->has_pfn1 || next_rec->pfn0 == 0ULL) {
+                                ++sc->stats.chain_exit_other;
+                            } else {
+                                int epoch_match = (next_rec->code_gen == live_gen &&
+                                                   next_rec->link_epoch == live_epoch);
+                                int page_ok = 0;
+                                int rebound_inchain = 0;
+                                if (!epoch_match && chain_mode >= 3u) {
+                                    uint64_t r_pfn0 = 0ULL;
+                                    if (wafex_cir_try_strict_rebind_inchain(
+                                            sc, next_rec, run->pc, live_asid, live_gen,
+                                            live_epoch, &r_pfn0)) {
+                                        epoch_match = 1;
+                                        page_ok = 1;
+                                        rebound_inchain = 1;
+                                        const uint32_t aidx = (uint32_t)((next_page >> 12) & 31u);
+                                        if (auth_pages_pfn[aidx] == 0ULL && auth_pages_cnt < 32u) {
+                                            auth_pages_va[aidx] = next_page;
+                                            auth_pages_pfn[aidx] = r_pfn0;
+                                            ++auth_pages_cnt;
+                                        } else if (auth_pages_va[aidx] == next_page) {
+                                            auth_pages_pfn[aidx] = r_pfn0;
                                         }
-                                    } else {
-                                        sc->chain_hint[slot] = enc;
                                     }
-                                    if (used_hint) ++sc->stats.chain_hint_hits;
-                                    if (next_page != cur_page) ++sc->stats.chain_cross_page_hits;
                                 }
-                                slot = next_slot;
-                                rec = next_rec;
-                                ++chain_steps;
-                                ++sc->stats.chain_hits;
-                                continue;
+                                if (!epoch_match) {
+                                    ++sc->stats.chain_exit_stale_epoch;
+                                } else {
+                                    if (!page_ok) {
+                                        if (chain_mode < 2u) {
+                                            page_ok = (next_rec->pfn0 == chain_pfn0);
+                                        } else {
+                                            const uint32_t aidx = (uint32_t)((next_page >> 12) & 31u);
+                                            if (auth_pages_pfn[aidx] == next_rec->pfn0 &&
+                                                auth_pages_va[aidx] == next_page) {
+                                                page_ok = 1;
+                                            } else if (auth_pages_cnt < 32u &&
+                                                       next_rec->has_guest_bytes &&
+                                                       sc->auth.authorize_exec_block) {
+                                                uint64_t cp0 = 0ULL, cp1 = 0ULL;
+                                                if (sc->auth.authorize_exec_block(
+                                                        sc->auth.ctx, run->pc, next_rec->guest_len,
+                                                        next_rec->guest_bytes, next_rec->pfn0,
+                                                        next_rec->pfn1, &cp0, &cp1) &&
+                                                    cp0 == next_rec->pfn0) {
+                                                    uint64_t a3 = 0ULL, g3 = 0ULL, e3 = 0ULL;
+                                                    if (sc->auth.sync_and_get_epoch(sc->auth.ctx, &a3, &g3, &e3) &&
+                                                        a3 == live_asid && g3 == live_gen && e3 == live_epoch) {
+                                                        auth_pages_va[aidx] = next_page;
+                                                        auth_pages_pfn[aidx] = cp0;
+                                                        ++auth_pages_cnt;
+                                                        page_ok = 1;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (!page_ok) {
+                                        ++sc->stats.chain_exit_auth_fail;
+                                    } else {
+                                        if (chain_mode >= 2u) {
+                                            const uint32_t enc = next_slot + 1u;
+                                            if (chain_mode >= 3u) {
+                                                if (sc->chain_hint[slot] != enc) {
+                                                    sc->chain_hint2[slot] = sc->chain_hint[slot];
+                                                    sc->chain_hint[slot] = enc;
+                                                }
+                                            } else {
+                                                sc->chain_hint[slot] = enc;
+                                            }
+                                            if (used_hint) ++sc->stats.chain_hint_hits;
+                                            if (next_page != cur_page) ++sc->stats.chain_cross_page_hits;
+                                        }
+                                        if (rebound_inchain) ++sc->stats.chain_rebind_hits;
+                                        slot = next_slot;
+                                        rec = next_rec;
+                                        ++chain_steps;
+                                        ++sc->stats.chain_hits;
+                                        continue;
+                                    }
+                                }
                             }
                         }
                     }
