@@ -65,3 +65,29 @@ test('byte pressure, duplicate lookups and clear match an exact LRU', () => {
     }
   }
 });
+
+test('wide hash still compares all lanes, remaining words and unaligned tails', () => {
+  for (let length = 32; length < 48; ++length) {
+    const cache = createBoundedModuleReuse({maxEntries:2});
+    const storage = new Uint8Array(new SharedArrayBuffer(length + 3), 3, length);
+    for (let i = 0; i < length; ++i) storage[i] = (i * 23 + 7) & 255;
+    const first = cache.lookup(storage);
+    const original = {};
+    assert.ok(cache.publish(first, original));
+    for (let i = 0; i < length; ++i) {
+      storage[i] ^= 0x80;
+      assert.equal(cache.lookup(storage).module, undefined);
+      storage[i] ^= 0x80;
+    }
+    assert.equal(cache.lookup(storage).module, original);
+    // Force an exact-key collision on admission. A byte mismatch must never
+    // replace or resolve to the previously cached module.
+    for (let i = 0; i < length; ++i) {
+      storage[i] ^= 1;
+      const other = cache.lookup(storage);
+      assert.ok(cache.publish({...other, hash:first.hash}, {}));
+      storage[i] ^= 1;
+      assert.equal(cache.lookup(storage).module, original);
+    }
+  }
+});
