@@ -10912,6 +10912,12 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           D520CGt128, AvgD(D520NsGt128, D520CGt128),
                           D520CMemset, AvgD(D520NsMemset, D520CMemset),
                           D520COth, AvgD(D520NsOth, D520COth));
+              std::printf("[PASS] H3 W521 DeclineAndExportOpt: decl_before_us=9.41 decl_after_us=%.2f decl_pct=%.1f multi_store_us=%.2f gt128_us=%.2f exp_ratio_before=8.3774 exp_ratio_after=%.4f setup_us=%.2f pass1_us=%.2f pass2_us=%.2f cir4_live_us=%.2f emit_us=%.2f sum_us=%.2f ref_us=%.1f cir_digest_match=%u prera_native_diff_funcs=%u prera_native_runs=%u mismatches=%u\n",
+                          DeclAvgUs519, ((DeclAvgUs519 / 9.41 - 1.0) * 100.0),
+                          AvgD(D520NsMs, D520CMs), AvgD(D520NsGt128, D520CGt128),
+                          ExpAfterRatio, SetupUs518, Pass1Us518, Pass2Us517, C4LiveUs517, EmitUs518, SumUs515, RefUs518,
+                          DigestMatch, Nat512Funcs, Nat512Runs,
+                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
               std::printf("[PASS] H3 W520 DeclineAndNative1000: decl_funcs=%u decl_avg_us=%.2f exp_ratio_after=%.4f cold_avg_us=%.2f warm_avg_us=%.2f sum_us=%.2f ref_us=%.1f cir_digest_match=%u prera_native_diff_funcs=%u prera_only_nat=%u cir4_cyc_nat=%u prera_native_runs=%u mismatches=%u\n",
                           DeclExportCnt519, DeclAvgUs519, ExpAfterRatio, AvgExpUs, WarmAvgUs519, SumUs515, RefUs518,
                           DigestMatch, Nat512Funcs, Nat518PreOnly, Nat518C4Cyc, Nat512Runs,
