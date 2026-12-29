@@ -2231,9 +2231,7 @@ static int rebind_frame_relative(struct WafexExtCache *cache,
         entry_is_bound_current_as(cache, idx) || e->handle != cert->handle || e->table_slot != cert->table_slot ||
         e->fn == 0 || !is_valid_slot(e->table_slot) || e->page_count != 1u ||
         e->source_hash_valid != 1u || e->source_len != length ||
-        e->mode != p->mode || e->code_gen != p->code_gen ||
-        e->phys_pfn[0] != p->pages[0].phys_pfn ||
-        e->page_generation[0] != p->pages[0].page_generation ||
+        e->mode != p->mode || e->phys_pfn[0] != p->pages[0].phys_pfn ||
         e->guest_pc == p->guest_pc ||
         (e->guest_pc & (WAFEX_EXT_CACHE_PAGE_SIZE - 1ull)) !=
             (p->guest_pc & (WAFEX_EXT_CACHE_PAGE_SIZE - 1ull)) ||
@@ -2243,13 +2241,29 @@ static int rebind_frame_relative(struct WafexExtCache *cache,
     if (cache->batch_next[idx] != 0u ||
         e->batch_role != WAFEX_EXT_CACHE_BATCH_ROLE_SINGLE) continue;
 #endif
+    // The same RO object can move after a complete coarse write report.
+    // Require the current address space, a fresh whole-window fetch and
+    // byte-for-byte comparison. Neither a generation nor a PFN is proof.
+    const int detached = e->code_gen != p->code_gen;
+    if (detached) {
+      if (!cache->recheck_batch || e->code_gen >= p->code_gen ||
+          !cache->have_epoch || p->as_id != cache->last_as_id ||
+          p->code_gen != cache->last_code_gen ||
+          p->pages[0].page_generation != p->code_gen ||
+          e->page_generation[0] != e->code_gen ||
+          entry_effective_hash_len(e) != length) continue;
+    } else if (e->page_generation[0] != p->pages[0].page_generation) {
+      continue;
+    }
     uint32_t i = 0u;
     for (; i < length && cert->source[i] == snapshot[i]; ++i) {}
     if (i != length) {
       ++cache->frame_byte_misses;
       continue;
     }
-    return rebind_matched_entry(cache, idx);
+    const int restored = rebind_matched_entry(cache, idx);
+    if (restored && detached) ++cache->rechecked_slots;
+    return restored;
   }
   return 0;
 }

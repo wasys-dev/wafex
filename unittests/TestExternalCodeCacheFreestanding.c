@@ -262,6 +262,21 @@ static void test_frame_reuse(struct WafexExtCache *cache) {
          == WafexPersistentBlockReady);
   assert(WafexExtCacheCertifyFrameRelative(cache, 1u, 0u, old_pc, handle,
                                             slot, source, sizeof(source)));
+  cache->recheck_batch = 1u;
+  st.queued[0] = (struct WafexExtCacheInvEvent){
+      .kind = WafexExtCacheInvKernelWrite, .seq = ++st.cur_code_gen,
+      .as_id = 1, .va_end = UINT64_MAX};
+  st.queued_count = 1;
+  assert(WafexExtCacheSyncInvalidation(cache, &epoch, &flags));
+  const uint64_t gen = st.cur_code_gen;
+  source[3] ^= 1u;
+  assert(frame_lookup(cache, new_pc, pfn, gen, 0u, 0u, source, sizeof(source), 16u,
+                      &found, &found_slot) == WafexPersistentBlockMiss);
+  assert(frame_lookup(cache, new_pc, pfn, gen + 1u, 0u, 0u, good, sizeof(good), 16u,
+                      &found, &found_slot) == WafexPersistentBlockMiss);
+  assert(frame_lookup(cache, new_pc, pfn, gen, 0u, 0u, good, sizeof(good), 16u,
+                      &found, &found_slot) == WafexPersistentBlockReady);
+  assert(found == handle && found_slot == slot && cache->rechecked_slots == 1u);
   WafexExtCacheReleaseBlock(cache, handle, slot);
   assert(cache->frame_cert_count == 0u && cache->active == 0u);
   assert(WafexExtCacheReleaseAll(cache));
