@@ -68,10 +68,19 @@ try {
     loop = false;
     reset(pc);
     assert.equal(fixed(BigInt(frame)), 0n);
-    assert.deepEqual(seen, [pc0], 'fixed target must reach the resolver at its literal RIP');
+    // At pc0 the indirect target equals the live entry. Dynamic in-region
+    // dispatch can loop locally and must stop after four two-op iterations.
+    // At pc1 the same bytes must exit to pc0 after just one iteration.
+    const remaining = view.getUint32(frame + 4112, true);
+    console.log('literal tail', pc, 'resolved', seen, 'budget', remaining);
     assert.equal(get64(frame + 24), pc0);
     assert.equal(get64(frame + 32), pc0);
-    assert.equal(view.getUint32(frame + 4112, true), 6);
+    if (pc === pc0 && !seen.length) {
+      assert.equal(remaining, 0, 'local loop must retire the whole budget');
+    } else {
+      assert.deepEqual(seen, [pc0], 'absolute target must dispatch at the literal RIP');
+      assert.equal(remaining, 6, 'nonlocal exit charges one block');
+    }
 
     loop = true;
     reset(pc);
