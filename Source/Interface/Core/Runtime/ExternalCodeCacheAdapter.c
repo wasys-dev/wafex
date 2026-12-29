@@ -644,6 +644,7 @@ int WafexExternalCodeCacheAdapterSetMTrackV1(
   enabled = enabled != 0u ? 1u : 0u;
   if (enabled != 0u && (describe_block == 0 || mark_code_pages == 0)) return 0;
   adapter->mtrack_enabled = enabled;
+  if (enabled == 0u) adapter->mtrack_stage2_enabled = 0u;
   adapter->describe_block_v1 = describe_block;
   adapter->describe_block_v1_user_data = describe_user_data;
   adapter->mark_code_pages_and_check_gen_v1 = mark_code_pages;
@@ -654,6 +655,24 @@ int WafexExternalCodeCacheAdapterSetMTrackV1(
   adapter_zero(&adapter->mtrack_prefetch_metadata,
                sizeof(adapter->mtrack_prefetch_metadata));
   WafexExtCacheSetMTrackEnabled(adapter->cache, enabled);
+  return 1;
+}
+
+int WafexExternalCodeCacheAdapterSetMTrackStage2(
+    struct WafexExternalCodeCacheAdapter *adapter, uint32_t enabled)
+    WAFEX_EXT_CACHE_ADAPTER_SOURCE_NOEXCEPT {
+  if (adapter == 0 || adapter->cache == 0 || enabled > 1u ||
+      (enabled != 0u && adapter->mtrack_enabled == 0u)) {
+    return 0;
+  }
+  if (adapter->mtrack_stage2_enabled != 0u && enabled == 0u &&
+      !WafexExternalCodeCacheAdapterReleaseAll(adapter)) {
+    return 0;
+  }
+  adapter->mtrack_stage2_enabled = enabled;
+  adapter->mtrack_prefetch_valid = 0u;
+  adapter->mtrack_prefetch_guarded = 0u;
+  adapter->mtrack_stale = 0u;
   return 1;
 }
 
@@ -764,7 +783,10 @@ int WafexExternalCodeCacheAdapterBeginMTrackV1(
   adapter->mtrack_prefetch_valid = 0u;
   adapter->mtrack_prefetch_guarded = 0u;
   adapter->mtrack_stale = 0u;
-  if (maximum_instruction_bytes == 0u || maximum_instruction_bytes > 15u)
+  if (maximum_instruction_bytes == 0u ||
+      maximum_instruction_bytes > WAFEX_SNAPSHOT_DISPATCH_MAX_GUEST_BYTES ||
+      (adapter->mtrack_stage2_enabled == 0u &&
+       maximum_instruction_bytes > 15u))
     return WAFEX_MTRACK_DISPATCH_TRANSIENT;
   adapter_zero(&metadata, sizeof(metadata));
   metadata.struct_size = sizeof(metadata);
@@ -1314,6 +1336,60 @@ static int describe_cached_entry(
   return 1;
 }
 
+static int describe_mtrack_cached_entry(
+    struct WafexExternalCodeCacheAdapter *adapter,
+    const struct WafexExtCacheEntry *entry) {
+  WafexExternalMMBlockMetadataV1 metadata;
+  uint32_t guarded = 0u;
+  const uint32_t length = entry_source_length(entry);
+  if (adapter == 0 || adapter->cache == 0 || entry == 0 || length == 0u ||
+      length > WAFEX_SNAPSHOT_DISPATCH_MAX_GUEST_BYTES ||
+      adapter->mtrack_enabled == 0u || adapter->mtrack_stage2_enabled == 0u ||
+      adapter->describe_block_v1 == 0 ||
+      adapter->mark_code_pages_and_check_gen_v1 == 0) {
+    return 0;
+  }
+  const uint32_t entry_index =
+      (uint32_t)(entry - adapter->cache->entries);
+  if (entry_index >= WAFEX_EXT_CACHE_CAP ||
+      adapter->cache->mtrack_entries[entry_index].valid == 0u) {
+    return 0;
+  }
+  adapter_zero(&metadata, sizeof(metadata));
+  metadata.struct_size = sizeof(metadata);
+  metadata.abi_version = WAFEX_EXTERNALMM_MTRACK_ABI_V1;
+  if (!adapter->describe_block_v1(adapter->describe_block_v1_user_data,
+                                  entry->guest_pc, length, &metadata) ||
+      !mtrack_metadata_valid(&metadata, entry->guest_pc, length, 0u,
+                             &guarded) ||
+      metadata.asid != entry->as_id || metadata.mode != entry->mode ||
+      metadata.global_code_gen != entry->code_gen ||
+      metadata.page_count != entry->page_count ||
+      metadata.need_data_cache_flush != 0u ||
+      adapter->cache->need_data_cache_flush != 0u ||
+      adapter->cache->force_single_step != 0u) {
+    return 0;
+  }
+  for (uint32_t i = 0u; i < metadata.page_count; ++i) {
+    const WafexExternalMMPageDescV1 *saved =
+        &adapter->cache->mtrack_entries[entry_index].pages[i];
+    if (!mtrack_page_equal(&metadata.pages[i], saved) ||
+        metadata.pages[i].phys_pfn != entry->phys_pfn[i] ||
+        metadata.pages[i].content_gen != entry->page_generation[i]) {
+      return 0;
+    }
+  }
+  if (!adapter->mark_code_pages_and_check_gen_v1(
+          adapter->mark_code_pages_user_data, metadata.asid, metadata.pages,
+          metadata.page_count) ||
+      !WafexExtCachePrepareBlockMTrackV1(adapter->cache, &metadata,
+                                         entry->guest_pc, 0u)) {
+    return 0;
+  }
+  adapter->lookup_prepared = 1u;
+  return 1;
+}
+
 static void clear_tail_target(
     struct WafexExternalCodeCacheAdapter *adapter, uint64_t from_handle,
     uint64_t from_table_slot, uint32_t exit_index,
@@ -1367,35 +1443,48 @@ uint32_t WafexExternalCodeCacheAdapterResolveTailTarget(
     return 0u;
   }
 
-  adapter_zero(&metadata, sizeof(metadata));
-  if (!adapter->describe_block(adapter->describe_user_data, target_pc, 1u,
-                               &metadata) ||
-      metadata.as_id == 0u ||
-      metadata.as_id != adapter->cache->last_as_id ||
-      metadata.global_code_gen != adapter->cache->last_code_gen ||
-      metadata.page_count != 1u ||
-      metadata.effective_writable != 0u ||
-      metadata.need_data_cache_flush != 0u ||
-      adapter->cache->need_data_cache_flush != 0u ||
-      adapter->cache->force_single_step != 0u ||
-      metadata.pages[0].writable != 0u) {
-    clear_tail_target(adapter, from_handle, from_table_slot, exit_index,
-                      tail_cache_slot);
-    return 0u;
+  if (adapter->mtrack_stage2_enabled != 0u) {
+    if (!WafexExternalCodeCacheAdapterPrepareBlockV1(
+            adapter, target_pc, 1u, 0u, 0u)) {
+      clear_tail_target(adapter, from_handle, from_table_slot, exit_index,
+                        tail_cache_slot);
+      return 0u;
+    }
+    if (adapter->cache->prepared.valid == 0u) {
+      clear_tail_target(adapter, from_handle, from_table_slot, exit_index,
+                        tail_cache_slot);
+      return 0u;
+    }
+    cur_as_id = adapter->cache->prepared.as_id;
+    cur_mode = adapter->cache->prepared.mode;
+    cur_code_gen = adapter->cache->prepared.code_gen;
+  } else {
+    adapter_zero(&metadata, sizeof(metadata));
+    if (!adapter->describe_block(adapter->describe_user_data, target_pc, 1u,
+                                 &metadata) ||
+        metadata.as_id == 0u ||
+        metadata.as_id != adapter->cache->last_as_id ||
+        metadata.global_code_gen != adapter->cache->last_code_gen ||
+        metadata.page_count != 1u ||
+        metadata.effective_writable != 0u ||
+        metadata.need_data_cache_flush != 0u ||
+        adapter->cache->need_data_cache_flush != 0u ||
+        adapter->cache->force_single_step != 0u ||
+        metadata.pages[0].writable != 0u ||
+        !WafexExtCachePrepareBlock(
+            adapter->cache, metadata.as_id, metadata.mode, target_pc,
+            metadata.global_code_gen, metadata.pages, metadata.page_count,
+            0u, metadata.effective_writable,
+            metadata.need_data_cache_flush)) {
+      clear_tail_target(adapter, from_handle, from_table_slot, exit_index,
+                        tail_cache_slot);
+      return 0u;
+    }
+    adapter->lookup_prepared = 1u;
+    cur_as_id = metadata.as_id;
+    cur_mode = metadata.mode;
+    cur_code_gen = metadata.global_code_gen;
   }
-  cur_as_id = metadata.as_id;
-  cur_mode = metadata.mode;
-  cur_code_gen = metadata.global_code_gen;
-
-  if (!WafexExtCachePrepareBlock(
-          adapter->cache, cur_as_id, cur_mode, target_pc, cur_code_gen,
-          metadata.pages, metadata.page_count, 0u,
-          metadata.effective_writable, metadata.need_data_cache_flush)) {
-    clear_tail_target(adapter, from_handle, from_table_slot, exit_index,
-                      tail_cache_slot);
-    return 0u;
-  }
-  adapter->lookup_prepared = 1u;
   lookup = WafexExternalCodeCacheAdapterLookupBlock(
       adapter, target_pc, 0xffffffffu, &target_handle, &target_slot,
       &target_function, &target_count, &target_writable);
@@ -1412,7 +1501,41 @@ uint32_t WafexExternalCodeCacheAdapterResolveTailTarget(
     return 0u;
   }
 
-  if (target->page_count > 1u) {
+  if (adapter->mtrack_stage2_enabled != 0u) {
+    first_target_handle = target_handle;
+    first_target_slot = target_slot;
+    if (!describe_mtrack_cached_entry(adapter, target)) {
+      clear_tail_target(adapter, from_handle, from_table_slot, exit_index,
+                        tail_cache_slot);
+      return 0u;
+    }
+    target_handle = 0u;
+    target_slot = 0u;
+    target_function = 0;
+    target_count = 0u;
+    target_writable = 0u;
+    lookup = WafexExternalCodeCacheAdapterLookupBlock(
+        adapter, target_pc, 0xffffffffu, &target_handle, &target_slot,
+        &target_function, &target_count, &target_writable);
+    target = WafexExtCacheFindPreparedEntry(
+        adapter->cache, cur_as_id, cur_mode, target_pc, target_handle,
+        target_slot);
+    if (lookup != WafexPersistentBlockReady ||
+        target_handle != first_target_handle || target_slot != first_target_slot ||
+        target == 0 || target->code_gen != cur_code_gen ||
+        target->guest_pc != target_pc || target_function == 0 ||
+        target_count == 0u ||
+        target_writable != 0u) {
+      clear_tail_target(adapter, from_handle, from_table_slot, exit_index,
+                        tail_cache_slot);
+      return 0u;
+    }
+  }
+  cur_as_id = target->as_id;
+  cur_mode = target->mode;
+  cur_code_gen = target->code_gen;
+
+  if (adapter->mtrack_stage2_enabled == 0u && target->page_count > 1u) {
     uint32_t src_len = entry_source_length(target);
     uint64_t p0 = adapter_entry_page_base(target, 0u);
     uint64_t p1 = adapter_entry_page_base(target, 1u);
@@ -1479,7 +1602,9 @@ uint32_t WafexExternalCodeCacheAdapterResolveTailTarget(
   }
   if (source == 0 || source->as_id != cur_as_id ||
       source->mode != cur_mode || source->code_gen != cur_code_gen ||
-      !describe_cached_entry(adapter, source, &metadata, 1u)) {
+      (adapter->mtrack_stage2_enabled != 0u
+           ? !describe_mtrack_cached_entry(adapter, source)
+           : !describe_cached_entry(adapter, source, &metadata, 1u))) {
     clear_tail_target(adapter, from_handle, from_table_slot, exit_index,
                       tail_cache_slot);
     return 0u;
@@ -1517,6 +1642,33 @@ int WafexExternalCodeCacheAdapterRegisterDirectLink(
     if (tail_cache_slot != 0) *tail_cache_slot = 0u;
     return 0;
   }
+#if WAFEX_EXT_CACHE_CHAIN_CAP > 0u
+  if (adapter->mtrack_enabled != 0u) {
+    struct WafexExtCacheEntry *source =
+        find_entry_by_handle_slot(adapter->cache, from_handle, from_table_slot);
+    struct WafexExtCacheEntry *target =
+        find_entry_by_handle_slot(adapter->cache, target_handle,
+                                  target_table_slot);
+    uint32_t source_mtrack = 0u;
+    uint32_t target_mtrack = 0u;
+    if (source != 0 && source->valid != 0u) {
+      const uint32_t i = (uint32_t)(source - adapter->cache->entries);
+      source_mtrack = adapter->cache->mtrack_entries[i].valid;
+    }
+    if (target != 0 && target->valid != 0u) {
+      const uint32_t i = (uint32_t)(target - adapter->cache->entries);
+      target_mtrack = adapter->cache->mtrack_entries[i].valid;
+    }
+    if ((source_mtrack != 0u || target_mtrack != 0u) &&
+        (source_mtrack == 0u || target_mtrack == 0u ||
+         adapter->mtrack_stage2_enabled == 0u ||
+         !describe_mtrack_cached_entry(adapter, source) ||
+         !describe_mtrack_cached_entry(adapter, target))) {
+      if (tail_cache_slot != 0) *tail_cache_slot = 0u;
+      return 0;
+    }
+  }
+#endif
   return WafexExtCacheChainRegister(
       adapter->cache, from_handle, from_table_slot, exit_index, target_handle,
       target_table_slot, tail_cache_slot);

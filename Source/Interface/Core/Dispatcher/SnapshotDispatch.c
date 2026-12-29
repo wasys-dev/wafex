@@ -951,12 +951,23 @@ static enum WafexStop dispatch(
         unsigned persistent_hit = 0;
         unsigned mtrack_guarded = 0u;
         unsigned mtrack_transient = 0u;
+        unsigned mtrack_stage2_guarded = 0u;
         if (hooks && snapshot_mtrack_hooks_available(snapshot_hooks)) {
+            const unsigned mtrack_prefetch_bytes =
+                (hooks->enable_direct_chaining &
+                 WAFEX_PERSISTENT_MTRACK_STAGE2) != 0u
+                    ? limit * 15u
+                    : 15u;
             const int begin = snapshot_hooks->mtrack_begin(
-                hooks->opaque, run->pc, 15u);
+                hooks->opaque, run->pc, mtrack_prefetch_bytes);
             if (begin == WAFEX_MTRACK_DISPATCH_GUARDED) {
                 mtrack_guarded = 1u;
-                limit = 1u;
+                if ((hooks->enable_direct_chaining &
+                     WAFEX_PERSISTENT_MTRACK_STAGE2) != 0u) {
+                    mtrack_stage2_guarded = 1u;
+                } else {
+                    limit = 1u;
+                }
             } else if (begin == WAFEX_MTRACK_DISPATCH_TRANSIENT) {
                 mtrack_transient = 1u;
                 writable = 1u;
@@ -970,7 +981,16 @@ static enum WafexStop dispatch(
             } else if (begin == WAFEX_MTRACK_DISPATCH_ERROR) {
                 stop = WafexUnsupported;
                 break;
+            } else if (begin == WAFEX_MTRACK_DISPATCH_DISABLED &&
+                       (hooks->enable_direct_chaining &
+                        WAFEX_PERSISTENT_MTRACK_STAGE2) != 0u) {
+                stop = WafexUnsupported;
+                break;
             }
+        } else if (hooks && (hooks->enable_direct_chaining &
+                             WAFEX_PERSISTENT_MTRACK_STAGE2) != 0u) {
+            stop = WafexUnsupported;
+            break;
         }
         const unsigned snapshot_capacity = hooks ? WAFEX_PERSISTENT_MAX_GUEST_BYTES : 128u;
         const unsigned char *code_src = 0;
@@ -992,6 +1012,7 @@ static enum WafexStop dispatch(
             }
             if (valid != WAFEX_MTRACK_DISPATCH_GUARDED) {
                 mtrack_guarded = 0u;
+                mtrack_stage2_guarded = 0u;
                 mtrack_transient = 1u;
                 writable = 1u;
                 limit = 1u;
@@ -1212,6 +1233,7 @@ static enum WafexStop dispatch(
                                 }
                                 if (valid != WAFEX_MTRACK_DISPATCH_GUARDED) {
                                     mtrack_guarded = 0u;
+                                    mtrack_stage2_guarded = 0u;
                                     mtrack_transient = 1u;
                                     writable = 1u;
                                 }
@@ -1303,6 +1325,7 @@ static enum WafexStop dispatch(
                         }
                         if (valid != WAFEX_MTRACK_DISPATCH_GUARDED) {
                             mtrack_guarded = 0u;
+                            mtrack_stage2_guarded = 0u;
                             mtrack_transient = 1u;
                             writable = 1u;
                             limit = 1u;
@@ -1425,7 +1448,8 @@ static enum WafexStop dispatch(
                     break;
                 }
             }
-            if (direct && mtrack_guarded == 0u && !writable &&
+            if (direct && (mtrack_guarded == 0u ||
+                           mtrack_stage2_guarded != 0u) && !writable &&
                 block_persistent &&
                 (!table_slot || table_slot > 0xffffffffULL)) {
                 stop = WafexUnsupported;
@@ -1476,7 +1500,8 @@ static enum WafexStop dispatch(
                 }
             }
             epoch_before = epoch;
-            if (direct && mtrack_guarded == 0u && block_persistent &&
+            if (direct && (mtrack_guarded == 0u ||
+                           mtrack_stage2_guarded != 0u) && block_persistent &&
                 !writable && table_slot)
                 hooks->cache_direct_target(hooks->opaque, run->pc, handle,
                                            table_slot, epoch_before, after_install);
@@ -1498,7 +1523,8 @@ static enum WafexStop dispatch(
             stop = WafexInterrupted;
             break;
         }
-        const unsigned dispatch_budget = mtrack_guarded != 0u ? 1u :
+        const unsigned dispatch_budget =
+            (mtrack_guarded != 0u && mtrack_stage2_guarded == 0u) ? 1u :
             direct && block_persistent && !writable &&
             table_slot ? (direct_multiblock ?
                 (run->budget < WAFEX_SNAPSHOT_DISPATCH_MODE3_BUDGET_CAP ?
@@ -1510,7 +1536,8 @@ static enum WafexStop dispatch(
         if (hooks && !block_persistent && hooks->stats)
             ++hooks->stats->transient_steps;
         store32(inst, SnapshotBudget, dispatch_budget);
-        if (direct && mtrack_guarded == 0u && block_persistent) {
+        if (direct && (mtrack_guarded == 0u ||
+                       mtrack_stage2_guarded != 0u) && block_persistent) {
             if (!writable && table_slot) {
                 sync_inline_wasm_tail_cache(inst, hooks, epoch);
                 inline_wasm_tail_cache_insert(inst, run->pc, table_slot, epoch);
@@ -1791,7 +1818,10 @@ enum WafexStop WafexDispatchPersistentInstance(
         !hooks->install_block || !hooks->release_block || !hooks->release_all ||
         !hooks->sync_invalidation ||
         (hooks->enable_direct_chaining &
-         ~(3u | WAFEX_PERSISTENT_CHAIN_YIELD_BUDGET_TAIL)) ||
+         ~(3u | WAFEX_PERSISTENT_CHAIN_YIELD_BUDGET_TAIL |
+           WAFEX_PERSISTENT_MTRACK_STAGE2)) ||
+        ((hooks->enable_direct_chaining & WAFEX_PERSISTENT_MTRACK_STAGE2) &&
+         !(hooks->enable_direct_chaining & 2u)) ||
         ((hooks->enable_direct_chaining & 1u) &&
          (!hooks->bind_direct_chaining || !hooks->cache_direct_target ||
           !has_tail_source_hooks(hooks)))) {

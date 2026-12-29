@@ -40,9 +40,10 @@ const registerIR = new Set([
 
 export function compileSnapshot(module, pc, input, count, pages,
     {dispatch=false,externalMM=false,memoryProvider=externalMM?'external':'none',
-      externalMMMTrackCodegen=false}={}) {
+      externalMMMTrackCodegen=false,externalMMMTrackStage2=false}={}) {
   const compiler = createSnapshotCompiler(module, {
     dispatch, externalMM, memoryProvider, externalMMMTrackCodegen,
+    externalMMMTrackStage2,
   });
   try {
     return compiler.compile(pc, input, count, pages);
@@ -55,7 +56,8 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
     memoryProvider=externalMM?'external':'none',sharedMemory=false,
     profile,externalProfile=profile??'strict',warmup=false,mem32Table32=false,
     hoistFastMem=false,elideStraightlineBudgetCheck=false,multiblock=false,inlineTlb=false,compat32=false,branchPage=false,
-    externalMMMTrackCodegen=false,collectOperations,validateBlock,onReady,compilerMem32=false}={}) {
+    externalMMMTrackCodegen=false,externalMMMTrackStage2=false,
+    collectOperations,validateBlock,onReady,compilerMem32=false}={}) {
   assert(['external','software','none'].includes(memoryProvider));
   assert(['strict','general'].includes(externalProfile));
   assert(typeof mem32Table32 === 'boolean');
@@ -66,8 +68,13 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
   assert(typeof compat32 === 'boolean');
   assert(typeof branchPage === 'boolean');
   assert(typeof externalMMMTrackCodegen === 'boolean');
+  assert(typeof externalMMMTrackStage2 === 'boolean');
   assert(!externalMMMTrackCodegen || (dispatch && memoryProvider === 'external'),
     'externalMMMTrackCodegen requires ExternalMM dispatch');
+  assert(!externalMMMTrackStage2 || (externalMMMTrackCodegen && dispatch && memoryProvider === 'external'),
+    'externalMMMTrackStage2 requires MTrack codegen and ExternalMM dispatch');
+  assert(!externalMMMTrackStage2 || !branchPage,
+    'externalMMMTrackStage2 does not allow untracked branch-page snapshots');
   assert(!(elideStraightlineBudgetCheck && multiblock),
     'elideStraightlineBudgetCheck (0x0800) and multiblock (0x1000) cannot be combined');
   const hasMemory=memoryProvider!=='none';
@@ -188,7 +195,8 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
         const mode = (hasMemory?2:+dispatch) | (wantTailChain?0x100:0) | (wantMem32?0x200:0) |
           (wantHoistFastMem?0x400:0) | (wantElideBudget?0x800:0) | (wantMultiblock?0x1000:0) | (wantInlineTlb?0x2000:0) | (wantCompat32?0x4000:0) |
           (!trackOperations?0x8000:0) | (wantBranchPage?0x01000000:0) |
-          (externalMMMTrackCodegen?0x02000000:0);
+          (externalMMMTrackCodegen?0x02000000:0) |
+          (externalMMMTrackStage2?0x04000000:0);
         [count,pages,input.length,mode].forEach((v,i)=>view().setUint32(a+8+4*i,v,true));
         bytes(a+24,input.length).set(input);
       },
@@ -238,7 +246,7 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       assert(snapshot instanceof Uint8Array && snapshot.length &&
         (snapshot.length<=remaining || (dispatch && limit===1 && snapshot.length<=15)));
       assert(Number.isSafeInteger(limit) && limit > 0 && limit <= 256);
-      assert(!externalMMMTrackCodegen || limit === 1,
+      assert(!externalMMMTrackCodegen || externalMMMTrackStage2 || limit === 1,
         'externalMMMTrackCodegen requires a one-instruction compile limit');
       assert(Number.isSafeInteger(memoryPages) && memoryPages > 0 && memoryPages <= 262144);
       pc=address; input=snapshot; count=limit; pages=memoryPages; wantTailChain=tailChaining;

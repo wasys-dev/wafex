@@ -126,6 +126,10 @@ struct WafexResolvedTailCache {
 // eliminating un-cached budget-tail recompiles without breaking TF single-step
 // (budget == 1 enters with zero progress in the slice and still retires 1).
 #define WAFEX_PERSISTENT_CHAIN_YIELD_BUDGET_TAIL 4u
+// Separate opt-in for Stage 2 MTrack. Requires the multiblock bit (2) and
+// size-gated MTrack v1 hooks; guarded blocks may exceed one instruction only
+// after the complete possible block span has been preflighted.
+#define WAFEX_PERSISTENT_MTRACK_STAGE2 16u
 
 // Optional caller-owned, 64-byte-aligned in-Wasm WasmTailCache matching
 // FEXCore::CPU::WasmTailCache wire layout verbatim (IRCompiler.cpp:3088-3233):
@@ -215,7 +219,8 @@ struct WafexSnapshotDispatchHooks {
     uint64_t *tail_miss_reasons;
     // Default-off ExternalMM MTrack v1. begin captures 1..2 page descriptors
     // before fetch; validate checks generations after fetch/compile and before
-    // entry. Stage 1 remains single-instruction and never enables tail links.
+    // entry. Stage 1 remains single-instruction. Stage 2 is separately gated
+    // by WAFEX_PERSISTENT_MTRACK_STAGE2 in the persistent hook bitmask.
     WafexSnapshotMTrackBeginFn mtrack_begin;
     WafexSnapshotMTrackValidateFn mtrack_validate;
 };

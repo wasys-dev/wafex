@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "ExternalCodeCacheFreestanding.h"
+#include "ExternalCodeCacheAdapter.h"
 
 struct MockGlueState {
   uint64_t next_handle;
@@ -30,6 +31,218 @@ struct MockGlueState {
   uint64_t cur_as_id;
   uint64_t cur_code_gen;
 };
+
+struct AdapterMockState {
+  uint64_t next_handle;
+  uint64_t next_slot;
+  uint64_t live_count;
+  uint64_t asid;
+  uint64_t code_gen;
+};
+
+static uint64_t adapter_test_block(uint64_t frame) {
+  return frame;
+}
+
+static int adapter_test_poll(void *user_data,
+                             struct WafexExtCacheInvEvent *out_events,
+                             uint32_t max_events, uint32_t *out_count,
+                             int *out_overflowed, uint64_t *out_as_id,
+                             uint64_t *out_code_gen,
+                             uint32_t *out_need_flush) {
+  struct AdapterMockState *st = (struct AdapterMockState *)user_data;
+  (void)out_events;
+  (void)max_events;
+  *out_count = 0u;
+  *out_overflowed = 0;
+  *out_as_id = st->asid;
+  *out_code_gen = st->code_gen;
+  *out_need_flush = 0u;
+  return WAFEX_EXT_CACHE_ADAPTER_Z1_SLOT_OK;
+}
+
+static int adapter_test_install(void *user_data, const void *bytes,
+                                uint64_t length, uint64_t *out_handle,
+                                WafexSnapshotBlock *out_fn,
+                                uint64_t *out_slot) {
+  struct AdapterMockState *st = (struct AdapterMockState *)user_data;
+  if (bytes == 0 || length == 0u) return WAFEX_EXT_CACHE_ADAPTER_Z1_SLOT_FULL;
+  *out_handle = ++st->next_handle;
+  *out_slot = ++st->next_slot;
+  *out_fn = adapter_test_block;
+  ++st->live_count;
+  return WAFEX_EXT_CACHE_ADAPTER_Z1_SLOT_OK;
+}
+
+static int adapter_test_resolve(void *user_data, uint64_t handle,
+                                WafexSnapshotBlock *out_fn) {
+  (void)user_data;
+  if (handle == 0u || out_fn == 0) return WAFEX_EXT_CACHE_ADAPTER_Z1_SLOT_FULL;
+  *out_fn = adapter_test_block;
+  return WAFEX_EXT_CACHE_ADAPTER_Z1_SLOT_OK;
+}
+
+static int adapter_test_release_batch(void *user_data, const uint64_t *handles,
+                                      uint32_t count, uint32_t *out_released) {
+  struct AdapterMockState *st = (struct AdapterMockState *)user_data;
+  (void)handles;
+  if (st->live_count >= count) st->live_count -= count;
+  else st->live_count = 0u;
+  *out_released = count;
+  return WAFEX_EXT_CACHE_ADAPTER_Z1_SLOT_OK;
+}
+
+static int adapter_test_release_all(void *user_data) {
+  struct AdapterMockState *st = (struct AdapterMockState *)user_data;
+  st->live_count = 0u;
+  return WAFEX_EXT_CACHE_ADAPTER_Z1_SLOT_OK;
+}
+
+static void adapter_test_void(void *user_data) { (void)user_data; }
+
+static int adapter_test_describe(void *user_data, uint64_t pc,
+                                 unsigned source_length,
+                                 WafexExternalMMBlockMetadataV1 *out) {
+  struct AdapterMockState *st = (struct AdapterMockState *)user_data;
+  if (source_length == 0u || out == 0) return 0;
+  memset(out, 0, sizeof(*out));
+  out->struct_size = sizeof(*out);
+  out->abi_version = WAFEX_EXTERNALMM_MTRACK_ABI_V1;
+  out->asid = st->asid;
+  out->mode = 3u;
+  out->global_code_gen = st->code_gen;
+  out->page_count = 1u;
+  out->effective_writable = 1u;
+  out->pages[0].asid = st->asid;
+  out->pages[0].va_page = pc & ~4095ull;
+  out->pages[0].phys_pfn = 7200u;
+  out->pages[0].mapping_gen = 30u;
+  out->pages[0].content_gen = 7u;
+  out->pages[0].flags = WAFEX_MTRACK_PAGE_CODE_GUARD;
+  return 1;
+}
+
+static int adapter_test_compile(void *user_data, uint64_t pc,
+                                const unsigned char *x86_bytes,
+                                unsigned x86_length, unsigned *out_decoded,
+                                unsigned char *wasm_bytes,
+                                unsigned wasm_capacity,
+                                unsigned instruction_limit) {
+  (void)user_data;
+  (void)pc;
+  (void)x86_bytes;
+  if (x86_length == 0u || wasm_capacity < 8u || instruction_limit == 0u ||
+      out_decoded == 0 || wasm_bytes == 0) return 0;
+  static const unsigned char wasm[8] = {0u, 0x61u, 0x73u, 0x6du, 1u, 0u, 0u, 0u};
+  memcpy(wasm_bytes, wasm, sizeof(wasm));
+  *out_decoded = 1u;
+  return (int)sizeof(wasm);
+}
+
+static int adapter_test_describe_legacy(
+    void *user_data, uint64_t pc, unsigned source_length,
+    struct WafexExternalCodeCacheBlockMetadata *out) {
+  struct AdapterMockState *st = (struct AdapterMockState *)user_data;
+  if (source_length == 0u || out == 0) return 0;
+  memset(out, 0, sizeof(*out));
+  out->as_id = st->asid;
+  out->mode = 3u;
+  out->global_code_gen = st->code_gen;
+  out->page_count = 1u;
+  out->pages[0].guest_page_base = pc & ~4095ull;
+  out->pages[0].phys_pfn = 7200u;
+  out->pages[0].page_generation = 7u;
+  return 1;
+}
+
+static int adapter_test_mark(void *user_data, uint64_t asid,
+                             const WafexExternalMMPageDescV1 *pages,
+                             uint32_t page_count) {
+  (void)user_data;
+  if (asid == 0u || pages == 0 || page_count == 0u ||
+      page_count > WAFEX_MTRACK_MAX_PAGES) return 0;
+  for (uint32_t i = 0u; i < page_count; ++i) {
+    if (pages[i].asid != asid ||
+        (pages[i].flags & WAFEX_MTRACK_PAGE_CODE_GUARD) == 0u ||
+        (pages[i].flags & (WAFEX_MTRACK_PAGE_WRITE_PENDING |
+                           WAFEX_MTRACK_PAGE_TRANSIENT)) != 0u) return 0;
+  }
+  return 1;
+}
+
+static void test_stage2_adapter_links(struct WafexExtCache *cache) {
+  struct AdapterMockState st = {
+      .next_handle = 100u,
+      .next_slot = 200u,
+      .live_count = 0u,
+      .asid = 1u,
+      .code_gen = 1u,
+  };
+  struct WafexExternalCodeCacheAdapter adapter;
+  const struct WafexExternalCodeCacheZ1Bindings z1 = {
+      .user_data = &st,
+      .poll_invalidation = adapter_test_poll,
+      .install_module = adapter_test_install,
+      .resolve_handle = adapter_test_resolve,
+      .release_batch = adapter_test_release_batch,
+      .release_all = adapter_test_release_all,
+      .flush_data_cache = adapter_test_void,
+      .bump_tail_cache_epoch = adapter_test_void,
+      .poll_user_data = &st,
+  };
+  static const unsigned char guest_code[2][4] = {
+      {0x90u, 0x90u, 0x90u, 0xc3u},
+      {0x90u, 0x91u, 0x90u, 0xc3u},
+  };
+  static const unsigned char wasm[8] = {
+      0u, 0x61u, 0x73u, 0x6du, 1u, 0u, 0u, 0u,
+  };
+  uint64_t handles[2] = {0u, 0u};
+  uint64_t slots[2] = {0u, 0u};
+  uint32_t persistent = 0u;
+  unsigned count = 0u;
+  WafexSnapshotBlock fn = 0;
+  assert(WafexExternalCodeCacheAdapterInit(
+      &adapter, cache, adapter_test_compile, &st,
+      adapter_test_describe_legacy, &st, &z1) == 1);
+  assert(WafexExternalCodeCacheAdapterSetPersistentReuse(&adapter, 1u) == 1);
+  assert(WafexExternalCodeCacheAdapterSetMTrackV1(
+      &adapter, 1u, adapter_test_describe, &st, adapter_test_mark, &st) == 1);
+  assert(WafexExternalCodeCacheAdapterSetDirectChaining(&adapter, 1u) == 1);
+  for (uint32_t i = 0u; i < 2u; ++i) {
+    const uint64_t pc = 0x630100ull + (uint64_t)i * 0x100ull;
+    assert(WafexExternalCodeCacheAdapterPrepareBlockV1(
+        &adapter, pc, sizeof(guest_code[i]), 1u, 0u) == 1);
+    assert(WafexExtCacheRecordPreparedSourceExact(
+        cache, pc, guest_code[i], sizeof(guest_code[i]),
+        sizeof(guest_code[i])) == 1);
+    assert(WafexExternalCodeCacheAdapterInstallBlock(
+        &adapter, pc, wasm, sizeof(wasm), 1u, 0u, &handles[i], &slots[i],
+        &fn, &count, &persistent) == WafexPersistentBlockReady);
+    assert(persistent == 1u && count == 1u && handles[i] != 0u && slots[i] != 0u);
+  }
+  uint32_t tail_slot = 0u;
+  assert(WafexExternalCodeCacheAdapterRegisterDirectLink(
+      &adapter, handles[0], slots[0], 0u, handles[1], slots[1],
+      &tail_slot) == 0);
+  assert(tail_slot == 0u);
+  assert(WafexExternalCodeCacheAdapterSetMTrackStage2(&adapter, 1u) == 1);
+  const uint32_t resolved_slot = WafexExternalCodeCacheAdapterResolveTailTarget(
+      &adapter, handles[0], slots[0], 0u, 0x630200ull, &tail_slot);
+  assert(resolved_slot == slots[1] && tail_slot == (uint32_t)slots[1]);
+  uint32_t direct_slot = 0u;
+  assert(WafexExternalCodeCacheAdapterRegisterDirectLink(
+      &adapter, handles[0], slots[0], 1u, handles[1], slots[1],
+      &direct_slot) == 1);
+  assert(direct_slot == (uint32_t)slots[1]);
+  assert(WafexExternalCodeCacheAdapterActiveLinks(&adapter) == 2u);
+  assert(WafexExtCacheInvalidatePhysRange(cache, 7200u, 7201u) == 2u);
+  assert(tail_slot == 0u && direct_slot == 0u &&
+         WafexExternalCodeCacheAdapterActiveLinks(&adapter) == 0u &&
+         cache->active == 0u && st.live_count == 0u);
+  fprintf(stderr,
+          "MTRACK_STAGE2_ADAPTER_CHAIN=PASS stage1_rejected=1 tail_resolved=1 direct_registered=1 invalidated_edges=2 active=0\n");
+}
 
 static int mock_poll(void *user_data, struct WafexExtCacheInvEvent *out_events,
                      uint32_t max_events, uint32_t *out_count,
@@ -533,6 +746,8 @@ int main(void) {
   assert(cache->active == 0u && cache->stats.active == 0u);
   assert(st.live_count == 0u);
   assert(st.bump_before_release_ok == 1u);
+
+  test_stage2_adapter_links(cache);
 
   free(cache);
   printf("FREESTANDING_CODECACHE_UNIT_PASS\n");

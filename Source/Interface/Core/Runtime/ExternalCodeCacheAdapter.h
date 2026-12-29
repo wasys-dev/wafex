@@ -134,9 +134,12 @@ struct WafexExternalCodeCacheAdapter {
   // not double-hash. Defaults to 0 (legacy full-window fallback in
   // CompileSnapshot).
   uint32_t defer_compile_source_hash;
-  // ExternalMM MTrack v1 is opt-in. The legacy callbacks and metadata remain
-  // the fallback for callers that do not install these versioned callbacks.
+  // ExternalMM MTrack v1 is opt-in. Stage 2 must be enabled independently in
+  // the adapter, dispatcher hook bitmask, and snapshot compiler mode. The
+  // legacy callbacks remain the default/off fallback.
   uint32_t mtrack_enabled;
+  // Separate Stage 2 opt-in; Stage 1 remains one instruction and unlinked.
+  uint32_t mtrack_stage2_enabled;
   uint32_t mtrack_prefetch_valid;
   uint32_t mtrack_prefetch_guarded;
   uint32_t mtrack_stale;
@@ -178,6 +181,9 @@ int WafexExternalCodeCacheAdapterSetMTrackV1(
     void *describe_user_data,
     WafexExternalCodeCacheMarkCodePagesAndCheckGenV1Fn mark_code_pages,
     void *mark_code_pages_user_data) WAFEX_EXT_CACHE_ADAPTER_NOEXCEPT;
+int WafexExternalCodeCacheAdapterSetMTrackStage2(
+    struct WafexExternalCodeCacheAdapter *adapter, uint32_t enabled)
+    WAFEX_EXT_CACHE_ADAPTER_NOEXCEPT;
 int WafexExternalCodeCacheAdapterPrepareBlockV1(
     struct WafexExternalCodeCacheAdapter *adapter, uint64_t guest_pc,
     unsigned source_length, uint32_t decoded_count, uint32_t writable_hint)

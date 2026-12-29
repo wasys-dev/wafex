@@ -415,7 +415,8 @@ struct GuestIRCompiler::Impl {
   FEXCore::Core::InternalThreadState* Thread {nullptr};
   std::vector<HostMapping> HostMappings;
   bool X86GdtInitialized {false};
-  bool ExternalMMMTrackCodegenMode {false};
+  // 0=off, 1=Stage 1 single-insn, 2=Stage 2 guarded multiblock.
+  uint32_t ExternalMMMTrackCodegenMode {0u};
   bool CodegenStarted {false};
 
   bool EnsureMappedX86Region(uint64_t BasePC, const uint8_t* Code, size_t CodeSize, std::string& OutError) {
@@ -921,9 +922,21 @@ GuestIRCompiler::~GuestIRCompiler() = default;
 
 bool GuestIRCompiler::SetExternalMMMTrackCodegenMode(bool Enabled) noexcept {
   if (!Impl_) return false;
-  if (Impl_->CodegenStarted && Impl_->ExternalMMMTrackCodegenMode != Enabled)
+  const uint32_t RequestedMode = Enabled ? 1u : 0u;
+  if (Impl_->CodegenStarted &&
+      Impl_->ExternalMMMTrackCodegenMode != RequestedMode)
     return false;
-  Impl_->ExternalMMMTrackCodegenMode = Enabled;
+  Impl_->ExternalMMMTrackCodegenMode = RequestedMode;
+  return true;
+}
+
+bool GuestIRCompiler::SetExternalMMMTrackStage2CodegenMode(bool Enabled) noexcept {
+  if (!Impl_) return false;
+  const uint32_t RequestedMode = Enabled ? 2u : 0u;
+  if (Impl_->CodegenStarted &&
+      Impl_->ExternalMMMTrackCodegenMode != RequestedMode)
+    return false;
+  Impl_->ExternalMMMTrackCodegenMode = RequestedMode;
   return true;
 }
 
@@ -975,12 +988,19 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     return Result;
   }
   Impl_->CodegenStarted = true;
-  const bool ExternalMMMTrackEnabled = Impl_->ExternalMMMTrackCodegenMode;
-  if (ExternalMMMTrackEnabled && MaxInstructions != 1u) {
+  const uint32_t ExternalMMMTrackMode = Impl_->ExternalMMMTrackCodegenMode;
+  const bool ExternalMMMTrackEnabled = ExternalMMMTrackMode != 0u;
+  const bool ExternalMMMTrackStage2 = ExternalMMMTrackMode == 2u;
+  if (ExternalMMMTrackStage2 && Arch != FEXCore::GuestArch::X86_64) {
+    Result.Error = "ExternalMM MTrack Stage 2 currently requires x86-64";
+    return Result;
+  }
+  if (ExternalMMMTrackEnabled && !ExternalMMMTrackStage2 &&
+      MaxInstructions != 1u) {
     Result.Error = "ExternalMM MTrack codegen requires a one-instruction compile limit";
     return Result;
   }
-  if (ExternalMMMTrackEnabled) {
+  if (ExternalMMMTrackEnabled && !ExternalMMMTrackStage2) {
     // Stage 1 publishes single-instruction guarded blocks only. Direct/tail
     // links and multiblock emission remain gated until later race tests pass.
     EnableTailChaining = false;
@@ -1032,7 +1052,8 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
         (ElideStraightlineBudgetCheck ? (1ULL << 6) : 0ULL) |
         (InlineExternalTLB ? (1ULL << 7) : 0ULL) |
         (Compat32 ? (1ULL << 8) : 0ULL) |
-        (ExternalMMMTrackEnabled ? (1ULL << 9) : 0ULL);
+        (ExternalMMMTrackEnabled ? (1ULL << 9) : 0ULL) |
+        (ExternalMMMTrackStage2 ? (1ULL << 10) : 0ULL);
     CacheKeyHi = MixU64(MixU64(MixU64(MixU64(CodeSpanHashHi, WafexCodegenFingerprint), BasePC), EntryPC),
                         static_cast<uint64_t>(CodeSize));
     CacheKeyLo = MixU64(MixU64(MixU64(MixU64(CodeSpanHashLo, WafexCodegenAbiVersion), MemoryPages), MaxInstructions ^ (EnableMultiblock ? 0x1000u : 0u)),
@@ -1558,7 +1579,12 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
   }
 
   Impl_->CodegenStarted = true;
-  const bool ExternalMMMTrackEnabled = Impl_->ExternalMMMTrackCodegenMode;
+  const uint32_t ExternalMMMTrackMode = Impl_->ExternalMMMTrackCodegenMode;
+  const bool ExternalMMMTrackEnabled = ExternalMMMTrackMode != 0u;
+  if (ExternalMMMTrackMode == 2u) {
+    Result.Error = "ExternalMM MTrack Stage 2 requires the ExternalMM compiler path";
+    return Result;
+  }
   if (ExternalMMMTrackEnabled) {
     for (const auto& Region : Regions) {
       if (Region.MaxInstructions != 1u) {
@@ -1800,8 +1826,14 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
   }
 
   Impl_->CodegenStarted = true;
-  const bool ExternalMMMTrackEnabled = Impl_->ExternalMMMTrackCodegenMode;
-  if (ExternalMMMTrackEnabled) {
+  const uint32_t ExternalMMMTrackMode = Impl_->ExternalMMMTrackCodegenMode;
+  const bool ExternalMMMTrackEnabled = ExternalMMMTrackMode != 0u;
+  const bool ExternalMMMTrackStage2 = ExternalMMMTrackMode == 2u;
+  if (ExternalMMMTrackStage2 && Arch != FEXCore::GuestArch::X86_64) {
+    Result.Error = "ExternalMM MTrack Stage 2 currently requires x86-64";
+    return Result;
+  }
+  if (ExternalMMMTrackEnabled && !ExternalMMMTrackStage2) {
     for (const auto& Region : Regions) {
       if (Region.MaxInstructions != 1u) {
         Result.Error = "ExternalMM MTrack codegen requires one instruction per region";

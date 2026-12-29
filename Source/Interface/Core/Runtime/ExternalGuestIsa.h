@@ -54,6 +54,9 @@ static inline uint32_t WafexExtCacheUnpackMode(uint32_t packed) {
 // Opt-in compiler-local MTrack codegen mode; mode is immutable for one
 // compiler instance and cannot be enabled by the separate executor Wasm.
 #define WAFEX_SNAPSHOT_FLAG_EXTERNALMM_MTRACK_CODEGEN 0x02000000u
+// Opt-in Stage 2 on top of MTrack codegen. This has a separate compiler/cache
+// mode so multi-instruction guarded blocks cannot share Stage 1 or OFF output.
+#define WAFEX_SNAPSHOT_FLAG_EXTERNALMM_MTRACK_STAGE2 0x04000000u
 #define WAFEX_SNAPSHOT_ISA_SHIFT 16u
 #define WAFEX_SNAPSHOT_ISA_MASK 0xffu
 
@@ -61,7 +64,8 @@ static inline uint32_t WafexSnapshotPackDispatch(uint32_t isa, uint32_t dispatch
   return ((isa & WAFEX_SNAPSHOT_ISA_MASK) << WAFEX_SNAPSHOT_ISA_SHIFT) |
          (dispatch_mode_and_flags &
           (0xffffu | WAFEX_SNAPSHOT_FLAG_BRANCH_PAGE |
-           WAFEX_SNAPSHOT_FLAG_EXTERNALMM_MTRACK_CODEGEN));
+           WAFEX_SNAPSHOT_FLAG_EXTERNALMM_MTRACK_CODEGEN |
+           WAFEX_SNAPSHOT_FLAG_EXTERNALMM_MTRACK_STAGE2));
 }
 
 static inline uint32_t WafexSnapshotUnpackIsa(uint32_t packed_dispatch) {

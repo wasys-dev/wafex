@@ -92,6 +92,9 @@ public:
   // Must be configured before the first compile. The mode is immutable after
   // compilation starts so cached and generated modules cannot cross modes.
   bool SetExternalMMMTrackCodegenMode(bool Enabled) noexcept;
+  // Stage 2 also emits the MTrack barriers, while permitting multi-insn
+  // ExternalMM blocks and links. It is a distinct compiler mode and defaults off.
+  bool SetExternalMMMTrackStage2CodegenMode(bool Enabled) noexcept;
 
   GuestIRCompiler(const GuestIRCompiler&) = delete;
   GuestIRCompiler& operator=(const GuestIRCompiler&) = delete;

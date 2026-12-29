@@ -947,7 +947,8 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
 
   add_executable(TestExternalCodeCacheFreestanding
     unittests/TestExternalCodeCacheFreestanding.c
-    Source/Interface/Core/Runtime/ExternalCodeCacheFreestanding.c)
+    Source/Interface/Core/Runtime/ExternalCodeCacheFreestanding.c
+    Source/Interface/Core/Runtime/ExternalCodeCacheAdapter.c)
   target_include_directories(TestExternalCodeCacheFreestanding PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core
@@ -955,7 +956,8 @@ if(BUILD_TESTS AND WAFEX_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Runtime
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_compile_definitions(TestExternalCodeCacheFreestanding PRIVATE
-    WAFEX_EXT_CACHE_CAP=16384u)
+    WAFEX_EXT_CACHE_CAP=16384u
+    WAFEX_EXT_CACHE_CHAIN_CAP=64u)
   add_test(NAME ExternalCodeCacheFreestanding
     COMMAND TestExternalCodeCacheFreestanding)
 
