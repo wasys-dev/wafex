@@ -273,6 +273,9 @@ struct WasmSystemImports {
   // env.wafex_entry_pc i64 global instead of emitting relocation slots.
   // Requires EnablePcRelocCapture and a matching ModuleBuilder import.
   bool EnablePcGlobal = false;
+  // Opt-in: freeze the entry RIP from the run(frame) argument in a local.
+  // Requires capture without a PC global. Every caller must publish RIP.
+  bool EnablePcFrame = false;
   // When set, CompileWasm64IR keeps global function indices unremapped and
   // places the block function at *DirectFunctionBaseIndex (with InternalHelpers
   // at *DirectFunctionBaseIndex + 1 + i).

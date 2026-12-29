@@ -329,14 +329,21 @@ static uint32_t pre_ra_flags = 0u;
 static bool portable_jit = false;
 static bool portable_candidate = false;
 static bool portable_cold_jit = false;
+static bool frame_entry_pc = false;
 static bool capture_cold_reason = false;
 static char post_ra_decline[96] {};
 bool snapshot_use_entry_binding(bool Multiblock) {
   // Normal and fallback JIT profiles must never share a template namespace.
   const bool admitted = Multiblock ? !cold_destination :
       portable_cold_jit && cold_destination && !cold_probe_active && !cold_read_only;
-  return portable_jit && admitted && !page2_staged && !branch_page_allowed &&
+  return !frame_entry_pc && portable_jit && admitted && !page2_staged && !branch_page_allowed &&
          !in_batch_compile && !report_operations;
+}
+bool snapshot_use_frame_entry_binding() {
+  // Never change the ABI of cold probes, two-page requests, batches or
+  // operation-reporting requests.
+  return frame_entry_pc && !cold_destination && !cold_probe_active && !cold_read_only &&
+         !page2_staged && !branch_page_allowed && !in_batch_compile && !report_operations;
 }
 void snapshot_certify_entry_binding() { portable_candidate = true; }
 static uint64_t pre_ra_export_hits = 0u;
@@ -755,6 +762,12 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
   case 7u:
     capture_cold_reason = arg == 1u;
     return capture_cold_reason;
+  case 8u:
+    // Caller certifies that dispatch and every linked JIT source publish
+    // the target State.rip before run(); foreign sources must dispatch.
+    frame_entry_pc = arg == 1u;
+    portable_candidate = false;
+    return frame_entry_pc;
   default:
     return 0u;
   }
