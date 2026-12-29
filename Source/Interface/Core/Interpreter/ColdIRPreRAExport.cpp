@@ -760,9 +760,36 @@ static constexpr uint8_t kCir3RecInfo[83u] = {
   0x02u, 0x07u, 0x24u, 0x24u, 0x04u, 0x00u, 0x00u, 0x00u, 0x06u, 0x06u, 0x18u, 0x38u,
   0x38u, 0x38u, 0x38u, 0x05u, 0x02u, 0x02u, 0x20u, 0x38u, 0x20u, 0x00u, 0x28u,
 };
-static_assert((kCir3RecInfo[static_cast<uint8_t>(Cir3Op::PackedFAluCmp)] & (kRI_WrGprSimple | kRI_WrVecSimple | kRI_NoGprRead)) ==
-                  (kRI_WrVecSimple | kRI_NoGprRead),
-              "PackedFAluCmp writes vec only and reads no GPRs");
+static_assert([]() constexpr noexcept -> bool {
+  for (size_t i = 0u; i < 83u; ++i) {
+    const uint8_t v = kCir3RecInfo[i];
+    if ((v & kRI_WrGprSimple) != 0u && (v & kRI_WrVecSimple) != 0u) return false;
+    if ((v & kRI_FusableGpr) != 0u && (v & kRI_WrGprSimple) == 0u) return false;
+    if ((v & kRI_FusableVec) != 0u && (v & kRI_WrVecSimple) == 0u) return false;
+  }
+  const uint8_t scmp = kCir3RecInfo[static_cast<uint8_t>(Cir3Op::ScalarFCmp)];
+  const uint8_t salu = kCir3RecInfo[static_cast<uint8_t>(Cir3Op::ScalarFAluInsert)];
+  const uint8_t scvt = kCir3RecInfo[static_cast<uint8_t>(Cir3Op::ScalarFConvertCmp)];
+  const uint8_t palu = kCir3RecInfo[static_cast<uint8_t>(Cir3Op::PackedFAluCmp)];
+  const uint8_t vld  = kCir3RecInfo[static_cast<uint8_t>(Cir3Op::VecLoad)];
+  const uint8_t vst  = kCir3RecInfo[static_cast<uint8_t>(Cir3Op::VecStore)];
+  const uint8_t vext = kCir3RecInfo[static_cast<uint8_t>(Cir3Op::VecAluExt)];
+  const uint8_t vbsl = kCir3RecInfo[static_cast<uint8_t>(Cir3Op::VecBsl)];
+  const uint8_t cp   = kCir3RecInfo[static_cast<uint8_t>(Cir3Op::CasPair)];
+  const uint8_t chk  = kCir3RecInfo[static_cast<uint8_t>(Cir3Op::CheckAlign)];
+  const uint8_t axf  = kCir3RecInfo[static_cast<uint8_t>(Cir3Op::AxFlag)];
+  return scmp == kRI_NoGprRead &&
+         salu == (kRI_WrVecSimple | kRI_FusableVec | kRI_NoGprRead) &&
+         scvt == 0u &&
+         palu == (kRI_WrVecSimple | kRI_NoGprRead) &&
+         vld  == (kRI_Faulting | kRI_WrVecSimple | kRI_FusableVec) &&
+         vst  == kRI_Faulting &&
+         vext == (kRI_WrVecSimple | kRI_FusableVec) &&
+         vbsl == (kRI_WrVecSimple | kRI_FusableVec | kRI_NoGprRead) &&
+         cp   == kRI_Faulting &&
+         chk  == kRI_Faulting &&
+         axf  == kRI_NoGprRead;
+}(), "kCir3RecInfo[0..82] invariant violation");
 
 static inline bool IsFusableGprProducerCir3(Cir3Op Op) noexcept {
   const uint8_t O = static_cast<uint8_t>(Op);
@@ -9296,6 +9323,16 @@ template<bool AllowMultiBlock>
           // no Vec source operands
         } else if (Op == Cir3Op::VecXor && R.Dst == R.Src && R.Src == R.Src2) {
           // Pure self-zeroing idiom: no upward Vec temp read.
+        } else if (Op == Cir3Op::ScalarFCmp || Op == Cir3Op::ScalarFAluInsert ||
+                   Op == Cir3Op::PackedFAluCmp) {
+          if (!RewriteUpward(R.Src) || !RewriteUpward(R.Src2)) {
+            return Reject(Input.EntryRIP, "cir4_undef_cross_block_vec_temp");
+          }
+        } else if (Op == Cir3Op::ScalarFConvertCmp) {
+          if (!RewriteUpward(R.Src)) return Reject(Input.EntryRIP, "cir4_undef_cross_block_vec_temp");
+          if ((R.FlagsMode == 1u || R.FlagsMode == 3u) && !RewriteUpward(R.Src2)) {
+            return Reject(Input.EntryRIP, "cir4_undef_cross_block_vec_temp");
+          }
         } else if (Op == Cir3Op::VecMov || Op == Cir3Op::VecXor || Op == Cir3Op::VecAnd ||
                    Op == Cir3Op::VecOr || Op == Cir3Op::VecCmpEqB || Op == Cir3Op::VecZipLo ||
                    Op == Cir3Op::VecZipHi || Op == Cir3Op::VecAddI || Op == Cir3Op::VecSubI ||

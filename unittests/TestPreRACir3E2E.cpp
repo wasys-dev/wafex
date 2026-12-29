@@ -1521,6 +1521,24 @@ int main() {
           Sb.IrEmitMs, 100.0 * Sb.IrEmitMs / std::max(Sb.TotalMs, 0.01),
           Sb.FinalizeMs, 100.0 * Sb.FinalizeMs / std::max(Sb.TotalMs, 0.01),
           Sb.BlkHdrMs, Sb.OpLoopMs, Sb.EpilogueMs, Sb.HelpersMs, Sb.FinishMs);
+      // Z2 W558: Sub-profile ra_post (External/FEX) + ir_blkpre (wafex-owned deadflag_rmw + liveafter_ext).
+      const double W558BlkPreOtherMs = std::max(0.0, Sb.IrBlkPreMs - (Sb.DeadFlagRmwMs + Sb.LiveAfterExtMs));
+      std::printf(
+          "[AUDIT-W558-RAPOST-BLKPRE] ra_post_ext_ms=%.2f(%.1f%%) ir_blkpre_ms=%.2f(%.1f%%) "
+          "deadflag_rmw=%.2f liveafter_ext=%.2f other=%.2f\n",
+          Sb.RaPostExtMs, 100.0 * Sb.RaPostExtMs / std::max(Sb.TotalMs, 0.01),
+          Sb.IrBlkPreMs, 100.0 * Sb.IrBlkPreMs / std::max(Sb.TotalMs, 0.01),
+          Sb.DeadFlagRmwMs, Sb.LiveAfterExtMs, W558BlkPreOtherMs);
+      // W557 baseline (b92bb5072, CI 52416590219):
+      // SB32: ir_blkpre=1.24ms, untouched mru_plans+allops_scan=1.64+0.93=2.57ms
+      const double W558Ratio = Sb.IrBlkPreMs / std::max(Sb.MruPlansMs + Sb.AllOpsMs, 0.01);
+      const double W558RefRatio = 1.24 / 2.57;
+      const double W558NormPct = 100.0 * (W558Ratio - W558RefRatio) / W558RefRatio;
+      std::printf(
+          "[PASS] Z2 W558 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=ir_blkpre before_ms=1.24 after_ms=%.2f norm_pct=%.1f h3_w513_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.IrBlkPreMs, W558NormPct);
       // Z2 W557: Break down wasm_passes + ra_post on REAL_ELF_ALL276.
       const double W557OtherPassesMs = std::max(
           0.0, Sb.WasmPassesMs - (Sb.PassAlgMs + Sb.PassDeadFlagAluMs + Sb.PassLocalCtxMs + Sb.PassFlagSelMs + Sb.PassMemEffMs));

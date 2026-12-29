@@ -128,6 +128,8 @@ struct CompileScratch {
   fextl::vector<LoweringContext::EntryPointTarget> EntryPointTargets;
   fextl::vector<uint64_t> ExtraCodePages;
   fextl::vector<size_t> ColdRetRelocs;
+  fextl::vector<uint8_t> IsRmwPairedLoad;
+  fextl::vector<uint8_t> IsColdReplayProducer;
   bool MruSavedDirty = false;
   fextl::vector<std::optional<LoweringContext::FusedNZCVSelectInfo>> FusedNZCVSelects;
   // H2 W268: hoist remaining per-block and per-region IR_emit_blocks_and_ops scratch vectors
@@ -14924,10 +14926,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     auto& DeadFlagDowngrade = Scratch.DeadFlagDowngrade;
     DeadFlagSkip.clear();
     DeadFlagDowngrade.clear();
-    thread_local fextl::vector<uint8_t> IsRmwPairedLoad;
+    auto& IsRmwPairedLoad = Scratch.IsRmwPairedLoad;
     thread_local fextl::vector<uint8_t> IsRmwPairedStore;
-    IsRmwPairedLoad.clear();
-    IsRmwPairedStore.clear();
+    if (!IsRmwPairedLoad.empty()) IsRmwPairedLoad.clear();
+    if (!IsRmwPairedStore.empty()) IsRmwPairedStore.clear();
 #if defined(WAFEX_SNAPSHOT_COMPILER)
     // H1-w239b: Pre-scan each guest instruction in this block for split
     // multi-store sequences sharing a base address (256-bit VMOVDQU/VMOVUPS
@@ -15587,8 +15589,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
       }
 #endif
-      thread_local std::vector<uint8_t> IsColdReplayProducer;
-      IsColdReplayProducer.clear();
+      auto& IsColdReplayProducer = Scratch.IsColdReplayProducer;
+      if (!IsColdReplayProducer.empty()) {
+        IsColdReplayProducer.clear();
+      }
       auto TryMatchColdLoadFlagReplay = [&](size_t LoadIdx) -> std::optional<Wasm64::LoweringContext::ColdLoadFlagReplayState> {
 #if defined(WAFEX_SNAPSHOT_COMPILER)
         if (!memory_snapshot() || isolated_rmw()) {
@@ -16273,7 +16277,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                     }
                   } else if (ScanH->Op == IR::IROps::OP_SUBNZCV || ScanH->Op == IR::IROps::OP_ADDNZCV ||
                              ScanH->Op == IR::IROps::OP_TESTNZ || ScanH->Op == IR::IROps::OP_TESTZ) {
-                    const uint8_t NumArgs = IR::GetRAArgs(ScanH->Op);
+                    const uint8_t NumArgs = static_cast<uint8_t>(kTempGprMeta[static_cast<size_t>(ScanH->Op)] & 0x0Fu);
                     for (uint8_t A = 0; A < NumArgs; ++A) {
                       if (!ScanH->Args[A].IsInvalid() && !ScanH->Args[A].IsImmediate() &&
                           IR.GetNode(ScanH->Args[A]) == Node) {
@@ -16510,18 +16514,37 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 
       LiveAfterGpr.resize(BlockOps.size());
       uint32_t Live = (BlockIndex < TempGPRLiveOut.size() ? TempGPRLiveOut[BlockIndex] : ~0u) | DeferredReadGprMask;
+      // Z2 W558: Hoist empty-vector flags and inline single-lookup common path (~98% of IR ops)
+      // replacing separate DefTempGPRMask() + ReadTempGPRMask() calls per op.
+      const size_t DeadSkipSz = DeadFlagSkip.size();
+      const size_t FusedSelSz = FusedNZCVSelects.size();
       for (size_t Rev = BlockOps.size(); Rev-- > 0;) {
         LiveAfterGpr[Rev] = Live;
-        if (Rev < DeadFlagSkip.size() && DeadFlagSkip[Rev]) {
+        if (Rev < DeadSkipSz && DeadFlagSkip[Rev]) {
           continue;
         }
         const auto [OpNode, OpHeader] = BlockOps[Rev];
-        if ((kTempGprOpFlags[static_cast<size_t>(OpHeader->Op)] & kTgpSkipMarker) != 0u) {
+        const size_t OpIdx = static_cast<size_t>(OpHeader->Op);
+        const uint8_t TgpF = kTempGprOpFlags[OpIdx];
+        if ((TgpF & kTgpSkipMarker) != 0u) {
           continue;
         }
-        const uint32_t DefMask = DefTempGPRMask(IR, OpNode, OpHeader);
-        uint32_t ReadMask = ReadTempGPRMask(IR, OpNode, OpHeader);
-        if (Rev < FusedNZCVSelects.size() && FusedNZCVSelects[Rev].has_value()) {
+        uint32_t DefMask = 0u;
+        uint32_t ReadMask = 0u;
+        if ((TgpF & (kTgpReadExtra | kTgpDefExtra)) == 0u) {
+          const uint8_t Meta = kTempGprMeta[OpIdx];
+          if ((Meta & 0x10u) != 0u) {
+            DefMask = TempGPRBit(IR::PhysicalRegister(OpNode));
+          }
+          const uint8_t NumArgs = static_cast<uint8_t>(Meta & 0x0Fu);
+          for (uint8_t A = 0; A < NumArgs; ++A) {
+            ReadMask |= TempGPRMaskForWrapper(IR, OpHeader->Args[A]);
+          }
+        } else {
+          DefMask = DefTempGPRMask(IR, OpNode, OpHeader);
+          ReadMask = ReadTempGPRMask(IR, OpNode, OpHeader);
+        }
+        if (Rev < FusedSelSz && FusedNZCVSelects[Rev].has_value()) {
           ReadMask |= TempGPRMaskForWrapper(IR, FusedNZCVSelects[Rev]->Cmp1) |
                       TempGPRMaskForWrapper(IR, FusedNZCVSelects[Rev]->Cmp2);
         }

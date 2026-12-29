@@ -2933,15 +2933,61 @@ try {
             } finally {
               cW.inst.close();
             }
-            return { bytes: fullBlob.byteLength, serMs, deltaSer, deserMs, netMs: deserMs + execMs, exact };
+            return { blob: fullBlob, entries, bytes: fullBlob.byteLength, serMs, deltaSer, deserMs, netMs: deserMs + execMs, exact };
           };
           const maxWire = runWireMode(0n);
           const huffWire = runWireMode(2n);
           assert.equal(maxWire.exact, verified500.length);
           assert.equal(huffWire.exact, verified500.length);
-          const roHuffNetSavedPct = jMs > 0 ? ((jMs - huffWire.netMs) / jMs) * 100 : 0;
+          // Z2 W558: 3 rotated ABBA rounds of (jit_mb vs ro_huff) for clean jitter-free net %.
+          let sHuffJ = 0, sHuffNet = 0, sHuffExec = 0, sHuffDeser = 0;
+          const huffOrders = [["J", "H"], ["H", "J"], ["J", "H"]];
+          for (const ord of huffOrders) {
+            for (const arm of ord) {
+              if (arm === "J") {
+                const ji = makeTrackedInst();
+                try {
+                  assert.equal(ji.inst.preRAColdControl(CTRL_SET_FLAGS, 0n), 0n);
+                  ji.inst.preRAColdControl(CTRL_RESET, 0n);
+                  const t0 = performance.now();
+                  for (let k = 0; k < verified500.length; ++k) {
+                    const { r } = compileCounted(ji.inst, BASE_D, verified500[k], elfOpts);
+                    assert(r && r.block);
+                  }
+                  sHuffJ += performance.now() - t0;
+                } finally {
+                  ji.inst.close();
+                }
+              } else {
+                const hi = makeTrackedInst();
+                try {
+                  assert.equal(hi.inst.setFrontendInMemoryLZ(false), 0);
+                  assert.equal(hi.inst.preRAColdControl(CTRL_SET_FLAGS, CTRL_RO_CONSUMER), CTRL_RO_CONSUMER);
+                  hi.inst.preRAColdControl(CTRL_RESET, 0n);
+                  const t0 = performance.now();
+                  assert.equal(hi.inst.importFrontendBatch(huffWire.blob, 44n, false), huffWire.entries);
+                  const t1 = performance.now();
+                  for (let k = 0; k < verified500.length; ++k) {
+                    const { r } = compileCounted(hi.inst, BASE_D, verified500[k], elfOpts);
+                    assert(r && r.block);
+                  }
+                  const t2 = performance.now();
+                  sHuffDeser += t1 - t0;
+                  sHuffExec += t2 - t1;
+                  sHuffNet += t2 - t0;
+                } finally {
+                  hi.inst.close();
+                }
+              }
+            }
+          }
+          const avgHuffJ = sHuffJ / 3;
+          const avgHuffNet = sHuffNet / 3;
+          const avgHuffExec = sHuffExec / 3;
+          const roHuffNetSavedPct = avgHuffJ > 0 ? ((avgHuffJ - avgHuffNet) / avgHuffJ) * 100 : 0;
+          const roHuffExecSavedPct = avgHuffJ > 0 ? ((avgHuffJ - avgHuffExec) / avgHuffJ) * 100 : 0;
           console.log(
-            `PASS [REAL_ELF_WASM64_HUFF_WIRE] funcs=${verified500.length} max_bytes=${maxWire.bytes} huff_bytes=${huffWire.bytes} max_ser_ms=${maxWire.serMs.toFixed(2)} huff_ser_ms=${huffWire.serMs.toFixed(2)} max_deser_ms=${maxWire.deserMs.toFixed(2)} huff_deser_ms=${huffWire.deserMs.toFixed(2)} max_delta_ser_ms=${maxWire.deltaSer.toFixed(2)} huff_delta_ser_ms=${huffWire.deltaSer.toFixed(2)} ro_huff_net_saved_pct=${roHuffNetSavedPct.toFixed(1)} exact=${huffWire.exact}/${verified500.length}`
+            `PASS [REAL_ELF_WASM64_HUFF_WIRE] funcs=${verified500.length} rounds=3 max_bytes=${maxWire.bytes} huff_bytes=${huffWire.bytes} max_ser_ms=${maxWire.serMs.toFixed(2)} huff_ser_ms=${huffWire.serMs.toFixed(2)} max_deser_ms=${maxWire.deserMs.toFixed(2)} huff_deser_ms=${(sHuffDeser / 3).toFixed(2)} max_delta_ser_ms=${maxWire.deltaSer.toFixed(2)} huff_delta_ser_ms=${huffWire.deltaSer.toFixed(2)} ro_huff_exec_saved_pct=${roHuffExecSavedPct.toFixed(1)} ro_huff_net_saved_pct=${roHuffNetSavedPct.toFixed(1)} exact=${huffWire.exact}/${verified500.length}`
           );
         }
       }
