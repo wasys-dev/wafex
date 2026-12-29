@@ -17,6 +17,7 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 #endif
 #endif
 #include <FEXCore/Core/GuestState.h>
+#include <algorithm>
 
 #include "Common/HostFeatures.h"
 #include "Interface/Context/Context.h"
@@ -49,6 +50,31 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 #include <utility>
 #include <vector>
 
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+// Z3 W500: opt-in (default OFF) cross-ASLR / cross-instance frontend reuse for
+// WAFEX_SNAPSHOT_COMPILER (compiler.wasm, ARCHITECTURE_wasm64). Separate link
+// target only; stock compiler.wasm is completely untouched.
+#include "Interface/Core/ColdFrontendReuseIRSnapshot.h"
+#include <chrono>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+#endif
+
+#if !defined(WAFEX_SNAPSHOT_COMPILER) && !defined(ARCHITECTURE_wasm64)
+// Z3 W497: opt-in (default OFF) cross-process frontend reuse hook. Native
+// WafexGuestIR builds only; snapshot/wasm64 compilers are untouched.
+#define WAFEX_FRONTEND_REUSE_HOOK 1
+#include "Interface/Core/ColdFrontendReuseIRSnapshot.h"
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <string>
+#include <unistd.h>
+#endif
+
 #if !defined(ARCHITECTURE_wasm64)
 namespace FEX {
 void ApplyWasmHostFeatures(FEXCore::HostFeatures& HostFeatures);
@@ -66,6 +92,7 @@ bool AccessWasmGuestIntegerStore(uint64_t, uint64_t, FEXCore::Core::CpuStateFram
 #if defined(WAFEX_SNAPSHOT_COMPILER)
 // H1-w303 (v1.9.38): Defined in SnapshotCompiler/main.cpp (zero header edits).
 bool snapshot_branch_page_allowed();
+bool snapshot_has_page2();
 bool snapshot_get_page2(uint64_t* out_base, size_t* out_size);
 const uint8_t* snapshot_get_page2_ptr();
 static thread_local bool g_inline_leaf_omit_epoch = false;
@@ -75,6 +102,1016 @@ bool snapshot_try_request_branch_page(uint64_t target_pc);
 void snapshot_begin_leaf_batch();
 void snapshot_end_leaf_batch();
 void snapshot_reset_batch_region(uint64_t entry_pc);
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+void snapshot_verify_candidate(bool enabled);
+void snapshot_get_markers(uint32_t* out_offsets, uint8_t* out_norm_bits, uint32_t* out_count);
+void snapshot_replay_markers(const uint32_t* in_offsets, const uint8_t* in_norm_bits,
+                             uint32_t count, bool is_rmw);
+#endif
+#endif
+
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+namespace Wafex::GuestIR {
+// Z3 W500: Snapshot-compiler opt-in reuse state (strictly default OFF per request).
+struct SnapshotReuseState {
+  bool Enabled {false};
+  bool ActiveForRequest {false};
+  bool Read {true};
+  bool Write {false};
+  bool Verify {false};
+  bool AllowSyscall {false};
+  bool LastHit {false};
+  bool Mem32 {false};
+  bool TailChaining {false};
+  bool Hoist {false};
+  bool Elide {false};
+  bool InlineTLB {false};
+  uint32_t MemoryPages {0};
+  uint64_t EpochKey {1ULL};
+  uint64_t SessionId {0x5A350001ULL};
+  std::unique_ptr<Wafex::GuestIR::ColdProbeFallbackReuseSession> Session;
+  Wafex::GuestIR::CapturedIRListSnapshot Scratch;
+  std::vector<uint8_t> ExportWire;
+  std::vector<uint8_t> ImportStage;
+  uint64_t Lookups {0}, Hits {0}, Misses {0}, Skipped {0}, P2Skips {0};
+  uint64_t Decodes {0}, Recorded {0}, RecordRejects {0};
+  uint64_t VerifyExact {0}, VerifyMismatch {0};
+  uint64_t Imported {0}, ImportFailed {0};
+  uint64_t VerifyP2Aborts {0}, Status5Aborts {0};
+  uint64_t P1Hits {0}, P2Hits {0}, P2Recorded {0}, P2PeekHits {0};
+  uint64_t DiagRejCounts[32] {};
+  // Z3 W502b: opt-in (default OFF via op=11) compiler-tracked explicit-relocation
+  // Wasm template cache skipping BOTH GenerateIR and CompileWasm64IR on exact P1+P2 hits.
+  bool TemplateMode {false};
+  bool TemplateVerify {false};
+  bool TemplateOnly {false};
+  bool TemplateVerifyActive {false};
+  struct WasmTemplateReloc {
+    uint32_t ModuleOffset {0};
+    int64_t DeltaFromEntry {0};
+  };
+  static constexpr size_t kTplNull = static_cast<size_t>(-1);
+  struct WasmTemplateEntry {
+    uint64_t ModeHash {0};
+    uint64_t EntryPageOff {0};
+    uint64_t BasePC {0};
+    uint64_t P2Base {0};
+    uint64_t BucketKey {0};
+    size_t BucketPos {kTplNull};
+    size_t LruPrev {kTplNull};
+    size_t LruNext {kTplNull};
+    bool Alive {false};
+    bool Ref {false};
+    bool HasPage2 {false};
+    bool HasCallSite {false};
+    int64_t CallSiteTargetDelta {0};
+    uint32_t P1Offset {0};
+    uint32_t P2Offset {0};
+    uint32_t P1Len {0};
+    uint32_t P2Len {0};
+    uint32_t WLen {0};
+    std::vector<uint8_t> Blob {}; // Single allocation: [P1][P2][Wasm]
+    const uint8_t* P1Data() const noexcept { return Blob.data(); }
+    const uint8_t* P2Data() const noexcept { return Blob.data() + P1Len; }
+    const uint8_t* WasmData() const noexcept { return Blob.data() + P1Len + P2Len; }
+    std::vector<WasmTemplateReloc> Relocs {};
+    uint32_t DecodedInsns {0};
+    uint32_t DecodedBytes {0};
+    uint32_t PostBlockCount {0};
+    uint32_t PostTotalOps {0};
+    uint32_t SnapshotMarkerFlags {0};
+    uint32_t VerP2Offset {0};
+    uint32_t VerP2Span {0};
+    uint32_t MarkerCount {0};
+    std::vector<uint32_t> MarkerOffsets {};
+    const uint32_t* MarkerOffsetsView {nullptr};
+    uint8_t MarkerNormBits[32] {};
+  };
+  struct PendingTemplateCapture {
+    bool Active {false};
+    bool HasPage2 {false};
+    uint64_t EntryPC {0};
+    uint64_t BasePC {0};
+    uint64_t ModeHash {0};
+    uint64_t P2Base {0};
+    uint32_t P1Offset {0};
+    uint32_t P1Len {0};
+    uint32_t P2Offset {0};
+    uint32_t P2Len {0};
+    uint32_t VerP2Offset {0};
+    uint32_t VerP2Len {0};
+    const uint8_t* P1Ptr {nullptr};
+    const uint8_t* P2Ptr {nullptr};
+    uint32_t SnapshotMarkerFlags {0};
+  } PendingTpl {};
+  std::vector<WasmTemplateEntry> Templates {};
+  std::unordered_map<uint64_t, std::vector<size_t>> TemplatePrefixIdx {};
+  size_t TemplateLruHead {kTplNull};
+  size_t TemplateLruTail {kTplNull};
+  size_t TemplateSieveHand {kTplNull};
+  size_t TemplateFreeHead {kTplNull};
+  size_t TemplateLiveCount {0U};
+  uint16_t TemplatePrefixLenMask {0U};
+  size_t TemplateCap {4096U};
+  size_t TemplateBytes {0U};
+  size_t TemplateMaxBytes {64ULL * 1024ULL * 1024ULL};
+  uint64_t TemplateHits {0}, TemplateMisses {0}, TemplateRecorded {0}, TemplateDeclines {0};
+  uint64_t TemplateDeclineReasons[8] {};
+  uint64_t TemplateD0Sub[5] {};
+  uint64_t CodegenCallsSaved {0}, TemplateVerifyExact {0}, TemplateVerifyMismatch {0};
+  uint64_t TemplateEvictions {0};
+  uint64_t TemplateP2Peeks {0};
+  uint32_t RequestedMaxInsns {0};
+  uint32_t LastTplImportReject {0};
+};
+static SnapshotReuseState g_snap_reuse;
+
+static uint64_t SnapshotReuseMixEpoch(uint64_t Epoch) {
+  uint64_t H = 0xCBF29CE484222325ULL;
+  const char* const Tag = "z3-w500-snap-reuse-v1";
+  for (const char* P = Tag; *P; ++P) {
+    H ^= static_cast<uint8_t>(*P);
+    H *= 0x100000001B3ULL;
+  }
+  H ^= Epoch;
+  H *= 0x100000001B3ULL;
+  return H | 1ULL;
+}
+
+void snapshot_reuse_configure(uint64_t Epoch, uint32_t Cap) {
+  const size_t UseCap = Cap == 0U ? 4096U : static_cast<size_t>(Cap);
+  g_snap_reuse = SnapshotReuseState {};
+  g_snap_reuse.Enabled = true;
+  g_snap_reuse.Write = true;
+  g_snap_reuse.EpochKey = SnapshotReuseMixEpoch(Epoch == 0ULL ? 1ULL : Epoch);
+  g_snap_reuse.Session = std::make_unique<Wafex::GuestIR::ColdProbeFallbackReuseSession>(
+      UseCap, 32ULL * 1024ULL * 1024ULL);
+  g_snap_reuse.Session->SetExportWireMode(
+      Wafex::GuestIR::ColdProbeFallbackReuseSession::ExportWireMode::RawFast);
+  g_snap_reuse.TemplateCap = UseCap;
+  const size_t ReserveN = UseCap < 512U ? UseCap : 512U;
+  g_snap_reuse.Templates.reserve(ReserveN);
+  g_snap_reuse.TemplatePrefixIdx.reserve(ReserveN);
+  const size_t BudgetBytes = UseCap * 16ULL * 1024ULL;
+  g_snap_reuse.TemplateMaxBytes =
+      BudgetBytes <= 64ULL * 1024ULL * 1024ULL ? 64ULL * 1024ULL * 1024ULL
+      : (BudgetBytes >= 128ULL * 1024ULL * 1024ULL ? 128ULL * 1024ULL * 1024ULL : BudgetBytes);
+}
+
+void snapshot_reuse_set_template_mode(bool Enable, bool Verify, bool OnlyTemplate = false) {
+  g_snap_reuse.TemplateMode = Enable;
+  g_snap_reuse.TemplateVerify = Enable && Verify;
+  g_snap_reuse.TemplateOnly = Enable && OnlyTemplate;
+}
+
+static uint64_t SnapshotTemplateModeHash(uint32_t MaxInsns, bool HasPage2,
+                                         uint64_t EntryPC, size_t CodeSize) {
+  uint64_t H = 0xCBF29CE484222325ULL;
+  auto Mix = [&](uint64_t V) {
+    H ^= V;
+    H *= 0x100000001B3ULL;
+    H ^= H >> 32;
+  };
+  const bool SinglePageShortTail =
+      (!HasPage2 && CodeSize < 15U && CodeSize == 4096U - (EntryPC & 4095ULL));
+  Mix(g_snap_reuse.EpochKey);
+  Mix(g_snap_reuse.SessionId);
+  Mix(g_snap_reuse.MemoryPages);
+  Mix(MaxInsns);
+  const uint64_t Flags =
+      (g_snap_reuse.Mem32 ? 1ULL : 0ULL) |
+      (g_snap_reuse.TailChaining ? 2ULL : 0ULL) |
+      (g_snap_reuse.Hoist ? 4ULL : 0ULL) |
+      (g_snap_reuse.Elide ? 8ULL : 0ULL) |
+      (g_snap_reuse.InlineTLB ? 16ULL : 0ULL) |
+      (g_snap_reuse.AllowSyscall ? 32ULL : 0ULL) |
+      (HasPage2 ? 64ULL : 0ULL) |
+      (snapshot_branch_page_allowed() ? 128ULL : 0ULL) |
+      (SinglePageShortTail ? 256ULL : 0ULL);
+  Mix(Flags);
+  if (HasPage2 || SinglePageShortTail) {
+    Mix(EntryPC & 4095ULL);
+  }
+  return H;
+}
+
+static uint64_t SnapshotTemplateBucketKey(uint64_t ModeHash, bool HasPage2, uint64_t EntryPC,
+                                          const uint8_t* Code, uint32_t PrefixLen) {
+  uint64_t P8 = 0ULL;
+  if (Code && PrefixLen > 0U) {
+    std::memcpy(&P8, Code, PrefixLen <= 8U ? PrefixLen : 8U);
+  }
+  uint64_t H = ModeHash ^ (static_cast<uint64_t>(PrefixLen) * 0xD6E8FEB86659FD93ULL) ^
+               (P8 * 0x9E3779B97F4A7C15ULL);
+  if (HasPage2) H ^= (EntryPC & 4095ULL) * 0xBF58476D1CE4E5B9ULL;
+  H ^= H >> 30;
+  H *= 0x94D049BB133111EBULL;
+  return H;
+}
+
+static void SnapshotTemplateLruUnlink(size_t Idx) {
+  auto& E = g_snap_reuse.Templates[Idx];
+  if (E.LruPrev != SnapshotReuseState::kTplNull) {
+    g_snap_reuse.Templates[E.LruPrev].LruNext = E.LruNext;
+  } else if (g_snap_reuse.TemplateLruHead == Idx) {
+    g_snap_reuse.TemplateLruHead = E.LruNext;
+  }
+  if (E.LruNext != SnapshotReuseState::kTplNull) {
+    g_snap_reuse.Templates[E.LruNext].LruPrev = E.LruPrev;
+  } else if (g_snap_reuse.TemplateLruTail == Idx) {
+    g_snap_reuse.TemplateLruTail = E.LruPrev;
+  }
+  E.LruPrev = SnapshotReuseState::kTplNull;
+  E.LruNext = SnapshotReuseState::kTplNull;
+}
+
+static void SnapshotTemplateLruPushFront(size_t Idx) {
+  auto& E = g_snap_reuse.Templates[Idx];
+  E.LruPrev = SnapshotReuseState::kTplNull;
+  E.LruNext = g_snap_reuse.TemplateLruHead;
+  if (g_snap_reuse.TemplateLruHead != SnapshotReuseState::kTplNull) {
+    g_snap_reuse.Templates[g_snap_reuse.TemplateLruHead].LruPrev = Idx;
+  } else {
+    g_snap_reuse.TemplateLruTail = Idx;
+  }
+  g_snap_reuse.TemplateLruHead = Idx;
+}
+
+static void SnapshotTemplateBucketInsert(size_t Idx, uint64_t BKey) {
+  auto& Vec = g_snap_reuse.TemplatePrefixIdx[BKey];
+  g_snap_reuse.Templates[Idx].BucketKey = BKey;
+  g_snap_reuse.Templates[Idx].BucketPos = Vec.size();
+  Vec.push_back(Idx);
+}
+
+static void SnapshotTemplateBucketErase(size_t Idx) {
+  auto& E = g_snap_reuse.Templates[Idx];
+  if (E.BucketPos == SnapshotReuseState::kTplNull) return;
+  auto It = g_snap_reuse.TemplatePrefixIdx.find(E.BucketKey);
+  if (It != g_snap_reuse.TemplatePrefixIdx.end()) {
+    auto& Vec = It->second;
+    const size_t Pos = E.BucketPos;
+    if (Pos < Vec.size() && Vec[Pos] == Idx) {
+      const size_t Last = Vec.back();
+      Vec.pop_back();
+      if (Pos < Vec.size()) {
+        Vec[Pos] = Last;
+        g_snap_reuse.Templates[Last].BucketPos = Pos;
+      }
+      if (Vec.empty()) {
+        g_snap_reuse.TemplatePrefixIdx.erase(It);
+      }
+    }
+  }
+  E.BucketPos = SnapshotReuseState::kTplNull;
+}
+
+static void SnapshotTemplateNoteDecline(uint32_t Reason) {
+  ++g_snap_reuse.TemplateDeclines;
+  if (Reason < 8U) ++g_snap_reuse.TemplateDeclineReasons[Reason];
+}
+
+static void SnapshotTemplateClear() {
+  g_snap_reuse.Templates.clear();
+  g_snap_reuse.TemplatePrefixIdx.clear();
+  g_snap_reuse.TemplateLruHead = SnapshotReuseState::kTplNull;
+  g_snap_reuse.TemplateLruTail = SnapshotReuseState::kTplNull;
+  g_snap_reuse.TemplateSieveHand = SnapshotReuseState::kTplNull;
+  g_snap_reuse.TemplateFreeHead = SnapshotReuseState::kTplNull;
+  g_snap_reuse.TemplateLiveCount = 0U;
+  g_snap_reuse.TemplatePrefixLenMask = 0U;
+  g_snap_reuse.TemplateBytes = 0U;
+}
+
+static bool SnapshotTemplateTryPatch(
+    uint64_t EntryPC, const uint8_t* Code, size_t CodeSize,
+    bool HasPage2, uint64_t P2Base, const uint8_t* P2Ptr, size_t P2Size,
+    uint32_t MaxInsns, std::vector<uint8_t>& OutWasm,
+    SnapshotReuseState::WasmTemplateEntry& OutMeta,
+    uint64_t* OutP2HintTarget = nullptr) {
+  if (OutP2HintTarget) *OutP2HintTarget = 0ULL;
+  if (!g_snap_reuse.TemplateMode || !g_snap_reuse.Read || g_snap_reuse.TemplateLiveCount == 0U ||
+      !Code || CodeSize == 0U) {
+    return false;
+  }
+  const uint64_t MHash = SnapshotTemplateModeHash(MaxInsns, HasPage2, EntryPC, CodeSize);
+  const uint64_t EntryPageOff = HasPage2 ? (EntryPC & 4095ULL) : 0ULL;
+  const uint32_t MaxL = CodeSize < 8U ? static_cast<uint32_t>(CodeSize) : 8U;
+  for (uint32_t L = MaxL; L >= 1U; --L) {
+    if ((g_snap_reuse.TemplatePrefixLenMask & static_cast<uint16_t>(1U << L)) == 0U) continue;
+    const uint64_t BKey = SnapshotTemplateBucketKey(MHash, HasPage2, EntryPC, Code, L);
+    auto It = g_snap_reuse.TemplatePrefixIdx.find(BKey);
+    if (It == g_snap_reuse.TemplatePrefixIdx.end()) continue;
+    for (size_t Idx : It->second) {
+      auto& E = g_snap_reuse.Templates[Idx];
+      if (!E.Alive || E.ModeHash != MHash || E.HasPage2 != HasPage2) continue;
+      // Fast reject on P1 size mismatch before touching P2 memcmp.
+      if (E.P1Offset != 0U || E.P1Len != CodeSize) continue;
+      if (HasPage2) {
+        if (E.EntryPageOff != EntryPageOff) continue;
+        if ((P2Base - EntryPC) != (E.P2Base - E.BasePC)) continue;
+        // Desktop #51 soundness rule: match the COMPLETE P2 fetch window.
+        if (E.P2Offset != 0U || E.P2Len != P2Size) continue;
+        if (P2Size > 0U) {
+          if (!P2Ptr || std::memcmp(P2Ptr, E.P2Data(), P2Size) != 0) continue;
+        }
+      }
+      // Desktop #51 soundness rule: match the COMPLETE P1 fetch window
+      // (consumed-only prefixes can alias across page-tail decode boundary changes).
+      if (std::memcmp(Code, E.P1Data(), CodeSize) != 0) continue;
+      // Exact byte proof on BOTH P1 & P2 passed: copy template and apply explicit relocs.
+      OutWasm.assign(E.WasmData(), E.WasmData() + E.WLen);
+      for (const auto& R : E.Relocs) {
+        const uint64_t NewTarget = EntryPC + static_cast<uint64_t>(R.DeltaFromEntry);
+        uint8_t Slot[10];
+        CodeEmitter::CodeBuffer::EncodeSLEB128Fixed10(Slot, std::bit_cast<int64_t>(NewTarget));
+        std::memcpy(OutWasm.data() + R.ModuleOffset, Slot, 10U);
+      }
+      OutMeta.DecodedInsns = E.DecodedInsns;
+      OutMeta.DecodedBytes = E.DecodedBytes;
+      OutMeta.PostBlockCount = E.PostBlockCount;
+      OutMeta.PostTotalOps = E.PostTotalOps;
+      OutMeta.SnapshotMarkerFlags = E.SnapshotMarkerFlags;
+      OutMeta.VerP2Offset = E.VerP2Offset;
+      OutMeta.VerP2Span = E.VerP2Span;
+      OutMeta.HasCallSite = E.HasCallSite;
+      OutMeta.CallSiteTargetDelta = E.CallSiteTargetDelta;
+      OutMeta.MarkerCount = E.MarkerCount;
+      OutMeta.MarkerOffsetsView = E.MarkerOffsets.empty() ? nullptr : E.MarkerOffsets.data();
+      if (g_snap_reuse.TemplateVerify) {
+        OutMeta.MarkerOffsets = E.MarkerOffsets;
+      }
+      std::memcpy(OutMeta.MarkerNormBits, E.MarkerNormBits, sizeof(OutMeta.MarkerNormBits));
+      E.Ref = true; // SIEVE: O(1) hit mark without list mutation
+      return true;
+    }
+  }
+  // Z3 W502j: O(1) P2-peek hint for status 5 retries using the existing index
+  // (zero extra map, zero wire change). Call 2 still runs full P1+P2 memcmp proof.
+  if (OutP2HintTarget && !HasPage2 && snapshot_branch_page_allowed()) {
+    const uint64_t P2MHash = SnapshotTemplateModeHash(MaxInsns, true, EntryPC, CodeSize);
+    const uint64_t P2EntryPageOff = EntryPC & 4095ULL;
+    const uint64_t P1PageBase = EntryPC & ~4095ULL;
+    for (uint32_t L = MaxL; L >= 1U; --L) {
+      if ((g_snap_reuse.TemplatePrefixLenMask & static_cast<uint16_t>(1U << L)) == 0U) continue;
+      const uint64_t BKey = SnapshotTemplateBucketKey(P2MHash, true, EntryPC, Code, L);
+      auto It = g_snap_reuse.TemplatePrefixIdx.find(BKey);
+      if (It == g_snap_reuse.TemplatePrefixIdx.end()) continue;
+      for (size_t Idx : It->second) {
+        auto& E = g_snap_reuse.Templates[Idx];
+        if (!E.Alive || !E.HasPage2 || E.ModeHash != P2MHash || E.EntryPageOff != P2EntryPageOff) continue;
+        if (E.P1Offset != 0U || E.P1Len != CodeSize) continue;
+        if (std::memcmp(Code, E.P1Data(), CodeSize) != 0) continue;
+        const int64_t PageDelta =
+            static_cast<int64_t>(E.P2Base) - static_cast<int64_t>(E.BasePC & ~4095ULL);
+        const int64_t HintSigned = static_cast<int64_t>(P1PageBase) + PageDelta;
+        if (HintSigned >= 0) {
+          const uint64_t HintPC = static_cast<uint64_t>(HintSigned);
+          if (HintPC < (1ULL << 47) && (HintPC & 4095ULL) == 0ULL && HintPC != P1PageBase) {
+            E.Ref = true;
+            *OutP2HintTarget = HintPC;
+            return false;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+static void SnapshotTemplateEvictOne() {
+  // Scan-resistant SIEVE eviction on the existing intrusive doubly-linked list.
+  size_t Hand = (g_snap_reuse.TemplateSieveHand != SnapshotReuseState::kTplNull)
+      ? g_snap_reuse.TemplateSieveHand
+      : g_snap_reuse.TemplateLruTail;
+  if (Hand == SnapshotReuseState::kTplNull) return;
+  size_t Victim = SnapshotReuseState::kTplNull;
+  for (int Pass = 0; Pass < 2 && Victim == SnapshotReuseState::kTplNull; ++Pass) {
+    while (Hand != SnapshotReuseState::kTplNull) {
+      auto& C = g_snap_reuse.Templates[Hand];
+      if (!C.Alive) { Hand = C.LruPrev; continue; }
+      if (C.Ref) {
+        C.Ref = false;
+        Hand = C.LruPrev;
+        continue;
+      }
+      Victim = Hand;
+      break;
+    }
+    if (Victim == SnapshotReuseState::kTplNull) {
+      Hand = g_snap_reuse.TemplateLruTail;
+    }
+  }
+  if (Victim == SnapshotReuseState::kTplNull) {
+    Victim = g_snap_reuse.TemplateLruTail;
+  }
+  if (Victim == SnapshotReuseState::kTplNull) return;
+  g_snap_reuse.TemplateSieveHand = g_snap_reuse.Templates[Victim].LruPrev;
+  SnapshotTemplateLruUnlink(Victim);
+  SnapshotTemplateBucketErase(Victim);
+  auto& V = g_snap_reuse.Templates[Victim];
+  const size_t Freed = V.Blob.size();
+  g_snap_reuse.TemplateBytes = (g_snap_reuse.TemplateBytes >= Freed) ? (g_snap_reuse.TemplateBytes - Freed) : 0U;
+  V.Blob.clear();
+  V.P1Len = 0U;
+  V.P2Len = 0U;
+  V.WLen = 0U;
+  V.Relocs.clear();
+  V.MarkerOffsets.clear();
+  V.Alive = false;
+  V.Ref = false;
+  V.LruNext = g_snap_reuse.TemplateFreeHead;
+  g_snap_reuse.TemplateFreeHead = Victim;
+  if (g_snap_reuse.TemplateLiveCount > 0U) --g_snap_reuse.TemplateLiveCount;
+  ++g_snap_reuse.TemplateEvictions;
+}
+
+static void SnapshotTemplateStore(
+    const SnapshotReuseState::PendingTemplateCapture& Cap,
+    const std::vector<uint8_t>& WasmBytes,
+    size_t Func0BodyOffset,
+    const fextl::vector<CodeEmitter::FunctionEmitter::WasmPcReloc>& PcRelocs,
+    uint32_t DecodedInsns, uint32_t DecodedBytes,
+    uint32_t PostBlockCount, uint32_t PostTotalOps,
+    bool HasCallSite = false, int64_t CallSiteTargetDelta = 0) {
+  if (!g_snap_reuse.TemplateMode || !g_snap_reuse.Write || !Cap.Active ||
+      g_snap_reuse.TemplateCap == 0U) {
+    SnapshotTemplateNoteDecline(7U);
+    return;
+  }
+  if (Cap.P1Len == 0U || !Cap.P1Ptr || Func0BodyOffset == 0U ||
+      WasmBytes.empty() || WasmBytes.size() > 256U * 1024U) {
+    SnapshotTemplateNoteDecline(2U);
+    return;
+  }
+  // Verify every compiler-recorded relocation points to a canonical i64.const (0x42)
+  // 10-byte SLEB128 slot inside WasmBytes. Fail closed on ANY anomaly.
+  std::vector<SnapshotReuseState::WasmTemplateReloc> ModRelocs;
+  ModRelocs.reserve(PcRelocs.size());
+  for (const auto& R : PcRelocs) {
+    const size_t ModOff = Func0BodyOffset + static_cast<size_t>(R.ImmOffset);
+    if (ModOff == 0U || ModOff < Func0BodyOffset || ModOff + 10U > WasmBytes.size() ||
+        WasmBytes[ModOff - 1U] != 0x42U) {
+      SnapshotTemplateNoteDecline(3U);
+      return;
+    }
+    uint8_t ExpectedSlot[10];
+    const uint64_t ExpectedTarget = Cap.BasePC + static_cast<uint64_t>(R.DeltaFromEntry);
+    CodeEmitter::CodeBuffer::EncodeSLEB128Fixed10(ExpectedSlot, std::bit_cast<int64_t>(ExpectedTarget));
+    if (std::memcmp(WasmBytes.data() + ModOff, ExpectedSlot, 10U) != 0) {
+      SnapshotTemplateNoteDecline(4U);
+      return;
+    }
+    ModRelocs.push_back({static_cast<uint32_t>(ModOff), R.DeltaFromEntry});
+  }
+  // Require P1Prefix of entryPC for indexing (matches SnapshotTemplateBucketKey).
+  if (Cap.P1Offset > 0U) {
+    SnapshotTemplateNoteDecline(5U);
+    return;
+  }
+  const size_t NeedBytes = static_cast<size_t>(Cap.P1Len) + static_cast<size_t>(Cap.P2Len) + WasmBytes.size();
+  if (NeedBytes > g_snap_reuse.TemplateMaxBytes) {
+    SnapshotTemplateNoteDecline(6U);
+    return;
+  }
+  while (g_snap_reuse.TemplateLiveCount > 0U &&
+         (g_snap_reuse.TemplateBytes + NeedBytes > g_snap_reuse.TemplateMaxBytes ||
+          g_snap_reuse.TemplateLiveCount >= g_snap_reuse.TemplateCap)) {
+    SnapshotTemplateEvictOne();
+  }
+  size_t Slot = SnapshotReuseState::kTplNull;
+  if (g_snap_reuse.TemplateFreeHead != SnapshotReuseState::kTplNull) {
+    Slot = g_snap_reuse.TemplateFreeHead;
+    g_snap_reuse.TemplateFreeHead = g_snap_reuse.Templates[Slot].LruNext;
+  } else {
+    Slot = g_snap_reuse.Templates.size();
+    g_snap_reuse.Templates.emplace_back();
+  }
+  auto& E = g_snap_reuse.Templates[Slot];
+  E.ModeHash = Cap.ModeHash;
+  E.EntryPageOff = Cap.HasPage2 ? (Cap.EntryPC & 4095ULL) : 0ULL;
+  E.BasePC = Cap.BasePC;
+  E.P2Base = Cap.P2Base;
+  E.BucketKey = 0ULL;
+  E.BucketPos = SnapshotReuseState::kTplNull;
+  E.LruPrev = SnapshotReuseState::kTplNull;
+  E.LruNext = SnapshotReuseState::kTplNull;
+  E.Alive = true;
+  E.Ref = false;
+  E.HasPage2 = Cap.HasPage2;
+  E.HasCallSite = HasCallSite;
+  E.CallSiteTargetDelta = CallSiteTargetDelta;
+  E.P1Offset = Cap.P1Offset;
+  E.P2Offset = Cap.P2Offset;
+  E.P1Len = Cap.P1Len;
+  E.P2Len = (Cap.HasPage2 && Cap.P2Len > 0U && Cap.P2Ptr) ? Cap.P2Len : 0U;
+  E.WLen = static_cast<uint32_t>(WasmBytes.size());
+  E.Blob.resize(static_cast<size_t>(E.P1Len) + static_cast<size_t>(E.P2Len) + static_cast<size_t>(E.WLen));
+  std::memcpy(E.Blob.data(), Cap.P1Ptr, E.P1Len);
+  if (E.P2Len > 0U) {
+    std::memcpy(E.Blob.data() + E.P1Len, Cap.P2Ptr, E.P2Len);
+  }
+  std::memcpy(E.Blob.data() + E.P1Len + E.P2Len, WasmBytes.data(), E.WLen);
+  E.Relocs = std::move(ModRelocs);
+  E.DecodedInsns = DecodedInsns;
+  E.DecodedBytes = DecodedBytes;
+  E.PostBlockCount = PostBlockCount;
+  E.PostTotalOps = PostTotalOps;
+  E.SnapshotMarkerFlags = Cap.SnapshotMarkerFlags;
+  E.VerP2Offset = Cap.VerP2Offset;
+  E.VerP2Span = Cap.VerP2Len;
+  uint32_t MOffs[256] {};
+  uint32_t MCnt = 0U;
+  snapshot_get_markers(MOffs, E.MarkerNormBits, &MCnt);
+  E.MarkerCount = MCnt;
+  if (MCnt > 0U) {
+    E.MarkerOffsets.assign(MOffs, MOffs + MCnt);
+  } else {
+    E.MarkerOffsets.clear();
+  }
+  const uint32_t PLen = Cap.P1Len < 8U ? Cap.P1Len : 8U;
+  g_snap_reuse.TemplatePrefixLenMask |= static_cast<uint16_t>(1U << PLen);
+  const uint64_t BKey = SnapshotTemplateBucketKey(
+      E.ModeHash, E.HasPage2, E.BasePC, E.P1Data(), PLen);
+  SnapshotTemplateBucketInsert(Slot, BKey);
+  SnapshotTemplateLruPushFront(Slot);
+  ++g_snap_reuse.TemplateLiveCount;
+  g_snap_reuse.TemplateBytes += E.Blob.size();
+  ++g_snap_reuse.TemplateRecorded;
+}
+
+void snapshot_reuse_set_flags(bool Write, bool Verify, bool AllowSyscall, bool Read = true) {
+  g_snap_reuse.Read = Read;
+  g_snap_reuse.Write = Write;
+  g_snap_reuse.Verify = Verify;
+  g_snap_reuse.AllowSyscall = AllowSyscall;
+  if (g_snap_reuse.Session) {
+    g_snap_reuse.Session->SetEnablePieSyscallRebind(AllowSyscall);
+  }
+}
+
+void snapshot_reuse_set_request(bool Active, uint32_t MemoryPages, bool Mem32,
+                                bool TailChaining, bool Hoist, bool Elide, bool InlineTLB) {
+  g_snap_reuse.ActiveForRequest = Active && g_snap_reuse.Enabled && g_snap_reuse.Session != nullptr;
+  g_snap_reuse.LastHit = false;
+  g_snap_reuse.MemoryPages = MemoryPages;
+  g_snap_reuse.Mem32 = Mem32;
+  g_snap_reuse.TailChaining = TailChaining;
+  g_snap_reuse.Hoist = Hoist;
+  g_snap_reuse.Elide = Elide;
+  g_snap_reuse.InlineTLB = InlineTLB;
+}
+
+bool snapshot_reuse_last_hit() { return g_snap_reuse.LastHit; }
+
+static uint64_t SnapshotTemplateFnv64(const uint8_t* Data, size_t Len) {
+  uint64_t H = 0xCBF29CE484222325ULL;
+  for (size_t I = 0U; I < Len; ++I) {
+    H ^= static_cast<uint64_t>(Data[I]);
+    H *= 0x100000001B3ULL;
+  }
+  return H;
+}
+
+template<typename T>
+static void TplWriteLE(std::vector<uint8_t>& Out, T V) {
+  const size_t Off = Out.size();
+  Out.resize(Off + sizeof(T));
+  std::memcpy(Out.data() + Off, &V, sizeof(T));
+}
+
+template<typename T>
+static bool TplReadLE(const uint8_t* Data, size_t Len, size_t& Pos, T& Out) {
+  if (Pos > Len || sizeof(T) > Len - Pos) return false;
+  std::memcpy(&Out, Data + Pos, sizeof(T));
+  Pos += sizeof(T);
+  return true;
+}
+
+static bool TplReadBytes(const uint8_t* Data, size_t Len, size_t& Pos, size_t N, const uint8_t*& Out) {
+  if (Pos > Len || N > Len - Pos) return false;
+  Out = Data + Pos;
+  Pos += N;
+  return true;
+}
+
+uint64_t snapshot_template_export_wire() {
+  g_snap_reuse.ExportWire.clear();
+  if (!g_snap_reuse.Enabled || g_snap_reuse.TemplateLiveCount == 0U) return 0ULL;
+  auto& W = g_snap_reuse.ExportWire;
+  // Z3 W502m: Z3TPL001 v2 — deduplicated guest P1/P2 page pool with suffix sharing
+  // (multiple functions on the same 4KiB page share trailing bytes; identical P2 pages
+  // are stored once). Importer stays 100% backward-compatible with v1.
+  struct SliceRef {
+    size_t Slot {0};
+    bool IsP2 {false};
+    const uint8_t* Data {nullptr};
+    uint32_t Len {0};
+  };
+  struct PoolEntry {
+    const uint8_t* Data {nullptr};
+    uint32_t Len {0};
+  };
+  struct PoolLoc {
+    uint32_t Id {0};
+    uint32_t Off {0};
+  };
+  std::vector<SliceRef> Refs;
+  Refs.reserve(g_snap_reuse.TemplateLiveCount * 2U);
+  for (size_t Slot = 0U; Slot < g_snap_reuse.Templates.size(); ++Slot) {
+    const auto& E = g_snap_reuse.Templates[Slot];
+    if (!E.Alive || E.WLen == 0U) continue;
+    if (E.P1Len > 0U) Refs.push_back({Slot, false, E.P1Data(), E.P1Len});
+    if (E.P2Len > 0U) Refs.push_back({Slot, true, E.P2Data(), E.P2Len});
+  }
+  std::sort(Refs.begin(), Refs.end(), [](const SliceRef& A, const SliceRef& B) {
+    return A.Len > B.Len;
+  });
+  std::vector<PoolEntry> Pool;
+  std::unordered_map<uint64_t, std::vector<uint32_t>> TailIdx;
+  std::vector<PoolLoc> P1Loc(g_snap_reuse.Templates.size());
+  std::vector<PoolLoc> P2Loc(g_snap_reuse.Templates.size());
+  for (const auto& R : Refs) {
+    const bool UseTail = R.Len >= 16U;
+    const uint64_t Key = UseTail
+        ? SnapshotTemplateFnv64(R.Data + (R.Len - 16U), 16U)
+        : SnapshotTemplateFnv64(R.Data, R.Len);
+    bool Found = false;
+    PoolLoc Loc {};
+    auto It = TailIdx.find(Key);
+    if (It != TailIdx.end()) {
+      for (uint32_t Pid : It->second) {
+        const auto& PE = Pool[Pid];
+        if (PE.Len >= R.Len) {
+          const uint32_t Off = PE.Len - R.Len;
+          if (std::memcmp(PE.Data + Off, R.Data, R.Len) == 0) {
+            Loc = {Pid, Off};
+            Found = true;
+            break;
+          }
+        }
+      }
+    }
+    if (!Found) {
+      const uint32_t Pid = static_cast<uint32_t>(Pool.size());
+      Pool.push_back({R.Data, R.Len});
+      TailIdx[Key].push_back(Pid);
+      Loc = {Pid, 0U};
+    }
+    if (R.IsP2) P2Loc[R.Slot] = Loc;
+    else P1Loc[R.Slot] = Loc;
+  }
+
+  static constexpr uint8_t kMagic[8] = {'Z', '3', 'T', 'P', 'L', '0', '0', '1'};
+  W.insert(W.end(), kMagic, kMagic + 8U);
+  TplWriteLE<uint32_t>(W, 2U);
+  TplWriteLE<uint32_t>(W, static_cast<uint32_t>(g_snap_reuse.TemplateLiveCount));
+  TplWriteLE<uint64_t>(W, g_snap_reuse.EpochKey);
+  TplWriteLE<uint64_t>(W, g_snap_reuse.SessionId);
+  const size_t ChecksumOff = W.size();
+  TplWriteLE<uint64_t>(W, 0ULL);
+  TplWriteLE<uint32_t>(W, static_cast<uint32_t>(Pool.size()));
+  for (const auto& PE : Pool) {
+    TplWriteLE<uint32_t>(W, PE.Len);
+    W.insert(W.end(), PE.Data, PE.Data + PE.Len);
+  }
+  uint32_t Written = 0U;
+  for (size_t Slot = 0U; Slot < g_snap_reuse.Templates.size(); ++Slot) {
+    const auto& E = g_snap_reuse.Templates[Slot];
+    if (!E.Alive || E.WLen == 0U) continue;
+    TplWriteLE<uint64_t>(W, E.ModeHash);
+    TplWriteLE<uint64_t>(W, E.EntryPageOff);
+    TplWriteLE<uint64_t>(W, E.BasePC);
+    TplWriteLE<uint64_t>(W, E.P2Base);
+    TplWriteLE<uint64_t>(W, std::bit_cast<uint64_t>(E.CallSiteTargetDelta));
+    const uint32_t Flags = (E.HasPage2 ? 1U : 0U) | (E.HasCallSite ? 2U : 0U);
+    TplWriteLE<uint32_t>(W, Flags);
+    TplWriteLE<uint32_t>(W, E.DecodedInsns);
+    TplWriteLE<uint32_t>(W, E.DecodedBytes);
+    TplWriteLE<uint32_t>(W, E.PostBlockCount);
+    TplWriteLE<uint32_t>(W, E.PostTotalOps);
+    TplWriteLE<uint32_t>(W, E.SnapshotMarkerFlags);
+    TplWriteLE<uint32_t>(W, E.VerP2Offset);
+    TplWriteLE<uint32_t>(W, E.VerP2Span);
+    TplWriteLE<uint32_t>(W, E.P1Len);
+    TplWriteLE<uint32_t>(W, E.P2Len);
+    TplWriteLE<uint32_t>(W, E.WLen);
+    TplWriteLE<uint32_t>(W, static_cast<uint32_t>(E.Relocs.size()));
+    TplWriteLE<uint32_t>(W, E.MarkerCount);
+    W.insert(W.end(), E.MarkerNormBits, E.MarkerNormBits + 32U);
+    TplWriteLE<uint32_t>(W, P1Loc[Slot].Id);
+    TplWriteLE<uint32_t>(W, P1Loc[Slot].Off);
+    if (E.P2Len > 0U) {
+      TplWriteLE<uint32_t>(W, P2Loc[Slot].Id);
+      TplWriteLE<uint32_t>(W, P2Loc[Slot].Off);
+    }
+    const uint8_t* WP = E.WasmData();
+    W.insert(W.end(), WP, WP + E.WLen);
+    for (const auto& R : E.Relocs) {
+      TplWriteLE<uint32_t>(W, R.ModuleOffset);
+      TplWriteLE<uint64_t>(W, std::bit_cast<uint64_t>(R.DeltaFromEntry));
+    }
+    if (E.MarkerCount > 0U) {
+      const size_t MBytes = static_cast<size_t>(E.MarkerCount) * sizeof(uint32_t);
+      const size_t Off = W.size();
+      W.resize(Off + MBytes);
+      std::memcpy(W.data() + Off, E.MarkerOffsets.data(), MBytes);
+    }
+    ++Written;
+  }
+  if (Written != g_snap_reuse.TemplateLiveCount) { W.clear(); return 0ULL; }
+  const uint64_t Sum = SnapshotTemplateFnv64(W.data() + 40U, W.size() - 40U);
+  std::memcpy(W.data() + ChecksumOff, &Sum, sizeof(uint64_t));
+  return static_cast<uint64_t>(W.size());
+}
+
+uint64_t snapshot_template_export_ptr() {
+  return g_snap_reuse.ExportWire.empty()
+      ? 0ULL
+      : static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g_snap_reuse.ExportWire.data()));
+}
+
+uint64_t snapshot_template_import_stage(uint32_t Len) {
+  if (Len < 40U || Len > 64U * 1024U * 1024U) return 0ULL;
+  g_snap_reuse.ImportStage.resize(Len);
+  return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g_snap_reuse.ImportStage.data()));
+}
+
+uint64_t snapshot_template_import_commit() {
+  g_snap_reuse.LastTplImportReject = 0U;
+  auto Fail = [&](uint32_t Code) -> uint64_t {
+    g_snap_reuse.LastTplImportReject = Code;
+    g_snap_reuse.ImportStage.clear();
+    g_snap_reuse.ImportStage.shrink_to_fit();
+    ++g_snap_reuse.ImportFailed;
+    return 0ULL;
+  };
+  if (!g_snap_reuse.Enabled || g_snap_reuse.ImportStage.size() < 40U) return Fail(1U);
+  const uint8_t* Data = g_snap_reuse.ImportStage.data();
+  const size_t Len = g_snap_reuse.ImportStage.size();
+  static constexpr uint8_t kMagic[8] = {'Z', '3', 'T', 'P', 'L', '0', '0', '1'};
+  if (std::memcmp(Data, kMagic, 8U) != 0) return Fail(2U);
+  size_t Pos = 8U;
+  uint32_t Ver = 0U, Count = 0U;
+  uint64_t Epoch = 0ULL, Sess = 0ULL, WantSum = 0ULL;
+  if (!TplReadLE(Data, Len, Pos, Ver) || (Ver != 1U && Ver != 2U)) return Fail(3U);
+  if (!TplReadLE(Data, Len, Pos, Count) || Count == 0U || Count > g_snap_reuse.TemplateCap) return Fail(4U);
+  if (!TplReadLE(Data, Len, Pos, Epoch) || Epoch != g_snap_reuse.EpochKey) return Fail(5U);
+  if (!TplReadLE(Data, Len, Pos, Sess) || Sess != g_snap_reuse.SessionId) return Fail(6U);
+  if (!TplReadLE(Data, Len, Pos, WantSum)) return Fail(7U);
+  if (SnapshotTemplateFnv64(Data + 40U, Len - 40U) != WantSum) return Fail(8U);
+  struct PoolSpan { const uint8_t* Ptr {nullptr}; uint32_t Len {0}; };
+  std::vector<PoolSpan> Pool;
+  if (Ver == 2U) {
+    uint32_t PoolCount = 0U;
+    if (!TplReadLE(Data, Len, Pos, PoolCount) || PoolCount > 65536U) return Fail(24U);
+    Pool.reserve(PoolCount);
+    for (uint32_t P = 0U; P < PoolCount; ++P) {
+      uint32_t PLen = 0U;
+      const uint8_t* PPtr = nullptr;
+      if (!TplReadLE(Data, Len, Pos, PLen) || PLen == 0U || PLen > 65536U ||
+          !TplReadBytes(Data, Len, Pos, PLen, PPtr)) return Fail(24U);
+      Pool.push_back({PPtr, PLen});
+    }
+  }
+  std::vector<SnapshotReuseState::WasmTemplateEntry> Staged;
+  Staged.reserve(Count);
+  size_t TotalBytes = 0U;
+  for (uint32_t I = 0U; I < Count; ++I) {
+    SnapshotReuseState::WasmTemplateEntry E {};
+    uint64_t CSDeltaU = 0ULL;
+    uint32_t Flags = 0U, P1Len = 0U, P2Len = 0U, WLen = 0U, RCount = 0U, MCount = 0U;
+    if (!TplReadLE(Data, Len, Pos, E.ModeHash) ||
+        !TplReadLE(Data, Len, Pos, E.EntryPageOff) ||
+        !TplReadLE(Data, Len, Pos, E.BasePC) ||
+        !TplReadLE(Data, Len, Pos, E.P2Base) ||
+        !TplReadLE(Data, Len, Pos, CSDeltaU) ||
+        !TplReadLE(Data, Len, Pos, Flags) ||
+        !TplReadLE(Data, Len, Pos, E.DecodedInsns) ||
+        !TplReadLE(Data, Len, Pos, E.DecodedBytes) ||
+        !TplReadLE(Data, Len, Pos, E.PostBlockCount) ||
+        !TplReadLE(Data, Len, Pos, E.PostTotalOps) ||
+        !TplReadLE(Data, Len, Pos, E.SnapshotMarkerFlags) ||
+        !TplReadLE(Data, Len, Pos, E.VerP2Offset) ||
+        !TplReadLE(Data, Len, Pos, E.VerP2Span) ||
+        !TplReadLE(Data, Len, Pos, P1Len) ||
+        !TplReadLE(Data, Len, Pos, P2Len) ||
+        !TplReadLE(Data, Len, Pos, WLen) ||
+        !TplReadLE(Data, Len, Pos, RCount) ||
+        !TplReadLE(Data, Len, Pos, MCount)) return Fail(9U);
+    if ((Flags & ~3U) != 0U ||
+        (E.SnapshotMarkerFlags & ~(kSnapshotMarkerIsolatedRmw | kSnapshotMarkerIsolatedSplitStore)) != 0U ||
+        E.DecodedInsns == 0U ||
+        P1Len == 0U || P1Len > 65536U || P2Len > 65536U ||
+        WLen < 8U || WLen > 256U * 1024U || RCount > 4096U || MCount > 256U) return Fail(10U);
+    E.HasPage2 = (Flags & 1U) != 0U;
+    E.HasCallSite = (Flags & 2U) != 0U;
+    E.CallSiteTargetDelta = std::bit_cast<int64_t>(CSDeltaU);
+    if (!E.HasCallSite && E.CallSiteTargetDelta != 0) return Fail(11U);
+    if (!E.HasPage2) {
+      if (P2Len != 0U || E.VerP2Offset != 0U || E.VerP2Span != 0U || E.EntryPageOff != 0ULL) {
+        return Fail(12U);
+      }
+    } else {
+      if ((E.P2Base & 4095ULL) != 0ULL || E.EntryPageOff != (E.BasePC & 4095ULL) ||
+          E.VerP2Offset > P2Len || E.VerP2Span > P2Len - E.VerP2Offset) {
+        return Fail(13U);
+      }
+    }
+    const size_t EntryBytes = static_cast<size_t>(P1Len) + static_cast<size_t>(P2Len) + static_cast<size_t>(WLen);
+    if (TotalBytes > g_snap_reuse.TemplateMaxBytes || EntryBytes > g_snap_reuse.TemplateMaxBytes - TotalBytes) {
+      return Fail(14U);
+    }
+    const uint8_t* NormP = nullptr;
+    const uint8_t* P1P = nullptr;
+    const uint8_t* P2P = nullptr;
+    const uint8_t* WP = nullptr;
+    if (!TplReadBytes(Data, Len, Pos, 32U, NormP)) return Fail(15U);
+    if (Ver == 2U) {
+      uint32_t Pid = 0U, Poff = 0U;
+      if (!TplReadLE(Data, Len, Pos, Pid) || !TplReadLE(Data, Len, Pos, Poff)) return Fail(25U);
+      if (Pid >= Pool.size() || Poff > Pool[Pid].Len || P1Len > Pool[Pid].Len - Poff) return Fail(25U);
+      P1P = Pool[Pid].Ptr + Poff;
+      if (P2Len > 0U) {
+        if (!TplReadLE(Data, Len, Pos, Pid) || !TplReadLE(Data, Len, Pos, Poff)) return Fail(25U);
+        if (Pid >= Pool.size() || Poff > Pool[Pid].Len || P2Len > Pool[Pid].Len - Poff) return Fail(25U);
+        P2P = Pool[Pid].Ptr + Poff;
+      }
+      if (!TplReadBytes(Data, Len, Pos, WLen, WP)) return Fail(15U);
+    } else {
+      if (!TplReadBytes(Data, Len, Pos, P1Len, P1P) ||
+          !TplReadBytes(Data, Len, Pos, P2Len, P2P) ||
+          !TplReadBytes(Data, Len, Pos, WLen, WP)) return Fail(15U);
+    }
+    static constexpr uint8_t kWasmHdr[8] = {0x00, 'a', 's', 'm', 0x01, 0x00, 0x00, 0x00};
+    if (std::memcmp(WP, kWasmHdr, 8U) != 0) return Fail(16U);
+    std::memcpy(E.MarkerNormBits, NormP, 32U);
+    E.P1Offset = 0U;
+    E.P2Offset = 0U;
+    E.P1Len = P1Len;
+    E.P2Len = P2Len;
+    E.WLen = WLen;
+    E.Blob.resize(EntryBytes);
+    std::memcpy(E.Blob.data(), P1P, P1Len);
+    if (P2Len > 0U) std::memcpy(E.Blob.data() + P1Len, P2P, P2Len);
+    std::memcpy(E.Blob.data() + P1Len + P2Len, WP, WLen);
+    E.Relocs.reserve(RCount);
+    for (uint32_t R = 0U; R < RCount; ++R) {
+      uint32_t ModOff = 0U;
+      uint64_t DeltaU = 0ULL;
+      if (!TplReadLE(Data, Len, Pos, ModOff) || !TplReadLE(Data, Len, Pos, DeltaU)) return Fail(17U);
+      if (ModOff == 0U || ModOff + 10U > WLen || E.WasmData()[ModOff - 1U] != 0x42U) return Fail(18U);
+      const int64_t Delta = std::bit_cast<int64_t>(DeltaU);
+      uint8_t ExpectedSlot[10];
+      CodeEmitter::CodeBuffer::EncodeSLEB128Fixed10(
+          ExpectedSlot, std::bit_cast<int64_t>(E.BasePC + static_cast<uint64_t>(Delta)));
+      if (std::memcmp(E.WasmData() + ModOff, ExpectedSlot, 10U) != 0) return Fail(19U);
+      E.Relocs.push_back({ModOff, Delta});
+    }
+    const uint8_t* MP = nullptr;
+    if (!TplReadBytes(Data, Len, Pos, static_cast<size_t>(MCount) * sizeof(uint32_t), MP)) return Fail(20U);
+    E.MarkerCount = MCount;
+    if (MCount > 0U) {
+      E.MarkerOffsets.resize(MCount);
+      std::memcpy(E.MarkerOffsets.data(), MP, static_cast<size_t>(MCount) * sizeof(uint32_t));
+      if (!E.HasPage2) {
+        if (E.MarkerOffsets[0] != 0U || E.MarkerOffsets[0] >= P1Len) return Fail(21U);
+        for (uint32_t M = 1U; M < MCount; ++M) {
+          if (E.MarkerOffsets[M] <= E.MarkerOffsets[M - 1U] || E.MarkerOffsets[M] >= P1Len) {
+            return Fail(22U);
+          }
+        }
+      }
+    }
+    TotalBytes += EntryBytes;
+    E.Alive = true;
+    E.Ref = false;
+    E.BucketPos = SnapshotReuseState::kTplNull;
+    E.LruPrev = SnapshotReuseState::kTplNull;
+    E.LruNext = SnapshotReuseState::kTplNull;
+    Staged.push_back(std::move(E));
+  }
+  if (Pos != Len) return Fail(23U);
+  SnapshotTemplateClear();
+  g_snap_reuse.Templates.swap(Staged);
+  g_snap_reuse.TemplatePrefixIdx.reserve(g_snap_reuse.Templates.size());
+  for (size_t Slot = 0U; Slot < g_snap_reuse.Templates.size(); ++Slot) {
+    auto& E = g_snap_reuse.Templates[Slot];
+    const uint32_t PLen = E.P1Len < 8U ? E.P1Len : 8U;
+    g_snap_reuse.TemplatePrefixLenMask |= static_cast<uint16_t>(1U << PLen);
+    const uint64_t BKey = SnapshotTemplateBucketKey(
+        E.ModeHash, E.HasPage2, E.BasePC, E.P1Data(), PLen);
+    SnapshotTemplateBucketInsert(Slot, BKey);
+    SnapshotTemplateLruPushFront(Slot);
+  }
+  g_snap_reuse.TemplateLiveCount = g_snap_reuse.Templates.size();
+  g_snap_reuse.TemplateBytes = TotalBytes;
+  g_snap_reuse.Imported = static_cast<uint64_t>(Count);
+  g_snap_reuse.ImportStage.clear();
+  g_snap_reuse.ImportStage.shrink_to_fit();
+  return 1ULL;
+}
+
+uint64_t snapshot_reuse_export_wire() {
+  g_snap_reuse.ExportWire.clear();
+  if (!g_snap_reuse.Session) return 0ULL;
+  uint64_t Seq = 0ULL;
+  if (!g_snap_reuse.Session->ExportDeltaBlobPoolLZ(0ULL, g_snap_reuse.ExportWire, &Seq)) {
+    g_snap_reuse.ExportWire.clear();
+    return 0ULL;
+  }
+  return static_cast<uint64_t>(g_snap_reuse.ExportWire.size());
+}
+
+uint64_t snapshot_reuse_export_ptr() {
+  return g_snap_reuse.ExportWire.empty()
+      ? 0ULL
+      : static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g_snap_reuse.ExportWire.data()));
+}
+
+uint64_t snapshot_reuse_import_stage(uint32_t Len) {
+  if (Len == 0U || Len > 32U * 1024U * 1024U) return 0ULL;
+  g_snap_reuse.ImportStage.resize(Len);
+  return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g_snap_reuse.ImportStage.data()));
+}
+
+uint64_t snapshot_reuse_import_commit() {
+  if (!g_snap_reuse.Session || g_snap_reuse.ImportStage.empty()) {
+    ++g_snap_reuse.ImportFailed;
+    return 0ULL;
+  }
+  size_t Imp = 0U;
+  const bool Ok = g_snap_reuse.Session->ImportBatch(
+      g_snap_reuse.ImportStage.data(), g_snap_reuse.ImportStage.size(), &Imp, g_snap_reuse.SessionId);
+  g_snap_reuse.ImportStage.clear();
+  g_snap_reuse.ImportStage.shrink_to_fit();
+  if (!Ok) {
+    ++g_snap_reuse.ImportFailed;
+    return 0ULL;
+  }
+  g_snap_reuse.Imported = static_cast<uint64_t>(Imp);
+  return 1ULL;
+}
+
+uint64_t snapshot_reuse_invalidate(uint64_t Base, uint32_t Size) {
+  SnapshotTemplateClear();
+  if (!g_snap_reuse.Session) return 0ULL;
+  if (Size == 0U) {
+    return static_cast<uint64_t>(g_snap_reuse.Session->InvalidateAll());
+  }
+  return static_cast<uint64_t>(g_snap_reuse.Session->InvalidateByPageRange(Base, Size));
+}
+
+uint64_t snapshot_reuse_stat(uint32_t Idx) {
+  switch (Idx) {
+  case 0U: return g_snap_reuse.Lookups;
+  case 1U: return g_snap_reuse.Hits;
+  case 2U: return g_snap_reuse.Misses;
+  case 3U: return g_snap_reuse.Skipped;
+  case 4U: return g_snap_reuse.Decodes;
+  case 5U: return g_snap_reuse.Recorded;
+  case 6U: return g_snap_reuse.RecordRejects;
+  case 7U: return g_snap_reuse.Session ? static_cast<uint64_t>(g_snap_reuse.Session->Size()) : 0ULL;
+  case 8U: return g_snap_reuse.Session ? g_snap_reuse.Session->CacheStats().Evictions : 0ULL;
+  case 9U: return g_snap_reuse.VerifyExact;
+  case 10U: return g_snap_reuse.VerifyMismatch;
+  case 11U: return g_snap_reuse.Imported;
+  case 12U: return g_snap_reuse.ImportFailed;
+  case 13U: return static_cast<uint64_t>(g_snap_reuse.ExportWire.size());
+  case 14U: return (g_snap_reuse.Session && g_snap_reuse.Session->VerifyInternalInvariants()) ? 1ULL : 0ULL;
+  case 15U: return g_snap_reuse.P2Skips;
+  case 16U: return g_snap_reuse.VerifyP2Aborts;
+  case 17U: return g_snap_reuse.Status5Aborts;
+  case 18U: return g_snap_reuse.P1Hits;
+  case 19U: return g_snap_reuse.P2Hits;
+  case 20U: return g_snap_reuse.P2Recorded;
+  case 21U: return g_snap_reuse.P2PeekHits;
+  case 22U: return g_snap_reuse.TemplateHits;
+  case 23U: return g_snap_reuse.TemplateMisses;
+  case 24U: return g_snap_reuse.TemplateRecorded;
+  case 25U: return g_snap_reuse.TemplateDeclines;
+  case 26U: return g_snap_reuse.CodegenCallsSaved;
+  case 27U: return g_snap_reuse.TemplateVerifyExact;
+  case 28U: return g_snap_reuse.TemplateVerifyMismatch;
+  case 29U: return g_snap_reuse.TemplateEvictions;
+  case 30U: return g_snap_reuse.LastTplImportReject;
+  case 31U: return g_snap_reuse.TemplateP2Peeks;
+  case 32U: return static_cast<uint64_t>(g_snap_reuse.TemplateBytes);
+  case 33U: return static_cast<uint64_t>(g_snap_reuse.TemplateLiveCount);
+  default: return 0ULL;
+  }
+}
+
+uint64_t snapshot_reuse_rej_count(uint32_t Reason) {
+  return Reason < 32U ? g_snap_reuse.DiagRejCounts[Reason] : 0ULL;
+}
+uint64_t snapshot_reuse_tpl_decline_count(uint32_t Reason) {
+  return Reason < 8U ? g_snap_reuse.TemplateDeclineReasons[Reason] : 0ULL;
+}
+uint64_t snapshot_reuse_tpl_d0_sub_count(uint32_t Reason) {
+  return Reason < 5U ? g_snap_reuse.TemplateD0Sub[Reason] : 0ULL;
+}
+} // namespace Wafex::GuestIR
 #endif
 
 namespace Wafex::GuestIR {
@@ -426,6 +1463,220 @@ struct GuestIRCompiler::Impl {
   FEXCore::Core::CPUState::gdt_segment GDT[32] {};
   bool X86GdtInitialized {false};
 
+#if defined(WAFEX_FRONTEND_REUSE_HOOK)
+  // Z3 W497: opt-in cross-process frontend reuse, enabled ONLY when
+  // WAFEX_FRONTEND_REUSE_DIR is set (one getenv per compiler, zero work when
+  // unset). For eligible x86-64 regions it skips FEX decode + IR passes + RA
+  // when the exact guest bytes, compile options and build/epoch provenance
+  // match an entry recorded by an earlier process, rebinding PCs to this
+  // process's load base. Wasm emission always runs locally against the live
+  // imports; no host pointers, grants or instance state are persisted.
+  struct FrontendReuseState {
+    bool Initialized {false};
+    bool Enabled {false};
+    bool Write {false};
+    bool Verify {false};
+    bool QueryArmed {false};
+    bool TailChaining {false};
+    bool Hoist {false};
+    bool Elide {false};
+    bool InlineTLB {false};
+    bool Mem32 {false};
+    uint64_t MemoryPages {0};
+    uint64_t EpochKey {0};
+    std::string WirePath;
+    std::string StatsPath;
+    std::unique_ptr<ColdProbeFallbackReuseSession> Session;
+    CapturedIRListSnapshot Scratch;
+    uint64_t Lookups {0}, Hits {0}, Misses {0}, Skipped {0}, Decodes {0};
+    uint64_t Recorded {0}, RecordRejects {0}, Imported {0}, ImportFailed {0};
+    uint64_t VerifyExact {0}, VerifyMismatch {0};
+    uint64_t DiagMaskNonZero {0};
+    uint32_t DiagRejCounts[32] {};
+    std::string DiagFirstRej;
+    double ImportMs {0.0}, LookupMs {0.0}, FrontendMs {0.0}, ExportMs {0.0};
+    size_t WireBytes {0};
+  } Reuse;
+  static constexpr uint64_t kReuseSessionId = 0x5A33F00DULL;
+
+  static double ReuseMsSince(std::chrono::steady_clock::time_point T0) {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - T0).count() / 1e6;
+  }
+
+  void InitFrontendReuse() {
+    if (Reuse.Initialized) return;
+    Reuse.Initialized = true;
+    const char* Dir = std::getenv("WAFEX_FRONTEND_REUSE_DIR");
+    if (!Dir || !*Dir) return;
+    Reuse.WirePath = std::string(Dir) + "/frontend-reuse.wire";
+    const char* W = std::getenv("WAFEX_FRONTEND_REUSE_WRITE");
+    Reuse.Write = W && W[0] == '1';
+    const char* V = std::getenv("WAFEX_FRONTEND_REUSE_VERIFY");
+    Reuse.Verify = V && V[0] == '1';
+    uint64_t Epoch = 1ULL;
+    if (const char* E = std::getenv("WAFEX_FRONTEND_REUSE_EPOCH"); E && *E) Epoch = std::strtoull(E, nullptr, 0);
+    size_t Cap = 4096U;
+    if (const char* C = std::getenv("WAFEX_FRONTEND_REUSE_CAP"); C && *C) {
+      Cap = static_cast<size_t>(std::strtoull(C, nullptr, 0));
+      if (Cap == 0U) Cap = 4096U;
+    }
+    if (const char* S = std::getenv("WAFEX_FRONTEND_REUSE_STATS"); S && *S) Reuse.StatsPath = S;
+    // Provenance: bind entries to this exact build and the opt-in epoch. Any
+    // other build or epoch fails the CodePageEpoch match and simply misses.
+    uint64_t H = 0xCBF29CE484222325ULL;
+    const char* const Parts[] = {__DATE__, __TIME__, "z3-w497-frontend-reuse-v1"};
+    for (const char* P : Parts) {
+      for (; *P; ++P) {
+        H ^= static_cast<uint8_t>(*P);
+        H *= 0x100000001B3ULL;
+      }
+    }
+    H ^= Epoch;
+    H *= 0x100000001B3ULL;
+    Reuse.EpochKey = H | 1ULL;
+    Reuse.Session = std::make_unique<ColdProbeFallbackReuseSession>(Cap, 64ULL * 1024ULL * 1024ULL);
+    Reuse.Session->SetExportWireMode(ColdProbeFallbackReuseSession::ExportWireMode::RawFast);
+    if (const char* MB = std::getenv("WAFEX_GUEST_ELF_MULTIBLOCK"); MB && MB[0] == '1') {
+      Reuse.Session->SetEnablePieSyscallRebind(true);
+    }
+    Reuse.Enabled = true;
+    if (FILE* F = std::fopen(Reuse.WirePath.c_str(), "rb")) {
+      std::vector<uint8_t> Wire;
+      if (std::fseek(F, 0, SEEK_END) == 0) {
+        const long Len = std::ftell(F);
+        if (Len > 0 && std::fseek(F, 0, SEEK_SET) == 0) {
+          Wire.resize(static_cast<size_t>(Len));
+          if (std::fread(Wire.data(), 1U, Wire.size(), F) != Wire.size()) Wire.clear();
+        }
+      }
+      std::fclose(F);
+      if (!Wire.empty()) {
+        const auto T0 = std::chrono::steady_clock::now();
+        size_t Imp = 0U;
+        // Atomic and fail-closed: a corrupt/tampered wire leaves the session empty.
+        if (Reuse.Session->ImportBatch(Wire.data(), Wire.size(), &Imp, kReuseSessionId)) {
+          Reuse.Imported = Imp;
+        } else {
+          ++Reuse.ImportFailed;
+        }
+        Reuse.ImportMs = ReuseMsSince(T0);
+      }
+    }
+  }
+
+  void FinishFrontendReuse() {
+    if (!Reuse.Enabled || !Reuse.Session) return;
+    if (Reuse.Write && Reuse.Recorded > 0U) {
+      const auto T0 = std::chrono::steady_clock::now();
+      std::vector<uint8_t> Wire;
+      uint64_t Seq = 0ULL;
+      if (Reuse.Session->ExportDeltaBlobPoolLZ(0ULL, Wire, &Seq) && !Wire.empty()) {
+        const std::string Tmp = Reuse.WirePath + ".tmp." + std::to_string(static_cast<long>(::getpid()));
+        if (FILE* F = std::fopen(Tmp.c_str(), "wb")) {
+          const bool WriteOk = std::fwrite(Wire.data(), 1U, Wire.size(), F) == Wire.size();
+          const bool CloseOk = std::fclose(F) == 0;
+          if (WriteOk && CloseOk && std::rename(Tmp.c_str(), Reuse.WirePath.c_str()) == 0) {
+            Reuse.WireBytes = Wire.size();
+          } else {
+            std::remove(Tmp.c_str());
+          }
+        }
+      }
+      Reuse.ExportMs = ReuseMsSince(T0);
+    }
+    if (!Reuse.StatsPath.empty()) {
+      const auto Aud = Reuse.Session->GetDiffPCCollisionAudit();
+      const auto Sum = Reuse.Session->GetReuseVsInstallSummary();
+      std::string RejHist;
+      for (uint32_t R = 0U; R < 32U; ++R) {
+        if (Reuse.DiagRejCounts[R] > 0U) {
+          if (!RejHist.empty()) { RejHist += ","; }
+          RejHist += "r" + std::to_string(R) + ":" + std::to_string(Reuse.DiagRejCounts[R]);
+        }
+      }
+      if (FILE* F = std::fopen(Reuse.StatsPath.c_str(), "a")) {
+        std::fprintf(F,
+                     "WAFEX_FRONTEND_REUSE pid=%ld lookups=%llu hits=%llu misses=%llu skipped=%llu decodes=%llu "
+                     "recorded=%llu record_rejects=%llu imported=%llu import_failed=%llu import_ms=%.3f lookup_ms=%.3f "
+                     "frontend_ms=%.3f export_ms=%.3f wire_bytes=%zu size=%zu cap=%zu evictions=%llu "
+                     "verify_exact=%llu verify_mismatch=%llu inv_ok=%d "
+                     "prefix_idx=%zu t0=%zu t1=%zu t2=%zu t3=%zu probes=%llu page_cross=%llu rebind_decl=%llu "
+                     "sum_lk=%llu sum_same=%llu sum_diff=%llu sum_miss=%llu sum_decl=%llu "
+                     "diag_mask_nz=%llu diag_rej_hist=%s diag_first_rej=%s\n",
+                     static_cast<long>(::getpid()),
+                     static_cast<unsigned long long>(Reuse.Lookups), static_cast<unsigned long long>(Reuse.Hits),
+                     static_cast<unsigned long long>(Reuse.Misses), static_cast<unsigned long long>(Reuse.Skipped),
+                     static_cast<unsigned long long>(Reuse.Decodes), static_cast<unsigned long long>(Reuse.Recorded),
+                     static_cast<unsigned long long>(Reuse.RecordRejects), static_cast<unsigned long long>(Reuse.Imported),
+                     static_cast<unsigned long long>(Reuse.ImportFailed), Reuse.ImportMs, Reuse.LookupMs,
+                     Reuse.FrontendMs, Reuse.ExportMs, Reuse.WireBytes, Reuse.Session->Size(),
+                     Reuse.Session->Capacity(),
+                     static_cast<unsigned long long>(Reuse.Session->CacheStats().Evictions),
+                     static_cast<unsigned long long>(Reuse.VerifyExact),
+                     static_cast<unsigned long long>(Reuse.VerifyMismatch),
+                     Reuse.Session->VerifyInternalInvariants() ? 1 : 0,
+                     Aud.PrefixIndexSize, Aud.TierCounts[0], Aud.TierCounts[1], Aud.TierCounts[2], Aud.TierCounts[3],
+                     static_cast<unsigned long long>(Aud.DiffPCProbes),
+                     static_cast<unsigned long long>(Aud.PageCrossRejects),
+                     static_cast<unsigned long long>(Aud.RebindDeclines),
+                     static_cast<unsigned long long>(Sum.LookupAttempts),
+                     static_cast<unsigned long long>(Sum.SamePCHits),
+                     static_cast<unsigned long long>(Sum.DiffPCHits),
+                     static_cast<unsigned long long>(Sum.ContentOrOptionMisses),
+                     static_cast<unsigned long long>(Sum.RebindDeclines),
+                     static_cast<unsigned long long>(Reuse.DiagMaskNonZero),
+                     RejHist.empty() ? "none" : RejHist.c_str(),
+                     Reuse.DiagFirstRej.empty() ? "none" : Reuse.DiagFirstRej.c_str());
+        std::fclose(F);
+      }
+    }
+  }
+
+  // Eligible only when every unkeyed frontend input is in its default state.
+  // Guest bytes come from this process's own mapping at the live guest PC.
+  bool BuildFrontendReuseKey(const GuestRegionSpec& Region, bool EnableMultiblock, bool Compat32,
+                             ColdFrontendReuseKeyView& KQ, bool& HasP2, uint64_t& P1) const {
+    if (Compat32 || Region.IsThumb || !Region.LiveSpecGPRs.empty() || !Region.AllowedIndirectTargets.empty() ||
+        !Region.AllowedReturnTargets.empty() || !Region.Code || Region.CodeSize == 0U ||
+        Region.EntryPC < Region.BasePC || Region.EntryPC - Region.BasePC >= Region.CodeSize ||
+        Region.CodeSize > UINT64_MAX - 8192ULL - Region.BasePC) {
+      return false;
+    }
+    const uint64_t MapEnd = (Region.BasePC + Region.CodeSize + 4095ULL) & ~4095ULL;
+    P1 = Region.EntryPC & ~4095ULL;
+    HasP2 = (P1 + 8192ULL <= MapEnd);
+    KQ = ColdFrontendReuseKeyView {};
+    KQ.GuestArch = static_cast<uint8_t>(FEXCore::GuestArch::X86_64);
+    KQ.EntryPC = Region.EntryPC;
+    KQ.BasePC = P1;
+    KQ.RegionCodeSize = 4096U;
+    KQ.DecodedBytes = 4096U;
+    KQ.GuestBytesPtr = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(P1));
+    KQ.GuestBytesSize = 4096U;
+    if (HasP2) {
+      KQ.HasPage2 = true;
+      KQ.Page2Base = P1 + 4096ULL;
+      KQ.Page2Size = 4096U;
+      KQ.Page2BytesPtr = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(P1 + 4096ULL));
+      KQ.Page2BytesSize = 4096U;
+    }
+    KQ.MaxInstructions = Region.MaxInstructions;
+    KQ.BudgetContextSafe = true;
+    KQ.BudgetMemoryPages = Reuse.MemoryPages;
+    KQ.AddressMode = Reuse.Mem32 ? 1U : 0U;
+    KQ.EnableMultiblock = EnableMultiblock;
+    KQ.EnableTailChaining = Reuse.TailChaining;
+    KQ.HoistFastMemHelpers = Reuse.Hoist;
+    KQ.ElideStraightlineBudgetCheck = Reuse.Elide;
+    KQ.InlineExternalTLB = Reuse.InlineTLB;
+    KQ.RegionKind = EnableMultiblock ? FrontendRegionKind::MultiBlockJIT : FrontendRegionKind::SingleBlockJIT;
+    KQ.CodePageEpoch = Reuse.EpochKey;
+    KQ.PageAuthFlags = 0x5ULL;
+    KQ.SessionId = kReuseSessionId;
+    return true;
+  }
+#endif
+
   bool EnsureMappedX86Region(uint64_t BasePC, const uint8_t* Code, size_t CodeSize, std::string& OutError) {
 #if defined(WAFEX_SNAPSHOT_COMPILER)
     if (!bind_snapshot(BasePC, Code, CodeSize)) {
@@ -503,6 +1754,14 @@ struct GuestIRCompiler::Impl {
     FEXCore::Config::Load();
     FEXCore::Config::Set(FEXCore::Config::CONFIG_IS64BIT_MODE, "1");
     FEXCore::Config::Set(FEXCore::Config::CONFIG_SMCCHECKS, "0");
+#if defined(WAFEX_FRONTEND_REUSE_HOOK)
+    // Z3 W498/W499: opt-in MultiBlockJIT toggle on native GuestIRCompiler (default unset unchanged).
+    if (const char* MB = std::getenv("WAFEX_GUEST_ELF_MULTIBLOCK"); MB && MB[0] == '1') {
+      FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    } else if (MB && MB[0] == '0') {
+      FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
+    }
+#endif
 #if defined(WAFEX_SNAPSHOT_COMPILER)
     // The external scheduler currently charges one decoded basic block at a time.
     if (dispatch_snapshot()) FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
@@ -533,6 +1792,9 @@ struct GuestIRCompiler::Impl {
   }
 
   ~Impl() {
+#if defined(WAFEX_FRONTEND_REUSE_HOOK)
+    FinishFrontendReuse();
+#endif
     for (const auto& M : HostMappings) {
       if (M.MapAddr && M.MapAddr != MAP_FAILED) {
         munmap(M.MapAddr, M.MapLen);
@@ -661,11 +1923,202 @@ struct GuestIRCompiler::Impl {
 #endif
         }
       } ModeGuard(CtxImpl, GDT[FEXCore::Core::CPUState::DEFAULT_USER_CS], Compat32);
+#if defined(WAFEX_FRONTEND_REUSE_HOOK)
+      // Z3 W497: opt-in cross-process frontend reuse lookup (no-op unless armed).
+      ColdFrontendReuseKeyView ReuseKQ {};
+      bool ReuseEligible = false;
+      bool ReuseHasP2 = false;
+      bool ReuseVerifyPending = false;
+      uint64_t ReuseP1 = 0ULL;
+      decltype(OutCompilation.FunctionBody) ReuseVerifyBody {};
+      if (Reuse.QueryArmed && Reuse.Session) {
+        ReuseEligible = BuildFrontendReuseKey(Region, EnableMultiblock, Compat32, ReuseKQ, ReuseHasP2, ReuseP1);
+        if (!ReuseEligible) ++Reuse.Skipped;
+      }
+      if (ReuseEligible) {
+        ++Reuse.Lookups;
+        ColdFrontendSnapshotMeta ReuseMeta {};
+        ReuseRejectReason ReuseReason = ReuseRejectReason::CacheMiss;
+        const FrontendPCRebindPolicy ReusePolicy {true, EnableMultiblock, EnableMultiblock};
+        const auto TL0 = std::chrono::steady_clock::now();
+        const bool Hit = Reuse.Session->TryReuseByContentBlindDifferentPCView(
+            ReuseKQ, Reuse.Scratch, ReuseMeta, ReuseReason, &ReusePolicy);
+        Reuse.LookupMs += ReuseMsSince(TL0);
+        if (Hit) {
+          ++Reuse.Hits;
+          const auto ReusedView = Reuse.Scratch.RestoreIRListView();
+          OutDecodedInsns = ReuseMeta.DecodedInstructions;
+          if (OutDecodedBytes) {
+            *OutDecodedBytes = 0u; // Exact span is not re-derived on reuse.
+          }
+          if (OutTelemetry) {
+            CollectIRTelemetry(ReusedView, *OutTelemetry, true, OutDecodedInsns, true);
+          }
+          OutCompilation = FEXCore::CPU::CompileWasm64IR(
+              ReusedView, Region.EntryPC, false, std::nullopt, Imports, FEXCore::IR::OpSize::i64Bit);
+          if (!Reuse.Verify) {
+            return true;
+          }
+          // Verification mode: also decode fresh and compare the emitted Wasm bytes.
+          ReuseVerifyBody = OutCompilation.FunctionBody;
+          ReuseVerifyPending = true;
+        } else {
+          ++Reuse.Misses;
+        }
+      }
+      const auto ReuseFe0 = std::chrono::steady_clock::now();
+#endif
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+      ColdFrontendReuseKeyView SnapReuseKQ {};
+      bool SnapReuseEligible = false;
+      bool SnapHasP2 = false;
+      uint64_t SnapP2Base = 0ULL;
+      size_t SnapP2Size = 0U;
+      const uint8_t* SnapP2Ptr = nullptr;
+      bool SnapReuseVerifyPending = false;
+      decltype(OutCompilation.FunctionBody) SnapReuseVerifyBody {};
+      if (g_snap_reuse.ActiveForRequest && g_snap_reuse.Session &&
+          !Compat32 && EnableMultiblock && memory_snapshot() &&
+          !Region.IsThumb && Region.LiveSpecGPRs.empty() &&
+          Region.AllowedIndirectTargets.empty() && Region.AllowedReturnTargets.empty() &&
+          Region.Code && Region.CodeSize > 0U && Region.EntryPC == Region.BasePC) {
+        SnapHasP2 = snapshot_has_page2() && snapshot_get_page2(&SnapP2Base, &SnapP2Size);
+        SnapP2Ptr = SnapHasP2 ? snapshot_get_page2_ptr() : nullptr;
+        if (SnapHasP2 && (!SnapP2Ptr || SnapP2Size == 0U)) {
+          ++g_snap_reuse.P2Skips;
+          ++g_snap_reuse.Skipped;
+        } else {
+          SnapReuseKQ = ColdFrontendReuseKeyView {};
+          SnapReuseKQ.GuestArch = static_cast<uint8_t>(FEXCore::GuestArch::X86_64);
+          SnapReuseKQ.EntryPC = Region.EntryPC;
+          SnapReuseKQ.BasePC = Region.BasePC;
+          SnapReuseKQ.RegionCodeSize = static_cast<uint32_t>(Region.CodeSize);
+          SnapReuseKQ.DecodedBytes = static_cast<uint32_t>(Region.CodeSize);
+          SnapReuseKQ.GuestBytesPtr = Region.Code;
+          SnapReuseKQ.GuestBytesSize = Region.CodeSize;
+          if (SnapHasP2) {
+            SnapReuseKQ.HasPage2 = true;
+            SnapReuseKQ.Page2Base = SnapP2Base;
+            SnapReuseKQ.Page2Size = static_cast<uint32_t>(SnapP2Size);
+            SnapReuseKQ.Page2BytesPtr = SnapP2Ptr;
+            SnapReuseKQ.Page2BytesSize = SnapP2Size;
+          }
+          SnapReuseKQ.MaxInstructions = Region.MaxInstructions;
+          SnapReuseKQ.BudgetContextSafe = true;
+          SnapReuseKQ.BudgetMemoryPages = g_snap_reuse.MemoryPages;
+          SnapReuseKQ.AddressMode = g_snap_reuse.Mem32 ? 1U : 0U;
+          SnapReuseKQ.EnableMultiblock = EnableMultiblock;
+          SnapReuseKQ.EnableTailChaining = g_snap_reuse.TailChaining;
+          SnapReuseKQ.HoistFastMemHelpers = g_snap_reuse.Hoist;
+          SnapReuseKQ.ElideStraightlineBudgetCheck = g_snap_reuse.Elide;
+          SnapReuseKQ.InlineExternalTLB = g_snap_reuse.InlineTLB;
+          SnapReuseKQ.RegionKind = FrontendRegionKind::MultiBlockJIT;
+          SnapReuseKQ.CodePageEpoch = g_snap_reuse.EpochKey;
+          SnapReuseKQ.PageAuthFlags = 0x5ULL;
+          SnapReuseKQ.SessionId = g_snap_reuse.SessionId;
+          SnapReuseEligible = true;
+        }
+      } else if (g_snap_reuse.ActiveForRequest) {
+        ++g_snap_reuse.Skipped;
+      }
+      if (SnapReuseEligible && g_snap_reuse.Read && !g_snap_reuse.TemplateVerifyActive &&
+          !(g_snap_reuse.TemplateMode && g_snap_reuse.TemplateOnly)) {
+        ++g_snap_reuse.Lookups;
+        ColdFrontendSnapshotMeta SnapMeta {};
+        ReuseRejectReason SnapReason = ReuseRejectReason::CacheMiss;
+        const FrontendPCRebindPolicy SnapPol {true, true, g_snap_reuse.AllowSyscall, true};
+        if (g_snap_reuse.Session->TryReuseByContentBlindDifferentPCView(
+                SnapReuseKQ, g_snap_reuse.Scratch, SnapMeta, SnapReason, &SnapPol)) {
+          // Restore DirectCallSite metadata and defer to caller's branch-page
+          // request if an unstaged cross-page target is needed (matches Desktop 518c0e6c).
+          if (CallSite && SnapMeta.CallSiteInsns != 0U) {
+            *CallSite = {SnapMeta.CallSiteInsns, SnapMeta.CallSiteBytes, SnapMeta.CallSiteTarget};
+            if (!g_snap_reuse.Verify && snapshot_branch_page_allowed() &&
+                snapshot_try_request_branch_page(CallSite->Target)) {
+              ++g_snap_reuse.Status5Aborts;
+              return false;
+            }
+          }
+          ++g_snap_reuse.Hits;
+          if (SnapHasP2) {
+            ++g_snap_reuse.P2Hits;
+            if (SnapMeta.VerifiedPage2SpanBytes > 0U) {
+              snapshot_record_used_page2(
+                  SnapP2Base, SnapMeta.VerifiedPage2Offset, SnapMeta.VerifiedPage2SpanBytes);
+            }
+          } else {
+            ++g_snap_reuse.P1Hits;
+          }
+          const auto ReusedView = g_snap_reuse.Scratch.RestoreIRListView();
+          OutDecodedInsns = SnapMeta.DecodedInstructions;
+          uint32_t ReusedSpan = 0U;
+          if (SnapMeta.ExactExceptionBoundaryPC > Region.EntryPC) {
+            const uint64_t Diff = SnapMeta.ExactExceptionBoundaryPC - Region.EntryPC;
+            if (Diff <= Region.CodeSize && Diff <= 0xffffULL) {
+              ReusedSpan = static_cast<uint32_t>(Diff);
+            }
+          }
+          if (OutDecodedBytes) {
+            *OutDecodedBytes = ReusedSpan;
+            set_snapshot_decoded_end(ReusedSpan);
+          }
+          // Z3 W502: restore SnapshotLimit isolation flags on replay hit, and
+          // suppress host marker/operation callbacks during verify replay so
+          // only the fresh reference compilation reports telemetry (64 not 128).
+          set_isolated_rmw((SnapMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedRmw) != 0U);
+          set_isolated_split_store((SnapMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedSplitStore) != 0U);
+          struct VerifyCandidateGuard {
+            bool Active {false};
+            explicit VerifyCandidateGuard(bool On) : Active(On) {
+              if (Active) snapshot_verify_candidate(true);
+            }
+            ~VerifyCandidateGuard() {
+              if (Active) snapshot_verify_candidate(false);
+            }
+          } VerifyGuard(g_snap_reuse.Verify);
+          if (OutTelemetry) {
+            CollectIRTelemetry(ReusedView, *OutTelemetry, true, OutDecodedInsns, true);
+          }
+          auto HitImports = Imports;
+          if (memory_snapshot() && Thread && Thread->CurrentFrame) {
+            HitImports.NamedVectorConstants = Thread->CurrentFrame->Pointers.NamedVectorConstants;
+          }
+          OutCompilation = FEXCore::CPU::CompileWasm64IR(
+              ReusedView, Region.EntryPC, false, std::nullopt, HitImports, FEXCore::IR::OpSize::i64Bit);
+          if (!g_snap_reuse.Verify) {
+            g_snap_reuse.LastHit = true;
+            return true;
+          }
+          SnapReuseVerifyBody = OutCompilation.FunctionBody;
+          SnapReuseVerifyPending = true;
+          reset_snapshot_markers();
+        } else {
+          ++g_snap_reuse.Misses;
+          // Z3 W501: speculative Page2 prefetch hint ONLY (never returns IR;
+          // the Page2-staged retry still enforces exact memcmp on BOTH P1 & P2).
+          if (!SnapHasP2 && snapshot_branch_page_allowed()) {
+            uint64_t PeekP2 = 0ULL;
+            if (g_snap_reuse.Session->PeekRequiredBranchPagePC(SnapReuseKQ, PeekP2, &SnapPol) &&
+                snapshot_try_request_branch_page(PeekP2)) {
+              ++g_snap_reuse.P2PeekHits;
+              ++g_snap_reuse.Status5Aborts;
+              return false;
+            }
+          }
+        }
+      }
+#endif
       Thread->CurrentFrame->State.rip = Region.EntryPC;
       Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, Region.EntryPC, Region.MaxInstructions);
       auto Generated = CtxImpl->GenerateIR(Thread, Region.EntryPC, false, Region.MaxInstructions);
 #if defined(WAFEX_SNAPSHOT_COMPILER)
       if (snapshot_has_branch_page_request()) {
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+        if (SnapReuseEligible) {
+          if (SnapReuseVerifyPending) ++g_snap_reuse.VerifyP2Aborts;
+          else ++g_snap_reuse.Status5Aborts;
+        }
+#endif
         return false;
       }
       if (dispatch_snapshot()) {
@@ -693,6 +2146,67 @@ struct GuestIRCompiler::Impl {
         return false;
       }
       OutDecodedInsns = static_cast<uint32_t>(Generated.TotalInstructions);
+#if defined(WAFEX_FRONTEND_REUSE_HOOK)
+      if (ReuseEligible && !ReuseVerifyPending) {
+        ++Reuse.Decodes;
+        Reuse.FrontendMs += ReuseMsSince(ReuseFe0);
+        if (Reuse.Write && Thread->FrontendDecoder) {
+          const FrontendPCRebindPolicy DPol {true, EnableMultiblock, EnableMultiblock};
+          const auto DRep = AnalyzeFrontendPCRebindabilityWithPolicy(*Generated.IRView, Region.EntryPC, DPol);
+          if (DRep.Rebindable) {
+            ++Reuse.DiagMaskNonZero;
+          }
+          if (!Reuse.StatsPath.empty()) {
+            // Compact reason histogram: r<Reason>:<Count> + first rejected CallExit detail (Z3 W499).
+            const uint32_t RCode = static_cast<uint32_t>(DRep.RejectReason);
+            if (RCode < 32U) {
+              ++Reuse.DiagRejCounts[RCode];
+            }
+            if (!DRep.Rebindable && Reuse.DiagFirstRej.empty()) {
+              Reuse.DiagFirstRej = "r" + std::to_string(RCode) +
+                                   ":c" + std::to_string(DRep.NumCallExits) +
+                                   ":ret" + std::to_string(DRep.NumReturnExits) +
+                                   ":ind" + std::to_string(DRep.NumIndirectExits) +
+                                   ":dir" + std::to_string(DRep.NumDirectExitTargets) +
+                                   ":eo" + std::to_string(DRep.NumEntrypointOffsets) +
+                                   ":rip" + std::to_string(DRep.NumRipRelDataRefs) +
+                                   ":ieo" + std::to_string(DRep.NumInlineEntrypointOffsets);
+            }
+          }
+          // Z3 W498: do not persist unrebindable entries into a cross-ASLR wire file
+          // (avoids exporting/importing dead bytes that can never match at another base).
+          if (!DRep.Rebindable) {
+            ++Reuse.RecordRejects;
+          } else {
+            const auto Sp = ComputeExactDecodedPageSpans(
+                Thread->FrontendDecoder.get(), ReuseP1, 4096U, ReuseHasP2,
+                ReuseHasP2 ? (ReuseP1 + 4096ULL) : 0ULL, ReuseHasP2 ? 4096U : 0U, false);
+            bool Stored = false;
+            if (Sp.Sound) {
+              ReuseKQ.ProvenPage1Offset = Sp.Page1Offset;
+              ReuseKQ.ProvenPage1SpanBytes = Sp.Page1SpanBytes;
+              if (ReuseHasP2) {
+                ReuseKQ.ProvenPage2Offset = Sp.Page2Offset;
+                ReuseKQ.ProvenPage2SpanBytes = Sp.Page2SpanBytes;
+              }
+              ColdFrontendSnapshotMeta MS {};
+              MS.DecodedInstructions = OutDecodedInsns;
+              MS.DecodedBytes = ReuseKQ.DecodedBytes;
+              MS.ExactExceptionBoundaryPC = Region.EntryPC + Sp.Page1SpanBytes;
+              MS.PageAuthFlags = ReuseKQ.PageAuthFlags;
+              MS.CodePageEpoch = ReuseKQ.CodePageEpoch;
+              MS.SessionId = ReuseKQ.SessionId;
+              Stored = Reuse.Session->RecordExactFrontendView(ReuseKQ, *Generated.IRView, MS);
+            }
+            if (Stored) {
+              ++Reuse.Recorded;
+            } else {
+              ++Reuse.RecordRejects;
+            }
+          }
+        }
+      }
+#endif
       if (OutDecodedBytes) {
         uint32_t ProvenSpan = 0u;
         if (Thread->FrontendDecoder &&
@@ -775,6 +2289,10 @@ struct GuestIRCompiler::Impl {
         CollectIRTelemetry(*Generated.IRView, *OutTelemetry, true, OutDecodedInsns,
                            Arch == FEXCore::GuestArch::X86_64);
       }
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+      // Record ONLY after FindDirectCall has verified no unstaged cross-page
+      // branch target triggers status 5 (need_branch_page) — Z3 W500 soundness fix.
+#endif
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
       // Export while the post-allocation IR is alive. On rejection the very
       // same IR continues to the Wasm emitter, without a second decode.
@@ -828,12 +2346,162 @@ struct GuestIRCompiler::Impl {
         if (CallSite->Instructions) {
           // An unstaged cross-page target needs Linux permission. Avoid
           // lowering a caller module that would be discarded on status 5.
-          if (snapshot_try_request_branch_page(CallSite->Target)) return false;
+          if (snapshot_try_request_branch_page(CallSite->Target)) {
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+            if (SnapReuseEligible) {
+              if (SnapReuseVerifyPending) ++g_snap_reuse.VerifyP2Aborts;
+              else ++g_snap_reuse.Status5Aborts;
+            }
+#endif
+            return false;
+          }
+        }
+      }
+#endif
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+      if (SnapReuseEligible && !SnapReuseVerifyPending) {
+        ++g_snap_reuse.Decodes;
+        if (g_snap_reuse.TemplateMode && g_snap_reuse.TemplateOnly) {
+          if (g_snap_reuse.Write && Thread->FrontendDecoder) {
+            const auto Sp = ComputeExactDecodedPageSpans(
+                Thread->FrontendDecoder.get(), Region.BasePC, Region.CodeSize,
+                SnapHasP2, SnapP2Base, static_cast<uint32_t>(SnapP2Size), false);
+            // In standalone memory_snapshot() mode, Wasm64ReadGuestInstructionBytes
+            // physically cannot read outside P1/P2 (main.cpp:394-409). When every
+            // decoded block passed SUCCESS inside P1/P2 (s1=s2=s3=0) and only
+            // Info->CodePages carried an extra page hint (s4), template capture is
+            // still 100% sound under complete P1+P2 fetch-window memcmp.
+            const bool TplSpanOk = Sp.Sound || (Sp.FailReason == 4U && memory_snapshot());
+            if (TplSpanOk && Region.CodeSize <= UINT32_MAX && (!SnapHasP2 || SnapP2Size <= UINT32_MAX)) {
+              auto& PT = g_snap_reuse.PendingTpl;
+              PT.Active = true;
+              PT.HasPage2 = SnapHasP2;
+              PT.EntryPC = Region.EntryPC;
+              PT.BasePC = Region.BasePC;
+              PT.ModeHash = SnapshotTemplateModeHash(
+                  g_snap_reuse.RequestedMaxInsns ? g_snap_reuse.RequestedMaxInsns : Region.MaxInstructions,
+                  SnapHasP2, Region.EntryPC, Region.CodeSize);
+              PT.P2Base = SnapP2Base;
+              PT.P1Offset = 0U;
+              PT.P1Len = static_cast<uint32_t>(Region.CodeSize);
+              PT.P2Offset = 0U;
+              PT.P2Len = SnapHasP2 ? static_cast<uint32_t>(SnapP2Size) : 0U;
+              PT.VerP2Offset = Sp.Page2Offset;
+              PT.VerP2Len = Sp.Page2SpanBytes;
+              PT.P1Ptr = Region.Code;
+              PT.P2Ptr = SnapHasP2 ? SnapP2Ptr : nullptr;
+              PT.SnapshotMarkerFlags =
+                  (isolated_rmw() ? kSnapshotMarkerIsolatedRmw : kSnapshotMarkerNone) |
+                  (isolated_split_store() ? kSnapshotMarkerIsolatedSplitStore : kSnapshotMarkerNone);
+            } else {
+              if (Sp.FailReason < 5U) ++g_snap_reuse.TemplateD0Sub[Sp.FailReason];
+              SnapshotTemplateNoteDecline(0U);
+            }
+          }
+        } else if (g_snap_reuse.Write && Thread->FrontendDecoder) {
+          const FrontendPCRebindPolicy DPol {true, true, g_snap_reuse.AllowSyscall, true};
+          const auto DRep = AnalyzeFrontendPCRebindabilityWithPolicy(*Generated.IRView, Region.EntryPC, DPol);
+          const uint32_t RCode = static_cast<uint32_t>(DRep.RejectReason);
+          if (RCode < 32U) ++g_snap_reuse.DiagRejCounts[RCode];
+          if (!DRep.Rebindable) {
+            ++g_snap_reuse.RecordRejects;
+          } else {
+            const auto Sp = ComputeExactDecodedPageSpans(
+                Thread->FrontendDecoder.get(), Region.BasePC, Region.CodeSize,
+                SnapHasP2, SnapP2Base, static_cast<uint32_t>(SnapP2Size), false);
+            bool Stored = false;
+            if (Sp.Sound) {
+              SnapReuseKQ.ProvenPage1Offset = Sp.Page1Offset;
+              SnapReuseKQ.ProvenPage1SpanBytes = Sp.Page1SpanBytes;
+              if (SnapHasP2 && Sp.Page2SpanBytes > 0U) {
+                SnapReuseKQ.ProvenPage2Offset = Sp.Page2Offset;
+                SnapReuseKQ.ProvenPage2SpanBytes = Sp.Page2SpanBytes;
+              }
+              ColdFrontendSnapshotMeta MS {};
+              MS.DecodedInstructions = OutDecodedInsns;
+              MS.DecodedBytes = SnapReuseKQ.DecodedBytes;
+              MS.ExactExceptionBoundaryPC = Region.EntryPC + Sp.Page1Offset + Sp.Page1SpanBytes;
+              MS.PageAuthFlags = SnapReuseKQ.PageAuthFlags;
+              MS.CodePageEpoch = SnapReuseKQ.CodePageEpoch;
+              MS.SessionId = SnapReuseKQ.SessionId;
+              MS.SnapshotMarkerFlags =
+                  (isolated_rmw() ? kSnapshotMarkerIsolatedRmw : kSnapshotMarkerNone) |
+                  (isolated_split_store() ? kSnapshotMarkerIsolatedSplitStore : kSnapshotMarkerNone);
+              if (CallSite && CallSite->Instructions != 0U && CallSite->Bytes > 0U &&
+                  CallSite->Bytes <= UINT64_MAX - CallSite->Target) {
+                const uint64_t Tgt = CallSite->Target;
+                const uint64_t End = Tgt + static_cast<uint64_t>(CallSite->Bytes);
+                const bool InP1 =
+                    Tgt >= Region.BasePC + Sp.Page1Offset &&
+                    End <= Region.BasePC + Sp.Page1Offset + Sp.Page1SpanBytes;
+                const bool InP2 =
+                    SnapHasP2 && Sp.Page2SpanBytes > 0U &&
+                    Tgt >= SnapP2Base + Sp.Page2Offset &&
+                    End <= SnapP2Base + Sp.Page2Offset + Sp.Page2SpanBytes;
+                if (InP1 || InP2) {
+                  MS.CallSiteInsns = CallSite->Instructions;
+                  MS.CallSiteBytes = CallSite->Bytes;
+                  MS.CallSiteTarget = CallSite->Target;
+                }
+              }
+              if (g_snap_reuse.TemplateMode && Region.CodeSize <= UINT32_MAX &&
+                  (!SnapHasP2 || SnapP2Size <= UINT32_MAX)) {
+                auto& PT = g_snap_reuse.PendingTpl;
+                PT.Active = true;
+                PT.HasPage2 = SnapHasP2;
+                PT.EntryPC = Region.EntryPC;
+                PT.BasePC = Region.BasePC;
+                PT.ModeHash = SnapshotTemplateModeHash(
+                  g_snap_reuse.RequestedMaxInsns ? g_snap_reuse.RequestedMaxInsns : Region.MaxInstructions,
+                  SnapHasP2, Region.EntryPC, Region.CodeSize);
+                PT.P2Base = SnapP2Base;
+                PT.P1Offset = 0U;
+                PT.P1Len = static_cast<uint32_t>(Region.CodeSize);
+                PT.P2Offset = 0U;
+                PT.P2Len = SnapHasP2 ? static_cast<uint32_t>(SnapP2Size) : 0U;
+                PT.VerP2Offset = Sp.Page2Offset;
+                PT.VerP2Len = Sp.Page2SpanBytes;
+                PT.P1Ptr = Region.Code;
+                PT.P2Ptr = SnapHasP2 ? SnapP2Ptr : nullptr;
+                PT.SnapshotMarkerFlags = MS.SnapshotMarkerFlags;
+              }
+              Stored = g_snap_reuse.Session->RecordExactFrontendView(SnapReuseKQ, *Generated.IRView, MS);
+            }
+            if (Stored) {
+              ++g_snap_reuse.Recorded;
+              if (SnapHasP2) ++g_snap_reuse.P2Recorded;
+            } else {
+              ++g_snap_reuse.RecordRejects;
+            }
+          }
         }
       }
 #endif
       OutCompilation = FEXCore::CPU::CompileWasm64IR(
           *Generated.IRView, Region.EntryPC, false, std::nullopt, BlockImports, FEXCore::IR::OpSize::i64Bit);
+#if defined(WAFEX_FRONTEND_REUSE_HOOK)
+      if (ReuseVerifyPending) {
+        if (ReuseVerifyBody.size() == OutCompilation.FunctionBody.size() &&
+            (ReuseVerifyBody.empty() ||
+             std::memcmp(ReuseVerifyBody.data(), OutCompilation.FunctionBody.data(), ReuseVerifyBody.size()) == 0)) {
+          ++Reuse.VerifyExact;
+        } else {
+          ++Reuse.VerifyMismatch;
+        }
+      }
+#endif
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+      if (SnapReuseVerifyPending) {
+        if (SnapReuseVerifyBody.size() == OutCompilation.FunctionBody.size() &&
+            (SnapReuseVerifyBody.empty() ||
+             std::memcmp(SnapReuseVerifyBody.data(), OutCompilation.FunctionBody.data(), SnapReuseVerifyBody.size()) == 0)) {
+          ++g_snap_reuse.VerifyExact;
+        } else {
+          ++g_snap_reuse.VerifyMismatch;
+        }
+        g_snap_reuse.LastHit = true;
+      }
+#endif
       return true;
     }
 
@@ -1332,6 +3000,103 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   Spec.LiveSpecGPRs.assign(LiveSpecGPRs.begin(), LiveSpecGPRs.end());
   FEXCore::CPU::Wasm64IRCompileResult Compilation;
   Impl::DirectCallSite CallSite {};
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+  g_snap_reuse.PendingTpl.Active = false;
+  g_snap_reuse.RequestedMaxInsns = MaxInstructions;
+  bool TplVerifyPending = false;
+  std::vector<uint8_t> TplVerifyBytes;
+  SnapshotReuseState::WasmTemplateEntry TplMeta {};
+  if (g_snap_reuse.TemplateMode && g_snap_reuse.ActiveForRequest &&
+      Arch == FEXCore::GuestArch::X86_64 && memory_snapshot() && !Compat32 &&
+      EnableMultiblock && !IsThumb && LiveSpecGPRs.empty() &&
+      Code && CodeSize > 0U && EntryPC == BasePC) {
+    Imports.EnablePcRelocCapture = true;
+    uint64_t TplP2Base = 0ULL;
+    size_t TplP2Size = 0U;
+    const bool TplHasP2 = snapshot_has_page2() && snapshot_get_page2(&TplP2Base, &TplP2Size);
+    const uint8_t* TplP2Ptr = TplHasP2 ? snapshot_get_page2_ptr() : nullptr;
+    uint64_t P2HintTarget = 0ULL;
+    if (SnapshotTemplateTryPatch(
+            EntryPC, Code, CodeSize, TplHasP2, TplP2Base, TplP2Ptr, TplP2Size,
+            MaxInstructions, TplVerifyBytes, TplMeta, &P2HintTarget)) {
+      if (TplMeta.HasCallSite && !TplHasP2 && snapshot_branch_page_allowed() &&
+          snapshot_try_request_branch_page(
+              EntryPC + static_cast<uint64_t>(TplMeta.CallSiteTargetDelta))) {
+        ++g_snap_reuse.Status5Aborts;
+        Result.Success = false;
+        return Result;
+      }
+      ++g_snap_reuse.TemplateHits;
+      if (!g_snap_reuse.TemplateVerify) {
+        ++g_snap_reuse.CodegenCallsSaved;
+        set_isolated_rmw((TplMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedRmw) != 0U);
+        set_isolated_split_store((TplMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedSplitStore) != 0U);
+        set_snapshot_decoded_end(TplMeta.DecodedBytes);
+        if (TplHasP2 && TplMeta.VerP2Span > 0U) {
+          snapshot_record_used_page2(TplP2Base, TplMeta.VerP2Offset, TplMeta.VerP2Span);
+        }
+        snapshot_replay_markers(
+            TplMeta.MarkerOffsetsView,
+            TplMeta.MarkerNormBits, TplMeta.MarkerCount,
+            (TplMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedRmw) != 0U);
+        Result.DecodedInstructions = TplMeta.DecodedInsns;
+        Result.DecodedBytes = TplMeta.DecodedBytes;
+        Result.Telemetry.PostRA = true;
+        Result.Telemetry.PostBlockCount = TplMeta.PostBlockCount;
+        Result.Telemetry.PostTotalOps = TplMeta.PostTotalOps;
+        Result.WasmModuleBytes = std::move(TplVerifyBytes);
+        Result.Success = true;
+        g_snap_reuse.LastHit = true;
+        return Result;
+      }
+      TplVerifyPending = true;
+    } else if (P2HintTarget != 0ULL && snapshot_try_request_branch_page(P2HintTarget)) {
+      ++g_snap_reuse.TemplateP2Peeks;
+      ++g_snap_reuse.Status5Aborts;
+      Result.Success = false;
+      return Result;
+    } else {
+      ++g_snap_reuse.TemplateMisses;
+    }
+  }
+  struct TplVerifyGuard {
+    bool Active {false};
+    explicit TplVerifyGuard(bool On) : Active(On) {
+      if (Active) {
+        g_snap_reuse.TemplateVerifyActive = true;
+        snapshot_verify_candidate(true);
+      }
+    }
+    ~TplVerifyGuard() {
+      if (Active) {
+        g_snap_reuse.TemplateVerifyActive = false;
+        snapshot_verify_candidate(false);
+      }
+    }
+  } TplVGuard(TplVerifyPending);
+#endif
+#if defined(WAFEX_FRONTEND_REUSE_HOOK)
+  // Z3 W497: arm the opt-in frontend reuse query for this single CompileRegion.
+  Impl_->InitFrontendReuse();
+  if (Impl_->Reuse.Enabled && Arch == FEXCore::GuestArch::X86_64) {
+    Impl_->Reuse.QueryArmed = true;
+    Impl_->Reuse.TailChaining = EnableTailChaining;
+    Impl_->Reuse.Hoist = HoistFastMemHelpers;
+    Impl_->Reuse.Elide = ElideStraightlineBudgetCheck;
+    Impl_->Reuse.InlineTLB = InlineExternalTLB;
+    Impl_->Reuse.Mem32 = UseMem32;
+    Impl_->Reuse.MemoryPages = MemoryPages;
+  }
+  const bool SingleRegionOk = Impl_->CompileSingleRegionIR(
+          Arch, Spec, Imports,
+          Result.DecodedInstructions, &Result.Telemetry, Compilation, Result.Error,
+          EnableMultiblock && Arch == FEXCore::GuestArch::X86_64, &Result.DecodedBytes, Compat32,
+          EnableTailChaining ? &CallSite : nullptr);
+  Impl_->Reuse.QueryArmed = false;
+  if (!SingleRegionOk) {
+    return Result;
+  }
+#else
   if (!Impl_->CompileSingleRegionIR(
           Arch, Spec, Imports,
           Result.DecodedInstructions, &Result.Telemetry, Compilation, Result.Error,
@@ -1339,6 +3104,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
           EnableTailChaining ? &CallSite : nullptr)) {
     return Result;
   }
+#endif
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
   if (const auto* Dest = snapshot_cold_destination(); Dest && !Dest->empty()) {
     Result.Success = true;
@@ -1597,10 +3363,49 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   // and TailCache.h, so hot MIC hit paths can drop the redundant `i64.eqz; br_if` epoch check.
   std::vector<CodeEmitter::ModuleBuilder::GlobalDef> PrivateGlobals(
       Compilation.PrivateGlobalCount, {CodeEmitter::ValType::I64, UINT64_C(0x100000000)});
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+  size_t Func0BodyOffset = 0U;
+  const auto ModuleVec = Builder.FinalizeWithGlobals(PrivateGlobals, &Func0BodyOffset);
+  Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
+  if (g_snap_reuse.TemplateMode && g_snap_reuse.ActiveForRequest) {
+    if (TplVerifyPending) {
+      if (TplVerifyBytes.size() == Result.WasmModuleBytes.size() &&
+          (TplVerifyBytes.empty() ||
+           std::memcmp(TplVerifyBytes.data(), Result.WasmModuleBytes.data(), TplVerifyBytes.size()) == 0)) {
+        ++g_snap_reuse.TemplateVerifyExact;
+      } else {
+        ++g_snap_reuse.TemplateVerifyMismatch;
+      }
+      TplVGuard.Active = false;
+      g_snap_reuse.TemplateVerifyActive = false;
+      snapshot_verify_candidate(false);
+      snapshot_replay_markers(
+          TplMeta.MarkerOffsets.empty() ? nullptr : TplMeta.MarkerOffsets.data(),
+          TplMeta.MarkerNormBits, TplMeta.MarkerCount,
+          (TplMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedRmw) != 0U);
+      g_snap_reuse.LastHit = true;
+    } else if (g_snap_reuse.PendingTpl.Active && !g_snap_reuse.TemplateVerifyActive) {
+      if (Compilation.PcRelocDecline == FEXCore::CPU::WasmPcRelocDecline::None) {
+        const bool HasCS = (CallSite.Instructions != 0U);
+        const int64_t CSDelta = HasCS ? static_cast<int64_t>(CallSite.Target - EntryPC) : 0;
+        SnapshotTemplateStore(
+            g_snap_reuse.PendingTpl, Result.WasmModuleBytes, Func0BodyOffset,
+            Compilation.PcRelocs, Result.DecodedInstructions, Result.DecodedBytes,
+            Result.Telemetry.PostBlockCount, Result.Telemetry.PostTotalOps,
+            HasCS, CSDelta);
+      } else {
+        SnapshotTemplateNoteDecline(1U);
+      }
+    }
+    g_snap_reuse.PendingTpl.Active = false;
+    g_snap_reuse.RequestedMaxInsns = 0U;
+  }
+#else
   const auto ModuleVec = PrivateGlobals.empty()
       ? Builder.Finalize()
       : Builder.FinalizeWithGlobals(PrivateGlobals);
   Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
+#endif
   if (CacheActive) {
     (void)BlockCache.Store(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(Arch), Result.WasmModuleBytes);
   }

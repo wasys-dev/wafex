@@ -26,6 +26,17 @@
 
 namespace {
 
+// Z3 W497: opt-in ASLR-style PIE load bias (WAFEX_GUEST_ELF_LOAD_BIAS, page
+// aligned, [64 KiB, 64 MiB)). Unset/invalid keeps the historical 0x01000000.
+uint64_t PieLoadBias() {
+  const char* B = std::getenv("WAFEX_GUEST_ELF_LOAD_BIAS");
+  if (B && *B) {
+    const uint64_t V = std::strtoull(B, nullptr, 0);
+    if (V >= 0x10000ULL && V < 0x4000000ULL && (V & 0xfffULL) == 0ULL) return V;
+  }
+  return 0x01000000ULL;
+}
+
 struct Segment {
   uint64_t VAddr {0};
   uint64_t MemSz {0};
@@ -124,7 +135,7 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
       return false;
     }
     Out.Is64Bit = true;
-    Out.LoadBias = (Ehdr.e_type == ET_DYN) ? 0x01000000ULL : 0ULL;
+    Out.LoadBias = (Ehdr.e_type == ET_DYN) ? PieLoadBias() : 0ULL;
     Out.Entry = Ehdr.e_entry + Out.LoadBias;
     Out.PhentSize = Ehdr.e_phentsize;
     Out.Phnum = Ehdr.e_phnum;
@@ -221,7 +232,7 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
       return false;
     }
     Out.Is64Bit = false;
-    Out.LoadBias = (Ehdr.e_type == ET_DYN) ? 0x01000000ULL : 0ULL;
+    Out.LoadBias = (Ehdr.e_type == ET_DYN) ? PieLoadBias() : 0ULL;
     Out.Entry = static_cast<uint64_t>(Ehdr.e_entry) + Out.LoadBias;
 
     for (uint16_t i = 0; i < Ehdr.e_phnum; ++i) {
@@ -255,7 +266,17 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
     return false;
   }
   // Reserve enough pages for ELF + 32 MiB brk/mmap/stack + 3 MiB TailCache headroom (capped at 4096 pages = 256 MiB).
-  Out.MemoryPages = ComputeMemoryPages(MaxEnd);
+  // When opt-in ASLR bias (WAFEX_GUEST_ELF_LOAD_BIAS) is set on a PIE, size
+  // against the fixed 64 MiB bias ceiling so BudgetMemoryPages stays invariant
+  // across randomized load bases while always remaining >= ComputeMemoryPages(MaxEnd).
+  if (Out.LoadBias != 0ULL && std::getenv("WAFEX_GUEST_ELF_LOAD_BIAS") != nullptr &&
+      Out.LoadBias < 0x04000000ULL && MaxEnd >= Out.LoadBias) {
+    Out.MemoryPages = std::max(
+        ComputeMemoryPages(MaxEnd),
+        ComputeMemoryPages((MaxEnd - Out.LoadBias) + 0x04000000ULL));
+  } else {
+    Out.MemoryPages = ComputeMemoryPages(MaxEnd);
+  }
 
   // Statically discover call-return continuation PCs in executable segments so AOT batches
   // can pack both function entries and return continuations into a single Wasm module.
@@ -875,6 +896,10 @@ int ServeELF(const LoadedELF& Elf) {
       continue;
     }
 
+    static const bool OptInMultiblock = []() {
+      const char* MB = std::getenv("WAFEX_GUEST_ELF_MULTIBLOCK");
+      return MB && MB[0] == '1';
+    }();
     const auto T0 = std::chrono::steady_clock::now();
     const auto Res = Compiler.CompileRegion(
         Elf.Arch,
@@ -886,7 +911,11 @@ int ServeELF(const LoadedELF& Elf) {
         IsThumb,
         Elf.MemoryPages,
         true,
-        LiveSpecGPRs);
+        LiveSpecGPRs,
+        Wafex::GuestIR::WasmAddressMode::Mem64Table64,
+        false,
+        false,
+        OptInMultiblock);
     const auto T1 = std::chrono::steady_clock::now();
     const uint32_t CompileUs = static_cast<uint32_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(T1 - T0).count());

@@ -194,6 +194,14 @@ jobs:
           cmake --build build-host -j"$(nproc)"
           ctest --test-dir build-host --output-on-failure --output-junit results.xml
 
+      - name: Run ColdFrontendReuseCache unit test (visible step)
+        run: |
+          set -euo pipefail
+          cmake --build build-host -j"$(nproc)" --target TestColdFrontendReuseCache
+          test_log="$RUNNER_TEMP/TestColdFrontendReuseCache.log"
+          build-host/TestColdFrontendReuseCache | tee "$test_log"
+          grep -qx 'COLD_FRONTEND_REUSE_CACHE_OK' "$test_log"
+
       - name: Build FEX-IR & V8 probes (build-fex-ir)
         run: |
           set -euo pipefail
@@ -226,7 +234,7 @@ jobs:
                   raise SystemExit(f'Unexpected FEX host target: {arches}')
           print('FEX host CPUID uses the fixed x86-64-v3 baseline')
           PY
-          cmake --build build-fex-ir -j"$(nproc)" --target TestGuestIR WasmIRProbe WafexGuestELFProbe TestScalarFpHelpersProd
+          cmake --build build-fex-ir -j"$(nproc)" --target TestGuestIR WasmIRProbe WafexGuestELFProbe TestScalarFpHelpersProd TestColdFrontendReuseRealIR
 
       - name: Run production scalar FP helper test
         run: |
@@ -234,6 +242,13 @@ jobs:
           test_log="$RUNNER_TEMP/TestScalarFpHelpersProd.log"
           build-fex-ir/TestScalarFpHelpersProd | tee "$test_log"
           grep -Eq '^PASS \[Z3_W321_SCALAR_FP_HELPERS_PROD\] checks=[1-9][0-9]*$' "$test_log"
+
+      - name: Run ColdFrontendReuseCache real-FEX IR round-trip test
+        run: |
+          set -euo pipefail
+          test_log="$RUNNER_TEMP/TestColdFrontendReuseRealIR.log"
+          build-fex-ir/TestColdFrontendReuseRealIR | tee "$test_log"
+          grep -Eq '^\[PASS\] Z3 W404 ColdFrontendReuseRealIR:.*exact_match=1 anti_masquerade=1 one_shot=1$' "$test_log"
 
       - name: Run TestGuestIR, V8 multi-arch IR/ELF E2E & ELF reference check
         run: |
@@ -294,6 +309,8 @@ jobs:
           WAFEX_GUEST_IR_TEST_DIR=/tmp/wafex-guest-ir-test \
             WAFEX_GUEST_IR_BIN=build-fex-ir/TestGuestIR \
             node --test test/guest-ir-v8.test.mjs test/guest-elf-v8.test.mjs
+          node test/z3-frontend-reuse-pie.mjs build-fex-ir/Bin/WafexGuestELFProbe
+          node test/z3-frontend-reuse-pie-mb.mjs build-fex-ir/Bin/WafexGuestELFProbe
           scripts/check-elf-reference.sh build-fex-ir/Bin/WasmIRProbe
           node test/vector-shift-vpmulhrsw.mjs build-fex-ir/Bin/WasmIRProbe "$RUNNER_TEMP/vpmulhrsw"
 
@@ -502,6 +519,8 @@ jobs:
           WAFEX_SNAPSHOT_JOBS: '3'
           WAFEX_SNAPSHOT_CCACHE: '1'
           WAFEX_CIR_TRIAL_OUTPUT: ${{ runner.temp }}/cir-compiler.wasm
+          WAFEX_FRONTEND_REUSE_COMPILER_OUTPUT: ${{ runner.temp }}/reuse-compiler.wasm
+          WAFEX_FRONTEND_REUSE_SYMS_OUTPUT: ${{ runner.temp }}/checks/reuse-compiler.syms.txt
         run: |
           set -euo pipefail
           cmake --build /tmp/wafex-wasm64-build --parallel 3 --target FEXOfflineCompiler
@@ -526,6 +545,33 @@ jobs:
           node test/cir-wasm/bench.mjs "$RUNNER_TEMP/cir-compiler.wasm" \
             "$RUNNER_TEMP/snapshot/compiler.wasm" "$RUNNER_TEMP/cir-execute.wasm" \
             --rounds 12 --steady 128 | tee "$RUNNER_TEMP/checks/cold-pairs.log"
+          node test/z3-snapshot-dyn-python-reuse.mjs \
+            "$RUNNER_TEMP/snapshot/compiler.wasm" "$RUNNER_TEMP/reuse-compiler.wasm" \
+            | tee "$RUNNER_TEMP/checks/z3-w500-dyn-python.log"
+          if [ -f "$RUNNER_TEMP/checks/reuse-compiler.syms.txt" ]; then
+            echo "=== Z3 W502 SYMBOL MAP (e88feb4f) ==="
+            cat "$RUNNER_TEMP/checks/reuse-compiler.syms.txt"
+          fi
+          node test/z3-w502-eviction-churn-replay.mjs \
+            "$RUNNER_TEMP/reuse-compiler.wasm" \
+            | tee "$RUNNER_TEMP/checks/z3-w502-eviction-churn.log"
+          node test/z3-w502-pcrel-invariants.mjs \
+            "$RUNNER_TEMP/reuse-compiler.wasm" \
+            | tee "$RUNNER_TEMP/checks/z3-w502-pcrel-invariants.log"
+          sha256sum "$RUNNER_TEMP/reuse-compiler.wasm" | tee -a "$RUNNER_TEMP/checks/z3-w500-dyn-python.log"
+      - name: Save experimental frontend-reuse compiler separately
+        if: always() && needs.plan.outputs.snapshot == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: experimental-frontend-reuse-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/reuse-compiler.wasm
+            ${{ runner.temp }}/checks/z3-w500-dyn-python.log
+            ${{ runner.temp }}/checks/z3-w502-eviction-churn.log
+            ${{ runner.temp }}/checks/reuse-compiler.syms.txt
+            ${{ runner.temp }}/checks/reuse-compiler.trap-disasm.txt
+          retention-days: 7
+          if-no-files-found: warn
       - name: Save experimental compiler separately from runtime snapshots
         if: always() && needs.plan.outputs.snapshot == 'true'
         uses: actions/upload-artifact@v4

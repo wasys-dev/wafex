@@ -2896,7 +2896,7 @@ namespace {
     uint64_t LastEmittedRIP = Context.CurrentGuestRIP;
     for (uint32_t i = 0; i < TotalQwords; ++i) {
       if (OpRIPs[i] != LastEmittedRIP) {
-        Function.I64Const(std::bit_cast<int64_t>(OpRIPs[i]));
+        Function.I64ConstPcRel(OpRIPs[i], Context.GuestEntry);
         Function.LocalSet(WasmActiveGuestRIPLocal);
         Context.CurrentGuestRIP = OpRIPs[i];
         LastEmittedRIP = OpRIPs[i];
@@ -3104,7 +3104,7 @@ namespace {
     uint64_t LastEmittedRIP = Context.CurrentGuestRIP;
     for (uint32_t i = 0; i < TotalQwords; ++i) {
       if (OpRIPs[i] != LastEmittedRIP) {
-        Function.I64Const(std::bit_cast<int64_t>(OpRIPs[i]));
+        Function.I64ConstPcRel(OpRIPs[i], Context.GuestEntry);
         Function.LocalSet(WasmActiveGuestRIPLocal);
         Context.CurrentGuestRIP = OpRIPs[i];
         LastEmittedRIP = OpRIPs[i];

@@ -13,6 +13,9 @@ void set_isolated_split_store(bool value);
 void record_snapshot_marker(uint32_t offset, bool normalizeCarry);
 void set_snapshot_marker_base(uint64_t entry_pc);
 void reset_snapshot_markers();
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+void snapshot_verify_candidate(bool enabled);
+#endif
 unsigned snapshot_prefix(uint64_t rip);
 // FEX-decoder-exact NextGuestRIP for the instruction at `rip` (uses offsets[]
 // and decoded_end_offset for i == markers - 1 / limit == 1 blocks).

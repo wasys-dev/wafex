@@ -294,6 +294,119 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
                 else:
                     trial_objects[trial_objects.index(str(output / Path(obj).name))] = obj
             subprocess.run([*link, *trial_objects, *libs, "-o", str(dest)], cwd=root, check=True)
+    # Z3 W500: optional separate frontend-reuse compiler.wasm link (default OFF;
+    # stock compiler.wasm is completely untouched).
+    reuse_trial = os.environ.get("WAFEX_FRONTEND_REUSE_COMPILER_OUTPUT")
+    if reuse_trial:
+        rdest = Path(reuse_trial).resolve()
+        if rdest.is_relative_to(output.resolve()):
+            raise ValueError("Frontend reuse compiler output must be outside the snapshot package")
+        with tempfile.TemporaryDirectory(dir=rdest.parent) as rscratch:
+            r_objects = list(objects)
+            r_sources = [core / "GuestIRCompiler.cpp", tool / "main.cpp", *jit_sources,
+                         core / "ColdFrontendReuseCache.cpp",
+                         core / "ColdFrontendReuseIRSnapshot.cpp"]
+            def _compile_reuse(src):
+                obj = str(Path(rscratch) / src.with_suffix(".o").name)
+                subprocess.run([*compile_jobs[0][:-4], "-DWAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE=1",
+                                "-c", str(src), "-o", obj],
+                               cwd=root, check=True)
+                return src, obj
+            with concurrent.futures.ThreadPoolExecutor(max_workers=int(os.environ.get("WAFEX_SNAPSHOT_JOBS", "8"))) as rpool:
+                for src, obj in rpool.map(_compile_reuse, r_sources):
+                    if src.name in ("ColdFrontendReuseCache.cpp", "ColdFrontendReuseIRSnapshot.cpp"):
+                        r_objects.append(obj)
+                    else:
+                        r_objects[r_objects.index(str(output / Path(obj).name))] = obj
+            # Keep function names in the isolated reuse trial for trap attribution.
+            rlink = [opt.replace("--strip-all", "--strip-debug") for opt in link]
+            rlink.append("-Wl,--export-if-defined=WafexFrontendReuseControl")
+            subprocess.run([*rlink, *r_objects, *libs, "-o", str(rdest)], cwd=root, check=True)
+            syms_out = os.environ.get("WAFEX_FRONTEND_REUSE_SYMS_OUTPUT")
+            if syms_out:
+                sdest = Path(syms_out).resolve()
+                sym_wasm = Path(rscratch) / "reuse-compiler.sym.wasm"
+                slink = [a.replace(",--strip-all", "") for a in rlink]
+                subprocess.run([*slink, *r_objects, *libs, "-o", str(sym_wasm)], cwd=root, check=True)
+                def _u(buf, p):
+                    v = 0; sh = 0
+                    while True:
+                        b = buf[p]; p += 1
+                        v |= (b & 0x7f) << sh
+                        if not (b & 0x80):
+                            return v, p
+                        sh += 7
+                def _fn_info(path):
+                    wb = path.read_bytes()
+                    pos = 8; imp_fns = 0; def_fns = 0; names = {}
+                    while pos < len(wb):
+                        sid = wb[pos]; pos += 1
+                        ssz, pos = _u(wb, pos)
+                        pl = wb[pos:pos + ssz]; pos += ssz
+                        if sid == 2:
+                            cnt, p = _u(pl, 0)
+                            for _ in range(cnt):
+                                ml, p = _u(pl, p); p += ml
+                                nl, p = _u(pl, p); p += nl
+                                kind = pl[p]; p += 1
+                                if kind == 0:
+                                    _, p = _u(pl, p); imp_fns += 1
+                                elif kind == 1:
+                                    p += 1; f = pl[p]; p += 1; _, p = _u(pl, p)
+                                    if f & 1:
+                                        _, p = _u(pl, p)
+                                elif kind == 2:
+                                    f = pl[p]; p += 1; _, p = _u(pl, p)
+                                    if f & 1:
+                                        _, p = _u(pl, p)
+                                elif kind == 3:
+                                    p += 2
+                        elif sid == 3:
+                            def_fns, _ = _u(pl, 0)
+                        elif sid == 0:
+                            nl, p = _u(pl, 0)
+                            if pl[p:p + nl] == b"name":
+                                p += nl
+                                while p < len(pl):
+                                    sub = pl[p]; p += 1
+                                    sl, p = _u(pl, p)
+                                    sp = pl[p:p + sl]; p += sl
+                                    if sub == 1:
+                                        cnt, q = _u(sp, 0)
+                                        for _ in range(cnt):
+                                            idx, q = _u(sp, q)
+                                            fl, q = _u(sp, q)
+                                            names[idx] = sp[q:q + fl].decode("utf-8", "replace")
+                                            q += fl
+                    return imp_fns, def_fns, names
+                si, sd, snames = _fn_info(sym_wasm)
+                ri, rd, _ = _fn_info(rdest)
+                targets = [10361, 2020, 1426, 1419, 3256]
+                lines = [f"stripped_fns imp={ri} def={rd} total={ri+rd}",
+                         f"sym_fns imp={si} def={sd} total={si+sd} name_count={len(snames)}"]
+                for t in targets:
+                    lines.append(f"fn[{t}] = {snames.get(t, '<missing>')}")
+                for t in targets:
+                    for d in (-2, -1, 1, 2):
+                        k = t + d
+                        if k in snames:
+                            lines.append(f"  neighbor fn[{k}] = {snames[k]}")
+                sdest.parent.mkdir(parents=True, exist_ok=True)
+                sdest.write_text("\n".join(lines) + "\n")
+                # Also write exact disassembly summary via wasm-objdump if installed
+                objdump = shutil.which("wasm-objdump")
+                if objdump:
+                    dis = subprocess.run([objdump, "-d", "-j", "Code", str(sym_wasm)],
+                                         capture_output=True, text=True)
+                    if dis.returncode == 0:
+                        in_t = False; buf_lines = []
+                        want = {f"func[{t}]" for t in targets}
+                        for ln in dis.stdout.splitlines():
+                            if " func[" in ln:
+                                in_t = any(w in ln for w in want)
+                            if in_t:
+                                buf_lines.append(ln)
+                        (sdest.parent / "reuse-compiler.trap-disasm.txt").write_text("\n".join(buf_lines[:600]) + "\n")
     # Pure-Python post-link strip of unused exports and name section (H1 W214/W235).
     # Needed because Nix clang wrapper can re-inject --export-dynamic after
     # -Wl,--no-export-dynamic, leaving 11,327 exports & 1.47 MiB name section.

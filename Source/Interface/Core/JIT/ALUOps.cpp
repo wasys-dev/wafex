@@ -56,7 +56,11 @@ bool TryGetIntegerConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Valu
   return false;
 }
 
-bool TryGetRIPConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry, uint64_t& Out) {
+bool TryGetRIPConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry, uint64_t& Out,
+                       bool* OutIsPcRel) {
+  if (OutIsPcRel) {
+    *OutIsPcRel = false;
+  }
   if (TryGetIntegerConstant(IR, Value, Out)) {
     return true;
   }
@@ -70,6 +74,9 @@ bool TryGetRIPConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, u
     if (Header->Size == IR::OpSize::i32Bit) {
       Out &= 0xFFFFFFFFULL;
     }
+    if (OutIsPcRel) {
+      *OutIsPcRel = true;
+    }
     return true;
   }
   if (Header->Op == IR::IROps::OP_ENTRYPOINTOFFSET) {
@@ -77,6 +84,9 @@ bool TryGetRIPConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, u
     Out = GuestEntry + static_cast<uint64_t>(Offset->Offset);
     if (Header->Size == IR::OpSize::i32Bit) {
       Out &= 0xFFFFFFFFULL;
+    }
+    if (OutIsPcRel) {
+      *OutIsPcRel = true;
     }
     return true;
   }

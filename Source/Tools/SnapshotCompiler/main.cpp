@@ -5,6 +5,9 @@
 #include "GuestIRCompiler.h"
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/X86Enums.h>
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+#include <FEXCore/Utils/LogManager.h>
+#endif
 #include <cstdio>
 #include <cstring>
 
@@ -19,6 +22,73 @@ static bool need_page;
 // 1 multiplexed export keeping exports == 16 <= 16 ceiling; pairs with C3-w131).
 #ifndef WAFEX_SNAPSHOT_FLAG_BRANCH_PAGE
 #define WAFEX_SNAPSHOT_FLAG_BRANCH_PAGE 0x01000000u
+#endif
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+#ifndef WAFEX_SNAPSHOT_FLAG_FRONTEND_REUSE
+#define WAFEX_SNAPSHOT_FLAG_FRONTEND_REUSE 0x04000000u
+#endif
+namespace Wafex::GuestIR {
+void snapshot_reuse_configure(uint64_t Epoch, uint32_t Cap);
+void snapshot_reuse_set_flags(bool Write, bool Verify, bool AllowSyscall, bool Read = true);
+void snapshot_reuse_set_template_mode(bool Enable, bool Verify, bool OnlyTemplate = false);
+void snapshot_reuse_set_request(bool Active, uint32_t MemoryPages, bool Mem32,
+                                bool TailChaining, bool Hoist, bool Elide, bool InlineTLB);
+bool snapshot_reuse_last_hit();
+uint64_t snapshot_reuse_export_wire();
+uint64_t snapshot_reuse_export_ptr();
+uint64_t snapshot_reuse_import_stage(uint32_t Len);
+uint64_t snapshot_reuse_import_commit();
+uint64_t snapshot_reuse_invalidate(uint64_t Base, uint32_t Size);
+uint64_t snapshot_reuse_stat(uint32_t Idx);
+uint64_t snapshot_reuse_rej_count(uint32_t Reason);
+uint64_t snapshot_reuse_tpl_decline_count(uint32_t Reason);
+uint64_t snapshot_reuse_tpl_d0_sub_count(uint32_t Reason);
+uint64_t snapshot_template_export_wire();
+uint64_t snapshot_template_export_ptr();
+uint64_t snapshot_template_import_stage(uint32_t Len);
+uint64_t snapshot_template_import_commit();
+} // namespace Wafex::GuestIR
+static bool g_snap_reuse_read = true;
+static bool g_snap_reuse_write = true;
+static bool g_snap_reuse_verify = false;
+static bool g_snap_reuse_allow_syscall = false;
+extern "C" __attribute__((export_name("WafexFrontendReuseControl")))
+uint64_t frontend_reuse_control(uint32_t op, uint64_t arg0, uint32_t arg1) {
+  switch (op) {
+  case 0u: Wafex::GuestIR::snapshot_reuse_configure(arg0, arg1); return 1ULL;
+  case 1u: return Wafex::GuestIR::snapshot_reuse_stat(arg1);
+  case 2u:
+    g_snap_reuse_verify = (arg1 & 1u) != 0u;
+    g_snap_reuse_write = (arg1 & 2u) == 0u;
+    g_snap_reuse_read = (arg1 & 4u) == 0u;
+    Wafex::GuestIR::snapshot_reuse_set_flags(
+        g_snap_reuse_write, g_snap_reuse_verify, g_snap_reuse_allow_syscall, g_snap_reuse_read);
+    return 1ULL;
+  case 3u: return Wafex::GuestIR::snapshot_reuse_invalidate(arg0, arg1);
+  case 5u: return Wafex::GuestIR::snapshot_reuse_export_wire();
+  case 6u: return Wafex::GuestIR::snapshot_reuse_export_ptr();
+  case 7u: return Wafex::GuestIR::snapshot_reuse_import_stage(arg1);
+  case 8u: return Wafex::GuestIR::snapshot_reuse_import_commit();
+  case 9u:
+    if (arg0 == 2ULL) return Wafex::GuestIR::snapshot_reuse_tpl_d0_sub_count(arg1);
+    return arg0 == 1ULL ? Wafex::GuestIR::snapshot_reuse_tpl_decline_count(arg1)
+                        : Wafex::GuestIR::snapshot_reuse_rej_count(arg1);
+  case 10u:
+    g_snap_reuse_allow_syscall = arg1 != 0u;
+    Wafex::GuestIR::snapshot_reuse_set_flags(
+        g_snap_reuse_write, g_snap_reuse_verify, g_snap_reuse_allow_syscall, g_snap_reuse_read);
+    return 1ULL;
+  case 11u:
+    Wafex::GuestIR::snapshot_reuse_set_template_mode(
+        (arg1 & 1u) != 0u, (arg1 & 2u) != 0u, (arg1 & 4u) != 0u);
+    return 1ULL;
+  case 12u: return Wafex::GuestIR::snapshot_template_export_wire();
+  case 13u: return Wafex::GuestIR::snapshot_template_export_ptr();
+  case 14u: return Wafex::GuestIR::snapshot_template_import_stage(arg1);
+  case 15u: return Wafex::GuestIR::snapshot_template_import_commit();
+  default: return 0ULL;
+  }
+}
 #endif
 static bool branch_page_allowed;
 static bool need_branch_page;
@@ -252,6 +322,60 @@ bool snapshot_is_rep_cmps_scas_at(uint64_t rip) {
 }
 
 static bool report_operations = true;
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+// Keep internal offsets available to lowering during verify replay while
+// suppressing candidate-only marker/op callbacks to the host (Z3 W502).
+void snapshot_verify_candidate(bool enabled) {
+  static bool saved_markers = true;
+  static bool saved_ops = true;
+  static bool active = false;
+  if (enabled) {
+    if (!active) {
+      saved_markers = report_markers;
+      saved_ops = report_operations;
+      active = true;
+    }
+    report_markers = false;
+    report_operations = false;
+  } else if (active) {
+    report_markers = saved_markers;
+    report_operations = saved_ops;
+    active = false;
+  }
+}
+void snapshot_get_markers(uint32_t* out_offsets, uint8_t* out_norm_bits, uint32_t* out_count) {
+  if (!out_count) return;
+  const uint32_t n = markers <= 256u ? markers : 0u;
+  *out_count = n;
+  if (out_offsets && n) {
+    std::memcpy(out_offsets, offsets, n * sizeof(uint32_t));
+  }
+  if (out_norm_bits) {
+    std::memset(out_norm_bits, 0, 32);
+    for (uint32_t i = 0; i < n; ++i) {
+      if (normalize_carry[i]) out_norm_bits[i >> 3] |= static_cast<uint8_t>(1u << (i & 7u));
+    }
+  }
+}
+void snapshot_replay_markers(const uint32_t* in_offsets, const uint8_t* in_norm_bits,
+                             uint32_t count, bool is_rmw) {
+  if (count > 256u) __builtin_trap();
+  markers = count;
+  marker_base = base;
+  set_isolated_rmw(is_rmw);
+  for (uint32_t i = 0; i < count; ++i) {
+    offsets[i] = in_offsets[i];
+    normalize_carry[i] = in_norm_bits && ((in_norm_bits[i >> 3] & (1u << (i & 7u))) != 0u);
+    if (!report_markers) continue;
+    if (marker_batch_active) {
+      ++marker_batch_count;
+      marker_batch_rmw |= is_rmw;
+    } else {
+      report_marker(in_offsets[i], is_rmw ? 1u : 0u);
+    }
+  }
+}
+#endif
 extern "C" __attribute__((import_module("pilot"), import_name("operation")))
 void record_operation(const char*, size_t);
 bool report_snapshot_operations() { return report_operations; }
@@ -397,6 +521,9 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
       WAFEX_SNAPSHOT_FLAG_COMPAT32 |
       WAFEX_SNAPSHOT_FLAG_SKIP_OPERATIONS |
       WAFEX_SNAPSHOT_FLAG_BRANCH_PAGE |
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+      WAFEX_SNAPSHOT_FLAG_FRONTEND_REUSE |
+#endif
       (WAFEX_SNAPSHOT_ISA_MASK << WAFEX_SNAPSHOT_ISA_SHIFT);
   if ((r.dispatch & ~allowed_mask) != 0) return 2;
   const uint32_t isa = WafexSnapshotUnpackIsa(r.dispatch);
@@ -461,13 +588,33 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   set_isolated_split_store(false);
   set_snapshot_decoded_end(0);
   last_decoded_bytes = 0u;
-  if (!compiler) compiler = std::make_unique<Wafex::GuestIR::GuestIRCompiler>();
+  if (!compiler) {
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+    LogMan::Throw::InstallHandler([](const char* msg) {
+      std::fprintf(stderr, "wafex-assert: %s\n", msg ? msg : "(null)");
+    });
+#endif
+    compiler = std::make_unique<Wafex::GuestIR::GuestIRCompiler>();
+  }
   const auto guest_arch = isa == WafexGuestIsaArm64 ? FEXCore::GuestArch::Arm64 : FEXCore::GuestArch::X86_64;
   const auto addr_mode = mem32_table32
       ? Wafex::GuestIR::WasmAddressMode::Mem32Table32
       : Wafex::GuestIR::WasmAddressMode::Mem64Table64;
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+  Wafex::GuestIR::snapshot_reuse_set_request(
+      (r.dispatch & WAFEX_SNAPSHOT_FLAG_FRONTEND_REUSE) != 0u,
+      r.pages, mem32_table32, tail_chaining, hoist_fastmem,
+      elide_straightline_budget, inline_tlb);
+#endif
+  if (!bind_snapshot(r.pc, r.bytes, r.length)) return 2;
   const auto out = compiler->CompileRegion(guest_arch, r.bytes, r.length, r.pc,
                                           r.pc, r.count, false, r.pages, tail_chaining, {}, addr_mode, hoist_fastmem, elide_straightline_budget, multiblock, inline_tlb, compat32);
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+  const bool reuse_hit = Wafex::GuestIR::snapshot_reuse_last_hit();
+  Wafex::GuestIR::snapshot_reuse_set_request(false, 0u, false, false, false, false, false);
+#else
+  const bool reuse_hit = false;
+#endif
   code = nullptr;
   size = 0;
   page2_staged = false;
@@ -495,7 +642,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
 #endif
   const auto& t = out.Telemetry;
   const bool need_x86_markers = isa == WafexGuestIsaX86_64 && memory_snapshot() && !multiblock;
-  const bool missing_reads = isa == WafexGuestIsaX86_64 && !reads;
+  const bool missing_reads = isa == WafexGuestIsaX86_64 && !reads && !reuse_hit;
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
   if (cold_destination && !cold_destination->empty()) {
     if (!out.Success || !out.WasmModuleBytes.empty() || !t.PostRA || !t.PostTotalOps ||
@@ -675,7 +822,14 @@ extern "C" __attribute__((export_name("WafexCompileRegionBatch"))) int compile_r
   reads = 0;
   if (!bind_snapshot(r.page_pc, r.bytes, r.page_length)) return 2;
   in_batch_compile = true;
-  if (!compiler) compiler = std::make_unique<Wafex::GuestIR::GuestIRCompiler>();
+  if (!compiler) {
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+    LogMan::Throw::InstallHandler([](const char* msg) {
+      std::fprintf(stderr, "wafex-assert: %s\n", msg ? msg : "(null)");
+    });
+#endif
+    compiler = std::make_unique<Wafex::GuestIR::GuestIRCompiler>();
+  }
   const auto addr_mode = mem32_table32
       ? Wafex::GuestIR::WasmAddressMode::Mem32Table32
       : Wafex::GuestIR::WasmAddressMode::Mem64Table64;
