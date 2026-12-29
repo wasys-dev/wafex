@@ -40,6 +40,12 @@ case "$lane" in
     check cache "$obj/cache-impl.o"
     build cache-hot test/cache-hot-lookup.c "${cache_flags[@]}"
     check cache-hot "$obj/cache-impl.o"
+    absent_flags=("${cache_flags[@]}" -DWAFEX_EXT_CACHE_ABSENT_VA_FAST_MISS=1)
+    build absent-impl "$core/Runtime/ExternalCodeCacheFreestanding.c" "${absent_flags[@]}"
+    build absent test/cache-hot-lookup.c "${absent_flags[@]}"
+    check absent "$obj/absent-impl.o"
+    build absent-all unittests/TestExternalCodeCacheFreestanding.c "${absent_flags[@]}"
+    check absent-all "$obj/absent-impl.o"
     adapter_flags=(-ISource -I"$core/Runtime" -I"$core/Dispatcher" -DWAFEX_EXT_CACHE_CAP=64u)
     build adapter-cache-impl "$core/Runtime/ExternalCodeCacheFreestanding.c" "${adapter_flags[@]}"
     build adapter-impl "$core/Runtime/ExternalCodeCacheAdapter.c" "${adapter_flags[@]}"

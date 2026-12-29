@@ -235,6 +235,64 @@ int main(void) {
          rebind_cache->stats.stale_replaces == 1u &&
          rebind_cache->stats.misses == 1u && rebind_cache->stats.hits == 2u);
 
+#if defined(WAFEX_EXT_CACHE_ABSENT_VA_FAST_MISS) && WAFEX_EXT_CACHE_ABSENT_VA_FAST_MISS
+  /* No virtual-page candidate: one L1 probe, no hash probe or retained snapshot.
+   * Search for a page with an empty presence bucket rather than assuming a
+   * particular hash distribution. */
+  uint64_t absent_pc = 0u;
+  for (uint64_t page = 1u; page <= 4096u; ++page) {
+    const uint64_t cold = pc + page * 4096u;
+    prepare(rebind_cache, cold);
+    WafexExtCacheTestL1ProbeCount = WafexExtCacheTestHashProbeCount = 0u;
+    const uint64_t misses = rebind_cache->stats.misses;
+    assert(WafexExtCacheLookupBlockWithSnapshot(
+               rebind_cache, cold, 1u, bytes, sizeof(bytes), &handle, &slot,
+               &fn, &count, &writable) == WafexPersistentBlockMiss);
+    assert(rebind_cache->stats.misses == misses + 1u);
+    assert(handle == 0u && slot == 0u && fn == 0 && count == 0u &&
+           writable == 0u && rebind_cache->prepared.source_hash_valid == 0u &&
+           rebind_cache->prepared.source_ptr == 0);
+    if (WafexExtCacheTestL1ProbeCount == 1u && !WafexExtCacheTestHashProbeCount) {
+      absent_pc = cold;
+      break;
+    }
+  }
+  assert(absent_pc != 0u);
+
+  /* A different PC on a present page must take the full lookup path. */
+  prepare(rebind_cache, pc + 1u);
+  WafexExtCacheTestL1ProbeCount = WafexExtCacheTestHashProbeCount = 0u;
+  assert(WafexExtCacheLookupBlockWithSnapshot(
+             rebind_cache, pc + 1u, 1u, bytes, sizeof(bytes), &handle, &slot,
+             &fn, &count, &writable) == WafexPersistentBlockMiss);
+  assert(WafexExtCacheTestL1ProbeCount != 0u &&
+         WafexExtCacheTestHashProbeCount != 0u);
+
+  /* Unbound entries must remain visible to the cross-ASID rebind path. */
+  WafexExtCacheUnbindAllMappings(rebind_cache);
+  prepare(rebind_cache, pc);
+  assert(WafexExtCacheLookupBlockWithSnapshot(
+             rebind_cache, pc, 1u, bytes, sizeof(bytes), &handle, &slot,
+             &fn, &count, &writable) == WafexPersistentBlockReady);
+  assert(handle != 0u && slot != 0u && fn != 0 && count == 1u);
+
+  /* Conservative collision/saturation: a nonzero hint may only fall back
+   * to the original checks, never manufacture a hit. */
+  memset(rebind_cache->va_presence, 0xff, sizeof(rebind_cache->va_presence));
+  memset(rebind_cache->va_presence2, 0xff, sizeof(rebind_cache->va_presence2));
+  prepare(rebind_cache, absent_pc);
+  WafexExtCacheTestL1ProbeCount = WafexExtCacheTestHashProbeCount = 0u;
+  assert(WafexExtCacheLookupBlockWithSnapshot(
+             rebind_cache, absent_pc, 1u, bytes, sizeof(bytes), &handle, &slot,
+             &fn, &count, &writable) == WafexPersistentBlockMiss);
+  assert(WafexExtCacheTestL1ProbeCount != 0u &&
+         WafexExtCacheTestHashProbeCount != 0u);
+  prepare(rebind_cache, absent_pc);
+  assert(WafexExtCacheLookupBlockWithSnapshot(
+             rebind_cache, absent_pc, 1u, bytes, sizeof(bytes), 0, &slot,
+             &fn, &count, &writable) == WafexPersistentBlockError);
+#endif
+
   printf("PASS snapshot-resolve probes: first L1=%u hash=%u; warm L1=%u hash=%u;\n",
          first_l1, first_hash, warm_l1, warm_hash);
   printf("failed resolve L1=%u hash=%u\n", failed_l1, failed_hash);

@@ -4,6 +4,13 @@
 #define WAFEX_EXT_CACHE_PAGE_SIZE 4096ull
 #define WAFEX_EXT_CACHE_UINT32_MAX 0xffffffffull
 
+/* Optional negative hint using the existing two VA-page presence counters.
+ * A zero counter proves no live entry has this first guest page, including
+ * unbound PFN candidates. Nonzero counters never authorize a match. */
+#ifndef WAFEX_EXT_CACHE_ABSENT_VA_FAST_MISS
+#define WAFEX_EXT_CACHE_ABSENT_VA_FAST_MISS 0
+#endif
+
 #if defined(WAFEX_EXT_CACHE_TEST_ALLOC_PROBES)
 uint32_t WafexExtCacheTestAllocProbeCount;
 #endif
@@ -3541,6 +3548,30 @@ int WafexExtCacheLookupBlockWithSnapshot(
   uint64_t cached_hi = 0u;
   uint64_t l1_packed =
       l1_find_packed(cache, cache->prepared.as_id, cache->prepared.mode, guest_pc);
+#if WAFEX_EXT_CACHE_ABSENT_VA_FAST_MISS
+  /* Both VA lookup and PFN rebind require the exact guest_pc. Every live
+   * entry contributes its first page to both presence arrays, including
+   * entries retained across an AS switch. Saturated counters are sticky
+   * until flush, so collisions or overflow can only force the original path.
+   * Keep all live preparation/permission checks in the adapter; this hint
+   * skips cache probes only, never a page authorization or a hash check. */
+  if (l1_packed == 0ull && cache->enabled != 0u && cache->force_single_step == 0u &&
+      cache->need_data_cache_flush == 0u &&
+      cache->prepared.effective_writable == 0u &&
+      cache->prepared.need_data_cache_flush == 0u &&
+      out_handle != 0 && out_table_slot != 0 && out_fn != 0 &&
+      out_count != 0 && out_writable != 0) {
+    const uint64_t page = guest_pc & ~(WAFEX_EXT_CACHE_PAGE_SIZE - 1ull);
+    if (cache->va_presence[presence_index(page)] == 0u ||
+        cache->va_presence2[presence_index2(page)] == 0u) {
+      clear_prepared_source(&cache->prepared);
+      cache->stats.l1_misses += 1u;
+      cache->stats.misses += 1u;
+      return WafexPersistentBlockMiss;
+    }
+  }
+#endif
+
   int va_found = 0;
   int resolve_lookup_missed = 0;
   if (l1_packed != 0ull) {
