@@ -920,3 +920,98 @@ for (const shortBlocks of [false, true]) {
   });
   assert.equal(snapshot.missBreakdownEnabled, true);
 }
+
+// The overlap policy is opt-in; ordinary entries retain separate snapshots.
+{
+  const m = new WebAssembly.Memory({initial:2});
+  const mock = mockImports(m);
+  const memo = createLinkedMemo(mock.imports, () => m);
+  const parent = new Uint8Array(64).fill(0x31);
+  const child = parent.subarray(3, 35);
+  compile(memo.imports, {pc:0x2010n, bytes:parent}, m);
+  compile(memo.imports, {pc:0x2013n, bytes:child}, m);
+  assert.equal(memo.snapshot.overlappingInputsEnabled, false);
+  assert.equal(memo.snapshot.sharedOverlappingInputBytes, 0);
+  assert.equal(memo.snapshot.bytes, parent.length + child.length + 2 * MODULE.length);
+  memo.snapshot.clear();
+}
+
+// Cross-PC sharing must prove both coverage and every byte, including the
+// unaligned start and tail of a view. Each patch invalidates the child entry.
+{
+  const m = new WebAssembly.Memory({initial:2});
+  const mock = mockImports(m);
+  const memo = createLinkedMemo(mock.imports, () => m, {reuseOverlappingInputs:true});
+  const parent = Uint8Array.from({length:1027}, (_, i) => 16 + i % 127);
+  const child = parent.subarray(3, 516);
+  const pc = 0x2010n;
+  assert.equal(memo.snapshot.overlappingInputsEnabled, true);
+  assert.equal(compile(memo.imports, {pc, bytes:parent}, m), MODULE.length);
+  assert.equal(compile(memo.imports, {pc:pc + 3n, bytes:child}, m), MODULE.length);
+  assert.equal(memo.snapshot.sharedOverlappingInputBytes, child.length);
+  assert.equal(memo.snapshot.sharedInputBytes, child.length);
+  assert.equal(memo.snapshot.bytes, parent.length + 2 * MODULE.length);
+  assert.equal(compile(memo.imports, {pc:pc + 3n, bytes:child}, m), MODULE.length);
+  assert.equal(mock.compiles, 2);
+  const changed = child.slice();
+  for (let i = 0; i < changed.length; ++i) {
+    changed[i] ^= 0x40;
+    assert.equal(compile(memo.imports, {pc:pc + 3n, bytes:changed}, m), MODULE.length);
+    changed[i] ^= 0x40;
+    assert.equal(compile(memo.imports, {pc:pc + 3n, bytes:child}, m), MODULE.length);
+  }
+  assert.equal(mock.compiles, 2 + 2 * changed.length);
+  const uncovered = parent.subarray(0, 32);
+  compile(memo.imports, {pc:pc - 1n, bytes:uncovered}, m);
+  assert.equal(memo.snapshot.bytes, parent.length + uncovered.length + 3 * MODULE.length);
+  memo.snapshot.clear();
+  assert.equal(memo.snapshot.bytes, 0);
+  assert.equal(memo.snapshot.sharedInputBytes, 0);
+  assert.equal(memo.snapshot.sharedOverlappingInputBytes, 0);
+}
+
+// The entire backing span remains charged after its original owner is evicted.
+{
+  const m = new WebAssembly.Memory({initial:2});
+  const mock = mockImports(m);
+  const memo = createLinkedMemo(mock.imports, () => m, {reuseOverlappingInputs:true});
+  const parent = new Uint8Array(1027).fill(0x31);
+  const child = parent.subarray(3, 516);
+  const filler = new Uint8Array(8).fill(0x42);
+  compile(memo.imports, {pc:0x2000n, bytes:parent}, m);
+  compile(memo.imports, {pc:0x2003n, bytes:child}, m);
+  for (let i = 0; i < 4095; ++i)
+    compile(memo.imports, {pc:0x100000n + BigInt(16 * i), bytes:filler}, m);
+  assert.equal(memo.snapshot.entries, 4096);
+  assert.equal(memo.snapshot.bytes, parent.length + 4095 * filler.length + 4096 * MODULE.length);
+  assert.equal(memo.snapshot.sharedInputBytes, 0);
+  compile(memo.imports, {pc:0x100000n + 16n * 4095n, bytes:filler}, m);
+  assert.equal(memo.snapshot.bytes, 4096 * (filler.length + MODULE.length));
+  assert.equal(memo.snapshot.sharedOverlappingInputBytes, 0);
+  compile(memo.imports, {pc:0x2003n, bytes:child}, m);
+  assert.equal(memo.snapshot.sharedOverlappingInputBytes, 0, 'evicted spans are not indexed');
+  memo.snapshot.clear();
+}
+
+// Existing branch hints and two-page blocks can share the same PC's snapshot
+// while a different PC uses a covered subview of it.
+{
+  const m = new WebAssembly.Memory({initial:2});
+  const mock = mockImports(m, {twoPageCompilesHint:true});
+  const memo = createLinkedMemo(mock.imports, () => m,
+    {twoPage:true, branchHints:true, reuseOverlappingInputs:true});
+  const parent = new Uint8Array(64).fill(0x37);
+  parent[0] = 0xe2;
+  const child = parent.subarray(3, 35);
+  assert.equal(compile(memo.imports, {pc:0x2340n, bytes:parent}, m), 5);
+  assert.equal(compileTwoPage(memo.imports, {pc:0x2340n, bytes:parent}, m), MODULE.length);
+  assert.equal(compileTwoPage(memo.imports, {pc:0x2343n, bytes:child}, m), MODULE.length);
+  assert.equal(memo.snapshot.sharedOverlappingInputBytes, child.length);
+  assert.equal(memo.snapshot.sharedInputBytes, parent.length + child.length);
+  const calls = mock.twoPageCalls;
+  assert.equal(compileTwoPage(memo.imports, {pc:0x2343n, bytes:child}, m), MODULE.length);
+  assert.equal(mock.twoPageCalls, calls);
+  assert.equal(compile(memo.imports, {pc:0x2340n, bytes:parent}, m), 5);
+  memo.snapshot.clear();
+  assert.equal(memo.snapshot.sharedOverlappingInputBytes, 0);
+}
