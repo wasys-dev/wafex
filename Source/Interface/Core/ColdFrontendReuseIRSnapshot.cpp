@@ -5968,14 +5968,11 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolSince(
   std::vector<WireBlobRef> WireBlobs;
   ExportPoolToWireScratch_.assign(GuestBlobPool_.size(), kInvalidSlotIdx);
   auto& PoolToWire = ExportPoolToWireScratch_;
-  auto& RawBlobHT = ExportRawBlobHTScratch_;
-  RawBlobHT.clear();
-  size_t CandHint = 256U;
+  std::vector<uint32_t> RawBlobHT;
   auto RawBlobHTInsert = [&](uint32_t Id, uint64_t Hash) {
     if (RawBlobHT.empty() || (WireBlobs.size() * 2U > RawBlobHT.size())) {
       size_t NewSz = RawBlobHT.empty() ? 256U : (RawBlobHT.size() * 2U);
-      const size_t TargetSz = std::max<size_t>(WireBlobs.size() * 2U, CandHint);
-      while (NewSz < TargetSz) { NewSz *= 2U; }
+      while (NewSz < WireBlobs.size() * 2U) { NewSz *= 2U; }
       RawBlobHT.assign(NewSz, kInvalidSlotIdx);
       const size_t Mask = NewSz - 1U;
       for (uint32_t B = 0U; B < static_cast<uint32_t>(WireBlobs.size()); ++B) {
@@ -6004,11 +6001,10 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolSince(
       if (!RawBlobHT.empty()) { RawBlobHTInsert(Id, Hash); }
       return Id;
     }
-    // O(1) dedup for unpooled raw-producer slots (Z3 W476/W481 pre-sized scratch).
+    // O(1) dedup for unpooled raw-producer slots (Z3 W476).
     if (RawBlobHT.empty()) {
       size_t NewSz = 256U;
-      const size_t TargetSz = std::max<size_t>((WireBlobs.size() + 1U) * 2U, CandHint);
-      while (NewSz < TargetSz) { NewSz *= 2U; }
+      while (NewSz < (WireBlobs.size() + 1U) * 2U) { NewSz *= 2U; }
       RawBlobHT.assign(NewSz, kInvalidSlotIdx);
       const size_t Mask = NewSz - 1U;
       for (uint32_t B = 0U; B < static_cast<uint32_t>(WireBlobs.size()); ++B) {
@@ -6218,11 +6214,14 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
   std::vector<WireBlobRef> WireBlobs;
   ExportPoolToWireScratch_.assign(GuestBlobPool_.size(), kInvalidSlotIdx);
   auto& PoolToWire = ExportPoolToWireScratch_;
-  std::vector<uint32_t> RawBlobHT;
+  auto& RawBlobHT = ExportRawBlobHTScratch_;
+  RawBlobHT.clear();
+  size_t CandHint = 256U;
   auto RawBlobHTInsert = [&](uint32_t Id, uint64_t Hash) {
     if (RawBlobHT.empty() || (WireBlobs.size() * 2U > RawBlobHT.size())) {
       size_t NewSz = RawBlobHT.empty() ? 256U : (RawBlobHT.size() * 2U);
-      while (NewSz < WireBlobs.size() * 2U) { NewSz *= 2U; }
+      const size_t TargetSz = std::max<size_t>(WireBlobs.size() * 2U, CandHint);
+      while (NewSz < TargetSz) { NewSz *= 2U; }
       RawBlobHT.assign(NewSz, kInvalidSlotIdx);
       const size_t Mask = NewSz - 1U;
       for (uint32_t B = 0U; B < static_cast<uint32_t>(WireBlobs.size()); ++B) {
@@ -6251,10 +6250,11 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
       if (!RawBlobHT.empty()) { RawBlobHTInsert(Id, Hash); }
       return Id;
     }
-    // O(1) dedup for unpooled raw-producer slots (Z3 W476).
+    // O(1) dedup for unpooled raw-producer slots (Z3 W476/W481 pre-sized scratch).
     if (RawBlobHT.empty()) {
       size_t NewSz = 256U;
-      while (NewSz < (WireBlobs.size() + 1U) * 2U) { NewSz *= 2U; }
+      const size_t TargetSz = std::max<size_t>((WireBlobs.size() + 1U) * 2U, CandHint);
+      while (NewSz < TargetSz) { NewSz *= 2U; }
       RawBlobHT.assign(NewSz, kInvalidSlotIdx);
       const size_t Mask = NewSz - 1U;
       for (uint32_t B = 0U; B < static_cast<uint32_t>(WireBlobs.size()); ++B) {
