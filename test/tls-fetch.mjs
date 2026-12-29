@@ -44,6 +44,11 @@ function reference(addr, width) {
   return {value};
 }
 const runtime = {
+  __indirect_function_table: new WebAssembly.Table({element:'anyfunc', initial:4}),
+  WafexResolveTailTarget(f) {
+    assert.equal(Number(f), frame);
+    return 0n;
+  },
   WafexMemoryLoad(addr, f, width) {
     assert.equal(Number(f), frame);
     assert.equal(width, 8);
@@ -62,13 +67,13 @@ const runtime = {
 };
 try {
   const result = compiler.compile(pc, code, 3, 32, {
-    hoistFastMem: true, inlineTlb: true, mem32Table32: true,
+    tailChaining: true, multiblock: true, hoistFastMem: true, inlineTlb: true, mem32Table32: true,
   });
   assert(result.block instanceof Uint8Array, 'real compilation required');
   assert.equal(result.telemetry.decoded, 3);
   const module = new WebAssembly.Module(result.block);
   const run = createMemoryBlockInstantiator(memory, runtime, {
-    general: true, hoistFastMem: true, mem32Table32: true,
+    general: true, tailChaining: true, hoistFastMem: true, mem32Table32: true,
   })(module).exports.run;
 
   const cases = [
