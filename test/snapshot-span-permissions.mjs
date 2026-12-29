@@ -8,6 +8,7 @@
 //
 // Usage:
 //   node test/snapshot-span-permissions.mjs --pkg <pkgDir> [--out <jsonPath>]
+import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -196,6 +197,47 @@ async function main() {
     const sc = await mod.createSnapshotCompiler(wm, co);
     const pages = w32 ? 65536 : 128;
     const P0 = w32 ? 0x00200000n : 0x7fff00010000n;
+
+    if (w32) {
+      const mem = new WebAssembly.Memory({initial:pages,maximum:pages,shared:true});
+      const dv = new DataView(mem.buffer);
+      const va = 0x700012340000n;
+      for (const [width,hex] of [[4,'8b07eb20'],[8,'488b07eb20']]) {
+        const bytes = Buffer.from(hex, 'hex');
+        const opts = {hoistFastMem:true, multiblock:true};
+        const base = sc.compile(0x461000n,bytes,2,pages,opts);
+        const direct = sc.compile(0x461000n,bytes,2,pages,{...opts,inlineTlb:true});
+        assert.notDeepEqual(direct.block,base.block,'direct read path must be exercised');
+        let slow = 0;
+        const bm = new WebAssembly.Module(patchMem32ImportShared(direct.block));
+        const inst = new WebAssembly.Instance(bm,{env:{memory:mem,
+          WafexMemoryLoad() { ++slow; dv.setUint8(Number(FRAME)+OFF_FAULT,1); return 0n; }}});
+        for (const [label,off,tag,perm,gen,hit] of [
+          ['last',4096-width,va,1,1n,true],['unaligned',5,va,3,1n,true],
+          ['cross',4097-width,va,3,1n,false],['high-bits',0,va&0xffffffffn,3,1n,false],
+          ['stale',0,va,3,2n,false],['write-only',0,va,2,1n,false],
+        ]) {
+          const f = Number(FRAME);
+          new Uint8Array(mem.buffer,f,4200).fill(0);
+          dv.setBigUint64(f+OFF_PCACHE,BigInt(PAGE_CACHE_BASE),true);
+          dv.setBigUint64(f+OFF_EPOCH,(EPOCH<<32n)|1n,true);
+          dv.setBigUint64(f+OFF_RIP,0x461000n,true);
+          dv.setUint32(f+OFF_BUDGET,64,true);
+          dv.setBigUint64(f+OFF_GPR+7*8,va+BigInt(off),true);
+          dv.setBigUint64(f+OFF_GPR,RAX_SENTINEL,true);
+          dv.setBigUint64(HOST_DATA+off,RDX_SENTINEL,true);
+          setPageEntry(dv,va,HOST_DATA,perm,gen);
+          dv.setBigUint64(hashSlot(va)+ENTRY_GUEST_PAGE,tag,true);
+          slow=0;
+          inst.exports.run(FRAME);
+          assert.equal(slow,hit?0:1,label);
+          assert.equal(dv.getBigUint64(f+OFF_GPR,true),
+            hit?BigInt.asUintN(width*8,RDX_SENTINEL):RAX_SENTINEL,label);
+          if (!hit) assert.equal(dv.getBigUint64(f+4160,true),0x461000n,label);
+        }
+        console.log('SCALAR_READ_BOUNDARY', width, base.block.length, direct.block.length);
+      }
+    }
 
     // Check 1: Perms=2 W-only store->load/RMW runtime gate
     for (const [name, hex, target, forbiddenVal] of CHECK1_CASES) {

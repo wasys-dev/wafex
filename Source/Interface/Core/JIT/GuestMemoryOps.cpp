@@ -157,7 +157,11 @@ bool CanUseInlineExternalTLB(const LoweringContext& Context, GuestMemoryFaultEmi
   // H3-w268: Skip redundant InlineTlbProbe wrapper when L0 register MRU is off
   // and the access already lowers to a module-internal local FastMem helper
   // (prevents duplicate hash-TLB check + bloat on libz deflate_b2f8/slide_*).
-  if (!Context.HasMruPageCache && CanSinkSnapshotLocationToLocalFastMem(Context, Kind)) {
+  // The inline scalar read path below emits no call on a w32 hit. Keep
+  // other widths and all writes on their existing paths.
+  const bool DirectRead = Context.SystemImports && Context.SystemImports->UseMem32Table32 &&
+    (Kind == WasmFastMemKind::Load32 || Kind == WasmFastMemKind::Load64);
+  if (!DirectRead && !Context.HasMruPageCache && CanSinkSnapshotLocationToLocalFastMem(Context, Kind)) {
     return false;
   }
   return memory_snapshot() &&
@@ -233,6 +237,56 @@ bool EmitInlineTLBCheckToMiss(LoweringContext& Context, uint32_t Width, bool IsL
           Require(F.Br(1), "inline L0 MRU slot2 hit");
         F.End(); // $l0_miss_2
       }
+  }
+  if (IsW32 && IsLoad && !UseL0Mru && (Width == 4 || Width == 8)) {
+    // Same cache format as BuildInlineTlbProbeAddr32Helper. Fold the
+    // permission mask and width here. The caller's miss block retains the
+    // exact snapshot RIP, completed-instruction count and fault handling.
+    F.LocalGet(WasmPageCacheLocal);
+    F.I64Eqz();
+    Require(F.BrIfUnlikely(0), "missing scalar read cache");
+    F.LocalGet(WasmPageCacheLocal);
+    F.LocalGet(WasmMemFastAddrLocal);
+    F.I64Const(7);
+    F.I64ShrU();
+    F.LocalGet(WasmMemFastAddrLocal);
+    F.I64Const(21);
+    F.I64ShrU();
+    F.I64Xor();
+    F.I64Const(IndexMask);
+    F.I64And();
+    F.I64Add();
+    F.I32WrapI64();
+    F.LocalTee(WasmMemFastPtr32Local);
+    // Feed the already narrowed index to memory32 loads without adding
+    // another i32.wrap_i64. Never truncate the guest tag or range check.
+    F.SetAddressMode(CodeEmitter::ModuleConfig {
+        CodeEmitter::TableIndexWidth::I32, CodeEmitter::MemoryAddressWidth::I64});
+    Require(F.I64Load(EntryPerms, 3), "scalar read generation");
+    F.I64Const(std::bit_cast<int64_t>(UINT64_C(0xffffffff00000001)));
+    F.I64And();
+    F.LocalGet(WasmMemorySeqReadTagLocal);
+    F.I64Ne();
+    Require(F.BrIfUnlikely(0), "scalar read access denied or stale");
+    F.LocalGet(WasmMemFastAddrLocal);
+    F.LocalGet(WasmMemFastPtr32Local);
+    Require(F.I64Load(EntryGuestPage, 3), "scalar read guest page");
+    F.I64Sub();
+    F.I64Const(4096u - Width);
+    F.I64GtU();
+    Require(F.BrIfUnlikely(0), "scalar read out of range");
+    F.LocalGet(WasmMemFastPtr32Local);
+    Require(F.I32Load(EntryHostDelta, 2), "scalar read delta");
+    F.LocalGet(WasmMemFastAddrLocal);
+    F.I32WrapI64();
+    F.I32Add();
+    F.LocalTee(WasmMemFastPtr32Local);
+    F.I32Eqz();
+    Require(F.BrIfUnlikely(0), "scalar read null host address");
+    F.SetAddressMode(CodeEmitter::ModuleConfig {
+        CodeEmitter::TableIndexWidth::I32, CodeEmitter::MemoryAddressWidth::I32});
+    F.LocalGet(WasmMemFastPtr32Local);
+    return true;
   }
   // Outline the 30-op hash-TLB probe into one module-internal helper
   // (0x9502 is untouched byte-for-byte; L0 MRU check above stays inline).
