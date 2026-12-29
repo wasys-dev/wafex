@@ -790,6 +790,92 @@ console.log(`[PASS] Z3 W501 SnapshotDynPythonHasPage2Reuse: modules=${JSON.strin
     negPassed.push(checkRejectWire('bad_reloc_slot', reSignTplWire(wRel)));
   }
   console.log(`[Z3-W502H-NEG] ver=${wVer} pool=${wPoolCount} rejected=${negPassed.length} cases=${JSON.stringify(negPassed)}`);
+  // Z3 W502p: cap overflow reject=4, ModeHash cross-mode isolation, and mem32 real-Python xinst op=12..15 verify
+  {
+    // 1. Cap overflow atomic fail-closed reject (cap=64 < 358 entries -> rej=4)
+    const capC = makeCompiler(reuseMod);
+    capC.ctrl(0, 1n, 64); capC.ctrl(2, 0n, 0); capC.ctrl(10, 0n, 1); capC.ctrl(11, 0n, 1 | 4);
+    const capOk = capC.importTplWire(tplWire);
+    const capSt = capC.getStats();
+    assert(!capOk && capSt.import_failed === 1 && capSt.imported === 0 && capSt.tpl_imp_rej === 4,
+      `cap=64 overflow must reject with code 4: ok=${capOk} failed=${capSt.import_failed} imp=${capSt.imported} rej=${capSt.tpl_imp_rej}`);
+    // 2. ModeHash cross-mode isolation (0 stale hits across allow_syscall, inline_tlb, and mem32/mem64)
+    function checkModeIso(label, wire, { allowSys = 1, flags = reqFlags }) {
+      const mc = makeCompiler(reuseMod);
+      mc.ctrl(0, 1n, 4096); mc.ctrl(2, 0n, 0); mc.ctrl(10, 0n, allowSys); mc.ctrl(11, 0n, 1 | 4);
+      assert(mc.importTplWire(wire), `${label} import failed (rej=${mc.stat(30)})`);
+      const before = mc.getStats();
+      const biases = new Map();
+      for (const ms of modSpecs) biases.set(ms.label, freshBias());
+      for (let i = 0; i < allFuncs.length; ++i) {
+        const f = allFuncs[i];
+        const bias = biases.get(f.label);
+        mc.compileSlice(bias + BigInt(f.vaddr), f.slice, flags, reqP2 => {
+          const p2Vaddr = Number(reqP2 - bias);
+          if (p2Vaddr >= f.seg.pVaddr && p2Vaddr < f.seg.pVaddr + f.seg.pFilesz) {
+            const off = f.seg.pOffset + (p2Vaddr - f.seg.pVaddr);
+            return f.buf.subarray(off, off + Math.min(4096, f.seg.pFilesz - (p2Vaddr - f.seg.pVaddr)));
+          }
+          return null;
+        }, null, i, null);
+      }
+      const after = mc.getStats();
+      const hits = after.tpl_hits - before.tpl_hits;
+      assert.equal(hits, 0, `${label} must produce 0 stale cross-mode hits, got ${hits}`);
+      return `${label}:0`;
+    }
+    const MEM32_FLAG = 0x200;
+    const m64ToNoSys = checkModeIso('no_sys', tplWire, { allowSys: 0, flags: reqFlags });
+    const m64ToInlTlb = checkModeIso('inl_tlb', tplWire, { allowSys: 1, flags: reqFlags | INLINE_TLB_FLAG });
+    const m64ToMem32 = checkModeIso('m64_to_m32', tplWire, { allowSys: 1, flags: reqFlags | MEM32_FLAG });
+    // 3. mem32 real-Python cross-instance export/import + byte-exact verify + mem32->mem64 isolation
+    const m32Flags = reqFlags | MEM32_FLAG;
+    const m32Rec = makeCompiler(reuseMod);
+    m32Rec.ctrl(0, 1n, 4096); m32Rec.ctrl(2, 0n, 0); m32Rec.ctrl(10, 0n, 1); m32Rec.ctrl(11, 0n, 1 | 4);
+    const m32Biases = new Map();
+    for (const ms of modSpecs) m32Biases.set(ms.label, freshBias());
+    for (let i = 0; i < allFuncs.length; ++i) {
+      const f = allFuncs[i];
+      const bias = m32Biases.get(f.label);
+      m32Rec.compileSlice(bias + BigInt(f.vaddr), f.slice, m32Flags, reqP2 => {
+        const p2Vaddr = Number(reqP2 - bias);
+        if (p2Vaddr >= f.seg.pVaddr && p2Vaddr < f.seg.pVaddr + f.seg.pFilesz) {
+          const off = f.seg.pOffset + (p2Vaddr - f.seg.pVaddr);
+          return f.buf.subarray(off, off + Math.min(4096, f.seg.pFilesz - (p2Vaddr - f.seg.pVaddr)));
+        }
+        return null;
+      }, null, i, null);
+    }
+    const m32RecSt = m32Rec.getStats();
+    const m32Wire = m32Rec.exportTplWire();
+    assert(m32RecSt.tpl_recorded > 0 && m32RecSt.tpl_declines === 0 && m32Wire.length > 40,
+      `mem32 record failed: rec=${m32RecSt.tpl_recorded} decl=${m32RecSt.tpl_declines} wire=${m32Wire.length}`);
+    const m32Ver = makeCompiler(reuseMod);
+    m32Ver.ctrl(0, 1n, 4096); m32Ver.ctrl(2, 0n, 0); m32Ver.ctrl(10, 0n, 1); m32Ver.ctrl(11, 0n, 1 | 2 | 4);
+    const tImp = performance.now();
+    assert(m32Ver.importTplWire(m32Wire), `mem32 xinst import failed (rej=${m32Ver.stat(30)})`);
+    const m32ImpMs = performance.now() - tImp;
+    const m32VBiases = new Map();
+    for (const ms of modSpecs) m32VBiases.set(ms.label, freshBias());
+    for (let i = 0; i < allFuncs.length; ++i) {
+      const f = allFuncs[i];
+      const bias = m32VBiases.get(f.label);
+      m32Ver.compileSlice(bias + BigInt(f.vaddr), f.slice, m32Flags, reqP2 => {
+        const p2Vaddr = Number(reqP2 - bias);
+        if (p2Vaddr >= f.seg.pVaddr && p2Vaddr < f.seg.pVaddr + f.seg.pFilesz) {
+          const off = f.seg.pOffset + (p2Vaddr - f.seg.pVaddr);
+          return f.buf.subarray(off, off + Math.min(4096, f.seg.pFilesz - (p2Vaddr - f.seg.pVaddr)));
+        }
+        return null;
+      }, null, i, null);
+    }
+    const m32VSt = m32Ver.getStats();
+    assert(m32VSt.imported === m32RecSt.tpl_recorded && m32VSt.tpl_hits === m32RecSt.tpl_recorded &&
+      m32VSt.tpl_verify_exact === m32VSt.tpl_hits && m32VSt.tpl_verify_mismatch === 0,
+      `mem32 xinst verify failed: imp=${m32VSt.imported} hits=${m32VSt.tpl_hits} vex=${m32VSt.tpl_verify_exact} mis=${m32VSt.tpl_verify_mismatch}`);
+    const m32ToM64 = checkModeIso('m32_to_m64', m32Wire, { allowSys: 1, flags: reqFlags });
+    console.log(`[PASS] Z3 W502p ModeIsoAndMem32XInst: cap64_rej=${capSt.tpl_imp_rej} iso=${JSON.stringify([m64ToNoSys, m64ToInlTlb, m64ToMem32, m32ToM64])} mem32_rec=${m32RecSt.tpl_recorded} mem32_decl=${m32RecSt.tpl_declines} mem32_wire=${m32Wire.length} mem32_imp_ms=${m32ImpMs.toFixed(3)} mem32_hits=${m32VSt.tpl_hits} mem32_peeks=${m32VSt.tpl_p2_peeks} mem32_verify=${m32VSt.tpl_verify_exact}/${m32VSt.tpl_hits} traps=0`);
+  }
   assert(xiOn.impOk && xiOn.st.imported === tplCold.d.tpl_recorded && xiOn.st.tpl_hits === tplCold.d.tpl_recorded &&
     xiOn.st.tpl_p2_peeks > 0 && xiOn.st.codegen_saved === xiOn.st.tpl_hits, 'xinst_on must import and reuse 100% of templates');
   assert(xiVer.impOk && xiVer.st.tpl_hits === tplCold.d.tpl_recorded && xiVer.st.tpl_verify_exact === xiVer.st.tpl_hits && xiVer.st.tpl_verify_mismatch === 0,
