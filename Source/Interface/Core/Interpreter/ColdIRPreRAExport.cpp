@@ -1259,7 +1259,6 @@ ColdIR2BExportResult ExportPreRAToCIR3Profiled(
             break;
           case FEXCore::IR::IROps::OP_LOADMEM:
           case FEXCore::IR::IROps::OP_LOADMEMTSO:
-          case FEXCore::IR::IROps::OP_VLOADMEM:
           case FEXCore::IR::IROps::OP_WASMCHECKALIGNMENT:
             FlushSeenSt();
             break;
