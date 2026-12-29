@@ -201,7 +201,6 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
     }
 
     for (IR::Ref Node : Nodes) {
-      CurrentIR = IREmit->ViewIR();
       const auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
       if (Header->Size != IR::OpSize::i32Bit && Header->Size != IR::OpSize::i64Bit) {
         continue;
@@ -244,6 +243,7 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         RegionMask |= RegHasConst | RegHasDeadConstCand;
         IREmit->ReplaceUsesWithAfter(Node, C.Node, Node);
         ToRemove.push_back(Node);
+        CurrentIR = IREmit->ViewIR();
       };
 
       switch (Header->Op) {
@@ -505,13 +505,7 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
   thread_local std::vector<IR::Ref> CandidateBFEs;
   CandidateBFEs.clear();
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
-    Nodes.clear();
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
-      Nodes.push_back(Node);
-    }
-    for (IR::Ref Node : Nodes) {
-      CurrentIR = IREmit->ViewIR();
-      const auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
       uint8_t CheckArgs = 0;
       switch (Header->Op) {
       case IR::OP_ADD:
@@ -613,7 +607,7 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       }
     }
     for (IR::Ref Node : Nodes) {
-      CurrentIR = IREmit->ViewIR();
+      const size_t Walk3PrevRem = ToRemove.size();
       const auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
       if (Header->Size != IR::OpSize::i32Bit && Header->Size != IR::OpSize::i64Bit &&
           Header->Size != IR::OpSize::i128Bit) {
@@ -1478,6 +1472,9 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
           TryFuseVecFloatMulAdd(Vec2Wrap, Vec1Wrap);
         }
       }
+      if (ToRemove.size() != Walk3PrevRem) {
+        CurrentIR = IREmit->ViewIR();
+      }
     }
   }
   for (IR::Ref Node : ToRemove) {
@@ -1503,6 +1500,7 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
     IREmit->SetWriteCursorBefore(TargetNode);
     auto Inline = IREmit->_InlineConstant(Val);
     IREmit->ReplaceNodeArgument(TargetNode, ArgIdx, Inline.Node);
+    CurrentIR = IREmit->ViewIR();
   };
   if (RegionMask & RegHasConst) {
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
@@ -1613,7 +1611,12 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
 }
 
 void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
+  (void)NormalizeWasmLocalContextForwardingWithHints(IREmit);
+}
+
+uint32_t NormalizeWasmLocalContextForwardingWithHints(IR::IREmitter* IREmit) {
   auto CurrentIR = IREmit->ViewIR();
+  uint32_t CtxHints = 0u;
   struct CachedSlot {
     uint32_t Offset;
     uint32_t Bytes;
@@ -1706,9 +1709,24 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
     }
 
     for (IR::Ref Node : Nodes) {
-      CurrentIR = IREmit->ViewIR();
       const auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
       switch (Header->Op) {
+      case IR::OP_ADDWITHFLAGS:
+      case IR::OP_SUBWITHFLAGS:
+      case IR::OP_ANDWITHFLAGS:
+      case IR::OP_SUBNZCV:
+      case IR::OP_ADDNZCV:
+      case IR::OP_TESTNZ:
+      case IR::OP_TESTZ:
+      case IR::OP_CARRYINVERT:
+        CtxHints |= kCtxHintDeadFlagOp;
+        break;
+      case IR::OP_NZCVSELECT:
+        CtxHints |= kCtxHintNZCVSelect;
+        break;
+      case IR::OP_FORMCONTEXTADDRESS:
+        CtxHints |= kCtxHintFormCtx;
+        break;
       case IR::OP_STORECONTEXT: {
         const auto* Store = CurrentIR.GetOp<IR::IROp_StoreContext>(Node);
         const uint32_t Bytes = SizeBytes(Header->Size);
@@ -2015,6 +2033,7 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
                   CurrentIR.GetNode(TW->Src1), CurrentIR.GetNode(TW->Src2),
                   CurrentIR.GetNode(CJ->TrueBlock), CurrentIR.GetNode(CJ->FalseBlock),
                   *Mapped, TW->CompareSize, false);
+              CurrentIR = IREmit->ViewIR();
               ToRemove.push_back(Node);
               if (ThreeWayRef->GetUses() == 0) {
                 ToRemove.push_back(ThreeWayRef);
@@ -2095,6 +2114,7 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
           IREmit->ReplaceUsesWithAfter(Node, Fused, Node);
           ToRemove.push_back(Node);
           ToRemove.push_back(ShiftRef);
+          CurrentIR = IREmit->ViewIR();
         }
         break;
       }
@@ -2107,5 +2127,6 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
   for (IR::Ref Node : ToRemove) {
     IREmit->Remove(Node);
   }
+  return CtxHints;
 }
 } // namespace FEXCore::CPU::Wasm64
