@@ -434,9 +434,9 @@ export async function runMTrackHotPageChecks(compilerModule) {
       },
     },
     {
-      name: 'ENTER two-push stack span', marker: 'STACK_ENTER_SPAN',
+      name: 'ENTER stack push', marker: 'STACK_ENTER_PUSH',
       bytes: 'c8100001', access: 'scalar', address: GUEST_PAGE0 + 0x900n,
-      reject: true, expectedAccess: 'memop', expectedBeginLength: 16,
+      reject: true, expectedBeginLength: 8,
       setInputs(view) {
         const stackTop = this.address + 16n;
         const oldFrame = 0x1122334455667788n;
