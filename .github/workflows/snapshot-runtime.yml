@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT
+name: Snapshot runtime
+on:
+  pull_request:
+    paths: ['runtime/*.mjs', 'test/*.test.mjs', '.github/workflows/snapshot-runtime.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: |
+          node -e "Promise.all([import('./runtime/snapshot-compiler.mjs'), import('./runtime/snapshot-reuse.mjs')])"
+          node --test test/{same-bytes,linked-memo,segmented-cir,cir-memo,module-index,mic-batch,idle-mic}.test.mjs
