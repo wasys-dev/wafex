@@ -850,6 +850,7 @@ struct GuestIRCompiler::Impl {
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
       // Export while the post-allocation IR is alive. On rejection the very
       // same IR continues to the Wasm emitter, without a second decode.
+      bool MarkedColdDecline = false;
       if (auto* Dest = snapshot_cold_destination();
           Dest && OutDecodedBytes && *OutDecodedBytes && *OutDecodedBytes <= Region.CodeSize &&
           !Compat32 && !EnableMultiblock && Region.EntryPC == Region.BasePC &&
@@ -888,20 +889,23 @@ struct GuestIRCompiler::Impl {
           *Dest = std::move(Cold.Cir3Bytes);
           return true;
         }
+        snapshot_mark_cold_declined(
+            Cold.Success ? "cir_result_mismatch" : Cold.RejectReason.c_str(),
+            Cold.Success ? "" : Cold.RejectOpName.c_str());
+        MarkedColdDecline = true;
         if (snapshot_cold_probe_active()) {
-          snapshot_mark_cold_declined(
-              Cold.Success ? "cir_result_mismatch" : Cold.RejectReason.c_str(),
-              Cold.Success ? "" : Cold.RejectOpName.c_str());
           return false;
         }
       }
-      // Probe callers only need to learn whether this PostRA block is
-      // exportable. Do not build a non-linked one-block Wasm module that they
-      // must immediately discard. Ordinary cold trials still fall through to
-      // the same IR and emit Wasm as before.
-      if (snapshot_cold_probe_active()) {
+      // Probe callers only need to learn whether this block is exportable. Do
+      // not build a non-linked one-block Wasm module that they must discard.
+      // Ordinary cold trials record the decline reason and fall straight
+      // through the same IR to emit Wasm in one single call (no second decode).
+      if (snapshot_cold_destination() && !MarkedColdDecline) {
         snapshot_mark_cold_declined("probe_precondition", "");
-        return false;
+        if (snapshot_cold_probe_active()) {
+          return false;
+        }
       }
 #endif
       auto BlockImports = Imports;

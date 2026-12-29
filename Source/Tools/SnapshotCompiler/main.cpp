@@ -535,6 +535,12 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
     report_marker(marker_batch_count, marker_batch_rmw ? 1u : 0u);
   }
   marker_batch_active = false;
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  if (cold_destination && cold_destination->empty() && cold_probe_declined) {
+    send_decline(cold_decline_reason, cold_decline_reason_len,
+                 cold_decline_op_name, cold_decline_op_name_len);
+  }
+#endif
   send_result(out.WasmModuleBytes.data(), out.WasmModuleBytes.size(), out.DecodedInstructions,
               t.PostBlockCount, t.PostTotalOps, reads);
   return 0;

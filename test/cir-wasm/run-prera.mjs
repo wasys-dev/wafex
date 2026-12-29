@@ -66,6 +66,8 @@ try {
   assert.equal(declined.coldDeclined, true);
   const fallback = compiler.compile(0x400100n, unexportable, 27, 8192, {coldTrial: true});
   assert(fallback.block && !fallback.coldIR && WebAssembly.validate(fallback.block));
+  assert.equal(fallback.coldDeclined, true, 'single-call cold fallback missing decline reason');
+  assert(typeof fallback.rejectReason === 'string' && fallback.rejectReason.length > 0);
 
   // Page boundary NeedPage wins over cold decline.
   const pageBnd = compiler.compile(0x400fffn, Uint8Array.of(0x48), 1, 8192,

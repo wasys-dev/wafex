@@ -375,7 +375,8 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
         }
         const block=hasMemory ? adaptMemoryBlock(result.block,pages,sharedMemory,{general:generalExternal,tailChaining:wantTailChain,mem32Table32:wantMem32})
                            : adaptRegisterBlock(result.block,pages);
-        return {block,telemetry:result.telemetry};
+        return {block,telemetry:result.telemetry,
+          ...(coldTrial && coldDecline ? {coldDeclined:true, ...coldDecline} : {})};
       } catch (err) {
         if (inWasm || err instanceof WebAssembly.RuntimeError) {
           closed=true; // A trapped or aborted compiler must not be reused.
