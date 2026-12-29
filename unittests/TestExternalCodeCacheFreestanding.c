@@ -38,6 +38,9 @@ struct AdapterMockState {
   uint64_t live_count;
   uint64_t asid;
   uint64_t code_gen;
+  uint64_t content_gen;
+  uint32_t compile_calls;
+  uint8_t last_compiled_byte;
 };
 
 static uint64_t adapter_test_block(uint64_t frame) {
@@ -117,7 +120,7 @@ static int adapter_test_describe(void *user_data, uint64_t pc,
   out->pages[0].va_page = pc & ~4095ull;
   out->pages[0].phys_pfn = 7200u;
   out->pages[0].mapping_gen = 30u;
-  out->pages[0].content_gen = 7u;
+  out->pages[0].content_gen = st->content_gen;
   out->pages[0].flags = WAFEX_MTRACK_PAGE_CODE_GUARD;
   return 1;
 }
@@ -128,11 +131,12 @@ static int adapter_test_compile(void *user_data, uint64_t pc,
                                 unsigned char *wasm_bytes,
                                 unsigned wasm_capacity,
                                 unsigned instruction_limit) {
-  (void)user_data;
+  struct AdapterMockState *st = (struct AdapterMockState *)user_data;
   (void)pc;
-  (void)x86_bytes;
   if (x86_length == 0u || wasm_capacity < 8u || instruction_limit == 0u ||
-      out_decoded == 0 || wasm_bytes == 0) return 0;
+      x86_bytes == 0 || out_decoded == 0 || wasm_bytes == 0) return 0;
+  ++st->compile_calls;
+  st->last_compiled_byte = x86_bytes[1];
   static const unsigned char wasm[8] = {0u, 0x61u, 0x73u, 0x6du, 1u, 0u, 0u, 0u};
   memcpy(wasm_bytes, wasm, sizeof(wasm));
   *out_decoded = 1u;
@@ -177,6 +181,7 @@ static void test_stage2_adapter_links(struct WafexExtCache *cache) {
       .live_count = 0u,
       .asid = 1u,
       .code_gen = 1u,
+      .content_gen = 7u,
   };
   struct WafexExternalCodeCacheAdapter adapter;
   const struct WafexExternalCodeCacheZ1Bindings z1 = {
@@ -190,12 +195,9 @@ static void test_stage2_adapter_links(struct WafexExtCache *cache) {
       .bump_tail_cache_epoch = adapter_test_void,
       .poll_user_data = &st,
   };
-  static const unsigned char guest_code[2][4] = {
+  static unsigned char guest_code[2][4] = {
       {0x90u, 0x90u, 0x90u, 0xc3u},
       {0x90u, 0x91u, 0x90u, 0xc3u},
-  };
-  static const unsigned char wasm[8] = {
-      0u, 0x61u, 0x73u, 0x6du, 1u, 0u, 0u, 0u,
   };
   uint64_t handles[2] = {0u, 0u};
   uint64_t slots[2] = {0u, 0u};
@@ -211,16 +213,25 @@ static void test_stage2_adapter_links(struct WafexExtCache *cache) {
   assert(WafexExternalCodeCacheAdapterSetDirectChaining(&adapter, 1u) == 1);
   for (uint32_t i = 0u; i < 2u; ++i) {
     const uint64_t pc = 0x630100ull + (uint64_t)i * 0x100ull;
+    unsigned char wasm[8];
+    unsigned decoded = 0u;
+    int wasm_length;
     assert(WafexExternalCodeCacheAdapterPrepareBlockV1(
         &adapter, pc, sizeof(guest_code[i]), 1u, 0u) == 1);
+    wasm_length = WafexExternalCodeCacheAdapterCompileSnapshot(
+        &adapter, pc, guest_code[i], sizeof(guest_code[i]), &decoded,
+        wasm, sizeof(wasm), 1u);
+    assert(wasm_length == (int)sizeof(wasm) && decoded == 1u);
     assert(WafexExtCacheRecordPreparedSourceExact(
         cache, pc, guest_code[i], sizeof(guest_code[i]),
         sizeof(guest_code[i])) == 1);
     assert(WafexExternalCodeCacheAdapterInstallBlock(
-        &adapter, pc, wasm, sizeof(wasm), 1u, 0u, &handles[i], &slots[i],
-        &fn, &count, &persistent) == WafexPersistentBlockReady);
+        &adapter, pc, wasm, (unsigned)wasm_length, 1u, 0u,
+        &handles[i], &slots[i], &fn, &count,
+        &persistent) == WafexPersistentBlockReady);
     assert(persistent == 1u && count == 1u && handles[i] != 0u && slots[i] != 0u);
   }
+  assert(st.compile_calls == 2u);
   uint32_t tail_slot = 0u;
   assert(WafexExternalCodeCacheAdapterRegisterDirectLink(
       &adapter, handles[0], slots[0], 0u, handles[1], slots[1],
@@ -240,8 +251,53 @@ static void test_stage2_adapter_links(struct WafexExtCache *cache) {
   assert(tail_slot == 0u && direct_slot == 0u &&
          WafexExternalCodeCacheAdapterActiveLinks(&adapter) == 0u &&
          cache->active == 0u && st.live_count == 0u);
+
+  // A content-generation change after the external write must compile the new
+  // bytes, then serve the next entry from the guarded cache without compiling
+  // or installing another module.
+  guest_code[1][1] = 0x92u;
+  ++st.content_gen;
+  const uint64_t target_pc = 0x630200ull;
+  uint64_t reinstalled_handle = 0u;
+  uint64_t reinstalled_slot = 0u;
+  unsigned char recompiled_wasm[8];
+  unsigned recompiled_decoded = 0u;
+  int recompiled_length;
+  assert(WafexExternalCodeCacheAdapterPrepareBlockV1(
+      &adapter, target_pc, sizeof(guest_code[1]), 1u, 0u) == 1);
+  assert(st.compile_calls == 2u);
+  recompiled_length = WafexExternalCodeCacheAdapterCompileSnapshot(
+      &adapter, target_pc, guest_code[1], sizeof(guest_code[1]),
+      &recompiled_decoded, recompiled_wasm, sizeof(recompiled_wasm), 1u);
+  assert(recompiled_length == (int)sizeof(recompiled_wasm) &&
+         recompiled_decoded == 1u && st.compile_calls == 3u);
+  assert(WafexExtCacheRecordPreparedSourceExact(
+      cache, target_pc, guest_code[1], sizeof(guest_code[1]),
+      sizeof(guest_code[1])) == 1);
+  assert(WafexExternalCodeCacheAdapterInstallBlock(
+      &adapter, target_pc, recompiled_wasm, (unsigned)recompiled_length, 1u, 0u,
+      &reinstalled_handle, &reinstalled_slot, &fn, &count,
+      &persistent) == WafexPersistentBlockReady);
+  assert(persistent == 1u && count == 1u && st.compile_calls == 3u &&
+         st.last_compiled_byte == 0x92u && cache->active == 1u &&
+         st.live_count == 1u);
+  assert(WafexExternalCodeCacheAdapterPrepareBlockV1(
+      &adapter, target_pc, sizeof(guest_code[1]), 0u, 0u) == 1);
+  uint64_t lookup_handle = 0u;
+  uint64_t lookup_slot = 0u;
+  WafexSnapshotBlock lookup_fn = 0;
+  unsigned lookup_count = 0u;
+  unsigned lookup_writable = 0u;
+  assert(WafexExternalCodeCacheAdapterLookupBlock(
+      &adapter, target_pc, 1u, &lookup_handle, &lookup_slot, &lookup_fn,
+      &lookup_count, &lookup_writable) == WafexPersistentBlockReady);
+  assert(lookup_handle == reinstalled_handle && lookup_slot == reinstalled_slot &&
+         lookup_count == 1u && lookup_writable == 0u &&
+         st.compile_calls == 3u && st.live_count == 1u);
+  assert(WafexExternalCodeCacheAdapterReleaseAll(&adapter) == 1);
+  assert(cache->active == 0u && st.live_count == 0u);
   fprintf(stderr,
-          "MTRACK_STAGE2_ADAPTER_CHAIN=PASS stage1_rejected=1 tail_resolved=1 direct_registered=1 invalidated_edges=2 active=0\n");
+          "MTRACK_STAGE2_ADAPTER_CHAIN=PASS stage1_rejected=1 tail_resolved=1 direct_registered=1 invalidated_edges=2 changed_source_compile=1 reentry_hit=1 active=0\n");
 }
 
 static int mock_poll(void *user_data, struct WafexExtCacheInvEvent *out_events,
