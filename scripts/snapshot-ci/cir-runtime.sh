@@ -18,5 +18,5 @@ flags=(--target=wasm64-unknown-unknown -O2 -mbulk-memory -ffreestanding
 cp "$core/Dispatcher/WafexCirSidecar.h" "$dest/Dispatcher/"
 cp "$core/Interpreter/ColdIR2BExecute.h" "$dest/Interpreter/"
 cp "$core/Runtime/SnapshotFrame.h" "$dest/Runtime/"
-cp runtime/{snapshot-compiler,snapshot-block,linked-block-reuse,linked-guest-pc}.mjs "$dest/"
+cp runtime/{snapshot-compiler,snapshot-block,fastmem-helpers-wasm,linked-block-reuse,linked-guest-pc}.mjs "$dest/"
 git rev-parse HEAD > "$dest/revision.txt"
