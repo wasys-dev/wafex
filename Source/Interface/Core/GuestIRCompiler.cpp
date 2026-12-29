@@ -3,7 +3,11 @@
 #if defined(WAFEX_SNAPSHOT_COMPILER)
 #include "Snapshot.h"
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+#if defined(WAFEX_EXPERIMENTAL_PRERA_CIR_EXPORT) && WAFEX_EXPERIMENTAL_PRERA_CIR_EXPORT
+#include "Interpreter/ColdIRPreRAExport.h"
+#else
 #include "Interpreter/ColdIR2BExport.h"
+#endif
 // A non-null destination exists only for the separate CIR trial entry.
 std::vector<uint8_t>* snapshot_cold_destination();
 bool snapshot_cold_probe_active();
@@ -529,8 +533,50 @@ struct GuestIRCompiler::Impl {
         FEXCore::CPU::Wasm64::ConfigureWasmPasses(*Thread->PassManager);
       }
 #endif
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT) && defined(WAFEX_EXPERIMENTAL_PRERA_CIR_EXPORT) && WAFEX_EXPERIMENTAL_PRERA_CIR_EXPORT
+      if (Thread && Thread->PassManager) {
+        Thread->PassManager->InsertPassBefore(
+            fextl::make_unique<CapturePreRAPass>(&PreRACap, Thread), "RA");
+      }
+#endif
     }
   }
+
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT) && defined(WAFEX_EXPERIMENTAL_PRERA_CIR_EXPORT) && WAFEX_EXPERIMENTAL_PRERA_CIR_EXPORT
+  struct PreRACaptureState {
+    bool Active {false};
+    bool Invoked {false};
+    bool SawPostRA {true};
+    Wafex::ColdIR::ColdIR2BExportInput Input {};
+    Wafex::ColdIR::ColdIR2BExportResult Result {};
+  };
+  class CapturePreRAPass final : public FEXCore::IR::Pass {
+  public:
+    CapturePreRAPass(PreRACaptureState* State, FEXCore::Core::InternalThreadState* Thr)
+      : State_(State), Thread_(Thr) {}
+    void Run(FEXCore::IR::IREmitter* IREmit) override {
+      if (!State_ || !State_->Active || !IREmit) return;
+      const FEXCore::IR::IRListView View = IREmit->ViewIR();
+      State_->Invoked = true;
+      State_->SawPostRA = View.PostRA();
+      State_->Input.BlockGuestInsns.clear();
+      if (Thread_ && Thread_->FrontendDecoder) {
+        if (const auto* DecInfo = Thread_->FrontendDecoder->GetDecodedBlockInfo()) {
+          for (const auto& DB : DecInfo->Blocks) {
+            if (DB.NumInstructions > 0u) {
+              State_->Input.BlockGuestInsns.emplace_back(DB.Entry, DB.NumInstructions);
+            }
+          }
+        }
+      }
+      State_->Result = Wafex::ColdIR::ExportPreRAToCIR3(View, State_->Input);
+    }
+  private:
+    PreRACaptureState* State_;
+    FEXCore::Core::InternalThreadState* Thread_;
+  };
+  PreRACaptureState PreRACap {};
+#endif
 
   ~Impl() {
     for (const auto& M : HostMappings) {
@@ -663,7 +709,43 @@ struct GuestIRCompiler::Impl {
       } ModeGuard(CtxImpl, GDT[FEXCore::Core::CPUState::DEFAULT_USER_CS], Compat32);
       Thread->CurrentFrame->State.rip = Region.EntryPC;
       Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, Region.EntryPC, Region.MaxInstructions);
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT) && defined(WAFEX_EXPERIMENTAL_PRERA_CIR_EXPORT) && WAFEX_EXPERIMENTAL_PRERA_CIR_EXPORT
+      struct PreRACapReset {
+        PreRACaptureState* S;
+        ~PreRACapReset() { if (S) S->Active = false; }
+      } PreRAReset {&PreRACap};
+      PreRACap.Active = false;
+      PreRACap.Invoked = false;
+      PreRACap.SawPostRA = true;
+      PreRACap.Result = {};
+      const bool ColdAllowMultiblock = !snapshot_cold_probe_active();
+      uint64_t ColdP2Base = 0;
+      size_t ColdP2Size = 0;
+      const bool ColdHasPage2 =
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+          snapshot_branch_page_allowed() && snapshot_get_page2(&ColdP2Base, &ColdP2Size);
+#else
+          false;
+#endif
+      if (snapshot_cold_destination() && !Compat32 &&
+          (!EnableMultiblock || ColdAllowMultiblock) && !ColdHasPage2 &&
+          Region.EntryPC == Region.BasePC &&
+          Region.CodeSize <= 4096 - (Region.EntryPC & 4095)) {
+        PreRACap.Input = {};
+        PreRACap.Input.EntryRIP = Region.EntryPC;
+        PreRACap.Input.GuestCodeBytes = static_cast<uint32_t>(std::min<size_t>(Region.CodeSize, 256u));
+        PreRACap.Input.SkipCyclic = true;
+        PreRACap.Input.ReadOnlyMemory = snapshot_cold_read_only();
+        if (memory_snapshot() && Thread && Thread->CurrentFrame) {
+          PreRACap.Input.NamedVectorConstants = Thread->CurrentFrame->Pointers.NamedVectorConstants;
+        }
+        PreRACap.Active = true;
+      }
+#endif
       auto Generated = CtxImpl->GenerateIR(Thread, Region.EntryPC, false, Region.MaxInstructions);
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT) && defined(WAFEX_EXPERIMENTAL_PRERA_CIR_EXPORT) && WAFEX_EXPERIMENTAL_PRERA_CIR_EXPORT
+      PreRACap.Active = false;
+#endif
 #if defined(WAFEX_SNAPSHOT_COMPILER)
       if (snapshot_has_branch_page_request()) {
         return false;
@@ -778,9 +860,11 @@ struct GuestIRCompiler::Impl {
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
       // Export while the post-allocation IR is alive. On rejection the very
       // same IR continues to the Wasm emitter, without a second decode.
+      bool MarkedColdDecline = false;
       if (auto* Dest = snapshot_cold_destination();
           Dest && OutDecodedBytes && *OutDecodedBytes && *OutDecodedBytes <= Region.CodeSize &&
-          !Compat32 && !EnableMultiblock && Region.EntryPC == Region.BasePC &&
+          !Compat32 && (!EnableMultiblock || !snapshot_cold_probe_active()) &&
+          Region.EntryPC == Region.BasePC &&
           *OutDecodedBytes <= 256 && Region.CodeSize <= 4096 - (Region.EntryPC & 4095)) {
         Wafex::ColdIR::ColdIR2BExportInput Input {};
         Input.EntryRIP = Region.EntryPC;
@@ -793,27 +877,46 @@ struct GuestIRCompiler::Impl {
         if (memory_snapshot() && Thread && Thread->CurrentFrame) {
           Input.NamedVectorConstants = Thread->CurrentFrame->Pointers.NamedVectorConstants;
         }
+#if defined(WAFEX_EXPERIMENTAL_PRERA_CIR_EXPORT) && WAFEX_EXPERIMENTAL_PRERA_CIR_EXPORT
+        Wafex::ColdIR::ColdIR2BExportResult Cold = PreRACap.Invoked
+            ? std::move(PreRACap.Result)
+            : Wafex::ColdIR::ColdIR2BExportResult{};
+        if (!PreRACap.Invoked) {
+          Cold.RejectReason = "prera_pass_not_invoked";
+        } else if (PreRACap.SawPostRA) {
+          Cold.Success = false;
+          Cold.RejectReason = "expected_pre_ra_ir";
+        }
+        const bool MagicOk = Cold.Cir3Bytes.size() >= Wafex::ColdIR::kCir3HeaderBytes &&
+            (!std::memcmp(Cold.Cir3Bytes.data(), "CIR3", 4) ||
+             !std::memcmp(Cold.Cir3Bytes.data(), "CIR4", 4));
+#else
         auto Cold = Wafex::ColdIR::ExportPostRAToCIR2B(*Generated.IRView, Input);
-        if (Cold.Success && Cold.GuestInsns == OutDecodedInsns &&
-            Cold.Cir3Bytes.size() >= Wafex::ColdIR::kCir3HeaderBytes &&
-            !std::memcmp(Cold.Cir3Bytes.data(), Wafex::ColdIR::kCir3Magic, 4)) {
+        const bool MagicOk = Cold.Cir3Bytes.size() >= Wafex::ColdIR::kCir3HeaderBytes &&
+            !std::memcmp(Cold.Cir3Bytes.data(), Wafex::ColdIR::kCir3Magic, 4);
+#endif
+        if (Cold.Success && Cold.GuestInsns == OutDecodedInsns && MagicOk &&
+            Cold.Cir3Bytes.size() <= 2840u) {
           *Dest = std::move(Cold.Cir3Bytes);
           return true;
         }
+        snapshot_mark_cold_declined(
+            Cold.Success ? "cir_result_mismatch" : Cold.RejectReason.c_str(),
+            Cold.Success ? "" : Cold.RejectOpName.c_str());
+        MarkedColdDecline = true;
         if (snapshot_cold_probe_active()) {
-          snapshot_mark_cold_declined(
-              Cold.Success ? "cir_result_mismatch" : Cold.RejectReason.c_str(),
-              Cold.Success ? "" : Cold.RejectOpName.c_str());
           return false;
         }
       }
-      // Probe callers only need to learn whether this PostRA block is
-      // exportable. Do not build a non-linked one-block Wasm module that they
-      // must immediately discard. Ordinary cold trials still fall through to
-      // the same IR and emit Wasm as before.
-      if (snapshot_cold_probe_active()) {
+      // Probe callers only need to learn whether this block is exportable. Do
+      // not build a non-linked one-block Wasm module that they must discard.
+      // Ordinary cold trials record the decline reason and fall straight
+      // through the same IR to emit Wasm in one single call (no second decode).
+      if (snapshot_cold_destination() && !MarkedColdDecline) {
         snapshot_mark_cold_declined("probe_precondition", "");
-        return false;
+        if (snapshot_cold_probe_active()) {
+          return false;
+        }
       }
 #endif
       auto BlockImports = Imports;

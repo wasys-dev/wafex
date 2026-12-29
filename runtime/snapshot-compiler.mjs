@@ -246,9 +246,9 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       assert(!coldReadOnly || coldProbe === true, 'coldReadOnly requires coldProbe:true');
       if (coldTrial) {
         assert(typeof e.WafexTryColdSnapshot==='function' && dispatch &&
-          memoryProvider==='external' && generalExternal && captureMarkers &&
-          !callCompat32 && !tailChaining && !callMultiblock && !callBranchPage,
-          'cold trial requires an experimental compiler and immutable single-page x86-64 fixture');
+          memoryProvider==='external' && generalExternal && captureMarkers && !callCompat32 &&
+          (!coldProbe || (!tailChaining && !callMultiblock && !callBranchPage)),
+          'cold trial requires an experimental compiler and x86-64 ExternalMM');
         assert(!coldProbe || typeof e.WafexProbeColdSnapshot==='function',
           'coldProbe requires an experimental compiler with WafexProbeColdSnapshot');
         assert(!coldReadOnly || typeof e.WafexProbeReadOnlyColdSnapshot==='function',
@@ -319,8 +319,9 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
         }
         if (coldTrial && status===6) {
           assert(result && result.telemetry.reads>0 && result.telemetry.ops>0 &&
-            markerCountTotal===result.telemetry.decoded && markerCountTotal>0 &&
-            markerCountTotal<=count && result.block.toString('ascii',0,4)==='CIR3');
+            (wantMultiblock || markerCountTotal===result.telemetry.decoded) &&
+            result.telemetry.decoded>0 && result.telemetry.decoded<=count &&
+            (result.block.toString('ascii',0,4)==='CIR3' || result.block.toString('ascii',0,4)==='CIR4'));
           return {coldIR:result.block,telemetry:{...result.telemetry,markers,
             compilerLinearBytes:memory.buffer.byteLength,request:++requests}};
         }
@@ -374,7 +375,8 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
         }
         const block=hasMemory ? adaptMemoryBlock(result.block,pages,sharedMemory,{general:generalExternal,tailChaining:wantTailChain,mem32Table32:wantMem32})
                            : adaptRegisterBlock(result.block,pages);
-        return {block,telemetry:result.telemetry};
+        return {block,telemetry:result.telemetry,
+          ...(coldTrial && coldDecline ? {coldDeclined:true, ...coldDecline} : {})};
       } catch (err) {
         if (inWasm || err instanceof WebAssembly.RuntimeError) {
           closed=true; // A trapped or aborted compiler must not be reused.
