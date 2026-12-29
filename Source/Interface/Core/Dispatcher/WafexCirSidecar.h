@@ -298,7 +298,7 @@ struct WafexCirSidecar {
     struct WafexCirExecRangeStats exec_range_stats;
     /* H3 W533: default-off per-(asid, pc) capacity-eviction anti-churn filter. */
     uint32_t anti_churn_enabled;
-    uint32_t anti_churn_pad0;
+    uint32_t victim_policy_enabled; /* Former padding; default off. */
     uint64_t churn_seen[WAFEX_CIR_CHURN_CAP];
 };
 
@@ -815,6 +815,15 @@ static inline int wafex_cir_churn_is_evicted(
     return sc->churn_seen[wafex_cir_churn_idx(tag)] == tag;
 }
 
+/* Independent, default-off replacement policy. Reuses the reserved word in
+ * the existing sidecar layout; changing it never changes live records. */
+static inline int WafexCirSidecarSetVictimPolicyEnabled(
+    struct WafexCirSidecar *sc, uint32_t enabled) {
+    if (!sc || enabled > 1u || sc->compile_window_open || sc->jit_busy) return 0;
+    sc->victim_policy_enabled = enabled;
+    return 1;
+}
+
 /* H3 W533: default-off anti-churn admission switch. When enabled, a (asid, pc)
  * previously capacity-evicted from the bounded sidecar routes directly to
  * linked multiblock JIT instead of restaging CIR endlessly. */
@@ -860,9 +869,38 @@ static inline int WafexCirSidecarSetExecRangeStats(
  * so transport fixtures can NEVER inflate real_fex_cir_exports. */
 static inline void WafexCirSidecarDiscardDraft(struct WafexCirSidecar *sc);
 
+/* Opt-in: inspect a small clock window. A recent repeated execution earns
+ * one extra chance over a recent one-off; an unreferenced entry remains
+ * eligible regardless of its lifetime hit count. Promoted entries already
+ * have a JIT installation and need no CIR residency. No authorization or
+ * promotion state is changed here. */
+static inline uint32_t wafex_cir_pick_reuse_victim_slot(struct WafexCirSidecar *sc) {
+    const uint32_t mask = WAFEX_CIR_SIDECAR_CAP - 1u;
+    const uint32_t limit = WAFEX_CIR_SIDECAR_CAP < 8u ? WAFEX_CIR_SIDECAR_CAP : 8u;
+    uint32_t victim = sc->clock & mask;
+    uint32_t best = 4u;
+    for (uint32_t probe = 0u; probe < limit; ++probe) {
+        const uint32_t idx = sc->clock & mask;
+        sc->clock = (sc->clock + 1u) & mask;
+        struct WafexCirSidecarRecord *r = &sc->records[idx];
+        if (!r->valid) return idx;
+        const uint32_t score = r->promoted ? 0u :
+            !r->clock_ref ? 1u : r->hits < 2u ? 2u : 3u;
+        if (score < best) {
+            best = score;
+            victim = idx;
+        }
+        if (score <= 1u) break;
+        /* The clock gives this entry a chance to be touched again. */
+        r->clock_ref = 0u;
+    }
+    return victim;
+}
+
 /* Bounded second-chance clock eviction: scans at most 2 * CAP slots so hot
  * (recently hit or promoted) entries survive cold-block bursts. */
 static inline uint32_t wafex_cir_pick_victim_slot(struct WafexCirSidecar *sc) {
+    if (sc->victim_policy_enabled) return wafex_cir_pick_reuse_victim_slot(sc);
     uint32_t victim = sc->clock & (WAFEX_CIR_SIDECAR_CAP - 1u);
     for (uint32_t probe = 0u; probe < (WAFEX_CIR_SIDECAR_CAP * 2u); ++probe) {
         const uint32_t idx = sc->clock & (WAFEX_CIR_SIDECAR_CAP - 1u);
