@@ -283,16 +283,19 @@ function withMicReset({bytes, vectors, count, importedFunctions}) {
   return new WebAssembly.Module(copy);
 }
 
-export function createBoundedInstanceReuse({maxEntries = 256, resetMIC = false, boundTailTable = false} = {}) {
+export function createBoundedInstanceReuse({maxEntries = 256, resetMIC = false, boundTailTable = false,
+  reuseBurstInstances = false} = {}) {
   if (!Number.isSafeInteger(maxEntries) || maxEntries < 1 || maxEntries > 4096)
     throw new RangeError('maxEntries must be an integer from 1 to 4096');
-  // One idle instance per module. The verdict doubles as the list node,
-  // so a hot free/acquire cycle needs no Map deletion or reinsertion.
+  // By default one idle instance per module. The verdict doubles as the
+  // list node, so a hot free/acquire cycle needs no Map deletion.
   let oldest = null;
   let newest = null;
   let verdicts = new WeakMap();
   const resets = new WeakMap();
   let hasResets = false;
+  const burst = reuseBurstInstances === true;
+  let burstRecords = burst ? new WeakMap() : null;
   // The most recent checkout can be returned without looking up either its
   // module or its reset. Other concurrent checkouts still use the weak maps.
   let checkoutModule = null, checkoutState = null;
@@ -315,6 +318,7 @@ export function createBoundedInstanceReuse({maxEntries = 256, resetMIC = false, 
     mutablePrivateGlobalCount: 0, mutableImportedGlobalCount: 0,
     statefulImports: 0, privateTableOrMemory: 0, initializerOrPrivateSegment: 0,
     memoryImportNotShared: 0, malformedOrUnsupported: 0, clears: 0, clearedEntries: 0,
+    reuseBurstInstances: burst, burstAdmissions: 0, burstHits: 0,
   };
 
   function verdict(module, bytes, sharedMemory, owned) {
@@ -342,6 +346,10 @@ export function createBoundedInstanceReuse({maxEntries = 256, resetMIC = false, 
         if (state.mic) ++stats.micCandidates;
       }
       state.prev = state.next = state.idle = state.idleReset = null;
+      if (burst && (state.safe || state.mic)) {
+        state.primary = null;
+        state.burstToken = {};
+      }
       verdicts.set(module, state);
       if (state.safe) ++stats.auditedSafe;
       else if (!state.mic) {
@@ -371,8 +379,132 @@ export function createBoundedInstanceReuse({maxEntries = 256, resetMIC = false, 
     return instance;
   }
 
-  function acquire(module, bytes, sharedMemory, instantiate, owned = false) {
+  // In burst mode each idle instance is a node in the global LRU and in its
+  // module's idle list. Active records retain neither list nor verdict.
+  function removeBurst(record) {
+    const state = record.state;
+    if (record.modulePrev) record.modulePrev.moduleNext = record.moduleNext;
+    else state.idle = record.moduleNext;
+    if (record.moduleNext) record.moduleNext.modulePrev = record.modulePrev;
+    if (state.primary === record) state.primary = null;
+    if (record.prev) record.prev.next = record.next;
+    else oldest = record.next;
+    if (record.next) record.next.prev = record.prev;
+    else newest = record.prev;
+    const instance = record.instance;
+    record.state = record.instance = record.owner = record.prev = record.next = null;
+    record.modulePrev = record.moduleNext = null;
+    record.status = 2;
+    --stats.entries;
+    return instance;
+  }
+
+  function registerBurst(instance, state, reset, generation, owner) {
+    if ((typeof instance !== 'object' && typeof instance !== 'function') || instance === null)
+      return;
+    const previous = burstRecords.get(instance);
+    if (previous) {
+      // A callback returned an instance already owned by this pool. Remove
+      // any idle copy and invalidate the outstanding lease.
+      if (previous.status === 1) removeBurst(previous);
+      previous.status = 2;
+      previous.owner = null;
+      throw Error('instantiate returned an owned instance');
+    }
+    if (generation !== burstRecords) return;
+    burstRecords.set(instance, {token:state.burstToken, reset, status:0, owner,
+      state:null, instance:null, prev:null, next:null, modulePrev:null, moduleNext:null});
+  }
+
+  function acquireBurst(module, bytes, sharedMemory, instantiate, owned, owner) {
+    const generation = burstRecords;
+    const state = verdict(module, bytes, sharedMemory, owned);
+    if (!state.safe && !state.mic) return instantiate(module);
+    if (state.idle) {
+      // Prefer the instance a single-slot pool would have retained. A hit
+      // with no primary is served by an additional idle instance.
+      const extra = state.primary === null;
+      const record = state.primary ?? state.idle;
+      const instance = removeBurst(record);
+      const reset = record.reset;
+      if (reset) {
+        reset();
+        ++stats.micResetHits;
+      }
+      if (generation === burstRecords) {
+        record.status = 0;
+        record.owner = owner;
+      }
+      ++stats.hits;
+      if (extra) ++stats.burstHits;
+      return instance;
+    }
+    ++stats.misses;
+    const plan = state.mic;
+    let compiled = module;
+    if (plan) {
+      try {
+        if (!plan.compiled) {
+          plan.compiled = withMicReset(plan);
+          plan.bytes = null;
+          ++stats.micPromotions;
+        }
+      } catch {
+        ++stats.micFailures;
+        state.mic = null;
+        return instantiate(module);
+      }
+      compiled = plan.compiled;
+    }
+    const instance = instantiate(compiled);
+    const reset = plan ? instance?.exports?.r : null;
+    if (plan && (typeof reset !== 'function' || reset.length !== 0)) {
+      ++stats.micFailures;
+      if (generation === burstRecords) while (state.idle) removeBurst(state.idle);
+      state.mic = null;
+      throw Error('invalid MIC reset');
+    }
+    registerBurst(instance, state, reset, generation, owner);
+    return instance;
+  }
+
+  function releaseBurst(module, instance, owner) {
+    const state = verdicts.get(module);
+    if (!state || (!state.safe && !state.mic)) return false;
+    const record = burstRecords.get(instance);
+    if (!record || record.token !== state.burstToken || record.status !== 0 ||
+        record.owner !== owner ||
+        (!state.safe && !record.reset)) return false;
+    if (stats.entries >= maxEntries) {
+      removeBurst(oldest);
+      ++stats.evictions;
+    }
+    if (state.idle) ++stats.burstAdmissions;
+    record.status = 1;
+    record.owner = null;
+    record.state = state;
+    record.instance = instance;
+    record.moduleNext = state.idle;
+    if (state.idle) state.idle.modulePrev = record;
+    state.idle = record;
+    if (!state.primary) state.primary = record;
+    record.prev = newest;
+    if (newest) newest.next = record;
+    else oldest = record;
+    newest = record;
+    ++stats.entries;
+    stats.peakEntries = Math.max(stats.peakEntries, stats.entries);
+    return true;
+  }
+
+  function acquire(module, bytes, sharedMemory, instantiate, owned = false, owner = null) {
     if (typeof instantiate !== 'function') throw new TypeError('instantiate must be a function');
+    if (burst) {
+      // A fresh owner per checkout distinguishes a late duplicate release
+      // from the current use of the same instance.
+      if (owner === null || typeof owner !== 'object') throw new TypeError('burst checkout needs an owner');
+      return acquireBurst(module, bytes, sharedMemory, instantiate, owned, owner);
+    }
     // A new checkout supersedes the fast slot. Older instances remain valid
     // through the weak maps, including when the same module is in use twice.
     if (checkoutState) forgetCheckout();
@@ -413,7 +545,8 @@ export function createBoundedInstanceReuse({maxEntries = 256, resetMIC = false, 
     return instantiate(module);
   }
 
-  function release(module, instance) {
+  function release(module, instance, owner = null) {
+    if (burst) return releaseBurst(module, instance, owner);
     const recent = checkoutState !== null && checkoutInstance === instance;
     const state = recent && checkoutModule === module ? checkoutState : verdicts.get(module);
     if (!state || state.idle || (!state.safe && !state.mic)) return false;
@@ -444,6 +577,7 @@ export function createBoundedInstanceReuse({maxEntries = 256, resetMIC = false, 
     oldest = newest = null;
     forgetCheckout();
     verdicts = new WeakMap();
+    if (burst) burstRecords = new WeakMap();
     stats.entries = 0;
   }
 
