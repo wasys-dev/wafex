@@ -1077,8 +1077,8 @@ void PrepareWasmStage2FlagLiveness(IR::IREmitter* IREmit) {
         // instruction visible to FEX's dead-flag pass before a later guest
         // instruction can overwrite it. The sink is removed before Wasm RA.
         const auto Next = Node->Header.Next;
-        if (Next) {
-          Boundaries.push_back(CurrentIR.WrapNode(Next));
+        if (!Next.IsInvalid()) {
+          Boundaries.push_back(CurrentIR.GetNode(Next));
         }
       }
 
