@@ -318,13 +318,16 @@ struct ImportSplitAudit {
   double Pass1AnalyzeMs {0.0};
 };
 
-// Lightweight phase breakdown of the most recent ExportBatchBlobPoolLZChunk call (Z3 W480/W481).
+// Lightweight phase breakdown of the most recent ExportBatchBlobPoolLZChunk call (Z3 W480/W481/W491).
 struct ExportSplitAudit {
   double BlobDedupMs {0.0};
+  double BlobCompMs {0.0};
   double HdrSerMs {0.0};
   double IRGatherMs {0.0};
   double HuffEncodeMs {0.0};
   double ChecksumMs {0.0};
+  size_t BlobRawBytes {0};
+  size_t BlobCompBytes {0};
 };
 
 // Lightweight phase breakdown of TryRebindFrontendIRToPCInto /

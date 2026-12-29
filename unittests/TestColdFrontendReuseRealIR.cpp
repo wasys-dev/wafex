@@ -16273,7 +16273,9 @@ int main() {
                                 const double HExp80 = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TH80).count() / 1e6;
                                 const auto HEA = DE1.GetLastExportSplitAudit();
                                 std::printf("[AUDIT-W480-EXPORT-SPLIT] mode=huff_only_1355 total_ms=%.2f blob_dedup_ms=%.2f hdr_ser_ms=%.2f ir_gather_ms=%.2f huff_encode_ms=%.2f checksum_ms=%.2f wire_bytes=%zu\n",
-                                            HExp80, HEA.BlobDedupMs, HEA.HdrSerMs, HEA.IRGatherMs, HEA.HuffEncodeMs, HEA.ChecksumMs, TmpH80.size());
+                                            HExp80, HEA.BlobDedupMs + HEA.BlobCompMs, HEA.HdrSerMs, HEA.IRGatherMs, HEA.HuffEncodeMs, HEA.ChecksumMs, TmpH80.size());
+                                std::printf("[AUDIT-W491-BLOB-SPLIT] mode=huff_only_1355 dedup_ms=%.2f blob_comp_ms=%.2f blob_raw_bytes=%zu blob_comp_bytes=%zu huff_encode_ms=%.2f\n",
+                                            HEA.BlobDedupMs, HEA.BlobCompMs, HEA.BlobRawBytes, HEA.BlobCompBytes, HEA.HuffEncodeMs);
 
                                 DE1.SetExportWireMode(ColdProbeFallbackReuseSession::ExportWireMode::RawFast);
                                 auto TRF0 = Clock54::now();
@@ -16281,7 +16283,9 @@ int main() {
                                 const double RFExpMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TRF0).count() / 1e6;
                                 const auto RFEA = DE1.GetLastExportSplitAudit();
                                 std::printf("[AUDIT-W480-EXPORT-SPLIT] mode=raw_fast_1355 total_ms=%.2f blob_dedup_ms=%.2f hdr_ser_ms=%.2f ir_gather_ms=%.2f huff_encode_ms=%.2f checksum_ms=%.2f wire_bytes=%zu\n",
-                                            RFExpMs, RFEA.BlobDedupMs, RFEA.HdrSerMs, RFEA.IRGatherMs, RFEA.HuffEncodeMs, RFEA.ChecksumMs, RFWire.size());
+                                            RFExpMs, RFEA.BlobDedupMs + RFEA.BlobCompMs, RFEA.HdrSerMs, RFEA.IRGatherMs, RFEA.HuffEncodeMs, RFEA.ChecksumMs, RFWire.size());
+                                std::printf("[AUDIT-W491-BLOB-SPLIT] mode=raw_fast_1355 dedup_ms=%.2f blob_comp_ms=%.2f blob_raw_bytes=%zu blob_comp_bytes=%zu huff_encode_ms=%.2f\n",
+                                            RFEA.BlobDedupMs, RFEA.BlobCompMs, RFEA.BlobRawBytes, RFEA.BlobCompBytes, RFEA.HuffEncodeMs);
                                 DE1.SetExportWireMode(ColdProbeFallbackReuseSession::ExportWireMode::MaxRatio);
 
                                 size_t RCFDec = 0U, RCFInst = 0U, RCRH = 0U, RCRM = 0U, RCRDec = 0U, RCRInst = 0U;
@@ -16948,8 +16952,12 @@ int main() {
                                       std::printf("[PASS] Z3 W490 TaggedPrefixAndBlobDedupOpt: funcs=%zu raw_lookup_us=%.3f raw_probes=%.2f lz_lookup_us=%.3f lz_probes=%.2f huff_blob_dedup_ms=%.2f huff_only_exp_ms=%.2f rawfast_blob_dedup_ms=%.2f rawfast_exp_ms=%.2f exact_copy=%zu/%zu audit_default_off=%d inv_ok=%d steady_allocs=%zu\n",
                                                   LZOk87, RLookMs * 1000.0 / DivR, static_cast<double>(RProbes) / DivR,
                                                   LLookMs * 1000.0 / DivL, static_cast<double>(LProbes) / DivL,
-                                                  HEA.BlobDedupMs, HExp80, RFEA.BlobDedupMs, RFExpMs,
+                                                  HEA.BlobDedupMs + HEA.BlobCompMs, HExp80, RFEA.BlobDedupMs + RFEA.BlobCompMs, RFExpMs,
                                                   ExactCopy87, LZOk87, AuditDefaultOff ? 1 : 0, Inv87 ? 1 : 0, Allocs87);
+                                      std::printf("[PASS] Z3 W491 BlobSplitAndHuffUnroll8: huff_dedup_ms=%.2f huff_blob_comp_ms=%.2f blob_raw_bytes=%zu blob_comp_bytes=%zu huff_encode_ms=%.2f huff_only_exp_ms=%.2f rawfast_dedup_ms=%.2f rawfast_blob_comp_ms=%.2f rawfast_exp_ms=%.2f wire_bytes=%zu exact_copy=%zu/%zu audit_default_off=%d inv_ok=%d steady_allocs=%zu\n",
+                                                  HEA.BlobDedupMs, HEA.BlobCompMs, HEA.BlobRawBytes, HEA.BlobCompBytes,
+                                                  HEA.HuffEncodeMs, HExp80, RFEA.BlobDedupMs, RFEA.BlobCompMs, RFExpMs,
+                                                  TmpH80.size(), ExactCopy87, LZOk87, AuditDefaultOff ? 1 : 0, Inv87 ? 1 : 0, Allocs87);
                                       std::fflush(stdout);
                                       CHECK(AuditDefaultOff && Inv87 && Allocs87 == 0U && LZCnt87 > 0U &&
                                             RawOk87 == LZOk87 && RawOk87 == DirOk87 && ExactCopy87 == LZOk87 && LZOk87 > 1000U);

@@ -4403,8 +4403,12 @@ size_t CompressLZ77WireFast(const uint8_t* Src, size_t SrcLen, uint8_t* OutBuf) 
           FlushLZLiteralsRaw(Src, LitStart, Pos, OutPtr);
           const uint16_t Dist = static_cast<uint16_t>(Pos - Prev);
           OutPtr[0] = static_cast<uint8_t>(0x80U | (MatchLen - 4U));
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+          std::memcpy(OutPtr + 1U, &Dist, 2U);
+#else
           OutPtr[1] = static_cast<uint8_t>(Dist & 0xFFU);
           OutPtr[2] = static_cast<uint8_t>((Dist >> 8) & 0xFFU);
+#endif
           OutPtr += 3U;
           Pos += MatchLen;
           LitStart = Pos;
@@ -6580,14 +6584,19 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
   }
   const size_t BlobCompCap = sizeof(uint64_t) + BlobRawBytes + (BlobRawBytes / 128U) + 16U;
   uint8_t* BlobCompPtr = EnsureExpBuf(ExportBlobCompScratch_, ExportBlobCompCap_, BlobCompCap);
+  auto TEBC0 = std::chrono::steady_clock::now();
+  LastExportAudit_.BlobDedupMs =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(TEBC0 - TEB0).count() / 1e6;
   const size_t BlobCompBytes = (ExportWireMode_ == ExportWireMode::MaxRatio)
       ? CompressLZ77Raw(BlobRawPtr, BlobRawBytes, BlobCompPtr)
       : (ExportWireMode_ == ExportWireMode::RawFast)
             ? CompressLZ77LiteralOnly(BlobRawPtr, BlobRawBytes, BlobCompPtr)
             : CompressLZ77WireFast(BlobRawPtr, BlobRawBytes, BlobCompPtr);
-  LastExportAudit_.BlobDedupMs =
-      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TEB0).count() / 1e6;
   auto TEH0 = std::chrono::steady_clock::now();
+  LastExportAudit_.BlobCompMs =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(TEH0 - TEBC0).count() / 1e6;
+  LastExportAudit_.BlobRawBytes = BlobRawBytes;
+  LastExportAudit_.BlobCompBytes = BlobCompBytes;
 
   // Section 2: raw EntryHeaders (192B/entry) -> LZ77.
   constexpr size_t kHdrRecBytes = sizeof(PortableEntryHeader) + 16U;
@@ -6871,6 +6880,37 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
       uint32_t BitCnt = 0U;
       size_t K = 0U;
       if (Enc2Ptr) {
+        // 8-symbol unroll issuing 4 Enc2[65536] lookups upfront for 4x L2 MLP (Z3 W491).
+        for (; K + 8U <= N; K += 8U) {
+          uint64_t W8 = 0ULL;
+          std::memcpy(&W8, P + K, 8U);
+          const uint32_t E01 = Enc2Ptr[W8 & 0xFFFFU];
+          const uint32_t E23 = Enc2Ptr[(W8 >> 16) & 0xFFFFU];
+          const uint32_t E45 = Enc2Ptr[(W8 >> 32) & 0xFFFFU];
+          const uint32_t E67 = Enc2Ptr[W8 >> 48];
+          const uint32_t L23 = E23 & 0xFFU;
+          const uint32_t LenA = (E01 & 0xFFU) + L23;
+          const uint64_t WordA = (static_cast<uint64_t>(E01 >> 8) << L23) |
+                                 static_cast<uint64_t>(E23 >> 8);
+          WriteBE64(OutPtr, BitBuf);
+          const uint32_t BO1 = BitCnt >> 3;
+          OutPtr += BO1;
+          BitCnt &= 7U;
+          BitBuf <<= (BO1 << 3);
+          BitCnt += LenA;
+          BitBuf |= WordA << (64U - BitCnt);
+          const uint32_t L67 = E67 & 0xFFU;
+          const uint32_t LenB = (E45 & 0xFFU) + L67;
+          const uint64_t WordB = (static_cast<uint64_t>(E45 >> 8) << L67) |
+                                 static_cast<uint64_t>(E67 >> 8);
+          WriteBE64(OutPtr, BitBuf);
+          const uint32_t BO2 = BitCnt >> 3;
+          OutPtr += BO2;
+          BitCnt &= 7U;
+          BitBuf <<= (BO2 << 3);
+          BitCnt += LenB;
+          BitBuf |= WordB << (64U - BitCnt);
+        }
         for (; K + 4U <= N; K += 4U) {
           uint16_t P01 = 0U, P23 = 0U;
           std::memcpy(&P01, P + K, 2U);
