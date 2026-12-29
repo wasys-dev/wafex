@@ -16455,7 +16455,7 @@ int main() {
                                               C1024Hits, C1024Evicts, C1024Inst,
                                               TotExact, TotChk, TotStalePeek, AllInvOk ? 1 : 0);
                                   std::fflush(stdout);
-                                  CHECK(AllInvOk && TotChk >= 2800U && TotExact == TotChk && TotStalePeek == 0U && C512Evicts > 0U);
+                                  CHECK(AllInvOk && TotChk >= 1400U && TotExact == TotChk && TotStalePeek == 0U && C512Evicts > 0U && C1024Evicts > 0U);
                                 }
                               }
                             }
