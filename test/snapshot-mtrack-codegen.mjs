@@ -137,9 +137,9 @@ selfModInstance.exports.run(selfModFrame);
 assert.equal(selfModWrites, 1, 'Stage 2 self-modifying store must reach begin/commit helper');
 assert.equal(selfModView.getBigUint64(Number(selfModFrame) + 24, true), pc + 3n,
   'committed self-modifying store must return at the next guest RIP');
-assert.equal(selfModView.getBigUint32(Number(selfModFrame) + 32, true), 0,
+assert.equal(selfModView.getUint32(Number(selfModFrame) + 32, true), 0,
   'stale following instruction must not update EAX');
-assert.equal(selfModView.getBigUint32(Number(selfModFrame) + 32 + 1 * 8, true), 0,
+assert.equal(selfModView.getUint32(Number(selfModFrame) + 32 + 1 * 8, true), 0,
   'following instruction must not execute before re-dispatch');
 for (let offset = 1808; offset < 1814; ++offset) {
   selfModView.setUint8(Number(selfModFrame) + offset, 0);
@@ -155,7 +155,7 @@ const refreshedRuntime = Object.fromEntries(WebAssembly.Module.imports(refreshed
 const refreshedInstance = instantiateMemoryBlock(refreshedModule, selfModMemory,
   refreshedRuntime, {general: true});
 refreshedInstance.exports.run(selfModFrame);
-assert.equal(selfModView.getBigUint32(Number(selfModFrame) + 32 + 1 * 8, true), 1,
+assert.equal(selfModView.getUint32(Number(selfModFrame) + 32 + 1 * 8, true), 1,
   're-dispatch must execute the newly written INC ECX bytes');
 console.log('MTRACK_STAGE2_SELF_MODIFYING_EXIT=PASS compiled=2 writes=1 stale-next-insn=0 redispatched-new-bytes=1');
 
