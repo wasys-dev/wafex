@@ -46,6 +46,26 @@ _start:
   cmpb $1, %r9b
   jne fail
 
+  # The high half of a negative signed product must zero-extend into RDX.
+  mov $-2147483648, %eax
+  mov $3, %ecx
+  imul %ecx
+  mov $0xfffffffe, %r8d
+  cmp %r8, %rdx
+  jne fail
+  mov $0x80000000, %r9d
+  cmp %r9, %rax
+  jne fail
+
+  # A full unsigned product with both high and low words populated.
+  mov $-1, %eax
+  mov $-1, %ecx
+  mul %ecx
+  cmp %r8, %rdx
+  jne fail
+  cmp $1, %rax
+  jne fail
+
   xor %edi, %edi
   jmp done
 fail:

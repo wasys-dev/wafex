@@ -1072,45 +1072,20 @@ void LoweringContext::Op_Multiply(IR::Ref CodeNode, const IR::IROp_Header* IROp)
     return;
   }
 
-  if (IsLong) {
-    // UMull and SMull consume the low 32 bits of each input and return all 64
-    // product bits. SMull must sign-extend those 32-bit operands explicitly.
+  if (IsLong || Width == 32) {
+    // Long and high-half 32-bit multiplies use the same widened inputs.
     for (const IR::OrderedNodeWrapper Operand : {Src1, Src2}) {
-      EmitValue(Function, IR, Operand, GuestEntry);
+      EmitI32Value(Function, IR, Operand, GuestEntry);
       if (IsSigned) {
-        Function.I32WrapI64();
         Function.I64ExtendI32S();
       } else {
-        Function.I32WrapI64();
         Function.I64ExtendI32U();
       }
     }
     Function.I64Mul();
-    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
-    return;
-  }
-
-  if (Width == 32) {
-    EmitValue(Function, IR, Src1, GuestEntry);
-    if (IsSigned) {
-      Function.I32WrapI64();
-      Function.I64ExtendI32S();
-    } else {
-      NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
-    }
-    EmitValue(Function, IR, Src2, GuestEntry);
-    if (IsSigned) {
-      Function.I32WrapI64();
-      Function.I64ExtendI32S();
-    } else {
-      NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
-    }
-    Function.I64Mul();
-    if (IsSigned) {
-      Function.I64Const(32);
-      Function.I64ShrS();
-      NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
-    } else {
+    if (IsHigh) {
+      // Signedness is handled above. The high half is always a zero-extended
+      // 32-bit bit pattern, even for negative products.
       Function.I64Const(32);
       Function.I64ShrU();
     }
