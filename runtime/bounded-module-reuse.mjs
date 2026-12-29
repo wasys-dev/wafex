@@ -142,10 +142,23 @@ export function createBoundedModuleReuse({
     entries.add(entry);
     entry.group = group;
     entry.secondaryHash = hash;
+    if (group.offset >= 0 && group.offset < entry.words.length) {
+      const word = entry.words[group.offset];
+      const slot = group.byWord.get(word);
+      if (!slot) group.byWord.set(word, entry);
+      else if (slot instanceof Set) slot.add(entry);
+      else group.byWord.set(word, new Set([slot, entry]));
+    }
   }
 
-  function promote(hash) {
-    const group = {byHash: new Map()};
+  function promote(hash, first, words, length) {
+    // Find one word that separates the first collision. Other entries can
+    // share that word; ambiguous slots fall back to the full key.
+    const count = Math.min(first.words.length, length >>> 2);
+    let offset = 0;
+    while (offset < count && first.words[offset] === words[offset]) ++offset;
+    if (offset === count) offset = -1;
+    const group = {byHash: new Map(), byWord: offset < 0 ? null : new Map(), offset};
     for (let entry = buckets[index(hash)]; entry; entry = entry.chain)
       if (entry.hash === hash) addSecondary(group, entry);
     return group;
@@ -158,7 +171,7 @@ export function createBoundedModuleReuse({
   }
 
   function find(hash, words, bytes, length) {
-    let group;
+    let group, checked = null;
     for (let entry = buckets[index(hash)]; entry; entry = entry.chain) {
       if (entry.hash !== hash) continue;
       if (entry.group) {
@@ -169,15 +182,24 @@ export function createBoundedModuleReuse({
       // Short keys already hash every word. Promote a sampled collision so
       // many modules differing between probes do not form a linear scan.
       if (length > SAMPLE_THRESHOLD || entry.bytes.length > SAMPLE_THRESHOLD) {
-        group = promote(hash);
+        checked = entry;
+        group = promote(hash, entry, words, length);
         break;
       }
     }
     if (!group) return null;
+    if (!checked && group.offset >= 0 && group.offset < (length >>> 2)) {
+      const slot = group.byWord.get(words[group.offset]);
+      if (slot && !(slot instanceof Set)) {
+        checked = slot;
+        // A unique probe still needs the same exact comparison as a full key.
+        if (compareEntry(checked, words, bytes, length)) return checked;
+      }
+    }
     const entries = group.byHash.get(fullKey(words, bytes, length));
     if (entries)
       for (const entry of entries)
-        if (compareEntry(entry, words, bytes, length)) return entry;
+        if (entry !== checked && compareEntry(entry, words, bytes, length)) return entry;
     return null;
   }
 
@@ -229,9 +251,19 @@ export function createBoundedModuleReuse({
     else buckets[index(entry.hash)] = entry.chain;
     if (entry.chain) entry.chain.prior = entry.prior;
     if (entry.group) {
-      const entries = entry.group.byHash.get(entry.secondaryHash);
+      const group = entry.group;
+      const entries = group.byHash.get(entry.secondaryHash);
       entries.delete(entry);
-      if (!entries.size) entry.group.byHash.delete(entry.secondaryHash);
+      if (!entries.size) group.byHash.delete(entry.secondaryHash);
+      if (group.offset >= 0 && group.offset < entry.words.length) {
+        const word = entry.words[group.offset];
+        const slot = group.byWord.get(word);
+        if (slot === entry) group.byWord.delete(word);
+        else {
+          slot.delete(entry);
+          if (slot.size === 1) group.byWord.set(word, slot.values().next().value);
+        }
+      }
     }
     --stats.entries;
     stats.bytes -= entry.bytes.byteLength;
