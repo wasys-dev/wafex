@@ -1102,11 +1102,13 @@ void PrepareWasmStage2FlagLiveness(IR::IREmitter* IREmit) {
     // indexed form as a temporary opaque side effect instead; the matching
     // sink and index are removed after FEX dead-flag elimination and before
     // Wasm code generation, so this is compile-time liveness only.
-    auto SinkIndex = IREmit->_Constant(0);
-    SinkIndex.first->Header.Size = IR::OpSize::i64Bit;
     auto AddFlagSink = [&](IR::Ref Value) {
+      // Use the flag value as the indexed-store index as well as its payload.
+      // A constant index is canonicalized as an ordinary context write by
+      // upstream passes and does not reliably keep PF/AF producers live.
+      // This dynamic, compile-only sink remains opaque until removed below.
       const IR::Ref Sink = IREmit->_StoreContextGPRIndexed(
-          Value, SinkIndex.Node, IR::OpSize::i64Bit, offsetof(FEXCore::Core::CPUState, rip),
+          Value, Value, IR::OpSize::i64Bit, offsetof(FEXCore::Core::CPUState, rip),
           sizeof(uint64_t)).Node;
       Stage2FlagLivenessNodes.push_back(Sink);
       Stage2FlagLivenessNodes.push_back(Value);
@@ -1114,7 +1116,6 @@ void PrepareWasmStage2FlagLiveness(IR::IREmitter* IREmit) {
     AddFlagSink(IREmit->_LoadNZCV().Node);
     AddFlagSink(IREmit->_LoadPF(IR::OpSize::i64Bit).Node);
     AddFlagSink(IREmit->_LoadAF(IR::OpSize::i64Bit).Node);
-    Stage2FlagLivenessNodes.push_back(SinkIndex.Node);
   }
   IREmit->SetWriteCursor(SavedWriteCursor);
 }
