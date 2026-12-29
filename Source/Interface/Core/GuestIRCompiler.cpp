@@ -90,6 +90,7 @@ bool AccessWasmGuestIntegerStore(uint64_t, uint64_t, FEXCore::Core::CpuStateFram
 #if defined(WAFEX_SNAPSHOT_COMPILER)
 // H1-w303 (v1.9.38): Defined in SnapshotCompiler/main.cpp (zero header edits).
 bool snapshot_branch_page_allowed();
+bool snapshot_has_page2();
 bool snapshot_get_page2(uint64_t* out_base, size_t* out_size);
 const uint8_t* snapshot_get_page2_ptr();
 static thread_local bool g_inline_leaf_omit_epoch = false;
