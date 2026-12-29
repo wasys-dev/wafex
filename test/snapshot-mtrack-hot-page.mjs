@@ -158,9 +158,15 @@ function runHotPageCase(compilerModule, testCase) {
   assert(WebAssembly.validate(blockBytes), `${testCase.name}: generated module must validate`);
   const compiled = new WebAssembly.Module(blockBytes);
   const imports = WebAssembly.Module.imports(compiled).filter(({kind}) => kind === 'function');
-  assert(imports.some(({name}) => /^WafexFastMemStore/.test(name)) ||
-    imports.some(({name}) => name === 'WafexMemoryStore'),
-  `${testCase.name}: MTrack store must retain a real memory helper path`);
+  const hasStoreHelper = {
+    scalar: (name) => name === 'WafexMemoryStore' || /^WafexFastMemStore/.test(name),
+    vector: (name) => name === 'WafexMemoryStoreVector' || /^WafexFastMemStore/.test(name),
+    atomic: (name) => name === 'WafexMemoryAtomic',
+    memop: (name) => /^WafexMemoryBulk(Set|Copy)$/.test(name) ||
+      name === 'WafexMemoryStore' || /^WafexFastMemStore/.test(name),
+  }[testCase.access];
+  assert(typeof hasStoreHelper === 'function' && imports.some(({name}) => hasStoreHelper(name)),
+    `${testCase.name}: MTrack store must retain its access-class memory helper path`);
 
   const stats = {begin: 0, commit: 0, reject: 0, kinds: [], tokens: 0};
   let guardActive = false;
