@@ -170,7 +170,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build clang lld python3 ccache \
+            cmake ninja-build clang lld python3 ccache nasm binutils \
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross
 
       - uses: actions/setup-node@v4
@@ -296,6 +296,7 @@ jobs:
             node --test test/guest-ir-v8.test.mjs test/guest-elf-v8.test.mjs
           scripts/check-elf-reference.sh build-fex-ir/Bin/WasmIRProbe
           node test/vector-shift-vpmulhrsw.mjs build-fex-ir/Bin/WasmIRProbe "$RUNNER_TEMP/vpmulhrsw"
+          node test/fex-asm-shifts.mjs build-fex-ir/Bin/WasmIRProbe External/FEX "$RUNNER_TEMP/fex-asm-shifts"
 
       - uses: actions/cache/save@v4
         if: always() && !cancelled() && steps.host-cache.outputs.cache-hit != 'true' && steps.host-cache.outputs.cache-primary-key != ''
