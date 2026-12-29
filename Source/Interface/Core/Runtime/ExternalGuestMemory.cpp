@@ -36,6 +36,9 @@ struct MTrackWriteTransaction {
   uint32_t active {};
 };
 
+template<typename T>
+inline __attribute__((always_inline)) T Control(Frame* F, unsigned Offset);
+
 int BeginMTrackWrite(Frame* F, uint64_t Address, uint32_t Width,
                      uint32_t AccessKind,
                      MTrackWriteTransaction* Transaction) noexcept {
