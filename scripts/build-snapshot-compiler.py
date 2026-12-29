@@ -304,9 +304,6 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
         with tempfile.TemporaryDirectory(dir=rdest.parent) as rscratch:
             r_objects = list(objects)
             r_sources = [core / "GuestIRCompiler.cpp", tool / "main.cpp", *jit_sources,
-                         core / "CodeManager.cpp",
-                         source / "Interface/Context/ContextRuntime.cpp",
-                         source / "Interface/Thunk/CallbackTrampoline.cpp",
                          core / "ColdFrontendReuseCache.cpp",
                          core / "ColdFrontendReuseIRSnapshot.cpp"]
             def _compile_reuse(src):
