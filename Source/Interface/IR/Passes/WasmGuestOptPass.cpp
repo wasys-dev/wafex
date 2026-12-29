@@ -452,26 +452,24 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
     for (IR::Ref Node : Nodes) {
       const auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
 
-      auto TryIdentity = [&](IR::OrderedNodeWrapper Src1, IR::OrderedNodeWrapper Src2, bool AllowCommutativeZero) {
+      auto TryIdentity = [&](IR::OrderedNodeWrapper Src1, IR::OrderedNodeWrapper Src2,
+                             bool HasC1, uint64_t C1, bool HasC2, uint64_t C2,
+                             bool AllowCommutativeZero) {
         if (Src1.IsInvalid() || !Src1.IsPointer() || Src2.IsInvalid() || !Src2.IsPointer()) {
           return false;
         }
-        uint64_t C2 = 0;
-        if (TryGetConstValue(CurrentIR, Src2, C2) && C2 == 0) {
+        if (HasC2 && C2 == 0) {
           IR::Ref S1 = CurrentIR.GetNode(Src1);
           if (CurrentIR.GetOp<IR::IROp_Header>(S1)->Size == Header->Size) {
             ReplaceAndTrack(Node, S1);
             return true;
           }
         }
-        if (AllowCommutativeZero) {
-          uint64_t C1 = 0;
-          if (TryGetConstValue(CurrentIR, Src1, C1) && C1 == 0) {
-            IR::Ref S2 = CurrentIR.GetNode(Src2);
-            if (CurrentIR.GetOp<IR::IROp_Header>(S2)->Size == Header->Size) {
-              ReplaceAndTrack(Node, S2);
-              return true;
-            }
+        if (AllowCommutativeZero && HasC1 && C1 == 0) {
+          IR::Ref S2 = CurrentIR.GetNode(Src2);
+          if (CurrentIR.GetOp<IR::IROp_Header>(S2)->Size == Header->Size) {
+            ReplaceAndTrack(Node, S2);
+            return true;
           }
         }
         return false;
@@ -492,23 +490,30 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         CurrentIR = IREmit->ViewIR();
       };
 
+      // Z2 W579: Probe TryGetConstValue at most once per operand across all 9
+      // binary Walk1 ops (exact same branch order, eliminates 2x-4x repeated
+      // GetNode/GetOp header dereferences per op).
       switch (Header->Op) {
       case IR::OP_ADD: {
         const auto* Op = CurrentIR.GetOp<IR::IROp_Add>(Node);
         uint64_t C1 = 0, C2 = 0;
-        if (TryGetConstValue(CurrentIR, Op->Src1, C1) && TryGetConstValue(CurrentIR, Op->Src2, C2)) {
+        const bool HasC1 = TryGetConstValue(CurrentIR, Op->Src1, C1);
+        const bool HasC2 = TryGetConstValue(CurrentIR, Op->Src2, C2);
+        if (HasC1 && HasC2) {
           EmitFoldedConst(C1 + C2);
         } else {
-          TryIdentity(Op->Src1, Op->Src2, true);
+          TryIdentity(Op->Src1, Op->Src2, HasC1, C1, HasC2, C2, true);
         }
         break;
       }
       case IR::OP_SUB: {
         const auto* Op = CurrentIR.GetOp<IR::IROp_Sub>(Node);
         uint64_t C1 = 0, C2 = 0;
-        if (TryGetConstValue(CurrentIR, Op->Src1, C1) && TryGetConstValue(CurrentIR, Op->Src2, C2)) {
+        const bool HasC1 = TryGetConstValue(CurrentIR, Op->Src1, C1);
+        const bool HasC2 = TryGetConstValue(CurrentIR, Op->Src2, C2);
+        if (HasC1 && HasC2) {
           EmitFoldedConst(C1 - C2);
-        } else if (!TryIdentity(Op->Src1, Op->Src2, false)) {
+        } else if (!TryIdentity(Op->Src1, Op->Src2, HasC1, C1, HasC2, C2, false)) {
           if (Op->Src1.IsPointer() && Op->Src2.IsPointer() &&
               CurrentIR.GetNode(Op->Src1) == CurrentIR.GetNode(Op->Src2)) {
             EmitFoldedConst(0);
@@ -519,7 +524,9 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       case IR::OP_OR: {
         const auto* Op = CurrentIR.GetOp<IR::IROp_Or>(Node);
         uint64_t C1 = 0, C2 = 0;
-        if (TryGetConstValue(CurrentIR, Op->Src1, C1) && TryGetConstValue(CurrentIR, Op->Src2, C2)) {
+        const bool HasC1 = TryGetConstValue(CurrentIR, Op->Src1, C1);
+        const bool HasC2 = TryGetConstValue(CurrentIR, Op->Src2, C2);
+        if (HasC1 && HasC2) {
           EmitFoldedConst(C1 | C2);
         } else if (Op->Src1.IsPointer() && Op->Src2.IsPointer() &&
                    CurrentIR.GetNode(Op->Src1) == CurrentIR.GetNode(Op->Src2)) {
@@ -528,16 +535,18 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
             ReplaceAndTrack(Node, S1);
           }
         } else {
-          TryIdentity(Op->Src1, Op->Src2, true);
+          TryIdentity(Op->Src1, Op->Src2, HasC1, C1, HasC2, C2, true);
         }
         break;
       }
       case IR::OP_XOR: {
         const auto* Op = CurrentIR.GetOp<IR::IROp_Xor>(Node);
         uint64_t C1 = 0, C2 = 0;
-        if (TryGetConstValue(CurrentIR, Op->Src1, C1) && TryGetConstValue(CurrentIR, Op->Src2, C2)) {
+        const bool HasC1 = TryGetConstValue(CurrentIR, Op->Src1, C1);
+        const bool HasC2 = TryGetConstValue(CurrentIR, Op->Src2, C2);
+        if (HasC1 && HasC2) {
           EmitFoldedConst(C1 ^ C2);
-        } else if (!TryIdentity(Op->Src1, Op->Src2, true)) {
+        } else if (!TryIdentity(Op->Src1, Op->Src2, HasC1, C1, HasC2, C2, true)) {
           if (Op->Src1.IsPointer() && Op->Src2.IsPointer() &&
               CurrentIR.GetNode(Op->Src1) == CurrentIR.GetNode(Op->Src2)) {
             EmitFoldedConst(0);
@@ -548,18 +557,19 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       case IR::OP_AND: {
         const auto* Op = CurrentIR.GetOp<IR::IROp_And>(Node);
         uint64_t C1 = 0, C2 = 0;
+        const bool HasC1 = TryGetConstValue(CurrentIR, Op->Src1, C1);
+        const bool HasC2 = TryGetConstValue(CurrentIR, Op->Src2, C2);
         const uint64_t AllOnes = (Header->Size == IR::OpSize::i32Bit) ? 0xFFFFFFFFULL : ~0ULL;
-        if (TryGetConstValue(CurrentIR, Op->Src1, C1) && TryGetConstValue(CurrentIR, Op->Src2, C2)) {
+        if (HasC1 && HasC2) {
           EmitFoldedConst(C1 & C2);
-        } else if ((TryGetConstValue(CurrentIR, Op->Src2, C2) && C2 == 0) ||
-            (TryGetConstValue(CurrentIR, Op->Src1, C1) && C1 == 0)) {
+        } else if ((HasC2 && C2 == 0) || (HasC1 && C1 == 0)) {
           EmitFoldedConst(0);
-        } else if (TryGetConstValue(CurrentIR, Op->Src2, C2) && (C2 & AllOnes) == AllOnes && Op->Src1.IsPointer()) {
+        } else if (HasC2 && (C2 & AllOnes) == AllOnes && Op->Src1.IsPointer()) {
           IR::Ref S1 = CurrentIR.GetNode(Op->Src1);
           if (CurrentIR.GetOp<IR::IROp_Header>(S1)->Size == Header->Size) {
             ReplaceAndTrack(Node, S1);
           }
-        } else if (TryGetConstValue(CurrentIR, Op->Src1, C1) && (C1 & AllOnes) == AllOnes && Op->Src2.IsPointer()) {
+        } else if (HasC1 && (C1 & AllOnes) == AllOnes && Op->Src2.IsPointer()) {
           IR::Ref S2 = CurrentIR.GetNode(Op->Src2);
           if (CurrentIR.GetOp<IR::IROp_Header>(S2)->Size == Header->Size) {
             ReplaceAndTrack(Node, S2);
@@ -576,17 +586,18 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       case IR::OP_MUL: {
         const auto* Op = CurrentIR.GetOp<IR::IROp_Mul>(Node);
         uint64_t C1 = 0, C2 = 0;
-        if (TryGetConstValue(CurrentIR, Op->Src1, C1) && TryGetConstValue(CurrentIR, Op->Src2, C2)) {
+        const bool HasC1 = TryGetConstValue(CurrentIR, Op->Src1, C1);
+        const bool HasC2 = TryGetConstValue(CurrentIR, Op->Src2, C2);
+        if (HasC1 && HasC2) {
           EmitFoldedConst(C1 * C2);
-        } else if ((TryGetConstValue(CurrentIR, Op->Src2, C2) && C2 == 0) ||
-            (TryGetConstValue(CurrentIR, Op->Src1, C1) && C1 == 0)) {
+        } else if ((HasC2 && C2 == 0) || (HasC1 && C1 == 0)) {
           EmitFoldedConst(0);
-        } else if (TryGetConstValue(CurrentIR, Op->Src2, C2) && C2 == 1 && Op->Src1.IsPointer()) {
+        } else if (HasC2 && C2 == 1 && Op->Src1.IsPointer()) {
           IR::Ref S1 = CurrentIR.GetNode(Op->Src1);
           if (CurrentIR.GetOp<IR::IROp_Header>(S1)->Size == Header->Size) {
             ReplaceAndTrack(Node, S1);
           }
-        } else if (TryGetConstValue(CurrentIR, Op->Src1, C1) && C1 == 1 && Op->Src2.IsPointer()) {
+        } else if (HasC1 && C1 == 1 && Op->Src2.IsPointer()) {
           IR::Ref S2 = CurrentIR.GetNode(Op->Src2);
           if (CurrentIR.GetOp<IR::IROp_Header>(S2)->Size == Header->Size) {
             ReplaceAndTrack(Node, S2);
@@ -597,42 +608,48 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       case IR::OP_LSHL: {
         const auto* Op = CurrentIR.GetOp<IR::IROp_Lshl>(Node);
         uint64_t C1 = 0, C2 = 0;
-        if (TryGetConstValue(CurrentIR, Op->Src1, C1) && TryGetConstValue(CurrentIR, Op->Src2, C2)) {
+        const bool HasC1 = TryGetConstValue(CurrentIR, Op->Src1, C1);
+        const bool HasC2 = TryGetConstValue(CurrentIR, Op->Src2, C2);
+        if (HasC1 && HasC2) {
           if (Header->Size == IR::OpSize::i32Bit) {
             EmitFoldedConst(static_cast<uint32_t>(C1) << (C2 & 31));
           } else {
             EmitFoldedConst(C1 << (C2 & 63));
           }
         } else {
-          TryIdentity(Op->Src1, Op->Src2, false);
+          TryIdentity(Op->Src1, Op->Src2, HasC1, C1, HasC2, C2, false);
         }
         break;
       }
       case IR::OP_LSHR: {
         const auto* Op = CurrentIR.GetOp<IR::IROp_Lshr>(Node);
         uint64_t C1 = 0, C2 = 0;
-        if (TryGetConstValue(CurrentIR, Op->Src1, C1) && TryGetConstValue(CurrentIR, Op->Src2, C2)) {
+        const bool HasC1 = TryGetConstValue(CurrentIR, Op->Src1, C1);
+        const bool HasC2 = TryGetConstValue(CurrentIR, Op->Src2, C2);
+        if (HasC1 && HasC2) {
           if (Header->Size == IR::OpSize::i32Bit) {
             EmitFoldedConst(static_cast<uint32_t>(C1) >> (C2 & 31));
           } else {
             EmitFoldedConst(C1 >> (C2 & 63));
           }
         } else {
-          TryIdentity(Op->Src1, Op->Src2, false);
+          TryIdentity(Op->Src1, Op->Src2, HasC1, C1, HasC2, C2, false);
         }
         break;
       }
       case IR::OP_ASHR: {
         const auto* Op = CurrentIR.GetOp<IR::IROp_Ashr>(Node);
         uint64_t C1 = 0, C2 = 0;
-        if (TryGetConstValue(CurrentIR, Op->Src1, C1) && TryGetConstValue(CurrentIR, Op->Src2, C2)) {
+        const bool HasC1 = TryGetConstValue(CurrentIR, Op->Src1, C1);
+        const bool HasC2 = TryGetConstValue(CurrentIR, Op->Src2, C2);
+        if (HasC1 && HasC2) {
           if (Header->Size == IR::OpSize::i32Bit) {
             EmitFoldedConst(static_cast<uint32_t>(static_cast<int32_t>(C1) >> (C2 & 31)));
           } else {
             EmitFoldedConst(static_cast<uint64_t>(static_cast<int64_t>(C1) >> (C2 & 63)));
           }
         } else {
-          TryIdentity(Op->Src1, Op->Src2, false);
+          TryIdentity(Op->Src1, Op->Src2, HasC1, C1, HasC2, C2, false);
         }
         break;
       }
