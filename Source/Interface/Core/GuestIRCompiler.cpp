@@ -935,6 +935,7 @@ struct GuestIRCompiler::Impl {
         "WAFEX_STAGE2_XADD8_IR phase=%s markers=%u atomic_add=%u add_flags=%u sub_flags=%u store_nzcv=%u store_pf=%u store_af=%u load_nzcv=%u load_pf=%u load_af=%u\n",
         Phase, Markers, AtomicAdd, AddFlags, SubFlags, StoreNZCV, StorePF, StoreAF,
         LoadNZCV, LoadPF, LoadAF);
+      std::fflush(stderr);
     };
     DumpStage2Xadd8IR("pre_pass", Emitter.ViewIR());
 
