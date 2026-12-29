@@ -16541,13 +16541,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
     auto BlockOps = BlockFullOps(BlockIndex);
     auto& LiveAfterGpr = Scratch.LiveAfterGpr;
-    LiveAfterGpr.clear();
+    if (!LiveAfterGpr.empty()) LiveAfterGpr.clear();
     const uint64_t ProfBlkT1 = PhaseProf ? PhaseProfileNowNs() : 0;
     if (PhaseProf) {
       PhaseProf->IrDeadFlagRmwNs += ProfBlkT1 - ProfBlkT0;
     }
     auto& ElideExtLoad = Scratch.ElideExtLoad;
-    ElideExtLoad.clear();
+    if (!ElideExtLoad.empty()) ElideExtLoad.clear();
     // Z3-w279: Exact upward-exposed temp GPR live-in mask for ActiveMruPlan cold tail
     // replay starting at MruColdStart (shared with EmitBlockOp for hot-path multi-load
     // dead-address consumption).
@@ -16673,7 +16673,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
 
       if (CacheExtGPR && BlockHasLoadContext[BlockIndex]) {
-        ElideExtLoad.assign(BlockOps.size(), -1);
+        // Z2 W571: Lazy-allocate ElideExtLoad only when a load actually qualifies,
+        // and reuse kTempGprOpFlags/kTempGprMeta in the inner alias scan loop.
         auto IsSafeReadWriteAliasOp = [](IR::IROps Op) noexcept {
           switch (Op) {
           case IR::IROps::OP_ADD:
@@ -16772,12 +16773,32 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           bool Killed = false;
           bool Safe = true;
           for (size_t j = i + 1; j < BlockOps.size(); ++j) {
-            if (j < DeadFlagSkip.size() && DeadFlagSkip[j]) {
+            if (j < DeadSkipSz && DeadFlagSkip[j]) {
               continue;
             }
             const auto [OpNode, OpHeader] = BlockOps[j];
-            const bool ReadsD = (ReadTempGPRMask(IR, OpNode, OpHeader) & BitD) != 0;
-            const bool DefsD = (DefTempGPRMask(IR, OpNode, OpHeader) & BitD) != 0;
+            const size_t JOpIdx = static_cast<size_t>(OpHeader->Op);
+            const uint8_t JTgpF = kTempGprOpFlags[JOpIdx];
+            if ((JTgpF & kTgpSkipMarker) != 0u) {
+              continue;
+            }
+            uint32_t JDefMask = 0u;
+            uint32_t JReadMask = 0u;
+            if ((JTgpF & (kTgpReadExtra | kTgpDefExtra)) == 0u) {
+              const uint8_t JMeta = kTempGprMeta[JOpIdx];
+              if ((JMeta & 0x10u) != 0u) {
+                JDefMask = TempGPRBit(IR::PhysicalRegister(OpNode));
+              }
+              const uint8_t JNumArgs = static_cast<uint8_t>(JMeta & 0x0Fu);
+              for (uint8_t A = 0; A < JNumArgs; ++A) {
+                JReadMask |= TempGPRMaskForWrapper(IR, OpHeader->Args[A]);
+              }
+            } else {
+              JReadMask = ReadTempGPRMask(IR, OpNode, OpHeader);
+              JDefMask = DefTempGPRMask(IR, OpNode, OpHeader);
+            }
+            const bool ReadsD = (JReadMask & BitD) != 0u;
+            const bool DefsD = (JDefMask & BitD) != 0u;
             if (ReadsD && ExtClobbered) {
               Safe = false;
               break;
@@ -16811,6 +16832,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             }
           }
           if (Safe) {
+            if (ElideExtLoad.empty()) {
+              ElideExtLoad.assign(BlockOps.size(), -1);
+            }
             ElideExtLoad[i] = static_cast<int8_t>(*ExtIdx);
           }
         }
