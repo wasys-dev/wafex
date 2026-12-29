@@ -333,6 +333,10 @@ static uint32_t binding_outcome;
 void snapshot_note_binding_outcome(uint32_t outcome) { binding_outcome = outcome; }
 static bool portable_cold_jit = false;
 static bool frame_entry_pc = false;
+static bool frame_boundary = false;
+bool snapshot_allow_frame_boundary() {
+  return frame_boundary && !cold_destination;
+}
 static bool capture_cold_reason = false;
 static bool early_cold_prefix = false;
 static uint64_t early_prefix_count = 0;
@@ -768,6 +772,12 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     return portable_candidate;
   case 10u:
     return binding_outcome;
+  case 11u:
+    // Runtime has a reauthorized two-page input and keys the complete
+    // 15-byte request. This does not enable segmented branch-page input.
+    portable_candidate = false;
+    frame_boundary = arg == 1u;
+    return frame_boundary;
   case 6u:
     portable_cold_jit = arg == 1u;
     portable_candidate = false;

@@ -148,6 +148,29 @@ try {
     assert.equal(get64(frame + 4160), base + 0x207n, 'fault access PC');
     table.set(3, runC);
   }
+  // A frame-bound retry may start in the last two bytes of a page, but
+  // a fetch of the prefix alone must never claim both pages.
+  const boundary = 0xffen;
+  const padded = a + '90'.repeat(10);
+  const prefix = compiler.compile(base0+boundary, Buffer.from('e9fb','hex'), 1, 32,
+    {tailChaining:true,mem32Table32:true});
+  assert.equal(prefix.needPage,base0+0x1000n);
+  assert.equal(compiler.preRAColdControl(5),0n);
+  assert(compiler.compile(base0+boundary,Buffer.from(padded,'hex'),1,32,
+    {tailChaining:true,mem32Table32:true}).block);
+  assert.equal(compiler.preRAColdControl(5),0n,'off unless explicitly admitted');
+  assert.equal(compiler.preRAColdControl(11,1n),1n);
+  const crossA = instantiate(pair(boundary,padded,1)).exports.run;
+  assert.equal(compiler.getLastDecodedBytes(),5);
+  for (base of [base0+boundary,base1+boundary]) {
+    reset(base,64);
+    assert.equal(crossA(BigInt(frame)),0n);
+    assert.deepEqual(targets,[base+0x100n,base+0x200n,base+0x300n]);
+    assert.equal(get64(frame+24),base+0x300n);
+    assert.equal(get32(frame+4112),60);
+  }
+  assert.equal(compiler.preRAColdControl(11,0n),0n);
+  console.log('frame-entry-tail: two-page retry and moved chain passed');
   table.set(2, null);
   table.set(3, null);
   console.log('frame-entry-tail: direct, indirect, dispatcher, budget and fault passed');

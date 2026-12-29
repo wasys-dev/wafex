@@ -12,6 +12,7 @@ bool snapshot_early_cold_prefix();
 void snapshot_count_early_prefix();
 bool snapshot_use_entry_binding(bool Multiblock);
 bool snapshot_use_frame_entry_binding(bool Multiblock);
+bool snapshot_allow_frame_boundary();
 void snapshot_certify_entry_binding();
 void snapshot_note_binding_outcome(uint32_t outcome);
 void snapshot_mark_cold_declined(const char* RejectReason, const char* RejectOpName);
@@ -1504,12 +1505,16 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
                  LiveSpecGPRs.empty() && EntryPC == BasePC && Code && CodeSize &&
                  CodeSize <= 4096ULL - (EntryPC & 4095ULL) && snapshot_use_entry_binding(EnableMultiblock);
   // Dispatch and JIT tail exits publish State.rip before entering the next
-  // block. Only ordinary single-page JIT entries are eligible; the caller
-  // must not link unproven sources to a frame-bound block.
+  // block. In addition to ordinary single-page entries, admit a complete
+  // one-instruction retry after the dispatcher has fetched both pages.
+  // A prefix or separately staged branch page is never a retry.
+  const size_t BytesLeft = 4096u - (EntryPC & 4095u);
+  const bool BoundaryRetry = MaxInstructions == 1 && CodeSize == 15 && CodeSize > BytesLeft &&
+                             EntryPC <= (1ULL << 47) - 15 && snapshot_allow_frame_boundary();
   FrameBinding = Arch == FEXCore::GuestArch::X86_64 && !Compat32 && !IsThumb &&
                  memory_snapshot() && Impl_->PreRAProbe == nullptr && LiveSpecGPRs.empty() &&
                  EntryPC == BasePC && EntryPC != 0 && EntryPC < (1ULL << 47) &&
-                 Code && CodeSize && CodeSize <= 4096ULL - (EntryPC & 4095ULL) &&
+                 Code && CodeSize && (CodeSize <= BytesLeft || BoundaryRetry) &&
                  snapshot_use_frame_entry_binding(EnableMultiblock);
 #endif
   const bool CacheActive = !EntryBinding && !FrameBinding && BlockCache.Enabled() && Code != nullptr && CodeSize > 0 && Impl_->PreRAProbe == nullptr;
@@ -2256,7 +2261,9 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   // a completed PostRA JIT result before issuing the frame-binding trailer.
   // Explain failed frame-relative offers separately from the sole opt-in
   // certificate. Do not infer safety from an exported module section.
-  snapshot_note_binding_outcome(!FrameBinding ? 1u :
+  const bool ExactBoundary = !BoundaryRetry ||
+      (Result.DecodedInstructions == 1 && Result.DecodedBytes > BytesLeft);
+  snapshot_note_binding_outcome(!FrameBinding ? 1u : !ExactBoundary ? 8u :
       CallSite.Instructions ? 2u :
       !Result.Telemetry.PostRA || !Result.Telemetry.PostTotalOps ||
           Result.Telemetry.ShortCircuitedBeforeRA ? 3u :
@@ -2265,7 +2272,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       Compilation.PrivateGlobalCount ? 4u :
       !Compilation.PcRelocs.empty() ? 5u :
       !Result.DecodedBytes || Result.DecodedBytes > CodeSize ? 6u : 7u);
-  if (FrameBinding && Result.Telemetry.PostRA && Result.Telemetry.PostTotalOps > 0u &&
+  if (FrameBinding && ExactBoundary && Result.Telemetry.PostRA && Result.Telemetry.PostTotalOps > 0u &&
       !Result.Telemetry.ShortCircuitedBeforeRA && !Result.WasmModuleBytes.empty() && !CallSite.Instructions &&
       Compilation.PcRelocDecline == FEXCore::CPU::WasmPcRelocDecline::None &&
       Compilation.PrivateGlobalCount == 0u && Compilation.PcRelocs.empty() &&
