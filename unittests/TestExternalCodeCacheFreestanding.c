@@ -206,10 +206,16 @@ int main(void) {
   assert(cache->mtrack_entries[cache->sparse_slots[0]].valid == 1u);
   fprintf(stderr, "MTrack cache test: single-page installed\n");
   assert(cache->stats.mtrack_reusable_installs == 1u);
-  assert(WafexExtCachePrepareBlockMTrackV1(cache, &mtrack, 0x600000ull,
-                                           0u) == 1);
-  assert(hooks.lookup_block(hooks.opaque, 0x600000ull, 1u, &h, &slot, &fn,
-                            &cnt, &wr) == WafexPersistentBlockReady);
+  int prepared_hit = WafexExtCachePrepareBlockMTrackV1(
+      cache, &mtrack, 0x600000ull, 0u);
+  fprintf(stderr, "MTrack cache test: lookup metadata prepared=%d\n",
+          prepared_hit);
+  int lookup_hit = hooks.lookup_block(
+      hooks.opaque, 0x600000ull, 1u, &h, &slot, &fn, &cnt, &wr);
+  fprintf(stderr, "MTrack cache test: lookup returned=%d active=%u\n",
+          lookup_hit, cache->active);
+  assert(prepared_hit == 1);
+  assert(lookup_hit == WafexPersistentBlockReady);
   fprintf(stderr, "MTrack cache test: single-page hit\n");
   assert(cnt == 1u && wr == 0u && cache->stats.mtrack_reusable_hits == 1u);
   mtrack.pages[0].content_gen += 1u;

@@ -1297,8 +1297,9 @@ static enum WafexStop dispatch(
                                     &force_bypass_next, &zero_progress_retries,
                                     &stop))
                                 break;
-                            retry_outer = 1u;
-                            break;
+                            // The stale snapshot must be fetched again. There
+                            // is no installed handle to retire at this point.
+                            continue;
                         }
                         if (valid != WAFEX_MTRACK_DISPATCH_GUARDED) {
                             mtrack_guarded = 0u;
