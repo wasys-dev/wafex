@@ -192,6 +192,7 @@ try {
   //     (both GPR HIT_CODE and SSE2 XMM_HIT_CODE with RA=0!).
   let preraCirExec = "skipped";
   let preraXmmExec = "skipped";
+  let preraAlignExec = "skipped";
   if (cirExecutePath) {
     const execWasmBytes = readFileSync(cirExecutePath);
     verifyPreRACirExecution(execWasmBytes, hit.coldIR, 0x402000n, HIT_CODE.length, 0x20, 3);
@@ -205,6 +206,42 @@ try {
     assert.equal(stat(STAT_TOTAL_DECODES), 1, "expected TotalFrontendDecodes == 1 on SSE2 XMM hit");
     verifyPreRACirExecution(execWasmBytes, xmmHit.coldIR, 0x402200n, XMM_HIT_CODE.length, 0x20, 5);
     preraXmmExec = "1";
+
+    // FEX emits WasmCheckAlignment only in the wasm64 frontend. Exercise
+    // the real Pre-RA compiler.wasm output, not the native host frontend.
+    const ex = new WebAssembly.Instance(new WebAssembly.Module(execWasmBytes), {}).exports;
+    assert.equal(typeof ex.cir_verify_vector_move, "function");
+    assert(ex.memory instanceof WebAssembly.Memory);
+    const moves = [
+      ["movaps-load",  "0f2807", 0],
+      ["movaps-store", "0f2907", 1],
+      ["movups-load",  "0f1007", 2],
+      ["movups-store", "0f1107", 3],
+    ];
+    assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, 1n), 1n);
+    for (const [index, [name, hex, mode]] of moves.entries()) {
+      const code = Buffer.from(hex, "hex");
+      const pc = 0x409000n + BigInt(index * 0x40);
+      compiler.preRAColdControl(CTRL_RESET, 0n);
+      const result = compiler.compile(pc, code, 1, 8192, {
+        coldTrial: true, coldProbe: true, coldReadOnly: (mode & 1) === 0,
+      });
+      assert(result.coldIR && !result.block, name + " Pre-RA declined: " +
+        result.rejectReason + "/" + result.rejectOpName);
+      assert.equal(result.coldIR.toString("ascii", 0, 4), "CIR3", name);
+      assert.equal(result.telemetry.decoded, 1, name);
+      assert.equal(compiler.getLastDecodedBytes(), code.length, name);
+      assert.equal(stat(STAT_PRERA_HITS), 1, name + " must use Pre-RA");
+      assert.equal(stat(STAT_TOTAL_RA_RUNS), 0, name + " must not run RA");
+      assert.equal(stat(STAT_TOTAL_DECODES), 1, name + " must decode once");
+      assert(result.coldIR.byteLength <= ex.cir_blob_capacity(), name);
+      new Uint8Array(ex.memory.buffer, ex.cir_blob_ptr(), result.coldIR.byteLength).set(result.coldIR);
+      const status = ex.cir_verify_vector_move(pc, result.coldIR.byteLength, code.length, mode);
+      assert.equal(status, 0, name + " CIR shape, access, or rollback check " + status);
+      console.log("PRERA_VECTOR_MOVE_EXECUTED", name, result.coldIR.byteLength);
+    }
+    assert.equal(compiler.preRAColdControl(CTRL_SET_FLAGS, 3n), 3n);
+    preraAlignExec = "1";
   }
 
   // 3. Opt-in Pre-RA Decline -> exact matching single-block JIT fallback reuse
@@ -530,7 +567,7 @@ try {
   console.log(`JIT_LINKED_BENCH blocks=${BENCH_ITERS} total_ms=${benchMs.toFixed(1)} avg_ms=${(benchMs / BENCH_ITERS).toFixed(3)}`);
 
   console.log(
-    `PASS [Z2_W488_PRERA_CIR_WASM_E2E] default_off=1 prera_hit_ra0=1 rmw_retry=1 fallback_zero_redecode=1 bit_exact_wasm=1 needpage_guard=1 common_frontend_mb_tc=1 open_block_reject=1 budget_32_to_64_bp=1 ro_budget_32_to_64=1 eligible_filter_no_evict=1 cutoff_32_reject=1 indirect_call_reject=1 indirect_jmp_32_to_64=1 ret_imm16_32_to_64=1 direct_call_reject=1 tamper_reject=1 invalidate=1 prera_cir_exec=${preraCirExec} prera_xmm_exec=${preraXmmExec}`
+    `PASS [Z2_W488_PRERA_CIR_WASM_E2E] default_off=1 prera_hit_ra0=1 rmw_retry=1 fallback_zero_redecode=1 bit_exact_wasm=1 needpage_guard=1 common_frontend_mb_tc=1 open_block_reject=1 budget_32_to_64_bp=1 ro_budget_32_to_64=1 eligible_filter_no_evict=1 cutoff_32_reject=1 indirect_call_reject=1 indirect_jmp_32_to_64=1 ret_imm16_32_to_64=1 direct_call_reject=1 tamper_reject=1 invalidate=1 prera_cir_exec=${preraCirExec} prera_xmm_exec=${preraXmmExec} prera_align_exec=${preraAlignExec}`
   );
 } finally {
   compiler.close();

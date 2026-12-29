@@ -120,6 +120,7 @@ struct SmallNodeMap {
   case FEXCore::IR::IROps::OP_LOADMEMTSO:
   case FEXCore::IR::IROps::OP_WASMLOADMEM:
   case FEXCore::IR::IROps::OP_WASMLOADMEMTSO:
+  case FEXCore::IR::IROps::OP_WASMCHECKALIGNMENT:
   case FEXCore::IR::IROps::OP_PUSH:
   case FEXCore::IR::IROps::OP_ALLOCATEGPR:
   case FEXCore::IR::IROps::OP_RMWHANDLE:
@@ -1424,6 +1425,36 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       }
       if (const char* E = EmitSelectImpl(CN, *W, Sel->Cond, Sel->TrueVal, Sel->FalseVal); E) {
         return Reject(Input.EntryRIP, E, "Select");
+      }
+      break;
+    }
+
+    case FEXCore::IR::IROps::OP_WASMCHECKALIGNMENT: {
+      const auto* P = IR.GetOp<FEXCore::IR::IROp_WasmCheckAlignment>(CN);
+      if (P->Addr.IsInvalid() || P->Addr.IsImmediate()) {
+        return Reject(Input.EntryRIP, "invalid_align_addr", "WasmCheckAlignment");
+      }
+      if (P->Alignment == 0u || (P->Alignment & (P->Alignment - 1u)) != 0u) {
+        return Reject(Input.EntryRIP, "invalid_align_check", "WasmCheckAlignment");
+      }
+      const auto* AddrOp = IR.GetOp<FEXCore::IR::IROp_Header>(P->Addr);
+      const auto W = AddrOp ? AluSizeToWidth(AddrOp->Size) : std::nullopt;
+      if (!W) return Reject(Input.EntryRIP, "unsupported_align_addr", "WasmCheckAlignment");
+      if (P->Alignment == 1u) break;
+
+      const uint64_t Mask = static_cast<uint64_t>(P->Alignment) - 1ULL;
+      if (const auto C = TryResolveConst(IR, P->Addr, Input.EntryRIP)) {
+        // Entry-relative literals are deliberately marked untracked by
+        // TryResolveConst: folding their check cannot authorize relocation.
+        if ((C->Value & Mask) == 0ULL) break;
+        return Reject(Input.EntryRIP, "misaligned_const_addr", "WasmCheckAlignment");
+      }
+      const auto Slot = ResolveSsaSlot(P->Addr);
+      if (!Slot) return Reject(Input.EntryRIP, "unsupported_align_addr", "WasmCheckAlignment");
+      // Preserve the check at its original IR position. CIR failure leaves
+      // the frame and pending stores uncommitted for the normal JIT retry.
+      if (const char* E = Emit(Cir3Op::CheckAlign, *W, 0u, *Slot, 0u, 0u, P->Alignment); E) {
+        return Reject(Input.EntryRIP, E, "WasmCheckAlignment");
       }
       break;
     }
