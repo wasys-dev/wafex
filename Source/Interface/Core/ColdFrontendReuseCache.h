@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <list>
+#include <vector>
+
+namespace Wafex::GuestIR {
+
+enum class FrontendRegionKind : uint8_t {
+  SingleBlockColdProbe = 0,
+  SingleBlockJIT = 1,
+  MultiBlockJIT = 2,
+};
+
+enum class ReuseRejectReason : uint8_t {
+  None = 0,
+  CacheMiss = 1,
+  SessionMismatch = 2,
+  ArchMismatch = 3,
+  MultiblockMismatch = 4,
+  BoundaryMismatch = 5,
+  OptionsMismatch = 6,
+  PageAuthMismatch = 7,
+  EpochMismatch = 8,
+  BytesMismatch = 9,
+};
+
+// Complete exact-match key for reusing a verified frontend decode/IR result
+// when a cold probe declines and immediately falls back to JIT.
+// All fields and GuestBytes are compared directly (never hash-only).
+struct ColdFrontendReuseKey {
+  uint8_t GuestArch {0};
+  uint64_t EntryPC {0};
+  uint64_t BasePC {0};
+
+  // Region boundaries (including optional second code page).
+  uint32_t RegionCodeSize {0};
+  uint32_t DecodedBytes {0};
+  bool HasPage2 {false};
+  uint64_t Page2Base {0};
+  uint32_t Page2Size {0};
+
+  // Exact guest code bytes verified byte-for-byte.
+  std::vector<uint8_t> GuestBytes {};
+
+  // Compile options affecting frontend decoding / IR semantics.
+  uint32_t MaxInstructions {0};
+  // Set true only after verifying Arch==X86_64 and all unkeyed frontend
+  // inputs (!IsThumb, no LiveSpecGPRs, !Compat32, !HasTrapFlag,
+  // !BLOCK_DEBUGGING, !SingleStepConfig, !GdbServer, !RFLAG_TF_RAW_LOC).
+  bool BudgetContextSafe {false};
+  uint64_t BudgetMemoryPages {0};
+  bool Compat32 {false};
+  bool EnableMultiblock {false};
+  // True ONLY when a single-block decode is provably closed with no
+  // in-region multi-block continuation (e.g. ends in ret/syscall/indirect
+  // jmp/out-of-region direct jmp with no in-region conditional target).
+  // Required to authorize cross-mode common-frontend reuse into MultiBlockJIT.
+  bool MultiblockClosed {false};
+  bool EnableTailChaining {false};
+  bool HoistFastMemHelpers {false};
+  bool ElideStraightlineBudgetCheck {false};
+  bool InlineExternalTLB {false};
+  bool ReadOnlyMemory {false};
+  bool TrapFlagOrSingleStep {false};
+  uint8_t AddressMode {0};
+  uint8_t DispatchMode {0};
+
+  // Explicit region role to prevent single-block/multi-block masquerading.
+  FrontendRegionKind RegionKind {FrontendRegionKind::SingleBlockColdProbe};
+
+  // Validity, page authorization, and frontend session binding.
+  uint64_t CodePageEpoch {0};
+  uint64_t PageAuthFlags {0};
+  uint64_t SessionId {0};
+};
+
+// Verified frontend result payload and exact boundary/exception metadata.
+struct ColdFrontendArtifact {
+  uint32_t DecodedInstructions {0};
+  uint32_t DecodedBytes {0};
+  uint64_t ExactExceptionBoundaryPC {0};
+  uint64_t PageAuthFlags {0};
+  bool HasTrailingPartialInsn {false};
+  bool WasPostRA {false};
+  bool MultiblockClosed {false};
+  // Nonzero (32) ONLY when the producer proved a complete, closed,
+  // non-truncated, terminal-exit single block strictly shorter than 32.
+  uint32_t ProducerMaxInstructions {0};
+  std::vector<uint8_t> Payload {};
+};
+
+struct ColdFrontendReuseStats {
+  uint64_t Hits {0};
+  uint64_t Misses {0};
+  uint64_t RejectMultiblock {0};
+  uint64_t RejectBytes {0};
+  uint64_t RejectOptions {0};
+  uint64_t RejectBoundary {0};
+  uint64_t RejectEpoch {0};
+  uint64_t RejectPageAuth {0};
+  uint64_t RejectSession {0};
+  uint64_t RejectArch {0};
+  uint64_t Evictions {0};
+  uint64_t Invalidations {0};
+};
+
+// Standalone bounded LRU cache for one-shot cold-probe-fallback-to-JIT
+// frontend result reuse. Strictly read-safe and fail-closed on any mismatch.
+//
+// Integration contract (for GuestIRCompiler wiring):
+//   1. After a cold probe completes frontend decode/IR and declines, call
+//      Store(Key, Artifact) with the exact GuestBytes, boundaries, options,
+//      CodePageEpoch, PageAuthFlags, SessionId, and RegionKind.
+//   2. On immediate JIT fallback, call Take(QueryKey, OutArtifact, OutReason).
+//      Take consumes the entry on hit so stale probe IR cannot linger.
+//   3. On SMC/munmap/mprotect/epoch bump/session teardown, call the matching
+//      Invalidate* method.
+class ColdFrontendReuseCache {
+public:
+  // Lazy std::list allocation (0 heap bytes until Store); 512 avoids
+  // self-eviction across Alpine boots (~380 filtered BudgetProof stores).
+  static constexpr size_t kDefaultMaxEntries = 512;
+
+  explicit ColdFrontendReuseCache(size_t MaxEntries = kDefaultMaxEntries) noexcept;
+
+  // Store a verified frontend artifact under Key. Replaces an existing entry
+  // with identical (EntryPC, BasePC, SessionId, RegionKind) or evicts LRU.
+  // Returns false if Capacity() == 0 or Key fails structural checks.
+  bool Store(const ColdFrontendReuseKey& Key, const ColdFrontendArtifact& Artifact);
+
+  // One-shot consume: returns true and moves Artifact into OutArtifact only on
+  // 100% exact match (preferring same SessionId). Erases the entry on hit.
+  // Leaves OutArtifact untouched on miss/reject and sets OutReason.
+  [[nodiscard]] bool Take(const ColdFrontendReuseKey& Key,
+                          ColdFrontendArtifact& OutArtifact,
+                          ReuseRejectReason& OutReason);
+
+  // Non-consuming exact-match check (does not mutate LRU order or stats).
+  [[nodiscard]] bool Peek(const ColdFrontendReuseKey& Key,
+                          ColdFrontendArtifact& OutArtifact,
+                          ReuseRejectReason& OutReason) const;
+
+  // Sound common-frontend one-shot consume for cold-probe-decline -> JIT
+  // fallback. Enforces ALL frontend dimensions (arch, PCs, region bounds,
+  // Page2, exact GuestBytes, MaxInstructions, Compat32,
+  // TrapFlagOrSingleStep, CodePageEpoch, PageAuthFlags, SessionId). Allows
+  // pure CIR-export / Wasm-backend options (ReadOnlyMemory on JIT fallback,
+  // EnableTailChaining, HoistFastMemHelpers, ElideStraightlineBudgetCheck,
+  // InlineExternalTLB, AddressMode, DispatchMode) to differ so callers lower
+  // with the QUERY's backend options. Probe-to-probe ReadOnlyMemory stays strict. Cross-mode
+  // SingleBlockColdProbe -> MultiBlockJIT requires Stored.MultiblockClosed.
+  [[nodiscard]] bool TakeCommonFrontend(const ColdFrontendReuseKey& Key,
+                                        ColdFrontendArtifact& OutArtifact,
+                                        ReuseRejectReason& OutReason);
+
+  // Non-consuming common-frontend compatibility check.
+  [[nodiscard]] bool PeekCommonFrontend(const ColdFrontendReuseKey& Key,
+                                        ColdFrontendArtifact& OutArtifact,
+                                        ReuseRejectReason& OutReason) const;
+
+  size_t InvalidateAll() noexcept;
+  size_t InvalidateByPC(uint64_t PC) noexcept;
+  size_t InvalidateByPageRange(uint64_t Base, uint64_t Size) noexcept;
+  size_t InvalidateBeforeEpoch(uint64_t MinEpoch) noexcept;
+  size_t InvalidateSession(uint64_t SessionId) noexcept;
+
+  // O(1) zero-hash PC filter (never false-negative; true may still miss/reject).
+  [[nodiscard]] bool HasEntryForGuestPC(uint64_t EntryPC) const noexcept;
+  [[nodiscard]] size_t Size() const noexcept { return Entries_.size(); }
+  [[nodiscard]] size_t Capacity() const noexcept { return MaxEntries_; }
+  [[nodiscard]] const ColdFrontendReuseStats& Stats() const noexcept { return Stats_; }
+  void ResetStats() noexcept { Stats_ = {}; }
+
+  // Pure helper validating single-block vs multi-block compatibility.
+  // Cross-mode SingleBlockColdProbe -> MultiBlockJIT requires StoredMultiblockClosed.
+  [[nodiscard]] static bool IsRegionKindCompatible(FrontendRegionKind StoredKind,
+                                                   bool StoredMultiblock,
+                                                   FrontendRegionKind QueryKind,
+                                                   bool QueryMultiblock,
+                                                   bool StoredMultiblockClosed = false) noexcept;
+  [[nodiscard]] static bool IsKeyWellFormed(const ColdFrontendReuseKey& Key) noexcept;
+  [[nodiscard]] static ReuseRejectReason ValidateMatch(const ColdFrontendReuseKey& Stored,
+                                                       const ColdFrontendReuseKey& Query,
+                                                       bool AllowCommonFrontend = false,
+                                                       const ColdFrontendArtifact* StoredArtifact = nullptr) noexcept;
+  [[nodiscard]] static bool RangesOverlap(uint64_t ABase, uint64_t ASize,
+                                          uint64_t BBase, uint64_t BSize) noexcept;
+  [[nodiscard]] static bool PointInRange(uint64_t Point, uint64_t Base, uint64_t Size) noexcept;
+  [[nodiscard]] static uint32_t GuestPCBloomBit(uint64_t EntryPC) noexcept {
+    const uint64_t H = EntryPC * 11400714819323198485ULL;
+    return static_cast<uint32_t>((H >> 53) & 2047U);
+  }
+
+private:
+  struct Entry {
+    ColdFrontendReuseKey Key;
+    ColdFrontendArtifact Artifact;
+  };
+
+  using EntryList = std::list<Entry>;
+  void RecordReject(ReuseRejectReason Reason) noexcept;
+  void SetPcBloomBit(uint64_t EntryPC) noexcept;
+  void RebuildPcBloom() noexcept;
+  EntryList::const_iterator FindBestCandidate(const ColdFrontendReuseKey& Query,
+                                              ReuseRejectReason& OutReason,
+                                              bool AllowCommonFrontend = false) const noexcept;
+
+  size_t MaxEntries_ {kDefaultMaxEntries};
+  uint64_t PcBloom_[32] {}; // 2048-bit PC bloom filter (keeps FP low at 512 entries).
+  EntryList Entries_ {};   // Front = MRU, Back = LRU
+  ColdFrontendReuseStats Stats_ {};
+};
+
+} // namespace Wafex::GuestIR
