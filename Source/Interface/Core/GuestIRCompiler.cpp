@@ -35,6 +35,15 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 #include "Interface/IR/WasmPasses.h"
 
 #include <cstddef>
+#include <ctime>
+namespace Z3Prof {
+inline uint64_t NowNs() noexcept {
+  struct timespec ts {};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return uint64_t(ts.tv_sec) * 1000000000ULL + uint64_t(ts.tv_nsec);
+}
+extern uint64_t t_map, t_dec, t_gen_ir, t_snap_lim, t_compile_ir;
+}
 #include <cstring>
 #include <optional>
 #include <sys/mman.h>
@@ -599,10 +608,13 @@ struct GuestIRCompiler::Impl {
     }
 
     if (Arch == FEXCore::GuestArch::X86_64) {
+      const uint64_t _z3_t0 = Z3Prof::NowNs();
       if (!EnsureMappedX86Region(Region.BasePC, Region.Code, Region.CodeSize, OutError)) {
         return false;
       }
       EnsureX86Gdt();
+      const uint64_t _z3_t1 = Z3Prof::NowNs();
+      Z3Prof::t_map += (_z3_t1 - _z3_t0);
       struct MultiblockGuard {
         FEXCore::Context::ContextImpl* Ctx {nullptr};
         bool Prev {false};
@@ -654,8 +666,12 @@ struct GuestIRCompiler::Impl {
         }
       } ModeGuard(CtxImpl, GDT[FEXCore::Core::CPUState::DEFAULT_USER_CS], Compat32);
       Thread->CurrentFrame->State.rip = Region.EntryPC;
+      const uint64_t _z3_td0 = Z3Prof::NowNs();
       Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, Region.EntryPC, Region.MaxInstructions);
+      const uint64_t _z3_tg0 = Z3Prof::NowNs();
+      Z3Prof::t_dec += (_z3_tg0 - _z3_td0);
       auto Generated = CtxImpl->GenerateIR(Thread, Region.EntryPC, false, Region.MaxInstructions);
+      Z3Prof::t_gen_ir += (Z3Prof::NowNs() - _z3_tg0);
 #if defined(WAFEX_SNAPSHOT_COMPILER)
       if (snapshot_has_branch_page_request()) {
         return false;
@@ -750,8 +766,10 @@ struct GuestIRCompiler::Impl {
         set_snapshot_decoded_end(*OutDecodedBytes);
       }
       if (memory_snapshot()) {
+        const uint64_t _z3_sl0 = Z3Prof::NowNs();
         const uint32_t Limit = SnapshotLimit(*Generated.IRView, OutDecodedInsns,
                                              EnableMultiblock && Arch == FEXCore::GuestArch::X86_64);
+        Z3Prof::t_snap_lim += (Z3Prof::NowNs() - _z3_sl0);
         if (!Limit || OutDecodedInsns > Region.MaxInstructions) {
           OutError = "Unsupported snapshot operand or instruction boundary";
           return false;
@@ -783,8 +801,10 @@ struct GuestIRCompiler::Impl {
         }
       }
 #endif
+      const uint64_t _z3_ci0 = Z3Prof::NowNs();
       OutCompilation = FEXCore::CPU::CompileWasm64IR(
           *Generated.IRView, Region.EntryPC, false, std::nullopt, BlockImports, FEXCore::IR::OpSize::i64Bit);
+      Z3Prof::t_compile_ir += (Z3Prof::NowNs() - _z3_ci0);
       return true;
     }
 
