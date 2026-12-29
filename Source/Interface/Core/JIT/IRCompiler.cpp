@@ -2551,18 +2551,23 @@ WasmCompiledInternalHelper BuildFastMemHelperWithSharedProbe(WasmFastMemKind Kin
 #endif
 
 const WasmCompiledInternalHelper& GetCachedFastMemHelper(WasmFastMemKind Kind, uint32_t FallbackLocalImport, bool Is32BitFlat, bool UseMem32Table32 = false, bool SinkSnapshotLocation = false) {
-  thread_local fextl::unordered_map<uint64_t, WasmCompiledInternalHelper> Cache;
+  thread_local fextl::vector<std::pair<uint64_t, WasmCompiledInternalHelper>> Cache;
   const uint64_t Key = (static_cast<uint64_t>(Kind) << 35) |
                        (static_cast<uint64_t>(SinkSnapshotLocation ? 1u : 0u) << 34) |
                        (static_cast<uint64_t>(UseMem32Table32 ? 1u : 0u) << 33) |
                        (static_cast<uint64_t>(Is32BitFlat ? 1u : 0u) << 32) |
                        static_cast<uint64_t>(FallbackLocalImport);
-  if (auto It = Cache.find(Key); It != Cache.end()) {
-    return It->second;
+  for (const auto& [K, H] : Cache) {
+    if (K == Key) {
+      return H;
+    }
   }
-  auto [It, Inserted] = Cache.emplace(Key, BuildFastMemHelper(Kind, FallbackLocalImport, Is32BitFlat, UseMem32Table32, SinkSnapshotLocation));
-  (void)Inserted;
-  return It->second;
+  auto Built = BuildFastMemHelper(Kind, FallbackLocalImport, Is32BitFlat, UseMem32Table32, SinkSnapshotLocation);
+  if (Cache.size() >= 128u) {
+    Cache.clear();
+  }
+  Cache.emplace_back(Key, std::move(Built));
+  return Cache.back().second;
 }
 
 WasmCompiledInternalHelper BuildInlineTlbProbeHelper(bool UseMem32Table32 = false) {
@@ -4698,6 +4703,72 @@ WasmCompiledInternalHelper BuildTailProbeHelper(uint32_t ResolveImport, bool Che
     std::move(Type),
     std::move(Body),
     Fn.TakeBranchHints()};
+}
+
+const WasmCompiledInternalHelper& GetCachedTailProbeHelper(uint32_t ResolveImport, bool CheckCsIdx,
+                                                           bool Pure64Bit, bool UseMem32Table32) {
+  const uint32_t Key = (ResolveImport << 3) |
+                       (CheckCsIdx ? 4u : 0u) |
+                       (Pure64Bit ? 2u : 0u) |
+                       (UseMem32Table32 ? 1u : 0u);
+  thread_local fextl::vector<std::pair<uint32_t, WasmCompiledInternalHelper>> Cache;
+  for (const auto& [K, H] : Cache) {
+    if (K == Key) {
+      return H;
+    }
+  }
+  auto Built = BuildTailProbeHelper(ResolveImport, CheckCsIdx, Pure64Bit, UseMem32Table32);
+  if (Cache.size() >= 32u) {
+    Cache.clear();
+  }
+  Cache.emplace_back(Key, std::move(Built));
+  return Cache.back().second;
+}
+
+const WasmCompiledInternalHelper& GetCachedColdRetHelper(uint32_t Load64FuncIdx, bool SinkSnapshotLocation,
+                                                         bool SnapshotMode, bool ExactInsnBudgetMode,
+                                                         std::optional<uint32_t> TailProbeFuncIdx,
+                                                         std::optional<uint32_t> ResolveTailImport,
+                                                         std::optional<uint32_t> TailBlockType,
+                                                         bool UseMem32Table32) {
+  struct ColdRetCacheKey {
+    uint32_t Load64FuncIdx;
+    uint32_t Flags;
+    std::optional<uint32_t> TailProbeFuncIdx;
+    std::optional<uint32_t> ResolveTailImport;
+    std::optional<uint32_t> TailBlockType;
+    bool operator==(const ColdRetCacheKey& O) const noexcept {
+      return Load64FuncIdx == O.Load64FuncIdx &&
+             Flags == O.Flags &&
+             TailProbeFuncIdx == O.TailProbeFuncIdx &&
+             ResolveTailImport == O.ResolveTailImport &&
+             TailBlockType == O.TailBlockType;
+    }
+  };
+  const ColdRetCacheKey Key {
+    Load64FuncIdx,
+    (SinkSnapshotLocation ? 1u : 0u) |
+        (SnapshotMode ? 2u : 0u) |
+        (ExactInsnBudgetMode ? 4u : 0u) |
+        (UseMem32Table32 ? 8u : 0u),
+    TailProbeFuncIdx,
+    ResolveTailImport,
+    TailBlockType,
+  };
+  thread_local fextl::vector<std::pair<ColdRetCacheKey, WasmCompiledInternalHelper>> Cache;
+  for (const auto& [K, H] : Cache) {
+    if (K == Key) {
+      return H;
+    }
+  }
+  auto Built = BuildColdRetHelper(Load64FuncIdx, SinkSnapshotLocation, SnapshotMode,
+                                  ExactInsnBudgetMode, TailProbeFuncIdx, ResolveTailImport,
+                                  TailBlockType, UseMem32Table32);
+  if (Cache.size() >= 64u) {
+    Cache.clear();
+  }
+  Cache.emplace_back(Key, std::move(Built));
+  return Cache.back().second;
 }
 
 // H1-w301: per-kind bitmask (bits 0..9 = Load8..Store128) for selective local
@@ -8904,16 +8975,25 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // Local zero is the frame parameter. Size the fixed part once, including
   // the last flag local. Spills are appended below in allocation order.
   using CodeEmitter::ValType;
-  fextl::vector<ValType> Locals(WasmDeferredCondBoolLocal + 1 - WasmGPRLocalBase, ValType::I64);
-  std::fill(Locals.begin() + (WasmFPRLocalBase - WasmGPRLocalBase),
-            Locals.begin() + (WasmMemFastAddrLocal - WasmGPRLocalBase), ValType::V128);
-  Locals[WasmMemFastVecLocal - WasmGPRLocalBase] = ValType::V128;
-  Locals[WasmNZCVLocal - WasmGPRLocalBase] = ValType::I32;
-  Locals[WasmMemFastPtr32Local - WasmGPRLocalBase] = ValType::I32;
-  Locals[WasmDeferredCondBoolLocal - WasmGPRLocalBase] = ValType::I32;
-  std::fill(Locals.begin() + (WasmExtVecLocalBase - WasmGPRLocalBase),
-            Locals.begin() + (WasmExtVecLocalBase + GuestExtVecCount - WasmGPRLocalBase), ValType::V128);
-  SpillLocalMap SpillLocals;
+  constexpr size_t kFixedLocalCount = WasmDeferredCondBoolLocal + 1 - WasmGPRLocalBase;
+  thread_local fextl::vector<ValType> Locals;
+  if (Locals.size() < kFixedLocalCount || Locals.capacity() > CompileScratch::kVecCapLimit) {
+    Locals.assign(kFixedLocalCount, ValType::I64);
+    std::fill(Locals.begin() + (WasmFPRLocalBase - WasmGPRLocalBase),
+              Locals.begin() + (WasmMemFastAddrLocal - WasmGPRLocalBase), ValType::V128);
+    Locals[WasmMemFastVecLocal - WasmGPRLocalBase] = ValType::V128;
+    Locals[WasmNZCVLocal - WasmGPRLocalBase] = ValType::I32;
+    Locals[WasmMemFastPtr32Local - WasmGPRLocalBase] = ValType::I32;
+    Locals[WasmDeferredCondBoolLocal - WasmGPRLocalBase] = ValType::I32;
+    std::fill(Locals.begin() + (WasmExtVecLocalBase - WasmGPRLocalBase),
+              Locals.begin() + (WasmExtVecLocalBase + GuestExtVecCount - WasmGPRLocalBase), ValType::V128);
+  } else {
+    Locals.resize(kFixedLocalCount);
+  }
+  thread_local SpillLocalMap SpillLocals;
+  if (!SpillLocals.empty()) {
+    SpillLocals.clear();
+  }
   uint32_t SHA256LocalBase = 0;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
   uint32_t RmwSavedFlagsBase = 0;
@@ -13431,7 +13511,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 
   auto& SelfReturnCallRelocs = Scratch.SelfReturnCallRelocs;
   SelfReturnCallRelocs.clear();
-  fextl::vector<size_t> ColdRetRelocs;
+  thread_local fextl::vector<size_t> ColdRetRelocs;
+  if (ColdRetRelocs.capacity() > CompileScratch::kVecCapLimit) {
+    fextl::vector<size_t>().swap(ColdRetRelocs);
+  }
+  ColdRetRelocs.clear();
   auto& TailProbeRelocs = Scratch.TailProbeRelocs;
   TailProbeRelocs.clear();
   WasmPrivateGlobalMICTracker PrivateGlobalMIC {};
@@ -13651,7 +13735,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     size_t B1LoadIdx = 0;
     size_t B2LoadIdx = 0;
   };
-  fextl::vector<std::optional<ZeroCallMruRoDiamondPlan>> MruRoDiamondPlans(Blocks.size());
+  thread_local fextl::vector<std::optional<ZeroCallMruRoDiamondPlan>> MruRoDiamondPlans;
+  if (MruRoDiamondPlans.capacity() > CompileScratch::kVecCapLimit) {
+    fextl::vector<std::optional<ZeroCallMruRoDiamondPlan>>().swap(MruRoDiamondPlans);
+  }
+  MruRoDiamondPlans.assign(Blocks.size(), std::nullopt);
   auto IsReadOnlyBlockIdempotent = [&](IR::Ref BlockNode, size_t LoadIdx) -> bool {
     size_t Idx = 0;
     bool LiveInOverflow = false;
@@ -13710,7 +13798,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     return true;
   };
 #endif
-  fextl::vector<std::optional<ZeroCallMruLoopPlan>> MruPlans(Blocks.size());
+  thread_local fextl::vector<std::optional<ZeroCallMruLoopPlan>> MruPlans;
+  if (MruPlans.capacity() > CompileScratch::kVecCapLimit) {
+    fextl::vector<std::optional<ZeroCallMruLoopPlan>>().swap(MruPlans);
+  }
+  MruPlans.assign(Blocks.size(), std::nullopt);
   if (UseBlockLabels && HasMruPageCache && HasHoistedPageCache &&
       !CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit &&
       !HasDeferredSyscallR11 && !SystemImports.DirectFlatGuestMemory &&
@@ -13934,24 +14026,36 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   bool MruB0SnapPendingCarryInvert = false;
   std::array<uint32_t, 64> MruB0SnapRegBaseLocals {};
   auto MruB0SnapReadAliases = Function.SaveLocalReadAliases();
-  fextl::vector<std::pair<IR::Ref, const IR::IROp_Header*>> MruB0SavedOps;
-  fextl::vector<uint8_t> MruB0SavedDeadFlagSkip;
-  fextl::vector<uint8_t> MruB1SavedDeadFlagSkip;
+  thread_local fextl::vector<std::pair<IR::Ref, const IR::IROp_Header*>> MruB0SavedOps;
+  thread_local fextl::vector<uint8_t> MruB0SavedDeadFlagSkip;
+  thread_local fextl::vector<uint8_t> MruB1SavedDeadFlagSkip;
+  MruB0SavedOps.clear();
+  MruB0SavedDeadFlagSkip.clear();
+  MruB1SavedDeadFlagSkip.clear();
 #ifdef WAFEX_ENABLE_RO_DIAMOND_MRU
   // C3-w163 / H2-w332 Gap 2: immutable pre-hot DeadFlagSkip snapshots for
   // diamond interior blocks H+1, H+2, H+3 (plus H2-w326 reset/restore contract).
   std::optional<ZeroCallMruRoDiamondPlan> ActiveMruRoDiamondPlan;
-  fextl::vector<uint8_t> MruDiamondB1SavedDeadFlagSkip;
-  fextl::vector<uint8_t> MruDiamondB2SavedDeadFlagSkip;
-  fextl::vector<uint8_t> MruDiamondB3SavedDeadFlagSkip;
+  thread_local fextl::vector<uint8_t> MruDiamondB1SavedDeadFlagSkip;
+  thread_local fextl::vector<uint8_t> MruDiamondB2SavedDeadFlagSkip;
+  thread_local fextl::vector<uint8_t> MruDiamondB3SavedDeadFlagSkip;
+  MruDiamondB1SavedDeadFlagSkip.clear();
+  MruDiamondB2SavedDeadFlagSkip.clear();
+  MruDiamondB3SavedDeadFlagSkip.clear();
 #endif
-  fextl::vector<uint8_t> MruB0SavedDeadFlagDowngrade;
+  thread_local fextl::vector<uint8_t> MruB0SavedDeadFlagDowngrade;
   std::optional<DeferredCondJumpTail> MruB0SavedDeferredCondTail;
-  std::vector<std::optional<Wasm64::LoweringContext::ColdLoadFlagReplayState>> MruB0SavedColdLoadFlagReplays;
-  std::vector<uint8_t> MruB0SavedColdEdgeReplayMasks;
-  fextl::vector<int8_t> MruB0SavedElideExtLoad;
-  fextl::vector<std::optional<Wasm64::LoweringContext::FusedNZCVSelectInfo>> MruB0SavedFusedNZCVSelects;
-  fextl::vector<uint32_t> MruB0SavedLiveAfterGpr;
+  thread_local std::vector<std::optional<Wasm64::LoweringContext::ColdLoadFlagReplayState>> MruB0SavedColdLoadFlagReplays;
+  thread_local std::vector<uint8_t> MruB0SavedColdEdgeReplayMasks;
+  thread_local fextl::vector<int8_t> MruB0SavedElideExtLoad;
+  thread_local fextl::vector<std::optional<Wasm64::LoweringContext::FusedNZCVSelectInfo>> MruB0SavedFusedNZCVSelects;
+  thread_local fextl::vector<uint32_t> MruB0SavedLiveAfterGpr;
+  MruB0SavedDeadFlagDowngrade.clear();
+  MruB0SavedColdLoadFlagReplays.clear();
+  MruB0SavedColdEdgeReplayMasks.clear();
+  MruB0SavedElideExtLoad.clear();
+  MruB0SavedFusedNZCVSelects.clear();
+  MruB0SavedLiveAfterGpr.clear();
   uint32_t ActiveMruLoadBlockIndex = UINT32_MAX;
   uint64_t MruB1StartGuestRIP = 0;
   bool MruB1StartPendingRIP = false;
@@ -14447,13 +14551,17 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
     std::optional<size_t> DeferredSyscallRipStoreIdx;
     auto& DeadFlagSkip = Scratch.DeadFlagSkip;
-    std::vector<std::optional<Wasm64::LoweringContext::ColdLoadFlagReplayState>> ColdLoadFlagReplays;
-    std::vector<uint8_t> ColdEdgeReplayMasks;
+    thread_local std::vector<std::optional<Wasm64::LoweringContext::ColdLoadFlagReplayState>> ColdLoadFlagReplays;
+    thread_local std::vector<uint8_t> ColdEdgeReplayMasks;
+    ColdLoadFlagReplays.clear();
+    ColdEdgeReplayMasks.clear();
     auto& DeadFlagDowngrade = Scratch.DeadFlagDowngrade;
     DeadFlagSkip.clear();
     DeadFlagDowngrade.clear();
-    fextl::vector<uint8_t> IsRmwPairedLoad;
-    fextl::vector<uint8_t> IsRmwPairedStore;
+    thread_local fextl::vector<uint8_t> IsRmwPairedLoad;
+    thread_local fextl::vector<uint8_t> IsRmwPairedStore;
+    IsRmwPairedLoad.clear();
+    IsRmwPairedStore.clear();
 #if defined(WAFEX_SNAPSHOT_COMPILER)
     // H1-w239b: Pre-scan each guest instruction in this block for split
     // multi-store sequences sharing a base address (256-bit VMOVDQU/VMOVUPS
@@ -15099,7 +15207,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
       }
 #endif
-      std::vector<uint8_t> IsColdReplayProducer(BlockOps.size(), 0);
+      thread_local std::vector<uint8_t> IsColdReplayProducer;
+      IsColdReplayProducer.assign(BlockOps.size(), 0);
       auto TryMatchColdLoadFlagReplay = [&](size_t LoadIdx) -> std::optional<Wasm64::LoweringContext::ColdLoadFlagReplayState> {
 #if defined(WAFEX_SNAPSHOT_COMPILER)
         if (!memory_snapshot() || isolated_rmw()) {
@@ -21102,7 +21211,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               "Wasm64 could not patch TailProbeHelper call at offset {}", PatchOffset);
     }
     const uint32_t ResolveImport = TailResolveImport;
-    InternalHelpers.push_back(BuildTailProbeHelper(
+    InternalHelpers.push_back(GetCachedTailProbeHelper(
       ResolveImport, WritesCsIdx, GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx,
       SystemImports.UseMem32Table32));
   }
@@ -21133,7 +21242,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     constexpr bool SinkLoc = false;
     constexpr bool SnapMode = false;
 #endif
-    InternalHelpers.push_back(BuildColdRetHelper(
+    InternalHelpers.push_back(GetCachedColdRetHelper(
       Load64FuncIdx, SinkLoc, SnapMode, ExactInsnBudgetMode,
       ColdTailProbeIdx, ColdResolveImport, SystemImports.TailBlockType,
       SystemImports.UseMem32Table32));
