@@ -297,6 +297,22 @@ bool snapshot_is_rep_cmps_scas_at(uint64_t rip) {
 }
 
 static bool report_operations = true;
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+// Keep internal offsets available to lowering. Only the fresh reference
+// compilation may send telemetry to the host for a verification request.
+void snapshot_verify_candidate(bool enabled) {
+  static bool previous_markers, previous_operations;
+  if (enabled) {
+    previous_markers = report_markers;
+    previous_operations = report_operations;
+    report_markers = false;
+    report_operations = false;
+  } else {
+    report_markers = previous_markers;
+    report_operations = previous_operations;
+  }
+}
+#endif
 extern "C" __attribute__((import_module("pilot"), import_name("operation")))
 void record_operation(const char*, size_t);
 bool report_snapshot_operations() { return report_operations; }

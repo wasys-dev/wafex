@@ -3366,7 +3366,8 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
     CapturedIRListSnapshot& OutRebound,
     ColdFrontendSnapshotMeta& OutMeta,
     ReuseRejectReason& OutReason,
-    const FrontendPCRebindPolicy* PolicyPtr) {
+    const FrontendPCRebindPolicy* PolicyPtr,
+    uint64_t* OutSourceEntryPC) {
   const bool DoAudit = EnableRebindAudit_;
   const auto TLook0 = DoAudit ? std::chrono::steady_clock::now()
                               : std::chrono::steady_clock::time_point {};
@@ -3501,6 +3502,8 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
       ++SessionStats_.DiffPCRejects;
       return false;
     }
+    // This is the same stored PC passed to RebindSlotToPCInto above.
+    if (OutSourceEntryPC) *OutSourceEntryPC = N.Data.Key.EntryPC;
     const auto TPost0 = DoAudit ? std::chrono::steady_clock::now()
                                 : std::chrono::steady_clock::time_point {};
     OutMeta.DecodedInstructions = OutRebound.DecodedInstructions;

@@ -314,7 +314,9 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
                     r_objects.append(obj)
                 else:
                     r_objects[r_objects.index(str(output / Path(obj).name))] = obj
-            rlink = [*link, "-Wl,--export-if-defined=WafexFrontendReuseControl"]
+            # Keep function names in the isolated trial for browser trap attribution.
+            rlink = [opt.replace("--strip-all", "--strip-debug") for opt in link]
+            rlink.append("-Wl,--export-if-defined=WafexFrontendReuseControl")
             subprocess.run([*rlink, *r_objects, *libs, "-o", str(rdest)], cwd=root, check=True)
     # Pure-Python post-link strip of unused exports and name section (H1 W214/W235).
     # Needed because Nix clang wrapper can re-inject --export-dynamic after

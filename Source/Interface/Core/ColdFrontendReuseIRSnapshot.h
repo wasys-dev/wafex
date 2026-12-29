@@ -525,12 +525,14 @@ public:
   // uses a 4096-bit Prefix4Bloom_ + Prefix4Index_ (and 256-bit first-byte mask
   // for <4-byte entries) for zero-alloc fast miss, enforces strict 4 KiB
   // page-boundary crossing soundness, and verifies full guest bytes verbatim.
+  // OutSourceEntryPC receives the stored entry PC only on a successful match.
   [[nodiscard]] bool TryReuseByContentBlindDifferentPCView(
       const ColdFrontendReuseKeyView& QueryKey,
       CapturedIRListSnapshot& OutRebound,
       ColdFrontendSnapshotMeta& OutMeta,
       ReuseRejectReason& OutReason,
-      const FrontendPCRebindPolicy* Policy = nullptr);
+      const FrontendPCRebindPolicy* Policy = nullptr,
+      uint64_t* OutSourceEntryPC = nullptr);
   // 100% fail-closed speculative BranchPage2 prefetch hint (Z3 W464):
   // returns true ONLY when QueryKey.HasPage2==false and QueryKey matches an
   // active cached HasPage2==true entry's exact P1 bytes, OptionKey, P1 auth,

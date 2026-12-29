@@ -130,6 +130,7 @@ struct SnapshotReuseState {
   uint64_t Imported {0}, ImportFailed {0};
   uint64_t VerifyP2Aborts {0}, Status5Aborts {0};
   uint64_t P1Hits {0}, P2Hits {0}, P2Recorded {0}, P2PeekHits {0};
+  uint64_t DifferentPCHits {0}, SamePCHits {0};
   uint64_t DiagRejCounts[32] {};
 };
 static SnapshotReuseState g_snap_reuse;
@@ -254,6 +255,8 @@ uint64_t snapshot_reuse_stat(uint32_t Idx) {
   case 19U: return g_snap_reuse.P2Hits;
   case 20U: return g_snap_reuse.P2Recorded;
   case 21U: return g_snap_reuse.P2PeekHits;
+  case 22U: return g_snap_reuse.DifferentPCHits;
+  case 23U: return g_snap_reuse.SamePCHits;
   default: return 0ULL;
   }
 }
@@ -1101,6 +1104,7 @@ struct GuestIRCompiler::Impl {
           if (OutDecodedBytes) {
             *OutDecodedBytes = 0u; // Exact span is not re-derived on reuse.
           }
+          if (g_snap_reuse.Verify) snapshot_verify_candidate(true);
           if (OutTelemetry) {
             CollectIRTelemetry(ReusedView, *OutTelemetry, true, OutDecodedInsns, true);
           }
@@ -1175,9 +1179,12 @@ struct GuestIRCompiler::Impl {
         ColdFrontendSnapshotMeta SnapMeta {};
         ReuseRejectReason SnapReason = ReuseRejectReason::CacheMiss;
         const FrontendPCRebindPolicy SnapPol {true, true, g_snap_reuse.AllowSyscall};
+        uint64_t SourceEntryPC = 0ULL;
         if (g_snap_reuse.Session->TryReuseByContentBlindDifferentPCView(
-                SnapReuseKQ, g_snap_reuse.Scratch, SnapMeta, SnapReason, &SnapPol)) {
+                SnapReuseKQ, g_snap_reuse.Scratch, SnapMeta, SnapReason, &SnapPol, &SourceEntryPC)) {
           ++g_snap_reuse.Hits;
+          if (SourceEntryPC != Region.EntryPC) ++g_snap_reuse.DifferentPCHits;
+          else ++g_snap_reuse.SamePCHits;
           if (SnapHasP2) {
             ++g_snap_reuse.P2Hits;
             if (SnapMeta.VerifiedPage2SpanBytes > 0U) {
@@ -1213,6 +1220,7 @@ struct GuestIRCompiler::Impl {
             g_snap_reuse.LastHit = true;
             return true;
           }
+          snapshot_verify_candidate(false);
           SnapReuseVerifyBody = OutCompilation.FunctionBody;
           SnapReuseVerifyPending = true;
           reset_snapshot_markers();
