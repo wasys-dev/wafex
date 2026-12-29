@@ -340,6 +340,7 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
                         "-ffreestanding", "-DWAFEX_EXTERNAL_FREESTANDING=1", *cache_defines,
                         "-Wall", "-Wextra", "-Werror",
                         "-I" + str(runtime), "-I" + str(dispatch),
+                        "-I" + str(source.parent / "include"),
                         "-c", str(runtime / "ExternalCodeCacheFreestanding.c"),
                         "-o", str(output / "codecache.o")], check=True)
         shutil.copyfile(runtime / "ExternalCodeCacheFreestanding.h",
@@ -349,11 +350,17 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
                         "-ffreestanding", "-DWAFEX_EXTERNAL_FREESTANDING=1", *cache_defines,
                         "-Wall", "-Wextra", "-Werror",
                         "-I" + str(source), "-I" + str(runtime), "-I" + str(dispatch),
+                        "-I" + str(source.parent / "include"),
                         "-c", str(runtime / "ExternalCodeCacheAdapter.c"),
                         "-o", str(output / "codecache_adapter.o")], check=True)
         for hdr in ("ExternalCodeCacheAdapter.h", "ExternalGuestIsa.h"):
             if (runtime / hdr).exists():
                 shutil.copyfile(runtime / hdr, output / hdr)
+    abi_header = source.parent / "include/wafex/WafexExternalMMMTrack.h"
+    if abi_header.exists():
+        abi_output = output / "wafex"
+        abi_output.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(abi_header, abi_output / abi_header.name)
     codecache_objects = []
     if include_external_codecache:
         if memory_provider != "external":
