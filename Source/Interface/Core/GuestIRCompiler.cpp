@@ -718,7 +718,17 @@ struct GuestIRCompiler::Impl {
       PreRACap.Invoked = false;
       PreRACap.SawPostRA = true;
       PreRACap.Result = {};
-      if (snapshot_cold_destination() && !Compat32 && !EnableMultiblock &&
+      const bool ColdAllowMultiblock = !snapshot_cold_probe_active();
+      uint64_t ColdP2Base = 0;
+      size_t ColdP2Size = 0;
+      const bool ColdHasPage2 =
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+          snapshot_branch_page_allowed() && snapshot_get_page2(&ColdP2Base, &ColdP2Size);
+#else
+          false;
+#endif
+      if (snapshot_cold_destination() && !Compat32 &&
+          (!EnableMultiblock || ColdAllowMultiblock) && !ColdHasPage2 &&
           Region.EntryPC == Region.BasePC &&
           Region.CodeSize <= 4096 - (Region.EntryPC & 4095)) {
         PreRACap.Input = {};
@@ -853,7 +863,8 @@ struct GuestIRCompiler::Impl {
       bool MarkedColdDecline = false;
       if (auto* Dest = snapshot_cold_destination();
           Dest && OutDecodedBytes && *OutDecodedBytes && *OutDecodedBytes <= Region.CodeSize &&
-          !Compat32 && !EnableMultiblock && Region.EntryPC == Region.BasePC &&
+          !Compat32 && (!EnableMultiblock || !snapshot_cold_probe_active()) &&
+          Region.EntryPC == Region.BasePC &&
           *OutDecodedBytes <= 256 && Region.CodeSize <= 4096 - (Region.EntryPC & 4095)) {
         Wafex::ColdIR::ColdIR2BExportInput Input {};
         Input.EntryRIP = Region.EntryPC;

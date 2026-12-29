@@ -413,7 +413,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   const unsigned mode = WafexSnapshotUnpackDispatchMode(r.dispatch);
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
   if (cold_destination && (mode != 2 || isa != WafexGuestIsaX86_64 || compat32 ||
-      multiblock || tail_chaining || want_branch_page || page2_staged)) return 2;
+      (cold_probe_active && (multiblock || tail_chaining || want_branch_page || page2_staged)))) return 2;
 #endif
   if ((isa != WafexGuestIsaX86_64 && isa != WafexGuestIsaArm64) ||
       mode > 2 || (compiler && dispatch != mode)) return 2;
@@ -499,7 +499,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
   if (cold_destination && !cold_destination->empty()) {
     if (!out.Success || !out.WasmModuleBytes.empty() || !t.PostRA || !t.PostTotalOps ||
-        !out.DecodedInstructions || markers != out.DecodedInstructions ||
+        !out.DecodedInstructions || (!multiblock && markers != out.DecodedInstructions) ||
         out.DecodedInstructions > r.count || !out.DecodedBytes || out.DecodedBytes > r.length || missing_reads) return 3;
     last_decoded_bytes = out.DecodedBytes;
     send_result(cold_destination->data(), cold_destination->size(), out.DecodedInstructions,
