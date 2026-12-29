@@ -470,6 +470,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   bool CallOnlyTrackedEntry = false;
   uint8_t HeaderRelocations = 0;
   uint8_t CallRelocations = 0;
+  bool IndirectCallRelocation = false;
   // Only call this variant where the exact, unmodified literal is emitted
   // into a separately tracked CIR3 Const. All other resolutions fail closed.
   const auto TryResolveTrackedConst = [&BodyUsesEntry](const FEXCore::IR::IRListView& View,
@@ -3464,7 +3465,8 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         return Reject(Input.EntryRIP, "patchable_exit_unsupported", "ExitFunction");
       }
 
-      if (PendingStoreRipSlot && E->Hint != FEXCore::IR::BranchHint::None) {
+      if (PendingStoreRipSlot && E->Hint != FEXCore::IR::BranchHint::None &&
+          E->Hint != FEXCore::IR::BranchHint::Call) {
         return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
       }
 
@@ -3473,7 +3475,128 @@ ColdIR2BExportResult ExportPreRAToCIR3(
           return Reject(Input.EntryRIP, "memory_write_unavailable", "ExitFunction");
         }
         const auto Target = TryResolveTrackedConst(IR, E->NewRIP, Input.EntryRIP);
-        if (!Target || !IsCanonicalRIP(Target->Value) || !LastPush || !LastPush->IsCallRetAddr ||
+        if (!Target) {
+          // CIR3 has no dynamic CALL terminator. Keep the verified push in the
+          // record stream and use IndirectJmp only after proving its target,
+          // stack update and return literal. The executor checks the target
+          // before committing the shadow store or register changes.
+          const auto Slot = ResolveSsaSlot(E->NewRIP);
+          if (!Slot || !IsIndirectTargetSlot(*Slot) ||
+              IR.GetOp<FEXCore::IR::IROp_Header>(E->NewRIP)->Size != FEXCore::IR::OpSize::i64Bit ||
+              !LastPush || !LastPush->IsCallRetAddr || LastPush->ValIsRsp ||
+              !LastPush->FullWidthReturnEntry || !IsCanonicalRIP(LastPush->RetAddr) ||
+              !Input.GuestCodeBytes || LastPush->RetAddr < Input.EntryRIP ||
+              LastPush->RetAddr - Input.EntryRIP != Input.GuestCodeBytes ||
+              TotalStores != 1u || !LastPush->RspCopyRecIdx ||
+              LastPush->StoreRecIdx >= Records.size() || LastPush->SubRecIdx >= Records.size() ||
+              *LastPush->RspCopyRecIdx >= Records.size() || PendingStoreRip ||
+              (PendingStoreRipSlot && *PendingStoreRipSlot != *Slot)) {
+            return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
+          }
+          const auto& Push = *LastPush;
+          if (!E->CallReturnAddress.IsInvalid()) {
+            const auto Ret = TryResolveTrackedConst(IR, E->CallReturnAddress, Input.EntryRIP);
+            if (!Ret || Ret->Value != Push.RetAddr || !Ret->IsEntrypointOffset || !Ret->FullWidthEntry) {
+              return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
+            }
+          }
+          const size_t StoreIdx = Push.StoreRecIdx;
+          const size_t SubIdx = Push.SubRecIdx;
+          const size_t RspIdx = *Push.RspCopyRecIdx;
+          const size_t First = std::min(StoreIdx, std::min(SubIdx, RspIdx));
+          const auto& Store = Records[StoreIdx];
+          const auto& Sub = Records[SubIdx];
+          const auto& Rsp = Records[RspIdx];
+          const bool StoreAtNew = Store.Src == Push.PushDstSlot && Store.FlagsMode == 0u && Store.Imm == 0u;
+          const bool StoreAtOld = Store.Src == Push.AddrSlot &&
+              Store.FlagsMode == kCir3FlagImmMode && Store.Imm == static_cast<uint64_t>(-8LL);
+          if (Store.Op != static_cast<uint8_t>(Cir3Op::Store) || Store.Width != 8u ||
+              (!StoreAtNew && !StoreAtOld) || (StoreAtNew && SubIdx >= StoreIdx) ||
+              Sub.Op != static_cast<uint8_t>(Cir3Op::Sub) || Sub.Width != 8u ||
+              Sub.Dst != Push.PushDstSlot || Sub.Src != Push.AddrSlot ||
+              Sub.FlagsMode != kCir3FlagImmMode || Sub.Imm != 8u ||
+              Rsp.Op != static_cast<uint8_t>(Cir3Op::Copy) || Rsp.Width != 8u ||
+              Rsp.Dst != kGuestRspSlot || Rsp.Src != Push.PushDstSlot ||
+              Rsp.FlagsMode != 0u || SubIdx >= RspIdx || Store.Src2 < kCir3TempSlotBase) {
+            return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
+          }
+          // After the push begins, only its exact store/RSP update and
+          // effect-free scalar copies or constants may occur. In particular,
+          // no load can be replayed after the return address is staged.
+          for (size_t I = First; I < Records.size(); ++I) {
+            if (I == StoreIdx || I == SubIdx || I == RspIdx) continue;
+            const auto& R = Records[I];
+            const auto Op = static_cast<Cir3Op>(R.Op);
+            if (R.Width != 8u || R.Dst < kCir3TempSlotBase ||
+                (R.FlagsMode != 0u && R.FlagsMode != kCir3FlagImmMode) ||
+                (Op != Cir3Op::Copy && Op != Cir3Op::Const)) {
+              return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
+            }
+          }
+          // Trace copies backwards to the actual capture. A register read
+          // after the push/RSP write is never proof of the old target. A
+          // memory target must be the one already checked load, not a reload.
+          const bool MemoryTarget = IsIndirectMemSlot(*Slot);
+          auto TraceCapture = [&](uint8_t Value, size_t Before, bool StackValue,
+                                  bool Memory) noexcept -> std::optional<size_t> {
+            while (Before && Value >= kCir3TempSlotBase) {
+              const size_t I = --Before;
+              const auto& R = Records[I];
+              if (R.Dst != Value) continue;
+              if (R.Width != 8u) return std::nullopt;
+              if (R.Op == static_cast<uint8_t>(Cir3Op::Copy) && R.FlagsMode == 0u) {
+                if (R.Src < kGuestGPRCount) {
+                  if (I >= First || Memory || (StackValue && R.Src != kGuestRspSlot)) return std::nullopt;
+                  return I;
+                }
+                Value = R.Src;
+                continue;
+              }
+              if (Memory && IndirectMemLoadRecord && I == *IndirectMemLoadRecord &&
+                  I < First && R.Op == static_cast<uint8_t>(Cir3Op::Load)) return I;
+              return std::nullopt;
+            }
+            return std::nullopt;
+          };
+          const auto TargetCapture = TraceCapture(*Slot, Records.size(), false, MemoryTarget);
+          const auto StackCapture = TraceCapture(Push.AddrSlot, SubIdx, true, false);
+          if (!TargetCapture || !StackCapture) {
+            return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
+          }
+          for (size_t I = *StackCapture + 1u; I < RspIdx; ++I) {
+            if (Records[I].Dst == kGuestRspSlot) {
+              return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
+            }
+          }
+          // The pushed value must be the exact full-width, relocatable
+          // next-PC literal, not merely a matching integer in a temp.
+          uint8_t ReturnSlot = Store.Src2;
+          bool ReturnProven = false;
+          for (size_t I = StoreIdx; I > 0u && ReturnSlot >= kCir3TempSlotBase;) {
+            const size_t At = --I;
+            const auto& R = Records[At];
+            if (R.Dst != ReturnSlot) continue;
+            if (R.Width != 8u) break;
+            if (R.Op == static_cast<uint8_t>(Cir3Op::Copy) && R.FlagsMode == 0u) {
+              ReturnSlot = R.Src;
+              continue;
+            }
+            ReturnProven = R.Op == static_cast<uint8_t>(Cir3Op::Const) &&
+                R.FlagsMode == kCir3FlagImmMode && R.Imm == Push.RetAddr && RelocatableRecords[At];
+            break;
+          }
+          if (!ReturnProven) return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
+          PendingStoreRipSlot.reset();
+          HeaderRelocations = 1u;
+          IndirectCallRelocation = true;
+          TermKind = static_cast<uint8_t>(Cir3TermKind::IndirectJmp);
+          CondKind = *Slot;
+          FallthroughRIP = 0u;
+          TakenRIP = 0u;
+          SawTerm = true;
+          break;
+        }
+        if (PendingStoreRipSlot || !IsCanonicalRIP(Target->Value) || !LastPush || !LastPush->IsCallRetAddr ||
             LastPush->ValIsRsp || !IsCanonicalRIP(LastPush->RetAddr) ||
             TotalStores == 0u || TotalStores > kCir3MaxStores ||
             LastPush->StoreRecIdx >= Records.size() || LastPush->SubRecIdx >= Records.size()) {
@@ -3709,7 +3832,8 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   // 64-bit entry literals marked at their emission sites may be patched. The
   // records may have moved or been removed by stack/return folding above.
   const uint8_t ExpandedRelocations = HeaderRelocations ? HeaderRelocations : CallRelocations;
-  if (ExpandedRelocations && !BodyUsesUntrackedEntry && (!CallOnlyTrackedEntry || CallRelocations)) {
+  if (ExpandedRelocations && !BodyUsesUntrackedEntry &&
+      (!CallOnlyTrackedEntry || CallRelocations || IndirectCallRelocation)) {
     bool Valid = true;
     for (size_t I = 0u; I < RecCount; ++I) {
       if (!RelocatableRecords[I]) continue;

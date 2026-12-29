@@ -48,6 +48,9 @@ struct MemState {
   uint32_t ReadCalls {0};
   uint64_t LastReadAddr {0};
   uint8_t LastReadWidth {0};
+  bool AllowWrite {false};
+  bool AllowCommit {true};
+  uint32_t ProbeCalls {0}, WriteCalls {0};
 };
 
 int MemRead(void* Ctx, uint64_t Addr, uint8_t Width, uint64_t* OutVal) {
@@ -58,14 +61,30 @@ int MemRead(void* Ctx, uint64_t Addr, uint8_t Width, uint64_t* OutVal) {
   M->LastReadWidth = Width;
   if (!M->AllowRead || Addr < M->Base) return -1;
   const uint64_t Off = Addr - M->Base;
-  if (Off + Width > M->Data.size()) return -1;
+  if (Off > M->Data.size() || Width > M->Data.size() - Off) return -1;
   uint64_t V = 0;
   std::memcpy(&V, M->Data.data() + Off, Width);
   *OutVal = V;
   return 0;
 }
-int MemProbeWrite(void*, uint64_t, uint8_t) { return -1; }
-int MemWrite(void*, uint64_t, uint8_t, uint64_t) { return -1; }
+int MemProbeWrite(void* Ctx, uint64_t Addr, uint8_t Width) {
+  auto* M = static_cast<MemState*>(Ctx);
+  if (!M) return -1;
+  ++M->ProbeCalls;
+  if (!M->AllowWrite || Addr < M->Base) return -1;
+  const uint64_t Off = Addr - M->Base;
+  return Off <= M->Data.size() && Width <= M->Data.size() - Off ? 0 : -1;
+}
+int MemWrite(void* Ctx, uint64_t Addr, uint8_t Width, uint64_t Value) {
+  auto* M = static_cast<MemState*>(Ctx);
+  if (!M) return -1;
+  ++M->WriteCalls;
+  if (!M->AllowWrite || !M->AllowCommit || Addr < M->Base) return -1;
+  const uint64_t Off = Addr - M->Base;
+  if (Off > M->Data.size() || Width > M->Data.size() - Off) return -1;
+  std::memcpy(M->Data.data() + Off, &Value, Width);
+  return 0;
+}
 
 WafexColdIR2BResult ExecCir3(const std::vector<uint8_t>& Bytes,
                              uint64_t EntryRIP,
@@ -226,6 +245,10 @@ int main() {
   static constexpr uint8_t kIndJmpDisp[]  = {0xffu, 0x67u, 0x08u};
   static constexpr uint8_t kIndJmpRip[]   = {0xffu, 0x25u, 0x00u, 0x00u, 0x00u, 0x00u};
   static constexpr uint8_t kIndCall[]     = {0xffu, 0xd0u};
+  static constexpr uint8_t kIndCallRsp[]  = {0xffu, 0xd4u};
+  static constexpr uint8_t kIndCallMem[]  = {0xffu, 0x57u, 0x08u};
+  static constexpr uint8_t kIndCallAlias[]= {0xffu, 0x54u, 0x24u, 0xf8u};
+  static constexpr uint8_t kIndCallRip[]  = {0xffu, 0x15u, 0x00u, 0x00u, 0x00u, 0x00u};
 
   GuestIRCompiler Compiler;
   PostRAOracle Oracle;
@@ -382,6 +405,101 @@ int main() {
     CHECK(Mem.ReadCalls == 0u);
   }
 
+  // The Post-RA CIR exporter does not support indirect CALL. Check the
+  // architectural effects directly, including a target aliased with the
+  // pushed return slot, faults and a rebased return literal.
+  enum class CallTarget { Rax, Rsp, Memory, StackAlias };
+  auto RunCall = [&](const uint8_t* Code, size_t Len, uint64_t PC, CallTarget Kind) {
+    Compiler.SetPreRACir3Mode({true, false, false, false});
+    const auto Res = Compiler.CompileRegion(FEXCore::GuestArch::X86_64, Code, Len, PC, PC, 16u);
+    if (!Res.Success || !Res.ShortCircuitedBeforeRA) {
+      std::fprintf(stderr, "INDIRECT CALL DECLINED pc=%llx reason=%s/%s\n",
+                   (unsigned long long)PC, Res.PreRARejectReason.c_str(), Res.PreRARejectOpName.c_str());
+      std::exit(1);
+    }
+    CHECK(Res.Telemetry.PreRAHookAccepted && Res.Telemetry.RARunCount == 0u);
+    CHECK(Res.PreRAPayloadBytes.size() >= Wafex::ColdIR::kCir3HeaderBytes);
+    CHECK(Res.PreRAPayloadBytes[32] == static_cast<uint8_t>(Wafex::ColdIR::Cir3TermKind::IndirectJmp));
+    CHECK(Res.Telemetry.ColdExpandedHeaderRelocations == 1u);
+    CHECK(Res.Telemetry.ColdBodyRelocations.Count >= 1u);
+    const bool HasMemoryTarget = Kind == CallTarget::Memory || Kind == CallTarget::StackAlias;
+    constexpr uint64_t Base = 0x60000000ULL;
+    constexpr uint64_t Target = 0x123456789abcULL;
+    constexpr uint64_t BadTarget = 0x0000800000000000ULL;
+    std::array<uint64_t, 16> In{}, Out{};
+    In[4] = Base + 64u;
+    In[0] = Target;
+    In[7] = Base + 8u;
+    const uint64_t TargetAddr = Kind == CallTarget::StackAlias ? In[4] - 8u : In[7] + 8u;
+    const uint64_t ActualTarget = Kind == CallTarget::Rsp ? In[4] : Target;
+    for (unsigned Case = 0u; Case < (HasMemoryTarget ? 5u : 4u); ++Case) {
+      // RSP itself is a valid stack address; its noncanonical case would
+      // instead test a bad stack address. Other targets can vary separately.
+      if (Case == 1u && Kind == CallTarget::Rsp) continue;
+      MemState Mem {Base, std::vector<uint8_t>(96u, 0x5au), true};
+      Mem.AllowWrite = Case != 2u;
+      Mem.AllowCommit = Case != 3u;
+      Mem.AllowRead = Case != 4u;
+      auto Regs = In;
+      if (Case == 1u) Regs[0] = BadTarget;
+      const uint64_t StoredTarget = Case == 1u ? BadTarget : Target;
+      if (HasMemoryTarget) std::memcpy(Mem.Data.data() + (TargetAddr - Base), &StoredTarget, 8u);
+      const auto Before = Mem.Data;
+      int Rc = -1;
+      const auto Exec = ExecCir3(Res.PreRAPayloadBytes, PC, Regs, &Mem, &Rc, Out);
+      const uint32_t Expected = Case == 1u ? WAFEX_CIR3_ERR_BAD_RET_RIP :
+          Case == 2u ? WAFEX_CIR3_ERR_MEM_PROBE_FAULT :
+          Case == 3u ? WAFEX_CIR3_ERR_MEM_WRITE_FAULT :
+          Case == 4u ? WAFEX_CIR3_ERR_MEM_READ_FAULT : WAFEX_CIR3_OK;
+      CHECK(Exec.status == Expected && !!Rc == (Expected == WAFEX_CIR3_OK));
+      CHECK(Mem.ReadCalls == (HasMemoryTarget ? 1u : 0u));
+      if (HasMemoryTarget) CHECK(Mem.LastReadAddr == TargetAddr && Mem.LastReadWidth == 8u);
+      if (Expected == WAFEX_CIR3_OK) {
+        auto ExpectedRegs = Regs;
+        ExpectedRegs[4] -= 8u;
+        CHECK(Out == ExpectedRegs && Exec.next_rip == ActualTarget && Exec.taken == 1u &&
+              Exec.completed_insns == 1u && Exec.committed_store == 1u);
+        auto ExpectedMem = Before;
+        const uint64_t Ret = PC + Len;
+        std::memcpy(ExpectedMem.data() + 56u, &Ret, 8u);
+        CHECK(Mem.Data == ExpectedMem && Mem.ProbeCalls == 1u && Mem.WriteCalls == 1u);
+      } else {
+        CHECK(Out == Regs && Mem.Data == Before && !Exec.completed_insns && !Exec.next_rip &&
+              !Exec.committed_store && !Exec.taken);
+        CHECK(Mem.WriteCalls == (Case == 3u ? 1u : 0u));
+        if (Case == 4u) CHECK(Mem.ProbeCalls == 0u);
+      }
+    }
+    // Replay at a new PC with only the proven entry and return literal fixed
+    // up. The dynamic target must remain the original runtime value.
+    auto Rebased = Res.PreRAPayloadBytes;
+    constexpr uint64_t Delta = 0x100000ULL;
+    const uint64_t NewPC = PC + Delta;
+    std::memcpy(Rebased.data() + 8u, &NewPC, 8u);
+    for (uint8_t I = 0; I < Res.Telemetry.ColdBodyRelocations.Count; ++I) {
+      const auto Fix = Res.Telemetry.ColdBodyRelocations.Entries[I];
+      CHECK(Fix.Width == 8u && static_cast<size_t>(Fix.Offset) + 8u <= Rebased.size());
+      uint64_t Value = 0u;
+      std::memcpy(&Value, Rebased.data() + Fix.Offset, 8u);
+      Value += Delta;
+      std::memcpy(Rebased.data() + Fix.Offset, &Value, 8u);
+    }
+    MemState Mem {Base, std::vector<uint8_t>(96u, 0u), true};
+    Mem.AllowWrite = true;
+    if (HasMemoryTarget) std::memcpy(Mem.Data.data() + (TargetAddr - Base), &Target, 8u);
+    int Rc = -1;
+    const auto Exec = ExecCir3(Rebased, NewPC, In, &Mem, &Rc, Out);
+    uint64_t SavedReturn = 0u;
+    std::memcpy(&SavedReturn, Mem.Data.data() + 56u, 8u);
+    CHECK(Rc == 1 && Exec.status == WAFEX_CIR3_OK && Exec.next_rip == ActualTarget &&
+          Out[4] == In[4] - 8u && SavedReturn == NewPC + Len);
+    CHECK(Mem.ReadCalls == (HasMemoryTarget ? 1u : 0u));
+  };
+  RunCall(kIndCall, sizeof(kIndCall), 0x6f12c0010000ULL, CallTarget::Rax);
+  RunCall(kIndCallRsp, sizeof(kIndCallRsp), 0x6f12c0020000ULL, CallTarget::Rsp);
+  RunCall(kIndCallMem, sizeof(kIndCallMem), 0x6f12c0030000ULL, CallTarget::Memory);
+  RunCall(kIndCallAlias, sizeof(kIndCallAlias), 0x6f12c0040000ULL, CallTarget::StackAlias);
+
   // Part 2: Real Pre-RA Declines -> Same-IR Single-RA Fallback (RARunCount == 1, FrontendDecodeCount == 1)
   auto RunDecline = [&](const char* Name, const uint8_t* Code, size_t Len, uint64_t EntryPC) {
     std::fprintf(stderr, "[STEP] decline %s\n", Name);
@@ -409,9 +527,9 @@ int main() {
   };
 
   const auto RdtscBase = RunDecline("kRdtsc", kRdtsc, sizeof(kRdtsc), 0x51005000ULL);
-  // RIP-relative memory targets and indirect calls require distinct proofs.
+  // RIP-relative memory targets still require a separate proof.
   (void)RunDecline("jmp [rip]", kIndJmpRip, sizeof(kIndJmpRip), 0x53009000ULL);
-  (void)RunDecline("call rax", kIndCall, sizeof(kIndCall), 0x5300a000ULL);
+  (void)RunDecline("call [rip]", kIndCallRip, sizeof(kIndCallRip), 0x5400f000ULL);
 
   // Boundary declines: Pre-RA hook must reject BEFORE invoking ExportPreRAToCIR3.
   std::fprintf(stderr, "[STEP] boundary cross-page\n"); std::fflush(stderr);
