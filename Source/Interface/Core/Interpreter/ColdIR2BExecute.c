@@ -146,14 +146,11 @@ static uint32_t split_vec_mem_chunks(uint64_t ea, uint8_t width,
 }
 
 static int is_canonical_same_page_ea(uint64_t ea, uint8_t width) {
-  if (!is_canonical_rip(ea)) {
-    return 0;
-  }
   const uint64_t last = ea + (uint64_t)(width - 1u);
-  if (last < ea || !is_canonical_rip(last)) {
+  if (ea >= (1ULL << 47) || last < ea || last >= (1ULL << 47)) {
     return 0;
   }
-  return (ea & ~4095ULL) == (last & ~4095ULL);
+  return (ea ^ last) < 4096ULL;
 }
 
 static uint32_t popcount8(uint8_t x) {

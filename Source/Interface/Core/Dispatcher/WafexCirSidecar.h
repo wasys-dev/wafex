@@ -1862,13 +1862,16 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
     const uint64_t chain_page0 = run->pc & ~0xfffULL;
     const uint64_t chain_pfn0 = rec->pfn0;
     const uint32_t chain_mode = sc->chain_enabled;
-    const uint32_t chain_max = (chain_mode >= 2u) ? 256u : 32u;
-    uint64_t auth_pages_va[16];
-    uint64_t auth_pages_pfn[16];
-    auth_pages_va[0] = chain_page0;
-    auth_pages_pfn[0] = chain_pfn0;
+    const uint32_t chain_max = (chain_mode >= 3u) ? 512u : ((chain_mode >= 2u) ? 256u : 32u);
+    uint64_t auth_pages_va[32];
+    uint64_t auth_pages_pfn[32];
     uint32_t auth_pages_cnt = 1u;
-    uint32_t last_auth_idx = 0u;
+    if (chain_mode >= 2u) {
+        __builtin_memset(auth_pages_pfn, 0, sizeof(auth_pages_pfn));
+        const uint32_t aidx0 = (uint32_t)((chain_page0 >> 12) & 31u);
+        auth_pages_va[aidx0] = chain_page0;
+        auth_pages_pfn[aidx0] = chain_pfn0;
+    }
     uint32_t chain_steps = 0u;
     const int defer_run_sync = (chain_mode >= 3u);
 
@@ -1958,8 +1961,10 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
             }
             /* Independent opt-in measurement. This runs only after the CIR result
              * and SnapshotFrame/guest retirement state were committed above. */
-            wafex_cir_note_committed_range_success(
-                sc, rec, tr_b_pc, cres.completed_insns);
+            if (sc->exec_range_stats.enabled) {
+                wafex_cir_note_committed_range_success(
+                    sc, rec, tr_b_pc, cres.completed_insns);
+            }
             /* Drain post-retire invalidations, eagerly detach stale entry, and re-poll IRQ.
              * H3 W541: in chain_mode>=3 on a prevalidated zero-write CIR3 block
              * (pad0 & 0x82 == 0x80, no exec_fn override), no guest store/SMC/PT
@@ -2040,20 +2045,13 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
                             if (chain_mode < 2u) {
                                 page_ok = (next_rec->pfn0 == chain_pfn0);
                             } else {
-                                if (auth_pages_va[last_auth_idx] == next_page) {
-                                    page_ok = (auth_pages_pfn[last_auth_idx] == next_rec->pfn0);
-                                } else {
-                                    for (uint32_t k = 0u; k < auth_pages_cnt; ++k) {
-                                        if (auth_pages_va[k] == next_page) {
-                                            last_auth_idx = k;
-                                            page_ok = (auth_pages_pfn[k] == next_rec->pfn0);
-                                            break;
-                                        }
-                                    }
-                                }
-                                if (!page_ok && auth_pages_cnt < 16u &&
-                                    next_rec->has_guest_bytes &&
-                                    sc->auth.authorize_exec_block) {
+                                const uint32_t aidx = (uint32_t)((next_page >> 12) & 31u);
+                                if (auth_pages_pfn[aidx] == next_rec->pfn0 &&
+                                    auth_pages_va[aidx] == next_page) {
+                                    page_ok = 1;
+                                } else if (auth_pages_cnt < 32u &&
+                                           next_rec->has_guest_bytes &&
+                                           sc->auth.authorize_exec_block) {
                                     uint64_t cp0 = 0ULL, cp1 = 0ULL;
                                     if (sc->auth.authorize_exec_block(
                                             sc->auth.ctx, run->pc, next_rec->guest_len,
@@ -2063,9 +2061,8 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
                                         uint64_t a3 = 0ULL, g3 = 0ULL, e3 = 0ULL;
                                         if (sc->auth.sync_and_get_epoch(sc->auth.ctx, &a3, &g3, &e3) &&
                                             a3 == live_asid && g3 == live_gen && e3 == live_epoch) {
-                                            auth_pages_va[auth_pages_cnt] = next_page;
-                                            auth_pages_pfn[auth_pages_cnt] = cp0;
-                                            last_auth_idx = auth_pages_cnt;
+                                            auth_pages_va[aidx] = next_page;
+                                            auth_pages_pfn[aidx] = cp0;
                                             ++auth_pages_cnt;
                                             page_ok = 1;
                                         }
