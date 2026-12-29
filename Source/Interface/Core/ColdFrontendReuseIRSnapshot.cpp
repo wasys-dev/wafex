@@ -282,9 +282,44 @@ bool CapturedIRListSnapshot::CaptureIRListViewCompactWithPage2Into(
   const size_t DataOff = AlignUp16(TotalGuest);
   const size_t ListOff = DataOff + AlignUp16(SrcDataSize);
   const size_t TotalNeeded = ListOff + SrcListSize;
-  if (TotalNeeded < ListOff ||
-      !EnsureAlignedCapacity(OutSnapshot.CompactStorage, OutSnapshot.CompactCapacity, TotalNeeded)) {
+  auto ChkCap__ = [&](const char* St, const void* OldCS, size_t OldCap, const void* NewCS, size_t NewCap) noexcept {
+    const auto* H = IRView.GetHeader();
+    if (!H || !H->PostRA) {
+      std::fprintf(
+          stderr,
+          "wafex-cap-bisect: %s data=%p ds=%zu list=%p ls=%zu hdr=%p op=%u postra=%u blk=%u rip=0x%llx old_cs=%p old_cap=%zu new_cs=%p new_cap=%zu p1=%p+%zu p2=%p+%zu doff=%zu loff=%zu need=%zu\n",
+          St, reinterpret_cast<const void*>(IRView.GetData()), IRView.GetDataSize(),
+          reinterpret_cast<const void*>(IRView.GetListData()), IRView.GetListSize(),
+          static_cast<const void*>(H), H ? static_cast<unsigned>(H->Header.Op) : 0U,
+          H ? static_cast<unsigned>(H->PostRA) : 0U, H ? H->BlockCount : 0U,
+          static_cast<unsigned long long>(H ? H->OriginalRIP : 0ULL),
+          OldCS, OldCap, NewCS, NewCap,
+          static_cast<const void*>(Page1BytesPtr), Page1BytesLen,
+          static_cast<const void*>(Page2BytesPtr), Page2BytesLen,
+          DataOff, ListOff, TotalNeeded);
+      std::fflush(stderr);
+    }
+  };
+  const void* OldCS__ = OutSnapshot.CompactStorage.get();
+  const size_t OldCap__ = OutSnapshot.CompactCapacity;
+  ChkCap__("s0_entry", OldCS__, OldCap__, nullptr, 0U);
+  if (TotalNeeded < ListOff) {
     return false;
+  }
+  if (!(OutSnapshot.CompactStorage && OutSnapshot.CompactCapacity >= TotalNeeded)) {
+#if defined(__STDCPP_DEFAULT_NEW_ALIGNMENT__) && __STDCPP_DEFAULT_NEW_ALIGNMENT__ >= 16
+    uint8_t* Raw__ = static_cast<uint8_t*>(::operator new[](TotalNeeded, std::nothrow));
+#else
+    uint8_t* Raw__ = static_cast<uint8_t*>(
+        ::operator new[](TotalNeeded, std::align_val_t{CapturedIRListSnapshot::kBufferAlignment}, std::nothrow));
+#endif
+    ChkCap__("s1_after_new", OldCS__, OldCap__, Raw__, TotalNeeded);
+    if (!Raw__) {
+      return false;
+    }
+    OutSnapshot.CompactStorage.reset(Raw__);
+    OutSnapshot.CompactCapacity = TotalNeeded;
+    ChkCap__("s2_after_reset", OldCS__, OldCap__, Raw__, TotalNeeded);
   }
   uint8_t* Base = OutSnapshot.CompactStorage.get();
   if (Page1BytesLen > 0U) {
@@ -293,12 +328,16 @@ bool CapturedIRListSnapshot::CaptureIRListViewCompactWithPage2Into(
   if (Page2BytesLen > 0U) {
     std::memcpy(Base + Page1BytesLen, Page2BytesPtr, Page2BytesLen);
   }
+  ChkCap__("s3_after_guest_cp", OldCS__, OldCap__, Base, OutSnapshot.CompactCapacity);
   std::memcpy(Base + DataOff, reinterpret_cast<const void*>(SrcData), SrcDataSize);
+  ChkCap__("s4_after_data_cp", OldCS__, OldCap__, Base, OutSnapshot.CompactCapacity);
   std::memcpy(Base + ListOff, reinterpret_cast<const void*>(SrcList), SrcListSize);
+  ChkCap__("s5_after_list_cp", OldCS__, OldCap__, Base, OutSnapshot.CompactCapacity);
   OutSnapshot.Data.reset();
   OutSnapshot.DataCapacity = 0;
   OutSnapshot.ListData.reset();
   OutSnapshot.ListCapacity = 0;
+  ChkCap__("s6_after_dl_reset", OldCS__, OldCap__, Base, OutSnapshot.CompactCapacity);
   OutSnapshot.GuestBytesSize = Page1BytesLen;
   OutSnapshot.Page2BytesSize = Page2BytesLen;
   OutSnapshot.CompactUsedBytes = TotalNeeded;
