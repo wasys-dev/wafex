@@ -9972,7 +9972,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   Nat518Pool.push_back(BenchFuncPair{B.CirBytes, {}, B.EntryPC, B.GuestBytes});
                 }
                 for (const auto& B : AllBlobs511) {
-                  if (Nat518Pool.size() - PreOnlyEnd518 >= 1800u) break;
+                  if (Nat518Pool.size() - PreOnlyEnd518 >= 2400u) break;
                   if (B.GuestBytes.empty() || B.GuestBytes.size() > 512u) continue;
                   if (!SeenPc518.insert(B.EntryPC).second) continue;
                   Nat518Pool.push_back(BenchFuncPair{B.CirBytes, {}, B.EntryPC, B.GuestBytes});
@@ -9980,7 +9980,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 for (size_t PoolIdx518 = 0u; PoolIdx518 < Nat518Pool.size(); ++PoolIdx518) {
                   const auto& P = Nat518Pool[PoolIdx518];
                   const bool IsPreOnly518 = (PoolIdx518 < PreOnlyEnd518);
-                  if (!IsPreOnly518 && Nat512Funcs >= 1050u) break;
+                  if (!IsPreOnly518 && Nat512Funcs >= 1100u) break;
                   if (P.GuestCode.empty() || P.GuestCode.size() > 512u) continue;
                   ++Nat512Cand;
                   const bool IsC3 = (P.PreBytes.size() >= WAFEX_CIR3_HEADER_BYTES && std::memcmp(P.PreBytes.data(), "CIR3", 4u) == 0);
