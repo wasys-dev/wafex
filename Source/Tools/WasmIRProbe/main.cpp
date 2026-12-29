@@ -1047,7 +1047,7 @@ bool WriteManifest(const std::string& Path, uint64_t GuestEntry, uint64_t Syscal
       << "    \"register_size\": " << sizeof(Frame::State.gregs[0]) << ",\n"
       << "    \"xmm0_offset\": " << offsetof(Frame, State.xmm) << ",\n"
       << "    \"flags_offset\": " << offsetof(Frame, State.flags) << ",\n"
-      << "    \"rflag_cf_index\": " << FEXCore::X86State::RFLAG_CF_LOC << ",\n"
+      << "    \"rflag_nzcv_index\": " << FEXCore::X86State::RFLAG_NZCV_LOC << ",\n"
       << "    \"pf_offset\": " << offsetof(Frame, State.pf_raw) << ",\n"
       << "    \"af_offset\": " << offsetof(Frame, State.af_raw) << ",\n"
       << "    \"mxcsr_offset\": " << offsetof(Frame, State.mxcsr) << ",\n"

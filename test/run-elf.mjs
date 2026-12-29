@@ -520,9 +520,16 @@ try {
         assert.equal(register(index), value, `faulting instruction must preserve ${name.toUpperCase()}`);
       }
       if (expectedFaultCarry !== undefined) {
-        assert.ok(Number.isSafeInteger(frame.flags_offset) && Number.isInteger(frame.rflag_cf_index));
+        assert.ok(Number.isSafeInteger(frame.flags_offset) && Number.isInteger(frame.rflag_nzcv_index));
         const expectedFlags = [...frame.reset_flags];
-        expectedFlags[frame.rflag_cf_index] = expectedFaultCarry;
+        let expectedNZCV = 0n;
+        for (let index = 0; index < 4; ++index) {
+          expectedNZCV |= BigInt(expectedFlags[frame.rflag_nzcv_index + index] ?? 0) << BigInt(index * 8);
+        }
+        expectedNZCV = expectedFaultCarry === 1 ? expectedNZCV | (1n << 29n) : expectedNZCV & ~(1n << 29n);
+        for (let index = 0; index < 4; ++index) {
+          expectedFlags[frame.rflag_nzcv_index + index] = Number((expectedNZCV >> BigInt(index * 8)) & 0xffn);
+        }
         const actualFlags = Array.from(bytes.subarray(frameBase + frame.flags_offset,
           frameBase + frame.flags_offset + expectedFlags.length));
         assert.deepEqual(actualFlags, expectedFlags, 'faulting instruction must preserve the complete EFLAGS state');
