@@ -217,6 +217,9 @@ struct CompileScratch {
   fextl::vector<uint8_t> BlockHasTsoLoadStore;
   fextl::vector<uint8_t> BlockHasMaskedVecOp;
   fextl::vector<uint8_t> BlockHasNZCVSelect;
+  fextl::vector<uint8_t> BlockHasGprLoadContext;
+  fextl::vector<uint8_t> IsBudgetHeader;
+  fextl::vector<uint32_t> MaxPathFromHeader;
   fextl::vector<uint32_t> BlockPredCount;
   fextl::vector<uint32_t> TempGPRLiveOut;
   fextl::vector<size_t> SelfReturnCallRelocs;
@@ -287,6 +290,9 @@ struct CompileScratch {
     ResetVec(BlockHasTsoLoadStore);
     ResetVec(BlockHasMaskedVecOp);
     ResetVec(BlockHasNZCVSelect);
+    ResetVec(BlockHasGprLoadContext);
+    ResetVec(IsBudgetHeader);
+    ResetVec(MaxPathFromHeader);
     ResetVec(BlockPredCount);
     ResetVec(TempGPRLiveOut);
     ResetVec(SelfReturnCallRelocs);
@@ -382,73 +388,6 @@ struct ActiveFastBlockMapGuard {
 };
 uint64_t SpillLocalKey(uint32_t Slot, IR::RegClass Class) {
   return (static_cast<uint64_t>(Class) << 32) | Slot;
-}
-
-uint32_t LocalForRegister(IR::PhysicalRegister Register) {
-  if (Register.AsRegClass() == IR::RegClass::GPR) {
-    Require(Register.Reg < WasmGPRLocalCount, "Wasm64 GPR register is out of range: {}", Register.Reg);
-    return WasmGPRLocalBase + Register.Reg;
-  }
-  if (Register.AsRegClass() == IR::RegClass::GPRFixed) {
-    Require(Register.Reg < GuestFixedRegisterCount, "Wasm64 fixed GPR register is out of range: {}", Register.Reg);
-    return WasmFixedRegisterLocalBase + Register.Reg;
-  }
-  if (Register.AsRegClass() == IR::RegClass::FPR) {
-    Require(Register.Reg < WasmFPRLocalCount, "Wasm64 vector register is out of range: {}", Register.Reg);
-    return WasmFPRLocalBase + Register.Reg;
-  }
-  if (Register.AsRegClass() == IR::RegClass::FPRFixed) {
-    Require(Register.Reg < Wasm64FixedFPRCount, "Wasm64 fixed vector register is out of range: {}", Register.Reg);
-    return WasmFixedFPRLocalBase + Register.Reg;
-  }
-  Require(false, "Wasm64 register class has no local mapping");
-  return 0;
-}
-
-uint32_t HighLocalForRegister(IR::PhysicalRegister Register) {
-  if (Register.AsRegClass() == IR::RegClass::FPR) {
-    Require(Register.Reg < WasmFPRLocalCount, "Wasm64 high vector register is out of range: {}", Register.Reg);
-    return WasmFPRHighLocalBase + Register.Reg;
-  }
-  if (Register.AsRegClass() == IR::RegClass::FPRFixed) {
-    Require(Register.Reg < Wasm64FixedFPRCount, "Wasm64 high fixed vector register is out of range: {}", Register.Reg);
-    return WasmFixedFPRHighLocalBase + Register.Reg;
-  }
-  Require(false, "Wasm64 high local mapping only supports FPR registers");
-  return 0;
-}
-
-void EmitValue(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry) {
-  Require(!Value.IsInvalid(), "Wasm64 JIT received an invalid SSA operand");
-
-  if (!Value.IsImmediate()) {
-    const auto* Header = IR.GetOp<IR::IROp_Header>(Value);
-    if (Header->Op == IR::IROps::OP_INLINECONSTANT) {
-      const auto* Constant = IR.GetOp<IR::IROp_InlineConstant>(Value);
-      const int64_t Imm = Header->Size == IR::OpSize::i32Bit
-        ? static_cast<int64_t>(static_cast<uint32_t>(Constant->Constant))
-        : Constant->Constant;
-      Function.I64Const(Imm);
-      return;
-    }
-    if (Header->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
-      const auto* Offset = IR.GetOp<IR::IROp_InlineEntrypointOffset>(Value);
-      uint64_t Target = GuestEntry + static_cast<uint64_t>(Offset->Offset);
-      if (Header->Size == IR::OpSize::i32Bit) {
-        Target &= 0xffff'ffffULL;
-      } else {
-        Require(Header->Size == IR::OpSize::i64Bit, "Wasm64 only lowers 64-bit entrypoint offsets");
-      }
-      Function.I64Const(std::bit_cast<int64_t>(Target));
-      return;
-    }
-  }
-
-  const IR::PhysicalRegister Register = Value.IsImmediate() ? IR::PhysicalRegister(Value) : IR::PhysicalRegister(IR.GetNode(Value));
-  if (!Value.IsImmediate() && Register.AsRegClass() == IR::RegClass::Invalid) {
-    Require(false, "Wasm64 EmitValue unallocated op {} id {}", IR::GetName(IR.GetOp<IR::IROp_Header>(Value)->Op), Value.ID());
-  }
-  Function.LocalGet(LocalForRegister(Register));
 }
 
 void EmitUnsupported(const IR::IROp_Header* IROp) {
@@ -2683,18 +2622,19 @@ WasmCompiledInternalHelper BuildFastMemHelperWithSharedProbe(WasmFastMemKind Kin
 #endif
 
 const WasmCompiledInternalHelper& GetCachedFastMemHelper(WasmFastMemKind Kind, uint32_t FallbackLocalImport, bool Is32BitFlat, bool UseMem32Table32 = false, bool SinkSnapshotLocation = false) {
-  thread_local fextl::unordered_map<uint64_t, WasmCompiledInternalHelper> Cache;
+  thread_local fextl::vector<std::pair<uint64_t, WasmCompiledInternalHelper>> Cache;
   const uint64_t Key = (static_cast<uint64_t>(Kind) << 35) |
                        (static_cast<uint64_t>(SinkSnapshotLocation ? 1u : 0u) << 34) |
                        (static_cast<uint64_t>(UseMem32Table32 ? 1u : 0u) << 33) |
                        (static_cast<uint64_t>(Is32BitFlat ? 1u : 0u) << 32) |
                        static_cast<uint64_t>(FallbackLocalImport);
-  if (auto It = Cache.find(Key); It != Cache.end()) {
-    return It->second;
+  for (const auto& Entry : Cache) {
+    if (Entry.first == Key) {
+      return Entry.second;
+    }
   }
-  auto [It, Inserted] = Cache.emplace(Key, BuildFastMemHelper(Kind, FallbackLocalImport, Is32BitFlat, UseMem32Table32, SinkSnapshotLocation));
-  (void)Inserted;
-  return It->second;
+  Cache.emplace_back(Key, BuildFastMemHelper(Kind, FallbackLocalImport, Is32BitFlat, UseMem32Table32, SinkSnapshotLocation));
+  return Cache.back().second;
 }
 
 WasmCompiledInternalHelper BuildInlineTlbProbeHelper(bool UseMem32Table32 = false) {
@@ -4838,6 +4778,68 @@ WasmCompiledInternalHelper BuildTailProbeHelper(uint32_t ResolveImport, bool Che
     std::move(Type),
     std::move(Body),
     Fn.TakeBranchHints()};
+}
+
+const WasmCompiledInternalHelper& GetCachedTailProbeHelper(uint32_t ResolveImport, bool CheckCsIdx,
+                                                           bool Pure64Bit, bool UseMem32Table32) {
+  thread_local fextl::vector<std::pair<uint64_t, WasmCompiledInternalHelper>> Cache;
+  const uint64_t Key = (static_cast<uint64_t>(ResolveImport) << 3) |
+                       (static_cast<uint64_t>(CheckCsIdx ? 1u : 0u) << 2) |
+                       (static_cast<uint64_t>(Pure64Bit ? 1u : 0u) << 1) |
+                       static_cast<uint64_t>(UseMem32Table32 ? 1u : 0u);
+  for (const auto& Entry : Cache) {
+    if (Entry.first == Key) {
+      return Entry.second;
+    }
+  }
+  Cache.emplace_back(Key, BuildTailProbeHelper(ResolveImport, CheckCsIdx, Pure64Bit, UseMem32Table32));
+  return Cache.back().second;
+}
+
+const WasmCompiledInternalHelper& GetCachedColdRetHelper(uint32_t Load64FuncIdx, bool SinkSnapshotLocation,
+                                                         bool SnapshotMode, bool ExactInsnBudgetMode,
+                                                         std::optional<uint32_t> TailProbeFuncIdx,
+                                                         std::optional<uint32_t> ResolveTailImport,
+                                                         std::optional<uint32_t> TailBlockType,
+                                                         bool UseMem32Table32) {
+  struct ColdRetKey {
+    uint32_t Load64FuncIdx;
+    uint32_t TailProbeFuncIdx;
+    uint32_t ResolveTailImport;
+    uint32_t TailBlockType;
+    uint8_t Flags;
+    bool operator==(const ColdRetKey& Other) const noexcept {
+      return Load64FuncIdx == Other.Load64FuncIdx &&
+             TailProbeFuncIdx == Other.TailProbeFuncIdx &&
+             ResolveTailImport == Other.ResolveTailImport &&
+             TailBlockType == Other.TailBlockType &&
+             Flags == Other.Flags;
+    }
+  };
+  thread_local fextl::vector<std::pair<ColdRetKey, WasmCompiledInternalHelper>> Cache;
+  const uint8_t Flags = static_cast<uint8_t>(
+    (SinkSnapshotLocation ? 1u : 0u) |
+    (SnapshotMode ? 2u : 0u) |
+    (ExactInsnBudgetMode ? 4u : 0u) |
+    (UseMem32Table32 ? 8u : 0u) |
+    (TailProbeFuncIdx.has_value() ? 16u : 0u) |
+    (ResolveTailImport.has_value() ? 32u : 0u) |
+    (TailBlockType.has_value() ? 64u : 0u));
+  const ColdRetKey Key {
+    Load64FuncIdx,
+    TailProbeFuncIdx.value_or(0u),
+    ResolveTailImport.value_or(0u),
+    TailBlockType.value_or(0u),
+    Flags,
+  };
+  for (const auto& Entry : Cache) {
+    if (Entry.first == Key) {
+      return Entry.second;
+    }
+  }
+  Cache.emplace_back(Key, BuildColdRetHelper(Load64FuncIdx, SinkSnapshotLocation, SnapshotMode, ExactInsnBudgetMode,
+                                             TailProbeFuncIdx, ResolveTailImport, TailBlockType, UseMem32Table32));
+  return Cache.back().second;
 }
 
 // H1-w301: per-kind bitmask (bits 0..9 = Load8..Store128) for selective local
@@ -9510,8 +9512,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   BlockHasMaskedVecOp.assign(Blocks.size(), 0);
   auto& BlockHasNZCVSelect = Scratch.BlockHasNZCVSelect;
   BlockHasNZCVSelect.assign(Blocks.size(), 0);
-  thread_local fextl::vector<uint8_t> BlockHasGprLoadContext;
-  CompileScratch::ResetVec(BlockHasGprLoadContext);
+  auto& BlockHasGprLoadContext = Scratch.BlockHasGprLoadContext;
   BlockHasGprLoadContext.assign(Blocks.size(), 0);
   bool HasWasmCheckAlign64 = false;
   for (uint32_t BlockIdx = 0; BlockIdx < Blocks.size(); ++BlockIdx) {
@@ -10490,17 +10491,24 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         ConstTracker.Observe(CodeNode, IROp);
       }
     }
-    thread_local fextl::vector<uint8_t> Visited;
+    thread_local fextl::vector<uint32_t> VisitedGen;
     thread_local fextl::vector<uint32_t> Queue;
-    Visited.assign(Blocks.size(), 0);
+    thread_local uint32_t CurVisitedGen = 0;
+    if (VisitedGen.size() < Blocks.size()) {
+      VisitedGen.assign(Blocks.size(), 0);
+      CurVisitedGen = 0;
+    }
     Queue.clear();
     for (uint32_t CalleeIdx = 0; CalleeIdx < Blocks.size(); ++CalleeIdx) {
       if (CalleeReturnSites[CalleeIdx].empty()) {
         continue;
       }
-      std::fill(Visited.begin(), Visited.end(), 0);
+      if (++CurVisitedGen == 0) {
+        std::fill(VisitedGen.begin(), VisitedGen.end(), 0);
+        CurVisitedGen = 1;
+      }
       Queue.clear();
-      Visited[CalleeIdx] = 1;
+      VisitedGen[CalleeIdx] = CurVisitedGen;
       Queue.push_back(CalleeIdx);
       for (size_t QHead = 0; QHead < Queue.size(); ++QHead) {
         const uint32_t B = Queue[QHead];
@@ -10516,8 +10524,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
         }
         for (const uint32_t Succ : NonCallSuccs[B]) {
-          if (!Visited[Succ]) {
-            Visited[Succ] = 1;
+          if (VisitedGen[Succ] != CurVisitedGen) {
+            VisitedGen[Succ] = CurVisitedGen;
             Queue.push_back(Succ);
           }
         }
@@ -10940,7 +10948,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
       }
     };
-    for (auto [CodeNode, IROp] : IR.GetCode(Blocks[EntryBlockIndex].Node)) {
+    for (auto [CodeNode, IROp] : BlockFullOps(EntryBlockIndex)) {
       // H2-w283 / H3-w206: Skip pure metadata markers that previously caused
       // this loop to break on iteration 0 (OP_GUESTOPCODE) of every guest block.
       if (IROp->Op == IR::IROps::OP_BEGINBLOCK ||
@@ -11247,7 +11255,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           BestSucc = MaxPathFrom[TargetIdx];
         }
       };
-      for (auto [CodeNode, IROp] : IR.GetCode(Blocks[I].Node)) {
+      for (auto [CodeNode, IROp] : BlockFullOps(I)) {
         if (IROp->Op == IR::IROps::OP_JUMP) {
           HasExplicitTerm = true;
           const auto* Jump = IR.GetOp<IR::IROp_Jump>(CodeNode);
@@ -11301,10 +11309,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // exact at every BB exit.
   bool HoistCyclicHeaderBudget = false;
   // C3-w237: Reuse cyclic budget-header scratch across cold compiles.
-  thread_local fextl::vector<uint8_t> IsBudgetHeader;
-  thread_local fextl::vector<uint32_t> MaxPathFromHeader;
-  CompileScratch::ResetVec(IsBudgetHeader);
-  CompileScratch::ResetVec(MaxPathFromHeader);
+  auto& IsBudgetHeader = Scratch.IsBudgetHeader;
+  auto& MaxPathFromHeader = Scratch.MaxPathFromHeader;
   if (!HoistAcyclicMaxPathBudget && ExactInsnBudgetMode && !CheckTF &&
       Blocks.size() > 1 && !HasStringMemOp) {
     IsBudgetHeader.assign(Blocks.size(), 0);
@@ -11360,7 +11366,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           BestSucc = MaxPathFromHeader[TargetIdx];
         }
       };
-      for (auto [CodeNode, IROp] : IR.GetCode(Blocks[I].Node)) {
+      for (auto [CodeNode, IROp] : BlockFullOps(I)) {
         if (IROp->Op == IR::IROps::OP_JUMP) {
           HasExplicitTerm = true;
           const auto* Jump = IR.GetOp<IR::IROp_Jump>(CodeNode);
@@ -11727,7 +11733,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       if (!BlockInLoop[Bi]) {
         continue;
       }
-      for (auto [Node, Op] : IR.GetCode(Blocks[Bi].Node)) {
+      for (auto [Node, Op] : BlockFullOps(Bi)) {
         if (Op->Op == IR::IROps::OP_VSTORENONTEMPORAL || Op->Op == IR::IROps::OP_VSTORENONTEMPORALPAIR) {
           HasMultiPageBucketMru = true;
           break;
@@ -11787,7 +11793,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         if (!BlockInLoop[Bi]) {
           continue;
         }
-        std::array<uint32_t, 64> TmpRegBase {};
+        std::array<uint32_t, 64> TmpRegBase;
         TmpRegBase.fill(UINT32_MAX);
         auto RecordReadBase = [&](IR::OrderedNodeWrapper Addr) noexcept {
           const uint32_t BaseLocal = ResolveRegBaseIn(TmpRegBase, Addr);
@@ -21394,7 +21400,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               "Wasm64 could not patch TailProbeHelper call at offset {}", PatchOffset);
     }
     const uint32_t ResolveImport = TailResolveImport;
-    InternalHelpers.push_back(BuildTailProbeHelper(
+    InternalHelpers.push_back(GetCachedTailProbeHelper(
       ResolveImport, WritesCsIdx, GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx,
       SystemImports.UseMem32Table32));
   }
@@ -21425,7 +21431,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     constexpr bool SinkLoc = false;
     constexpr bool SnapMode = false;
 #endif
-    InternalHelpers.push_back(BuildColdRetHelper(
+    InternalHelpers.push_back(GetCachedColdRetHelper(
       Load64FuncIdx, SinkLoc, SnapMode, ExactInsnBudgetMode,
       ColdTailProbeIdx, ColdResolveImport, SystemImports.TailBlockType,
       SystemImports.UseMem32Table32));

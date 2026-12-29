@@ -1257,12 +1257,13 @@ public:
     EmitBinaryOrElideZero(ZeroConstKind::I32, Wasm::I32Shl);
   }
   void I32ShrU() {
-    const bool HasZExtWrapConst = (LastI32ConstEnd != SIZE_MAX && Body.Size() == LastI32ConstEnd &&
+    const size_t BodySize = Body.Size();
+    const bool HasZExtWrapConst = (LastI32ConstEnd != SIZE_MAX && BodySize == LastI32ConstEnd &&
                                    LastI32ConstWrapOff != SIZE_MAX);
     const size_t SavedWrapOff = LastI32ConstWrapOff;
     const uint32_t Shift = LastI32ConstVal & 31u;
     if (LastZeroConstKind == ZeroConstKind::I32 && LastZeroConstOffset != SIZE_MAX &&
-        Body.Size() == LastZeroConstEnd) {
+        BodySize == LastZeroConstEnd) {
       Body.Truncate(LastZeroConstOffset);
       ResetPeepholeTrackers();
       return;
@@ -1276,7 +1277,7 @@ public:
     if (HasZExtWrapConst) {
       FoldShrUWrapOff = SavedWrapOff;
       FoldShrUShift = Shift;
-      FoldShrUEnd = Body.Size();
+      FoldShrUEnd = BodySize + 1;
     }
   }
   void I32ShrS() {
@@ -1439,42 +1440,46 @@ public:
     Body.Emit8(Wasm::F64ReinterpretI64);
   }
   void I64And() {
-    const bool MaskU32 = (LastI64ConstEnd != SIZE_MAX && Body.Size() == LastI64ConstEnd && LastI64ConstVal <= 0xFFFFFFFFULL);
-    const bool RhsZExt = (LastZExt32ProducerEnd != SIZE_MAX && Body.Size() == LastZExt32ProducerEnd);
-    const bool LhsZExt = (PrevOperandWasZExt32Local && PrevOperandZExt32End != SIZE_MAX && Body.Size() == PrevOperandZExt32End);
+    const size_t BodySize = Body.Size();
+    const bool MaskU32 = (LastI64ConstEnd != SIZE_MAX && BodySize == LastI64ConstEnd && LastI64ConstVal <= 0xFFFFFFFFULL);
+    const bool RhsZExt = (LastZExt32ProducerEnd != SIZE_MAX && BodySize == LastZExt32ProducerEnd);
+    const bool LhsZExt = (PrevOperandWasZExt32Local && PrevOperandZExt32End != SIZE_MAX && BodySize == PrevOperandZExt32End);
     ResetZExt32Peephole();
     Body.Emit8(Wasm::I64And);
     if (MaskU32 || RhsZExt || LhsZExt) {
-      LastZExt32ProducerEnd = Body.Size();
+      LastZExt32ProducerEnd = BodySize + 1;
     }
   }
   void I64Or() {
-    const bool BothZExt = (LastZExt32ProducerEnd != SIZE_MAX && Body.Size() == LastZExt32ProducerEnd &&
-                           PrevOperandWasZExt32Local && PrevOperandZExt32End != SIZE_MAX && Body.Size() == PrevOperandZExt32End);
+    const size_t BodySize = Body.Size();
+    const bool BothZExt = (LastZExt32ProducerEnd != SIZE_MAX && BodySize == LastZExt32ProducerEnd &&
+                           PrevOperandWasZExt32Local && PrevOperandZExt32End != SIZE_MAX && BodySize == PrevOperandZExt32End);
     EmitBinaryOrElideZero(ZeroConstKind::I64, Wasm::I64Or);
     if (BothZExt) {
-      LastZExt32ProducerEnd = Body.Size();
+      LastZExt32ProducerEnd = BodySize + 1;
     }
   }
   void I64Xor() {
-    const bool BothZExt = (LastZExt32ProducerEnd != SIZE_MAX && Body.Size() == LastZExt32ProducerEnd &&
-                           PrevOperandWasZExt32Local && PrevOperandZExt32End != SIZE_MAX && Body.Size() == PrevOperandZExt32End);
+    const size_t BodySize = Body.Size();
+    const bool BothZExt = (LastZExt32ProducerEnd != SIZE_MAX && BodySize == LastZExt32ProducerEnd &&
+                           PrevOperandWasZExt32Local && PrevOperandZExt32End != SIZE_MAX && BodySize == PrevOperandZExt32End);
     EmitBinaryOrElideZero(ZeroConstKind::I64, Wasm::I64Xor);
     if (BothZExt) {
-      LastZExt32ProducerEnd = Body.Size();
+      LastZExt32ProducerEnd = BodySize + 1;
     }
   }
   void I64Shl() {
     EmitBinaryOrElideZero(ZeroConstKind::I64, Wasm::I64Shl);
   }
   void I64ShrU() {
-    const bool ShiftGe32 = (LastI64ConstEnd != SIZE_MAX && Body.Size() == LastI64ConstEnd && (LastI64ConstVal & 63ULL) >= 32ULL);
+    const size_t BodySize = Body.Size();
+    const bool ShiftGe32 = (LastI64ConstEnd != SIZE_MAX && BodySize == LastI64ConstEnd && (LastI64ConstVal & 63ULL) >= 32ULL);
     if (TryFoldZeroConst(ZeroConstKind::I64)) {
       return;
     }
     Body.Emit8(Wasm::I64ShrU);
     if (ShiftGe32) {
-      LastZExt32ProducerEnd = Body.Size();
+      LastZExt32ProducerEnd = BodySize + 1;
     }
   }
   void I64ShrS() {
@@ -1487,27 +1492,28 @@ public:
     Body.Emit8(Wasm::I64Rotr);
   }
   void I32WrapI64() {
-    if (CachedI32Local != UINT32_MAX && CachedI32Param != UINT32_MAX &&
-        LastPureLocalGetEnd == Body.Size() && LastSimpleValOff != SIZE_MAX &&
-        LastSimpleValEnd == Body.Size() &&
+    const size_t BodySize = Body.Size();
+    if (__builtin_expect(CachedI32Local != UINT32_MAX, 0) && CachedI32Param != UINT32_MAX &&
+        LastPureLocalGetEnd == BodySize && LastSimpleValOff != SIZE_MAX &&
+        LastSimpleValEnd == BodySize &&
         TryRewriteLocalGetToCachedI32(LastSimpleValOff)) {
       return;
     }
-    if (LastExtendU32Offset != SIZE_MAX && Body.Size() == LastExtendU32End &&
+    if (LastExtendU32Offset != SIZE_MAX && BodySize == LastExtendU32End &&
         (BranchHints.empty() || BranchHints.back().Offset < LastExtendU32Offset)) {
       Body.Truncate(LastExtendU32Offset);
       ResetZExt32Peephole();
       return;
     }
-    const bool FromZExt = (LastZExt32ProducerEnd != SIZE_MAX && Body.Size() == LastZExt32ProducerEnd);
+    const bool FromZExt = (LastZExt32ProducerEnd != SIZE_MAX && BodySize == LastZExt32ProducerEnd);
     // C3-w223: Disable eager Wrap32Alias local.tee (+2 B/miss vs -1 B/hit).
     // Live v1.9.51 WAT audit proved net bloat: py_re_6448ab +41 B (22 tees / 3 hits),
     // py_json_5848b0 +57 B (32 tees / 7 hits), plus 4 wasted i32 locals per function.
     // Only re-enable with proven >=4-use def-use analysis. w64 output is unchanged.
     uint32_t WrapCandPhys = UINT32_MAX;
     constexpr bool EnableEagerWrap32Alias = false;
-    if (EnableEagerWrap32Alias && WrapMem32Addresses && !FromZExt && LastPureLocalGetEnd == Body.Size() &&
-        LastSimpleValOff != SIZE_MAX && LastSimpleValEnd == Body.Size() &&
+    if (EnableEagerWrap32Alias && WrapMem32Addresses && !FromZExt && LastPureLocalGetEnd == BodySize &&
+        LastSimpleValOff != SIZE_MAX && LastSimpleValEnd == BodySize &&
         (BranchHints.empty() || BranchHints.back().Offset < LastSimpleValOff)) {
       if (TryDecodeTrailingLocalGet(LastSimpleValOff, WrapCandPhys) && !IsWrap32DstPhys(WrapCandPhys)) {
         for (const auto& E : Wrap32Aliases) {
@@ -1526,7 +1532,6 @@ public:
     const size_t PrevWrapOff = LastWrapFromZExt32Offset;
     const size_t PrevWrapEnd = LastWrapFromZExt32End;
     ResetZExt32Peephole();
-    const size_t Off = Body.Size();
     Body.Emit8(Wasm::I32WrapI64);
     if (WrapCandPhys != UINT32_MAX && (IsFirstUseLayout || !LocalMap.empty())) {
       auto& E = Wrap32Aliases[Wrap32AliasNext++ % MaxWrap32AliasSlots];
@@ -1542,7 +1547,7 @@ public:
       ResetPeepholeTrackers();
     }
     if (FromZExt) {
-      LastWrapFromZExt32Offset = Off;
+      LastWrapFromZExt32Offset = BodySize;
       LastWrapFromZExt32End = Body.Size();
       if (SavedGetOff != SIZE_MAX && PrevWrapEnd == SavedGetOff) {
         PrevZExtWrapOffset = PrevWrapOff;
@@ -1556,20 +1561,20 @@ public:
     Body.Emit8(Wasm::I64ExtendI32S);
   }
   void I64ExtendI32U() {
-    if (FoldShrUEnd != SIZE_MAX && Body.Size() == FoldShrUEnd &&
+    const size_t BodySize = Body.Size();
+    if (FoldShrUEnd != SIZE_MAX && BodySize == FoldShrUEnd &&
         (BranchHints.empty() || BranchHints.back().Offset < FoldShrUWrapOff)) {
       const uint32_t Shift = FoldShrUShift;
       Body.Truncate(FoldShrUWrapOff);
       ResetZExt32Peephole();
       if (Shift != 0u) {
-        Body.Emit8(Wasm::I64Const);
-        Body.EmitSLEB128(static_cast<int64_t>(Shift));
+        Body.EmitOpcodeAndSLEB128(Wasm::I64Const, static_cast<int64_t>(Shift));
         Body.Emit8(Wasm::I64ShrU);
       }
       LastZExt32ProducerEnd = Body.Size();
       return;
     }
-    if (FoldBitwiseEnd != SIZE_MAX && Body.Size() == FoldBitwiseEnd &&
+    if (FoldBitwiseEnd != SIZE_MAX && BodySize == FoldBitwiseEnd &&
         (BranchHints.empty() || BranchHints.back().Offset < FoldBitwiseWrapA)) {
       const size_t BLen = FoldBitwiseWrapB - (FoldBitwiseWrapA + 1);
       uint8_t SavedB[12];
@@ -1584,7 +1589,7 @@ public:
         return;
       }
     }
-    if (LastWrapFromZExt32Offset != SIZE_MAX && Body.Size() == LastWrapFromZExt32End &&
+    if (LastWrapFromZExt32Offset != SIZE_MAX && BodySize == LastWrapFromZExt32End &&
         (BranchHints.empty() || BranchHints.back().Offset < LastWrapFromZExt32Offset)) {
       Body.Truncate(LastWrapFromZExt32Offset);
       ResetZExt32Peephole();
@@ -1592,11 +1597,10 @@ public:
       return;
     }
     ResetZExt32Peephole();
-    const size_t Off = Body.Size();
     Body.Emit8(Wasm::I64ExtendI32U);
-    LastExtendU32Offset = Off;
-    LastExtendU32End = Body.Size();
-    LastZExt32ProducerEnd = Body.Size();
+    LastExtendU32Offset = BodySize;
+    LastExtendU32End = BodySize + 1;
+    LastZExt32ProducerEnd = BodySize + 1;
   }
   void Drop() {
     Body.Emit8(Wasm::Drop);

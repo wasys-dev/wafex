@@ -397,14 +397,75 @@ namespace Wasm64 {
   }
 
 
-  uint32_t LocalForRegister(IR::PhysicalRegister Register);
-  uint32_t HighLocalForRegister(IR::PhysicalRegister Register);
+  inline uint32_t LocalForRegister(IR::PhysicalRegister Register) {
+    if (Register.AsRegClass() == IR::RegClass::GPR) {
+      Require(Register.Reg < WasmGPRLocalCount, "Wasm64 GPR register is out of range: {}", Register.Reg);
+      return WasmGPRLocalBase + Register.Reg;
+    }
+    if (Register.AsRegClass() == IR::RegClass::GPRFixed) {
+      Require(Register.Reg < GuestFixedRegisterCount, "Wasm64 fixed GPR register is out of range: {}", Register.Reg);
+      return WasmFixedRegisterLocalBase + Register.Reg;
+    }
+    if (Register.AsRegClass() == IR::RegClass::FPR) {
+      Require(Register.Reg < WasmFPRLocalCount, "Wasm64 vector register is out of range: {}", Register.Reg);
+      return WasmFPRLocalBase + Register.Reg;
+    }
+    if (Register.AsRegClass() == IR::RegClass::FPRFixed) {
+      Require(Register.Reg < Wasm64FixedFPRCount, "Wasm64 fixed vector register is out of range: {}", Register.Reg);
+      return WasmFixedFPRLocalBase + Register.Reg;
+    }
+    Require(false, "Wasm64 register class has no local mapping");
+    return 0;
+  }
+  inline uint32_t HighLocalForRegister(IR::PhysicalRegister Register) {
+    if (Register.AsRegClass() == IR::RegClass::FPR) {
+      Require(Register.Reg < WasmFPRLocalCount, "Wasm64 high vector register is out of range: {}", Register.Reg);
+      return WasmFPRHighLocalBase + Register.Reg;
+    }
+    if (Register.AsRegClass() == IR::RegClass::FPRFixed) {
+      Require(Register.Reg < Wasm64FixedFPRCount, "Wasm64 high fixed vector register is out of range: {}", Register.Reg);
+      return WasmFixedFPRHighLocalBase + Register.Reg;
+    }
+    Require(false, "Wasm64 high local mapping only supports FPR registers");
+    return 0;
+  }
   uint32_t ScalarSize(IR::OpSize Size);
   uint32_t ContextAccessBytes(IR::OpSize Size);
   void EmitContextLoad(CodeEmitter::FunctionEmitter& Function, uint32_t Offset, IR::OpSize Size);
   void EmitContextStore(CodeEmitter::FunctionEmitter& Function, uint32_t Offset, IR::OpSize Size);
   void ValidateContextAccess(uint32_t Offset, IR::OpSize Size);
-  void EmitValue(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry);
+  inline void EmitValue(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry) {
+    Require(!Value.IsInvalid(), "Wasm64 JIT received an invalid SSA operand");
+
+    if (!Value.IsImmediate()) {
+      const auto* Header = IR.GetOp<IR::IROp_Header>(Value);
+      if (Header->Op == IR::IROps::OP_INLINECONSTANT) {
+        const auto* Constant = IR.GetOp<IR::IROp_InlineConstant>(Value);
+        const int64_t Imm = Header->Size == IR::OpSize::i32Bit
+          ? static_cast<int64_t>(static_cast<uint32_t>(Constant->Constant))
+          : Constant->Constant;
+        Function.I64Const(Imm);
+        return;
+      }
+      if (Header->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+        const auto* Offset = IR.GetOp<IR::IROp_InlineEntrypointOffset>(Value);
+        uint64_t Target = GuestEntry + static_cast<uint64_t>(Offset->Offset);
+        if (Header->Size == IR::OpSize::i32Bit) {
+          Target &= 0xffff'ffffULL;
+        } else {
+          Require(Header->Size == IR::OpSize::i64Bit, "Wasm64 only lowers 64-bit entrypoint offsets");
+        }
+        Function.I64Const(std::bit_cast<int64_t>(Target));
+        return;
+      }
+    }
+
+    const IR::PhysicalRegister Register = Value.IsImmediate() ? IR::PhysicalRegister(Value) : IR::PhysicalRegister(IR.GetNode(Value));
+    if (!Value.IsImmediate() && Register.AsRegClass() == IR::RegClass::Invalid) {
+      Require(false, "Wasm64 EmitValue unallocated op {} id {}", IR::GetName(IR.GetOp<IR::IROp_Header>(Value)->Op), Value.ID());
+    }
+    Function.LocalGet(LocalForRegister(Register));
+  }
   void EmitI32Value(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry);
   void EmitVectorValue(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry);
   void EmitFPRValue(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value);
