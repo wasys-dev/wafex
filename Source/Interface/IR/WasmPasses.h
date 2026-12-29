@@ -34,6 +34,7 @@ void NormalizeWasmSMCBranches(IR::IREmitter *IREmit);
 void NormalizeWasmContextAccesses(IR::IREmitter *IREmit);
 void NormalizeWasmDeadFlagALU(IR::IREmitter *IREmit);
 void NormalizeWasmFlagSelects(IR::IREmitter *IREmit);
+void NormalizeWasmFlagSelectsWithHints(IR::IREmitter *IREmit, uint32_t CtxHints);
 void NormalizeWasmAlgebraic(IR::IREmitter *IREmit);
 void NormalizeWasmLocalContextForwarding(IR::IREmitter *IREmit);
 uint32_t NormalizeWasmLocalContextForwardingWithHints(IR::IREmitter *IREmit);
