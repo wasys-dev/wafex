@@ -291,7 +291,7 @@ struct DiffPCCollisionAudit {
   double AvgBucketAfter {0.0};
 };
 
-// Lightweight phase breakdown of the most recent ImportBatchBlobPoolLZ call (Z3 W478).
+// Lightweight phase breakdown of the most recent ImportBatchBlobPoolLZ call (Z3 W478/W481).
 struct ImportSplitAudit {
   double HuffDecodeMs {0.0};
   double HashMs {0.0};
@@ -299,14 +299,16 @@ struct ImportSplitAudit {
   double BlobInternMs {0.0};
   double SlotCopyMs {0.0};
   double IndexInsertMs {0.0};
+  double ChecksumMs {0.0};
 };
 
-// Lightweight phase breakdown of the most recent ExportBatchBlobPoolLZChunk call (Z3 W480).
+// Lightweight phase breakdown of the most recent ExportBatchBlobPoolLZChunk call (Z3 W480/W481).
 struct ExportSplitAudit {
   double BlobDedupMs {0.0};
   double HdrSerMs {0.0};
   double IRGatherMs {0.0};
   double HuffEncodeMs {0.0};
+  double ChecksumMs {0.0};
 };
 
 // Policy controlling which structurally proven PC-relative shapes are allowed
@@ -954,6 +956,8 @@ private:
   mutable std::unique_ptr<uint8_t[]> ExportIRRawScratch_ {};
   mutable size_t ExportIRRawCap_ {0};
   mutable std::vector<uint32_t> ExportPoolToWireScratch_ {};
+  mutable std::vector<uint32_t> ExportRawBlobHTScratch_ {};
+  mutable std::unique_ptr<uint32_t[]> ExportHuffEnc2Scratch_ {};
   // Reusable import decompression buffers (eliminates mmap/munmap + minor page faults — Z3 W479).
   mutable std::unique_ptr<uint8_t[]> ImportBlobRawScratch_ {};
   mutable size_t ImportBlobRawCap_ {0};
@@ -961,6 +965,7 @@ private:
   mutable size_t ImportHdrRawCap_ {0};
   mutable std::unique_ptr<uint8_t[]> ImportIRDecompScratch_ {};
   mutable size_t ImportIRDecompCap_ {0};
+  mutable double LastImportChecksumMs_ {0.0};
   ColdProbeFallbackStats SessionStats_ {};
 };
 
