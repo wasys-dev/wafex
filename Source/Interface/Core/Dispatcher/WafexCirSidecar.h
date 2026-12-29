@@ -1884,7 +1884,9 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
             return WAFEX_CIR_STEP_FALLBACK_JIT;
         }
 
-        wafex_cir_wr32(frame + SnapshotBudget, step_budget);
+        if (sc->auth.exec_fn) {
+            wafex_cir_wr32(frame + SnapshotBudget, step_budget);
+        }
         struct WafexCirExecResultMirror cres = {0};
         int ok = 0;
         if (sc->auth.exec_fn) {
@@ -1896,13 +1898,13 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
                 if ((rec->pad0 & 0x80u) == 0u) {
                     uint32_t vflags = 0u;
                     if (WafexColdIR2BValidateCir3(rec->blob, rec->blob_len, &vflags) == 0u) {
-                        rec->pad0 = (uint8_t)(0x80u | (vflags & 0x7u));
+                        rec->pad0 = (uint8_t)(0x80u | (vflags & 0x1fu));
                     }
                 }
                 if ((rec->pad0 & 0x80u) != 0u) {
                     ok = WafexColdIR2BExecuteValidated(
                         frame, frame_size, rec->blob, rec->blob_len,
-                        step_budget, (uint32_t)(rec->pad0 & 0x7u),
+                        step_budget, (uint32_t)(rec->pad0 & 0x1fu),
                         &sc->auth.mem_ops, &cres);
                     ++sc->stats.preval_hits;
                 } else {
@@ -1933,11 +1935,13 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
             run->budget -= cres.completed_insns;
             run->retired += cres.completed_insns;
             run->blocks += 1u;
-            wafex_cir_record_trace(sc, WAFEX_CIR_TRACE_CIR_EXEC,
-                                   cres.completed_insns, cres.next_rip,
-                                   tr_b_pc, run->pc,
-                                   tr_b_budget, run->budget,
-                                   tr_b_retired, run->retired);
+            if (!defer_run_sync) {
+                wafex_cir_record_trace(sc, WAFEX_CIR_TRACE_CIR_EXEC,
+                                       cres.completed_insns, cres.next_rip,
+                                       tr_b_pc, run->pc,
+                                       tr_b_budget, run->budget,
+                                       tr_b_retired, run->retired);
+            }
             ++rec->hits;
             rec->clock_ref = 1u;
             if (rec->format == WAFEX_CIR_FMT_CIR4) {
