@@ -305,13 +305,15 @@ struct WafexCirSidecar {
     struct WafexCirExecRangeStats exec_range_stats;
     /* H3 W533: default-off per-(asid, pc) capacity-eviction anti-churn filter. */
     uint32_t anti_churn_enabled;
-    /* H3 W535/W536/W537: default-off CIR->CIR direct chaining mode (0=off, 1=same-page/32, 2=cross-page/auth16/hint/256). */
+    /* H3 W535/W536/W537/W540: default-off CIR->CIR direct chain mode
+     * (0=off, 1=same-page/32, 2=cross-page/auth16/hint1/256, 3=+deferred run sync+2-way hint). */
     uint32_t chain_enabled;
     /* H3 W538: default-off lazy once-per-record CIR3 static validation. */
     uint32_t preval_enabled;
     uint64_t churn_seen[WAFEX_CIR_CHURN_CAP];
-    /* H3 W536: speculative 1-slot chain target hint (stored as slot + 1, 0 = empty). */
+    /* H3 W536/W540: speculative 2-way chain target hints (stored as slot + 1, 0 = empty). */
     uint32_t chain_hint[WAFEX_CIR_SIDECAR_CAP];
+    uint32_t chain_hint2[WAFEX_CIR_SIDECAR_CAP];
 };
 
 static inline void wafex_cir_record_trace(struct WafexCirSidecar *sc,
@@ -512,6 +514,7 @@ static inline void wafex_cir_reset_indices(struct WafexCirSidecar *sc) {
         sc->records[i].pfn1_next = WAFEX_CIR_SIDECAR_SLOT_NONE;
         sc->records[i].clock_ref = 0u;
         sc->chain_hint[i] = 0u;
+        sc->chain_hint2[i] = 0u;
     }
     sc->hash_used = 0u;
     sc->free_top = WAFEX_CIR_SIDECAR_CAP;
@@ -675,6 +678,7 @@ static inline void wafex_cir_detach_slot(struct WafexCirSidecar *sc,
     r->clock_ref = 0u;
     r->pad0 = 0u;
     sc->chain_hint[slot] = 0u;
+    sc->chain_hint2[slot] = 0u;
     r->hits = 0u;
     r->guest_len = 0u;
     r->blob_len = 0u;
@@ -849,7 +853,7 @@ static inline int WafexCirSidecarSetChainEnabled(
 
 static inline int WafexCirSidecarSetChainMode(
     struct WafexCirSidecar *sc, uint32_t mode) {
-    if (!sc || mode > 2u || sc->compile_window_open || sc->jit_busy) return 0;
+    if (!sc || mode > 3u || sc->compile_window_open || sc->jit_busy) return 0;
     sc->chain_enabled = mode;
     return 1;
 }
@@ -1043,6 +1047,7 @@ static inline int wafex_cir_register_cir3_internal(
     r->clock_ref = 0u;
     r->pad0 = 0u;
     sc->chain_hint[slot] = 0u;
+    sc->chain_hint2[slot] = 0u;
     r->hits = inherited_hits;
     r->guest_len = guest_len;
     r->blob_len = cir3_len;
@@ -1210,6 +1215,7 @@ static inline int WafexCirSidecarRegisterCir4Ex(
     r->clock_ref = 0u;
     r->pad0 = 0u;
     sc->chain_hint[slot] = 0u;
+    sc->chain_hint2[slot] = 0u;
     r->hits = 0u;
     r->guest_len = guest_len;
     r->blob_len = cir4_len;
@@ -1835,12 +1841,14 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
     uint32_t auth_pages_cnt = 1u;
     uint32_t last_auth_idx = 0u;
     uint32_t chain_steps = 0u;
+    const int defer_run_sync = (chain_mode >= 3u);
 
     for (;;) {
         const uint32_t step_budget = run->budget > WAFEX_CIR_SIDECAR_MAX_STEP
             ? WAFEX_CIR_SIDECAR_MAX_STEP : (uint32_t)run->budget;
         if (rec->guest_insns > step_budget) {
             if (chain_steps > 0u) {
+                if (defer_run_sync) wafex_cir_sync_run_from_frame(frame, run);
                 *out_stop = (run->irq && *run->irq) ? WafexInterrupted : WafexSlice;
                 return WAFEX_CIR_STEP_EXECUTED;
             }
@@ -1891,7 +1899,11 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
             const uint64_t tr_b_budget = run->budget;
             const uint64_t tr_b_retired = run->retired;
             wafex_cir_wr64(frame + SnapshotRip, cres.next_rip);
-            wafex_cir_sync_run_from_frame(frame, run);
+            if (defer_run_sync) {
+                run->pc = cres.next_rip;
+            } else {
+                wafex_cir_sync_run_from_frame(frame, run);
+            }
             run->budget -= cres.completed_insns;
             run->retired += cres.completed_insns;
             run->blocks += 1u;
@@ -1924,10 +1936,12 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
                     wafex_cir_detach_slot(sc, slot, 1);
                     ++sc->stats.invalidated_before_exec;
                 }
+                if (defer_run_sync) wafex_cir_sync_run_from_frame(frame, run);
                 *out_stop = (run->irq && *run->irq) ? WafexInterrupted : WafexSlice;
                 return WAFEX_CIR_STEP_EXECUTED;
             }
             if (run->irq && *run->irq) {
+                if (defer_run_sync) wafex_cir_sync_run_from_frame(frame, run);
                 *out_stop = WafexInterrupted;
                 return WAFEX_CIR_STEP_EXECUTED;
             }
@@ -1954,6 +1968,17 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
                             if (hr->valid && hr->asid == live_asid && hr->pc == run->pc) {
                                 next_slot = hslot;
                                 used_hint = 1;
+                            }
+                        }
+                        if (next_slot == WAFEX_CIR_SIDECAR_SLOT_NONE && chain_mode >= 3u) {
+                            const uint32_t hint2 = sc->chain_hint2[slot];
+                            if (hint2 != 0u && hint2 <= WAFEX_CIR_SIDECAR_CAP) {
+                                const uint32_t hslot2 = hint2 - 1u;
+                                const struct WafexCirSidecarRecord *hr2 = &sc->records[hslot2];
+                                if (hr2->valid && hr2->asid == live_asid && hr2->pc == run->pc) {
+                                    next_slot = hslot2;
+                                    used_hint = 1;
+                                }
                             }
                         }
                     }
@@ -2006,7 +2031,15 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
                             }
                             if (page_ok) {
                                 if (chain_mode >= 2u) {
-                                    sc->chain_hint[slot] = next_slot + 1u;
+                                    const uint32_t enc = next_slot + 1u;
+                                    if (chain_mode >= 3u) {
+                                        if (sc->chain_hint[slot] != enc) {
+                                            sc->chain_hint2[slot] = sc->chain_hint[slot];
+                                            sc->chain_hint[slot] = enc;
+                                        }
+                                    } else {
+                                        sc->chain_hint[slot] = enc;
+                                    }
                                     if (used_hint) ++sc->stats.chain_hint_hits;
                                     if (next_page != cur_page) ++sc->stats.chain_cross_page_hits;
                                 }
@@ -2020,17 +2053,20 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
                     }
                 }
             }
+            if (defer_run_sync) wafex_cir_sync_run_from_frame(frame, run);
             *out_stop = WafexSlice;
             return WAFEX_CIR_STEP_EXECUTED;
         }
         if (cres.status == WAFEX_CIR_SIDECAR_STATUS_ROLLBACK_FAILED ||
             cres.committed_store != 0u) {
+            if (defer_run_sync && chain_steps > 0u) wafex_cir_sync_run_from_frame(frame, run);
             ++sc->stats.rollback_failed;
             *out_stop = WafexUnsupported;
             return WAFEX_CIR_STEP_FATAL;
         }
         if (chain_steps > 0u) {
             /* Earlier blocks already committed; leave next PC for outer dispatch. */
+            if (defer_run_sync) wafex_cir_sync_run_from_frame(frame, run);
             *out_stop = (run->irq && *run->irq) ? WafexInterrupted : WafexSlice;
             return WAFEX_CIR_STEP_EXECUTED;
         }
