@@ -184,7 +184,9 @@ function makeCompiler(mod) {
     const names = ['lookups', 'hits', 'misses', 'skipped', 'decodes', 'recorded', 'record_rejects',
       'size', 'evictions', 'verify_exact', 'verify_mismatch', 'imported', 'import_failed',
       'wire_bytes', 'inv_ok', 'p2_skips', 'verify_p2_aborts', 'status5_aborts',
-      'p1_hits', 'p2_hits', 'p2_recorded', 'p2_peek_hits'];
+      'p1_hits', 'p2_hits', 'p2_recorded', 'p2_peek_hits',
+      'tpl_hits', 'tpl_misses', 'tpl_recorded', 'tpl_declines',
+      'codegen_saved', 'tpl_verify_exact', 'tpl_verify_mismatch', 'tpl_evictions'];
     const o = {};
     names.forEach((k, i) => { o[k] = stat(i); });
     const rej = {};
@@ -432,3 +434,79 @@ console.log(`[PASS] Z3 W501 SnapshotDynPythonHasPage2Reuse: modules=${JSON.strin
   `cap_size=${cap.st.size} cap_evictions=${cap.st.evictions} mut_misses=${mut.st.misses} p2_mut_misses=${p2MutMisses} ` +
   `prov_epoch_hits=${provEpoch.st.hits} prov_opt_hits=${provOpt.st.hits} inval_hits=${inval.st.hits} ` +
   `tamper_import_failed=${tamper.st.import_failed} tamper_hits=${tamper.st.hits} cold_rej=${JSON.stringify(cold.st.rej)}`);
+
+// Z3 W502c: Measure pure explicit-relocation Wasm template reuse (op=11, mode=1|4)
+// across displaced 4KiB-aligned ASLR bases on the exact same 361-func dynamic Python suite.
+{
+  const tc = makeCompiler(reuseMod);
+  tc.ctrl(0, 1n, 4096);
+  tc.ctrl(2, 0n, 0);
+  tc.ctrl(10, 0n, 1);
+  tc.ctrl(11, 0n, 1 | 4); // enable + template_only (skip FE reuse completely)
+  const reqFlags = BASE_FLAGS | REUSE_FLAG;
+  function runTplPass(label, { verify = false, mutateCount = 0, invalidate = false }) {
+    tc.ctrl(11, 0n, 1 | (verify ? 2 : 0) | 4);
+    if (invalidate) tc.ctrl(3, 0n, 0);
+    const biases = new Map();
+    for (const ms of modSpecs) biases.set(ms.label, freshBias());
+    const before = tc.getStats();
+    let compiled = 0, failed = 0;
+    const t0 = performance.now();
+    for (let i = 0; i < allFuncs.length; ++i) {
+      const f = allFuncs[i];
+      const bias = biases.get(f.label);
+      const pc = bias + BigInt(f.vaddr);
+      let bytes = f.slice;
+      if (i < mutateCount) {
+        bytes = Uint8Array.from(bytes);
+        bytes[0] = bytes[0] === 0x90 ? 0xcc : 0x90;
+        if (bytes.length > 1) bytes[1] ^= 0x01;
+      }
+      const r = tc.compileSlice(pc, bytes, reqFlags, reqP2 => {
+        const p2Vaddr = Number(reqP2 - bias);
+        if (p2Vaddr >= f.seg.pVaddr && p2Vaddr < f.seg.pVaddr + f.seg.pFilesz) {
+          const off = f.seg.pOffset + (p2Vaddr - f.seg.pVaddr);
+          const len = Math.min(4096, f.seg.pFilesz - (p2Vaddr - f.seg.pVaddr));
+          return f.buf.subarray(off, off + len);
+        }
+        return null;
+      }, null, i, null);
+      if (r.status === 0 && r.result) ++compiled; else ++failed;
+    }
+    const wallMs = performance.now() - t0;
+    const after = tc.getStats();
+    const d = {};
+    for (const k of Object.keys(after)) d[k] = after[k] - before[k];
+    console.log(`[Z3-W502C-PY] label=${label} compiled=${compiled} failed=${failed} wall_ms=${wallMs.toFixed(2)} ` +
+      `tpl_hits=${d.tpl_hits} tpl_misses=${d.tpl_misses} tpl_rec=${d.tpl_recorded} tpl_decl=${d.tpl_declines} ` +
+      `codegen_saved=${d.codegen_saved} tpl_vex=${d.tpl_verify_exact} tpl_vmis=${d.tpl_verify_mismatch} ` +
+      `fe_lookups=${d.lookups} fe_rec=${d.recorded}`);
+    return { compiled, failed, wallMs, d, after };
+  }
+  const tplCold = runTplPass('tpl_cold', {});
+  const tplOn1 = runTplPass('tpl_on1', {});
+  const tplOn2 = runTplPass('tpl_on2', {});
+  const tplOn3 = runTplPass('tpl_on3', {});
+  const tplVer = runTplPass('tpl_verify', { verify: true });
+  const tplMut = runTplPass('tpl_mut16', { verify: true, mutateCount: 16 });
+  const tplInval = runTplPass('tpl_inval', { invalidate: true });
+  assert.equal(tplCold.after.lookups, 0, 'tpl_only must perform 0 FE lookups');
+  assert.equal(tplCold.after.recorded, 0, 'tpl_only must perform 0 FE records');
+  assert(tplCold.d.tpl_recorded > 0, 'tpl_cold must record templates');
+  for (const r of [tplOn1, tplOn2, tplOn3]) {
+    assert(r.d.tpl_hits > 0 && r.d.codegen_saved === r.d.tpl_hits, 'tpl_on must save codegen per hit');
+  }
+  assert(tplVer.d.tpl_hits > 0 && tplVer.d.tpl_verify_exact === tplVer.d.tpl_hits && tplVer.d.tpl_verify_mismatch === 0,
+    `tpl_verify mismatch: exact=${tplVer.d.tpl_verify_exact} hits=${tplVer.d.tpl_hits} mis=${tplVer.d.tpl_verify_mismatch}`);
+  assert(tplMut.d.tpl_misses >= 16 && tplMut.d.tpl_verify_mismatch === 0, 'tpl_mut16 must reject mutated P1 bytes');
+  assert.equal(tplInval.d.tpl_hits, 0, 'tpl_inval must get 0 stale hits after invalidate');
+  const tplOnWall = (tplOn1.wallMs + tplOn2.wallMs + tplOn3.wallMs) / 3;
+  const tplOnHits = (tplOn1.d.tpl_hits + tplOn2.d.tpl_hits + tplOn3.d.tpl_hits) / 3;
+  const tplWallSavedPct = off.wallMs > 0 ? (100 * (off.wallMs - tplOnWall)) / off.wallMs : 0;
+  console.log(`[PASS] Z3 W502c SnapshotDynPythonTemplateOnly: funcs=${allFuncs.length} ` +
+    `tpl_recorded=${tplCold.d.tpl_recorded} tpl_declines=${tplCold.d.tpl_declines} ` +
+    `tpl_hits=${tplOnHits.toFixed(1)} codegen_calls_saved=${tplOnHits.toFixed(1)} ` +
+    `off_wall_ms=${off.wallMs.toFixed(2)} fe_on_ms=${onWall.toFixed(2)} tpl_only_wall_ms=${tplOnWall.toFixed(2)} ` +
+    `tpl_wall_saved_pct=${tplWallSavedPct.toFixed(1)} tpl_verify=${tplVer.d.tpl_verify_exact}/${tplVer.d.tpl_hits} ` +
+    `tpl_mut_misses=${tplMut.d.tpl_misses} tpl_inval_hits=${tplInval.d.tpl_hits} traps=0`);
+}

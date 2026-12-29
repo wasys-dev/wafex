@@ -55,7 +55,6 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 // target only; stock compiler.wasm is completely untouched.
 #include "Interface/Core/ColdFrontendReuseIRSnapshot.h"
 #include <chrono>
-#include <cstdio>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -144,6 +143,7 @@ struct SnapshotReuseState {
   // Wasm template cache skipping BOTH GenerateIR and CompileWasm64IR on exact P1+P2 hits.
   bool TemplateMode {false};
   bool TemplateVerify {false};
+  bool TemplateOnly {false};
   bool TemplateVerifyActive {false};
   struct WasmTemplateReloc {
     uint32_t ModuleOffset {0};
@@ -234,9 +234,10 @@ void snapshot_reuse_configure(uint64_t Epoch, uint32_t Cap) {
   g_snap_reuse.TemplateCap = UseCap;
 }
 
-void snapshot_reuse_set_template_mode(bool Enable, bool Verify) {
+void snapshot_reuse_set_template_mode(bool Enable, bool Verify, bool OnlyTemplate = false) {
   g_snap_reuse.TemplateMode = Enable;
   g_snap_reuse.TemplateVerify = Enable && Verify;
+  g_snap_reuse.TemplateOnly = Enable && OnlyTemplate;
 }
 
 static uint64_t SnapshotTemplateModeHash(uint32_t MaxInsns, bool HasPage2,
@@ -1556,7 +1557,8 @@ struct GuestIRCompiler::Impl {
       } else if (g_snap_reuse.ActiveForRequest) {
         ++g_snap_reuse.Skipped;
       }
-      if (SnapReuseEligible && g_snap_reuse.Read && !g_snap_reuse.TemplateVerifyActive) {
+      if (SnapReuseEligible && g_snap_reuse.Read && !g_snap_reuse.TemplateVerifyActive &&
+          !(g_snap_reuse.TemplateMode && g_snap_reuse.TemplateOnly)) {
         ++g_snap_reuse.Lookups;
         ColdFrontendSnapshotMeta SnapMeta {};
         ReuseRejectReason SnapReason = ReuseRejectReason::CacheMiss;
@@ -1895,7 +1897,33 @@ struct GuestIRCompiler::Impl {
 #if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
       if (SnapReuseEligible && !SnapReuseVerifyPending) {
         ++g_snap_reuse.Decodes;
-        if (g_snap_reuse.Write && Thread->FrontendDecoder) {
+        if (g_snap_reuse.TemplateMode && g_snap_reuse.TemplateOnly) {
+          if (g_snap_reuse.Write && Thread->FrontendDecoder) {
+            const auto Sp = ComputeExactDecodedPageSpans(
+                Thread->FrontendDecoder.get(), Region.BasePC, Region.CodeSize,
+                SnapHasP2, SnapP2Base, static_cast<uint32_t>(SnapP2Size), false);
+            if (Sp.Sound && (!SnapHasP2 || Sp.Page2SpanBytes > 0U)) {
+              auto& PT = g_snap_reuse.PendingTpl;
+              PT.Active = true;
+              PT.HasPage2 = SnapHasP2;
+              PT.EntryPC = Region.EntryPC;
+              PT.BasePC = Region.BasePC;
+              PT.ModeHash = SnapshotTemplateModeHash(Region.MaxInstructions, SnapHasP2, Region.EntryPC, Region.CodeSize);
+              PT.P2Base = SnapP2Base;
+              PT.P1Offset = Sp.Page1Offset;
+              PT.P1Len = Sp.Page1SpanBytes;
+              PT.P2Offset = Sp.Page2Offset;
+              PT.P2Len = Sp.Page2SpanBytes;
+              PT.P1Ptr = Region.Code + Sp.Page1Offset;
+              PT.P2Ptr = (SnapHasP2 && SnapP2Ptr) ? (SnapP2Ptr + Sp.Page2Offset) : nullptr;
+              PT.SnapshotMarkerFlags =
+                  (isolated_rmw() ? kSnapshotMarkerIsolatedRmw : kSnapshotMarkerNone) |
+                  (isolated_split_store() ? kSnapshotMarkerIsolatedSplitStore : kSnapshotMarkerNone);
+            } else {
+              ++g_snap_reuse.TemplateDeclines;
+            }
+          }
+        } else if (g_snap_reuse.Write && Thread->FrontendDecoder) {
           const FrontendPCRebindPolicy DPol {true, true, g_snap_reuse.AllowSyscall, true};
           const auto DRep = AnalyzeFrontendPCRebindabilityWithPolicy(*Generated.IRView, Region.EntryPC, DPol);
           const uint32_t RCode = static_cast<uint32_t>(DRep.RejectReason);
@@ -2853,28 +2881,6 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
         ++g_snap_reuse.TemplateVerifyExact;
       } else {
         ++g_snap_reuse.TemplateVerifyMismatch;
-        if (g_snap_reuse.TemplateVerifyMismatch <= 5U) {
-          const size_t MinSz = TplVerifyBytes.size() < Result.WasmModuleBytes.size()
-              ? TplVerifyBytes.size() : Result.WasmModuleBytes.size();
-          size_t DiffOff = MinSz;
-          for (size_t I = 0U; I < MinSz; ++I) {
-            if (TplVerifyBytes[I] != Result.WasmModuleBytes[I]) { DiffOff = I; break; }
-          }
-          const size_t S = DiffOff >= 2U ? DiffOff - 2U : 0U;
-          std::fprintf(stderr,
-              "[Z3-TPL-DIFF] n=%llu pc=0x%llx sz_tpl=%zu sz_fresh=%zu diff=%zu f0=%zu relocs=%zu mem32=%d\n",
-              static_cast<unsigned long long>(g_snap_reuse.TemplateVerifyMismatch),
-              static_cast<unsigned long long>(EntryPC),
-              TplVerifyBytes.size(), Result.WasmModuleBytes.size(), DiffOff,
-              Func0BodyOffset, Compilation.PcRelocs.size(), UseMem32 ? 1 : 0);
-          std::fprintf(stderr, "[Z3-TPL-DIFF] tpl:");
-          for (size_t I = S; I < S + 14U && I < TplVerifyBytes.size(); ++I)
-            std::fprintf(stderr, " %02x", TplVerifyBytes[I]);
-          std::fprintf(stderr, " | fresh:");
-          for (size_t I = S; I < S + 14U && I < Result.WasmModuleBytes.size(); ++I)
-            std::fprintf(stderr, " %02x", Result.WasmModuleBytes[I]);
-          std::fprintf(stderr, "\n");
-        }
       }
       TplVGuard.Active = false;
       g_snap_reuse.TemplateVerifyActive = false;

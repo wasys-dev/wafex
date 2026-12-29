@@ -246,14 +246,14 @@ const synthFuncs = chromeHexes.map((hex, idx) => {
 
 console.log(`[Z3-W502-DIAG] corpus_funcs=${allFuncs.length} synth=${synthFuncs.length} elfs=${elfSet.size}`);
 
-function runPass(label, { useReuse, baseFlags, verify, read = true, write = true, tpl = false, tplVerify = false, cap, maxPerPass, refMarkers = null }) {
+function runPass(label, { useReuse, baseFlags, verify, read = true, write = true, tpl = false, tplVerify = false, tplOnly = false, cap, maxPerPass, refMarkers = null }) {
   const c = makeCompiler(reuseMod);
   if (useReuse) {
     c.ctrl(0, 1n, cap);
     const modeBits = (verify ? 1 : 0) | (write ? 0 : 2) | (read ? 0 : 4);
     c.ctrl(2, 0n, modeBits);
     c.ctrl(10, 0n, 1);
-    if (tpl) c.ctrl(11, 0n, 1 | (tplVerify ? 2 : 0));
+    if (tpl) c.ctrl(11, 0n, 1 | (tplVerify ? 2 : 0) | (tplOnly ? 4 : 0));
   }
   const biases = new Map();
   let nextBias = 0x7fff10000000n;
@@ -319,12 +319,13 @@ const offChurn32 = runPass('off_churn_mem32', { useReuse: false, baseFlags: BASE
 const recOnly32 = runPass('on_record_only_mem32_cap16384', { useReuse: true, baseFlags: BASE_FLAGS_MEM32, verify: false, read: false, write: true, cap: 16384, maxPerPass: allFuncs.length });
 const onChurn32 = runPass('on_churn_mem32_cap4096', { useReuse: true, baseFlags: BASE_FLAGS_MEM32, verify: false, cap: 4096, maxPerPass: allFuncs.length });
 const onTpl32 = runPass('on_template_mem32_cap4096', { useReuse: true, baseFlags: BASE_FLAGS_MEM32, verify: false, tpl: true, cap: 4096, maxPerPass: allFuncs.length });
+const onTplOnly32 = runPass('on_template_only_mem32_cap4096', { useReuse: true, baseFlags: BASE_FLAGS_MEM32, verify: false, tpl: true, tplOnly: true, cap: 4096, maxPerPass: allFuncs.length });
 const verTpl32 = runPass('verify_template_mem32', { useReuse: true, baseFlags: BASE_FLAGS_MEM32, verify: false, tpl: true, tplVerify: true, cap: 4096, maxPerPass: 600, refMarkers: offChurn32.markerMap });
 const verTpl64 = runPass('verify_template_mem64', { useReuse: true, baseFlags: BASE_FLAGS_MEM64, verify: false, tpl: true, tplVerify: true, cap: 4096, maxPerPass: 600 });
 const ver32 = runPass('verify_markers_mem32', { useReuse: true, baseFlags: BASE_FLAGS_MEM32, verify: true, cap: 4096, maxPerPass: 600, refMarkers: offChurn32.markerMap });
 const ver64 = runPass('verify_markers_mem64', { useReuse: true, baseFlags: BASE_FLAGS_MEM64, verify: true, cap: 4096, maxPerPass: 600 });
 
-console.log(`[Z3-W502-SUMMARY] off_traps=${offChurn32.traps} rec_only_traps=${recOnly32.traps} on_traps=${onChurn32.traps} tpl_traps=${onTpl32.traps} vertpl32_traps=${verTpl32.traps} vertpl64_traps=${verTpl64.traps} ver32_traps=${ver32.traps} ver64_traps=${ver64.traps} off_ms=${offChurn32.wallMs} rec_only_ms=${recOnly32.wallMs} fe_on_ms=${onChurn32.wallMs} tpl_on_ms=${onTpl32.wallMs}`);
+console.log(`[Z3-W502-SUMMARY] off_traps=${offChurn32.traps} rec_only_traps=${recOnly32.traps} on_traps=${onChurn32.traps} tpl_traps=${onTpl32.traps} tpl_only_traps=${onTplOnly32.traps} vertpl32_traps=${verTpl32.traps} vertpl64_traps=${verTpl64.traps} ver32_traps=${ver32.traps} ver64_traps=${ver64.traps} off_ms=${offChurn32.wallMs} rec_only_ms=${recOnly32.wallMs} fe_on_ms=${onChurn32.wallMs} tpl_on_ms=${onTpl32.wallMs} tpl_only_ms=${onTplOnly32.wallMs}`);
 assert.equal(offChurn32.traps, 0, `off_churn_mem32 trapped ${offChurn32.traps} times!`);
 assert.equal(recOnly32.traps, 0, `on_record_only_mem32_cap16384 trapped ${recOnly32.traps} times!`);
 assert.equal(recOnly32.st.lookups, 0, 'record-only must perform 0 lookups');
@@ -336,6 +337,12 @@ assert.equal(onTpl32.st.inv_ok, 1, 'on_template_mem32_cap4096 internal invariant
 assert(onTpl32.st.tpl_recorded > 0, `expected tpl_recorded > 0, got ${onTpl32.st.tpl_recorded}`);
 assert(onTpl32.st.tpl_hits > 0, `expected tpl_hits > 0, got ${onTpl32.st.tpl_hits}`);
 assert(onTpl32.st.codegen_saved > 0, `expected codegen_calls_saved > 0, got ${onTpl32.st.codegen_saved}`);
+assert.equal(onTplOnly32.traps, 0, `on_template_only_mem32_cap4096 trapped ${onTplOnly32.traps} times!`);
+assert.equal(onTplOnly32.st.lookups, 0, 'tpl_only must perform 0 FE lookups');
+assert.equal(onTplOnly32.st.recorded, 0, 'tpl_only must perform 0 FE records');
+assert(onTplOnly32.st.tpl_recorded > 0, `expected tpl_only recorded > 0, got ${onTplOnly32.st.tpl_recorded}`);
+assert(onTplOnly32.st.tpl_hits > 0, `expected tpl_only hits > 0, got ${onTplOnly32.st.tpl_hits}`);
+assert(onTplOnly32.st.codegen_saved > 0, `expected tpl_only codegen_saved > 0, got ${onTplOnly32.st.codegen_saved}`);
 assert.equal(verTpl32.traps, 0, 'verify_template_mem32 trapped');
 assert(verTpl32.st.tpl_hits > 0, `expected verify_template_mem32 tpl_hits > 0, got ${verTpl32.st.tpl_hits}`);
 assert.equal(verTpl32.st.tpl_verify_mismatch, 0, `verify_template_mem32 byte mismatch: ${verTpl32.st.tpl_verify_mismatch}`);
@@ -352,4 +359,4 @@ assert.equal(ver32.verifyVsRefDiffs, 0, 'verify_markers_mem32 markers differ fro
 assert.equal(ver64.traps, 0, 'verify_markers_mem64 trapped');
 assert.equal(ver64.st.verify_mismatch, 0, 'verify_markers_mem64 byte mismatch');
 assert.equal(ver64.dupMarkerLeaks, 0, 'verify_markers_mem64 duplicate marker leak (128 vs 64)');
-console.log(`[PASS] Z3 W502 EvictionChurnAndVerifyMarkers: off_ms=${offChurn32.wallMs} rec_only_ms=${recOnly32.wallMs} fe_on_ms=${onChurn32.wallMs} tpl_on_ms=${onTpl32.wallMs} codegen_calls_saved=${onTpl32.st.codegen_saved} tpl_hits=${onTpl32.st.tpl_hits} tpl_recorded=${onTpl32.st.tpl_recorded} tpl_declines=${onTpl32.st.tpl_declines} tpl_ver32=${verTpl32.st.tpl_verify_exact}/${verTpl32.st.tpl_hits} tpl_ver64=${verTpl64.st.tpl_verify_exact}/${verTpl64.st.tpl_hits} mem32_churn_hits=${onChurn32.st.hits} mem32_churn_evictions=${onChurn32.st.evictions} ver32_exact=${ver32.st.verify_exact}/${ver32.st.hits} ver32_p2_hits=${ver32.st.p2_hits} ver32_vs_off_diffs=${ver32.verifyVsRefDiffs} ver64_exact=${ver64.st.verify_exact}/${ver64.st.hits} ver64_p2_hits=${ver64.st.p2_hits} dup_marker_leaks=0 traps=0`);
+console.log(`[PASS] Z3 W502 EvictionChurnAndVerifyMarkers: off_ms=${offChurn32.wallMs} rec_only_ms=${recOnly32.wallMs} fe_on_ms=${onChurn32.wallMs} tpl_on_ms=${onTpl32.wallMs} tpl_only_ms=${onTplOnly32.wallMs} tpl_only_saved=${onTplOnly32.st.codegen_saved} tpl_only_hits=${onTplOnly32.st.tpl_hits} tpl_only_rec=${onTplOnly32.st.tpl_recorded} tpl_only_decl=${onTplOnly32.st.tpl_declines} codegen_calls_saved=${onTpl32.st.codegen_saved} tpl_hits=${onTpl32.st.tpl_hits} tpl_recorded=${onTpl32.st.tpl_recorded} tpl_declines=${onTpl32.st.tpl_declines} tpl_ver32=${verTpl32.st.tpl_verify_exact}/${verTpl32.st.tpl_hits} tpl_ver64=${verTpl64.st.tpl_verify_exact}/${verTpl64.st.tpl_hits} mem32_churn_hits=${onChurn32.st.hits} mem32_churn_evictions=${onChurn32.st.evictions} ver32_exact=${ver32.st.verify_exact}/${ver32.st.hits} ver32_p2_hits=${ver32.st.p2_hits} ver32_vs_off_diffs=${ver32.verifyVsRefDiffs} ver64_exact=${ver64.st.verify_exact}/${ver64.st.hits} ver64_p2_hits=${ver64.st.p2_hits} dup_marker_leaks=0 traps=0`);
