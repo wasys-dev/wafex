@@ -393,28 +393,24 @@ async function runMovntGpFlagReplayChecks(arch, w32, sc, pages, P1, P2, report) 
 }
 
 
-// Z2 W602: Dual-stream span probe regression (Stream0 pure-store to RSP +
-// Stream1 L0-miss inline hash-TLB read from R13). On unfixed wasm64, Stream1
-// reused WasmMemFastPtrLocal as EntryLocal, clobbering Stream0's HostPtr and
-// writing the canary stored at [RSP+0xb8] into WasmMemoryPageCache::Entries[].
+// Z2 W602: Exact musl printf_core (0x402cb4..0x402d10, mi=15) dual-stream span
+// probe regression (Stream0 pure-store to RSP incl. %fs:0x28 stack canary +
+// Stream1 L0-miss inline hash-TLB read from R13 with loop backedge).
+// On unfixed wasm64 (9de55c57), Stream1 reused WasmMemFastPtrLocal as EntryLocal,
+// clobbering Stream0's HostPtr and writing the canary directly into
+// WasmMemoryPageCache::Entries[] (offset +156 from entryPtr) while leaving
+// [RSP+0xb8] zero.
 async function runZ2W602DualStreamTlbAliasCheck(arch, w32, sc, pages, report) {
-  // 48 89 54 24 20          mov %rdx, 0x20(%rsp)
-  // 48 89 4c 24 30          mov %rcx, 0x30(%rsp)
-  // 48 89 84 24 b8 00 00 00 mov %rax, 0xb8(%rsp)
-  // c7 44 24 1c 00 00 00 00 movl $0x0, 0x1c(%rsp)
-  // 41 0f b6 45 00          movzbl 0x0(%r13), %eax
-  // 41 0f b6 5d 01          movzbl 0x1(%r13), %ebx
-  // c3                      ret
-  const SEQ_DUAL_STREAM =
-    '4889542420' +
-    '48894c2430' +
-    '48898424b8000000' +
-    'c744241c00000000' +
-    '410fb64500' +
-    '410fb65d01' +
-    'c3';
+  const SEQ_PRINTF_CORE =
+    '488954242048894c243064488b04252800000048898424b8000000' +
+    '31c0c744241c00000000410fb645004501c484c00f844f050000' +
+    '4d89ebeb0f6690410fb643014983c30184c074733c2575ef4c89db' +
+    'eb17662e0f1f8400000000004883c302';
+  const OFF_FSBASE = 1000;
+  const FS_VA = 0x00802000n;
   const R13_VA = 0x00406000n;
   const NBR_VA = 0x00407000n; // hashSlot(R13_VA) + 1: adjacent entry hit by +156 store
+  const HOST_FS = Number(FRAME) + 0x5000;
   const HOST_R13 = Number(FRAME) + 0x6000;
   const HOST_NBR = Number(FRAME) + 0x7000;
   const CANARY = 0x203b2c0e90360072n;
@@ -423,7 +419,7 @@ async function runZ2W602DualStreamTlbAliasCheck(arch, w32, sc, pages, report) {
 
   for (const inlineTlb of [false, true]) {
     const name = `z2_w602_dual_stream_tlb_alias_itlb${inlineTlb ? 1 : 0}`;
-    const res = sc.compile(0x402cb4n, Buffer.from(SEQ_DUAL_STREAM, 'hex'), 16, pages, {
+    const res = sc.compile(0x402cb4n, Buffer.from(SEQ_PRINTF_CORE, 'hex'), 15, pages, {
       hoistFastMem: true,
       multiblock: true,
       inlineTlb,
@@ -443,13 +439,15 @@ async function runZ2W602DualStreamTlbAliasCheck(arch, w32, sc, pages, report) {
     const dv = new DataView(mem.buffer);
     const frameBase = Number(FRAME);
 
-    // Seed PageCache with stack (RW), R13 (RO), and adjacent neighbor (RO).
+    // Seed PageCache: stack (RW), FS base (RO), R13 (RO), adjacent neighbor (RO).
     setPageEntry(dv, STACK_VA, HOST_STACK, 3, EPOCH);
+    setPageEntry(dv, FS_VA, HOST_FS, 1, EPOCH);
     setPageEntry(dv, R13_VA, HOST_R13, 1, EPOCH);
     setPageEntry(dv, NBR_VA, HOST_NBR, 1, EPOCH);
+    dv.setBigUint64(HOST_FS + 0x28, CANARY, true);
+    // NUL-terminated single-char format string (exits cleanly via je @0x402cfd+7).
     dv.setUint8(HOST_R13 + 0, 0x41);
-    dv.setUint8(HOST_R13 + 1, 0x42);
-    dv.setBigUint64(HOST_STACK + 0x00, RET_RIP, true);
+    dv.setUint8(HOST_R13 + 1, 0x00);
     dv.setBigUint64(HOST_STACK + 0x1c, 0xdeadbeefdeadbeefn, true);
     dv.setBigUint64(HOST_STACK + 0x20, 0n, true);
     dv.setBigUint64(HOST_STACK + 0x30, 0n, true);
@@ -461,12 +459,12 @@ async function runZ2W602DualStreamTlbAliasCheck(arch, w32, sc, pages, report) {
     const beforeCache = new Uint8Array(mem.buffer.slice(cacheOff, cacheOff + cacheBytes));
 
     dv.setBigUint64(frameBase + OFF_RIP, 0x402cb4n, true);
-    dv.setBigUint64(frameBase + OFF_GPR + 0 * 8, CANARY, true);   // rax
+    dv.setBigUint64(frameBase + OFF_GPR + 0 * 8, 0n, true);       // rax
     dv.setBigUint64(frameBase + OFF_GPR + 1 * 8, RCX_VAL, true);  // rcx
     dv.setBigUint64(frameBase + OFF_GPR + 2 * 8, RDX_VAL, true);  // rdx
-    dv.setBigUint64(frameBase + OFF_GPR + 3 * 8, 0n, true);       // rbx
     dv.setBigUint64(frameBase + OFF_GPR + 4 * 8, STACK_VA, true); // rsp
     dv.setBigUint64(frameBase + OFF_GPR + 13 * 8, R13_VA, true);  // r13
+    dv.setBigUint64(frameBase + OFF_FSBASE, FS_VA, true);         // fs_base
     dv.setBigUint64(frameBase + OFF_PCACHE, BigInt(PAGE_CACHE_BASE), true);
     dv.setBigUint64(frameBase + OFF_EPOCH, (EPOCH << 32n) | 1n, true);
     dv.setUint32(frameBase + OFF_BUDGET, 50000, true);
@@ -494,15 +492,11 @@ async function runZ2W602DualStreamTlbAliasCheck(arch, w32, sc, pages, report) {
     const gotRdx = dv.getBigUint64(HOST_STACK + 0x20, true);
     const gotRcx = dv.getBigUint64(HOST_STACK + 0x30, true);
     const gotZ = dv.getUint32(HOST_STACK + 0x1c, true);
-    const gotRax = dv.getBigUint64(frameBase + OFF_GPR + 0 * 8, true);
-    const gotRbx = dv.getBigUint64(frameBase + OFF_GPR + 3 * 8, true);
     if (fault !== 0) errs.push(`unexpected_fault=${fault}`);
     if (gotCanary !== CANARY) errs.push(`canary=0x${gotCanary.toString(16)}!=0x${CANARY.toString(16)}`);
     if (gotRdx !== RDX_VAL) errs.push(`rdx_store=0x${gotRdx.toString(16)}`);
     if (gotRcx !== RCX_VAL) errs.push(`rcx_store=0x${gotRcx.toString(16)}`);
     if (gotZ !== 0) errs.push(`zero_store=0x${gotZ.toString(16)}`);
-    if (gotRax !== 0x41n) errs.push(`rax=0x${gotRax.toString(16)}!=0x41`);
-    if (gotRbx !== 0x42n) errs.push(`rbx=0x${gotRbx.toString(16)}!=0x42`);
 
     const afterCache = new Uint8Array(mem.buffer, cacheOff, cacheBytes);
     for (let i = 0; i < cacheBytes; i++) {
