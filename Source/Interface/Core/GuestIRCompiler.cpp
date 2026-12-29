@@ -761,14 +761,29 @@ uint64_t snapshot_template_import_commit() {
         !TplReadLE(Data, Len, Pos, WLen) ||
         !TplReadLE(Data, Len, Pos, RCount) ||
         !TplReadLE(Data, Len, Pos, MCount)) return Fail();
-    if ((Flags & ~3U) != 0U || P1Len == 0U || P1Len > 65536U || P2Len > 65536U ||
-        WLen == 0U || WLen > 256U * 1024U || RCount > 4096U || MCount > 256U) return Fail();
+    if ((Flags & ~3U) != 0U ||
+        (E.SnapshotMarkerFlags & ~(kSnapshotMarkerIsolatedRmw | kSnapshotMarkerIsolatedSplitStore)) != 0U ||
+        E.DecodedInsns == 0U || E.DecodedBytes == 0U ||
+        P1Len == 0U || P1Len > 65536U || P2Len > 65536U ||
+        WLen < 8U || WLen > 256U * 1024U || RCount > 4096U || MCount > 256U) return Fail();
     E.HasPage2 = (Flags & 1U) != 0U;
     E.HasCallSite = (Flags & 2U) != 0U;
     E.CallSiteTargetDelta = std::bit_cast<int64_t>(CSDeltaU);
-    if (!E.HasPage2 && P2Len != 0U) return Fail();
+    if (!E.HasCallSite && E.CallSiteTargetDelta != 0) return Fail();
+    if (!E.HasPage2) {
+      if (P2Len != 0U || E.VerP2Offset != 0U || E.VerP2Span != 0U || E.EntryPageOff != 0ULL) {
+        return Fail();
+      }
+    } else {
+      if ((E.P2Base & 4095ULL) != 0ULL || E.EntryPageOff != (E.BasePC & 4095ULL) ||
+          E.VerP2Offset > P2Len || E.VerP2Span > P2Len - E.VerP2Offset) {
+        return Fail();
+      }
+    }
     const size_t EntryBytes = static_cast<size_t>(P1Len) + static_cast<size_t>(P2Len) + static_cast<size_t>(WLen);
-    if (EntryBytes > g_snap_reuse.TemplateMaxBytes - TotalBytes) return Fail();
+    if (TotalBytes > g_snap_reuse.TemplateMaxBytes || EntryBytes > g_snap_reuse.TemplateMaxBytes - TotalBytes) {
+      return Fail();
+    }
     const uint8_t* NormP = nullptr;
     const uint8_t* P1P = nullptr;
     const uint8_t* P2P = nullptr;
@@ -777,6 +792,8 @@ uint64_t snapshot_template_import_commit() {
         !TplReadBytes(Data, Len, Pos, P1Len, P1P) ||
         !TplReadBytes(Data, Len, Pos, P2Len, P2P) ||
         !TplReadBytes(Data, Len, Pos, WLen, WP)) return Fail();
+    static constexpr uint8_t kWasmHdr[8] = {0x00, 'a', 's', 'm', 0x01, 0x00, 0x00, 0x00};
+    if (std::memcmp(WP, kWasmHdr, 8U) != 0) return Fail();
     std::memcpy(E.MarkerNormBits, NormP, 32U);
     E.P1Offset = 0U;
     E.P2Offset = 0U;
@@ -802,6 +819,14 @@ uint64_t snapshot_template_import_commit() {
     if (MCount > 0U) {
       E.MarkerOffsets.resize(MCount);
       std::memcpy(E.MarkerOffsets.data(), MP, static_cast<size_t>(MCount) * sizeof(uint32_t));
+      if (!E.HasPage2) {
+        if (E.MarkerOffsets[0] != 0U || E.MarkerOffsets[0] >= P1Len) return Fail();
+        for (uint32_t M = 1U; M < MCount; ++M) {
+          if (E.MarkerOffsets[M] <= E.MarkerOffsets[M - 1U] || E.MarkerOffsets[M] >= P1Len) {
+            return Fail();
+          }
+        }
+      }
     }
     TotalBytes += EntryBytes;
     E.Alive = true;
