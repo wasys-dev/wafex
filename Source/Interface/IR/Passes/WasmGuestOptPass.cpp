@@ -1887,10 +1887,16 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
     IR::IROps Op;
     uint8_t Flags;
   };
-  thread_local std::vector<LcNode> Nodes;
-  Nodes.clear();
-  thread_local std::vector<IR::Ref> ToRemove;
-  ToRemove.clear();
+  // Z2 W576: Combine LcScratch TLS guards into 1 struct.
+  struct LcScratch {
+    std::vector<LcNode> Nodes;
+    std::vector<IR::Ref> ToRemove;
+  };
+  thread_local LcScratch LcS;
+  auto& Nodes = LcS.Nodes;
+  auto& ToRemove = LcS.ToRemove;
+  if (!Nodes.empty()) Nodes.clear();
+  if (!ToRemove.empty()) ToRemove.clear();
 
   auto InvalidateRange = [&](uint32_t Start, uint32_t Bytes) {
     // H2-w401: Widen interval bounds to uint64_t to prevent 32-bit wrap on ContextClear/StoreContext.
@@ -2019,13 +2025,24 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
 
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     ActiveCount = 0;
-    Nodes.clear();
+    if (!Nodes.empty()) Nodes.clear();
+    // Z2 W576: Track BlockHasSpecial and skip leading non-special ops before the
+    // first kLcSpecial (ActiveCount is strictly 0 until OP_STORECONTEXT runs).
+    bool BlockHasSpecial = false;
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
       const IR::IROps Op = Header->Op;
       const uint8_t LcF = LocalCtxFlags(Op);
       if (LcF != 0u) {
-        Nodes.push_back({Node, Op, LcF});
+        if ((LcF & kLcSpecial) != 0u) {
+          BlockHasSpecial = true;
+          Nodes.push_back({Node, Op, LcF});
+        } else if (BlockHasSpecial) {
+          Nodes.push_back({Node, Op, LcF});
+        }
       }
+    }
+    if (!BlockHasSpecial) {
+      continue;
     }
 
     for (const LcNode& Entry : Nodes) {
