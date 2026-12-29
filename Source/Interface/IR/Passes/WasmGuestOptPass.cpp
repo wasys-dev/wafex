@@ -1409,6 +1409,54 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
           }
         }
       }
+      auto IsMulAddFusionBenignGapOp = [](IR::IROps Op) noexcept -> bool {
+        switch (Op) {
+        case IR::OP_GUESTOPCODE:
+        case IR::OP_CONSTANT:
+        case IR::OP_INLINECONSTANT:
+        case IR::OP_ENTRYPOINTOFFSET:
+        case IR::OP_COPY:
+        case IR::OP_ADD:
+        case IR::OP_SUB:
+        case IR::OP_MUL:
+        case IR::OP_AND:
+        case IR::OP_OR:
+        case IR::OP_XOR:
+        case IR::OP_NOT:
+        case IR::OP_NEG:
+        case IR::OP_LSHL:
+        case IR::OP_LSHR:
+        case IR::OP_ASHR:
+        case IR::OP_ROR:
+        case IR::OP_BFE:
+        case IR::OP_SBFE:
+        case IR::OP_SELECT:
+        case IR::OP_LOADREGISTER:
+        case IR::OP_STOREREGISTER:
+          return true;
+        default:
+          return false;
+        }
+      };
+      auto CanSafelyFuseMulIntoAddSub = [&](IR::Ref MulRef, IR::Ref AddSubNode) -> bool {
+        bool SawMul = false;
+        for (auto [ScanNode, ScanHeader] : CurrentIR.GetCode(BlockNode)) {
+          if (ScanNode == MulRef) {
+            SawMul = true;
+            continue;
+          }
+          if (ScanNode == AddSubNode) {
+            return SawMul;
+          }
+          if (!SawMul) {
+            continue;
+          }
+          if (!IsMulAddFusionBenignGapOp(ScanHeader->Op)) {
+            return false;
+          }
+        }
+        return false;
+      };
       if ((Header->Op == IR::OP_VFADDSCALARINSERT || Header->Op == IR::OP_VFSUBSCALARINSERT) &&
                  Header->Size == IR::OpSize::i128Bit &&
                  (Header->ElementSize == IR::OpSize::i32Bit || Header->ElementSize == IR::OpSize::i64Bit)) {
@@ -1427,6 +1475,9 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
           const auto* MulH = CurrentIR.GetOp<IR::IROp_Header>(MulRef);
           if (MulH->Op != IR::OP_VFMULSCALARINSERT || MulH->Size != Header->Size ||
               MulH->ElementSize != Header->ElementSize || MulRef->GetUses() != 1) {
+            return false;
+          }
+          if (!CanSafelyFuseMulIntoAddSub(MulRef, Node)) {
             return false;
           }
           const auto* MulOp = CurrentIR.GetOp<IR::IROp_VFMulScalarInsert>(MulRef);
@@ -1462,6 +1513,9 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
               MulH->ElementSize != Header->ElementSize || MulRef->GetUses() != 1) {
             return false;
           }
+          if (!CanSafelyFuseMulIntoAddSub(MulRef, Node)) {
+            return false;
+          }
           const auto* MulOp = CurrentIR.GetOp<IR::IROp_VFMul>(MulRef);
           if (!MulOp->Vector1.IsPointer() || !MulOp->Vector2.IsPointer()) return false;
           IREmit->SetWriteCursorBefore(Node);
@@ -1474,9 +1528,9 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
           ToRemove.push_back(MulRef);
           return true;
         };
-        if (!TryFuseVecFloatMulAdd(Vec1Wrap, Vec2Wrap) && !IsSub) {
-          TryFuseVecFloatMulAdd(Vec2Wrap, Vec1Wrap);
-        }
+        // Keep Acc = Vec1Wrap without swapping Vec2Wrap into Acc: x86 SSE
+        // addps/addpd propagates the first operand's NaN payload on NaN+NaN.
+        TryFuseVecFloatMulAdd(Vec1Wrap, Vec2Wrap);
       }
     }
   }
