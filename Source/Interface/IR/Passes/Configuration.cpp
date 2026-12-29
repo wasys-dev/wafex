@@ -16,10 +16,6 @@ void NormalizeWasmIR(IR::IREmitter* IREmit) {
 void NormalizeWasmNonX86IR(IR::IREmitter* IREmit) {
   NormalizeWasmVectors(IREmit);
   NormalizeWasmMemoryEffects(IREmit);
-  // The FEX dead-flag pass runs immediately after this normalizer. Preserve
-  // flags at Stage 2 write exits through that pass, then erase the temporary
-  // liveness sinks in ContextAccessNormalization before Wasm code generation.
-  PrepareWasmStage2FlagLiveness(IREmit);
 }
 
 class ContextAccessNormalization final : public IR::Pass {
