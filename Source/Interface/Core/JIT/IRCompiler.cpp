@@ -19658,8 +19658,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           for (uint32_t i = 0; i < 16; ++i) {
             const uint32_t RegOff = offsetof(FEXCore::Core::CPUState, gregs[0]) + i * sizeof(uint64_t);
             if (Store->Offset < RegOff + sizeof(uint64_t) && Store->Offset + Bytes > RegOff) {
-              Context.KnownFixedGPRConstants[i].reset();
-              Context.KnownFixedReadOnlyBasePage[i].reset();
+              Context.KnownFixedGPRConstMask &= ~(1u << i);
+              Context.KnownFixedROBasePageMask &= ~(1u << i);
               Context.KnownFixedZeroExt32GPRMask &= ~(1u << i);
             }
           }
