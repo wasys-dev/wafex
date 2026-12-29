@@ -386,7 +386,8 @@ assert.equal(sharedTwoPageMock.twoPageCalls, 2, 'shared memory growth invalidate
   assert.equal(edge(3n, b), MODULE.byteLength);
   assert.equal(snapshot.bytes, PAGE_BYTES + 3 * block, 'releasing old bytes preserves the new index');
   assert.equal(snapshot.sharedPageBytes, 2 * PAGE_BYTES);
-  for (let i = 0; i < snapshot.maxEntries; ++i) compile(imports, {pc:BigInt(i)}, m);
+  // Keep each four-byte input inside one page so every request is admitted.
+  for (let i = 0; i < snapshot.maxEntries; ++i) compile(imports, {pc:BigInt(i) * 4n}, m);
   assert.equal(snapshot.twoPageEntries, 0);
   assert.equal(snapshot.bytes, snapshot.maxEntries * block);
   assert.equal(snapshot.sharedPageBytes, 0);
