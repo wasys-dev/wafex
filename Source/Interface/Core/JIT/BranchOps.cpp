@@ -625,6 +625,9 @@ void EmitNestedBlockJump(LoweringContext& Context, uint32_t Target) {
 
 bool EmitIndirectEntryTableDispatch(LoweringContext& Context,
                                     const fextl::vector<LoweringContext::EntryPointTarget>& Targets) {
+  if (Context.Function.IsPcRelActive()) {
+    return false;
+  }
   const size_t K = Targets.size();
   if (K < 5 || K > 128) {
     return false;

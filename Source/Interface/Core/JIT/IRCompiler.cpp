@@ -11952,7 +11952,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
         return false;
       };
-      if (FindPerfectHash()) {
+      if (!Function.IsPcRelActive() && FindPerfectHash()) {
         Function.Block(); // $Done
         const uint32_t DoneDepth = Function.CurrentControlDepth();
         Function.Block(); // $Miss

@@ -1950,7 +1950,7 @@ struct GuestIRCompiler::Impl {
             const auto Sp = ComputeExactDecodedPageSpans(
                 Thread->FrontendDecoder.get(), Region.BasePC, Region.CodeSize,
                 SnapHasP2, SnapP2Base, static_cast<uint32_t>(SnapP2Size), false);
-            if (Sp.Sound && (!SnapHasP2 || Sp.Page2SpanBytes > 0U)) {
+            if (Sp.Sound) {
               auto& PT = g_snap_reuse.PendingTpl;
               PT.Active = true;
               PT.HasPage2 = SnapHasP2;
@@ -2017,7 +2017,7 @@ struct GuestIRCompiler::Impl {
                   MS.CallSiteTarget = CallSite->Target;
                 }
               }
-              if (g_snap_reuse.TemplateMode && (!SnapHasP2 || Sp.Page2SpanBytes > 0U)) {
+              if (g_snap_reuse.TemplateMode) {
                 auto& PT = g_snap_reuse.PendingTpl;
                 PT.Active = true;
                 PT.HasPage2 = SnapHasP2;
