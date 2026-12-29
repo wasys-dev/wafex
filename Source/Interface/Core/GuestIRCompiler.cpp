@@ -13,6 +13,7 @@ void snapshot_count_early_prefix();
 bool snapshot_use_entry_binding(bool Multiblock);
 bool snapshot_use_frame_entry_binding(bool Multiblock);
 void snapshot_certify_entry_binding();
+void snapshot_note_binding_outcome(uint32_t outcome);
 void snapshot_mark_cold_declined(const char* RejectReason, const char* RejectOpName);
 #endif
 #include "Runtime/RuntimeImports.h"
@@ -2253,6 +2254,17 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   }
   // CIR exports and Pre-RA short circuits return before Wasm emission. Require
   // a completed PostRA JIT result before issuing the frame-binding trailer.
+  // Explain failed frame-relative offers separately from the sole opt-in
+  // certificate. Do not infer safety from an exported module section.
+  snapshot_note_binding_outcome(!FrameBinding ? 1u :
+      CallSite.Instructions ? 2u :
+      !Result.Telemetry.PostRA || !Result.Telemetry.PostTotalOps ||
+          Result.Telemetry.ShortCircuitedBeforeRA ? 3u :
+      Compilation.PcRelocDecline != FEXCore::CPU::WasmPcRelocDecline::None ?
+          16u + static_cast<uint32_t>(Compilation.PcRelocDecline) :
+      Compilation.PrivateGlobalCount ? 4u :
+      !Compilation.PcRelocs.empty() ? 5u :
+      !Result.DecodedBytes || Result.DecodedBytes > CodeSize ? 6u : 7u);
   if (FrameBinding && Result.Telemetry.PostRA && Result.Telemetry.PostTotalOps > 0u &&
       !Result.Telemetry.ShortCircuitedBeforeRA && !Result.WasmModuleBytes.empty() && !CallSite.Instructions &&
       Compilation.PcRelocDecline == FEXCore::CPU::WasmPcRelocDecline::None &&

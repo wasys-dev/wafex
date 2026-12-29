@@ -328,6 +328,9 @@ static uint32_t cold_decline_op_name_len;
 static uint32_t pre_ra_flags = 0u;
 static bool portable_jit = false;
 static bool portable_candidate = false;
+// Diagnostic only. This field cannot certify a template for relocation.
+static uint32_t binding_outcome;
+void snapshot_note_binding_outcome(uint32_t outcome) { binding_outcome = outcome; }
 static bool portable_cold_jit = false;
 static bool frame_entry_pc = false;
 static bool capture_cold_reason = false;
@@ -438,6 +441,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   Request r {};
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
   portable_candidate = false;
+  binding_outcome = 0;
 #endif
   receive(&r);
   marker_batch_active = false;
@@ -762,6 +766,8 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     return portable_jit;
   case 5u:
     return portable_candidate;
+  case 10u:
+    return binding_outcome;
   case 6u:
     portable_cold_jit = arg == 1u;
     portable_candidate = false;
