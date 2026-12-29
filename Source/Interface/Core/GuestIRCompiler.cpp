@@ -128,6 +128,7 @@ struct SnapshotReuseState {
   uint64_t Decodes {0}, Recorded {0}, RecordRejects {0};
   uint64_t VerifyExact {0}, VerifyMismatch {0};
   uint64_t Imported {0}, ImportFailed {0};
+  uint64_t VerifyP2Aborts {0}, Status5Aborts {0};
   uint64_t DiagRejCounts[32] {};
 };
 static SnapshotReuseState g_snap_reuse;
@@ -246,6 +247,8 @@ uint64_t snapshot_reuse_stat(uint32_t Idx) {
   case 13U: return static_cast<uint64_t>(g_snap_reuse.ExportWire.size());
   case 14U: return (g_snap_reuse.Session && g_snap_reuse.Session->VerifyInternalInvariants()) ? 1ULL : 0ULL;
   case 15U: return g_snap_reuse.P2Skips;
+  case 16U: return g_snap_reuse.VerifyP2Aborts;
+  case 17U: return g_snap_reuse.Status5Aborts;
   default: return 0ULL;
   }
 }
@@ -1197,6 +1200,12 @@ struct GuestIRCompiler::Impl {
       auto Generated = CtxImpl->GenerateIR(Thread, Region.EntryPC, false, Region.MaxInstructions);
 #if defined(WAFEX_SNAPSHOT_COMPILER)
       if (snapshot_has_branch_page_request()) {
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+        if (SnapReuseEligible) {
+          if (SnapReuseVerifyPending) ++g_snap_reuse.VerifyP2Aborts;
+          else ++g_snap_reuse.Status5Aborts;
+        }
+#endif
         return false;
       }
       if (dispatch_snapshot()) {

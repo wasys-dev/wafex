@@ -160,7 +160,7 @@ function makeCompiler(mod) {
   function getStats() {
     const names = ['lookups', 'hits', 'misses', 'skipped', 'decodes', 'recorded', 'record_rejects',
       'size', 'evictions', 'verify_exact', 'verify_mismatch', 'imported', 'import_failed',
-      'wire_bytes', 'inv_ok', 'p2_skips'];
+      'wire_bytes', 'inv_ok', 'p2_skips', 'verify_p2_aborts', 'status5_aborts'];
     const o = {};
     names.forEach((k, i) => { o[k] = stat(i); });
     const rej = {};
@@ -306,6 +306,10 @@ function runLaunch(label, { useReuse, flags = BASE_FLAGS, epoch = 1n, cap = 4096
       return null;
     });
     if (r.p2Staged) ++p2Staged;
+    if (verify && r.p2Staged && p2Staged <= 5) {
+      console.log(`[Z3-W500-VP2] i=${i} mod=${f.label} vaddr=0x${f.vaddr.toString(16)} slice_len=${f.slice.length} ` +
+        `hits=${c.stat(1)} vp2=${c.stat(16)} s5=${c.stat(17)} vex=${c.stat(9)}`);
+    }
     if (r.status === 0 && r.result) ++compiled;
     else { ++failed; if (r.status === 5) ++status5; }
   }
@@ -316,6 +320,7 @@ function runLaunch(label, { useReuse, flags = BASE_FLAGS, epoch = 1n, cap = 4096
     `wall_ms=${wallMs.toFixed(2)} import_ms=${importMs.toFixed(3)} imported_ok=${importedOk ? 1 : 0} ` +
     `lookups=${st.lookups} hits=${st.hits} misses=${st.misses} skipped=${st.skipped} p2_skips=${st.p2_skips} ` +
     `decodes=${st.decodes} recorded=${st.recorded} record_rejects=${st.record_rejects} ` +
+    `status5_aborts=${st.status5_aborts} verify_p2_aborts=${st.verify_p2_aborts} ` +
     `imported=${st.imported} import_failed=${st.import_failed} wire_bytes=${outWire.length} ` +
     `size=${st.size} evictions=${st.evictions} verify_exact=${st.verify_exact} verify_mismatch=${st.verify_mismatch} ` +
     `inv_ok=${st.inv_ok} inval_removed=${invalRemoved} rej=${JSON.stringify(st.rej)}`);
@@ -352,10 +357,11 @@ assert.equal(off.st.hits, 0, 'default OFF must have zero hits');
 assert(cold.wire.length > 0 && cold.st.recorded > 0, 'cold must export non-empty wire');
 for (const r of [on1, on2, on3]) {
   assert(r.importedOk && r.st.hits > 0 && r.st.inv_ok === 1, 'on run must reuse entries cleanly');
-  assert.equal(r.st.decodes, r.st.misses, 'decodes must equal misses');
+  assert.equal(r.st.decodes + r.st.status5_aborts, r.st.misses, 'decodes + status5_aborts must equal misses');
 }
-assert(verify.st.hits > 0 && verify.st.verify_exact === verify.st.hits && verify.st.verify_mismatch === 0,
-  `verify mismatch: exact=${verify.st.verify_exact} hits=${verify.st.hits} mis=${verify.st.verify_mismatch}`);
+assert(verify.st.verify_exact > 0 && verify.st.verify_mismatch === 0 &&
+  verify.st.verify_exact + verify.st.verify_p2_aborts === verify.st.hits,
+  `verify mismatch: exact=${verify.st.verify_exact} vp2=${verify.st.verify_p2_aborts} hits=${verify.st.hits} mis=${verify.st.verify_mismatch}`);
 assert(cap.st.size <= 64 && cap.st.evictions > 0 && cap.st.inv_ok === 1, 'cap must stay bounded with evictions');
 assert(mut.st.misses >= 16 && mut.st.verify_mismatch === 0, 'mut must reject changed bytes cleanly');
 assert.equal(provEpoch.st.hits, 0, 'prov_epoch must get zero hits');
