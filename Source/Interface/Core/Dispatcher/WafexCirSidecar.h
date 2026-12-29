@@ -206,6 +206,8 @@ struct WafexCirSidecarStats {
     /* H3 W533: anti-churn admission & restage attribution (appended). */
     uint64_t miss_restages;
     uint64_t anti_churn_bypasses;
+    /* H3 W535: same-page/same-epoch CIR->CIR direct chaining hits (appended). */
+    uint64_t chain_hits;
 };
 
 /* Experimental per-guest-PC committed CIR3 measurement. Kept separate from
@@ -298,7 +300,8 @@ struct WafexCirSidecar {
     struct WafexCirExecRangeStats exec_range_stats;
     /* H3 W533: default-off per-(asid, pc) capacity-eviction anti-churn filter. */
     uint32_t anti_churn_enabled;
-    uint32_t anti_churn_pad0;
+    /* H3 W535: default-off same-page/same-epoch CIR->CIR direct chaining. */
+    uint32_t chain_enabled;
     uint64_t churn_seen[WAFEX_CIR_CHURN_CAP];
 };
 
@@ -822,6 +825,13 @@ static inline int WafexCirSidecarSetAntiChurnEnabled(
     struct WafexCirSidecar *sc, uint32_t enabled) {
     if (!sc || enabled > 1u || sc->compile_window_open || sc->jit_busy) return 0;
     sc->anti_churn_enabled = enabled;
+    return 1;
+}
+
+static inline int WafexCirSidecarSetChainEnabled(
+    struct WafexCirSidecar *sc, uint32_t enabled) {
+    if (!sc || enabled > 1u || sc->compile_window_open || sc->jit_busy) return 0;
+    sc->chain_enabled = enabled;
     return 1;
 }
 
@@ -1784,81 +1794,129 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
         return WAFEX_CIR_STEP_FALLBACK_JIT;
     }
 
-    const uint32_t step_budget = run->budget > WAFEX_CIR_SIDECAR_MAX_STEP
-        ? WAFEX_CIR_SIDECAR_MAX_STEP : (uint32_t)run->budget;
-    if (rec->guest_insns > step_budget) {
-        /* Force pure-JIT retry on this PC (zero side effects, zero livelock). */
-        sc->force_jit_retry_valid = 1u;
-        sc->force_jit_retry_asid = live_asid;
-        sc->force_jit_retry_pc = run->pc;
-        ++sc->stats.fallback_jit;
-        return WAFEX_CIR_STEP_FALLBACK_JIT;
-    }
+    const uint64_t chain_page0 = run->pc & ~0xfffULL;
+    const uint64_t chain_pfn0 = rec->pfn0;
+    uint32_t chain_steps = 0u;
+    const uint32_t chain_max = 32u;
 
-    wafex_cir_wr32(frame + SnapshotBudget, step_budget);
-    struct WafexCirExecResultMirror cres = {0};
-    int ok = 0;
-    if (sc->auth.exec_fn) {
-        ok = sc->auth.exec_fn(frame, frame_size, rec->blob, rec->blob_len,
-                              step_budget, &sc->auth.mem_ops, &cres);
-    } else {
-#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
-        ok = WafexColdIR2BExecute(frame, frame_size, rec->blob, rec->blob_len,
-                                  step_budget, &sc->auth.mem_ops, &cres);
-#else
-        ok = 0;
-#endif
-    }
-    if (ok && cres.status == WAFEX_CIR_SIDECAR_STATUS_OK &&
-        cres.completed_insns > 0u && cres.completed_insns <= run->budget) {
-        const uint64_t tr_b_pc = run->pc;
-        const uint64_t tr_b_budget = run->budget;
-        const uint64_t tr_b_retired = run->retired;
-        wafex_cir_wr64(frame + SnapshotRip, cres.next_rip);
-        wafex_cir_sync_run_from_frame(frame, run);
-        run->budget -= cres.completed_insns;
-        run->retired += cres.completed_insns;
-        run->blocks += 1u;
-        wafex_cir_record_trace(sc, WAFEX_CIR_TRACE_CIR_EXEC,
-                               cres.completed_insns, cres.next_rip,
-                               tr_b_pc, run->pc,
-                               tr_b_budget, run->budget,
-                               tr_b_retired, run->retired);
-        ++rec->hits;
-        rec->clock_ref = 1u;
-        if (rec->format == WAFEX_CIR_FMT_CIR4) {
-            ++sc->stats.cir4_blocks_executed;
-            sc->stats.cir4_insns_executed += cres.completed_insns;
-        } else {
-            ++sc->stats.blocks_executed;
-            sc->stats.insns_executed += cres.completed_insns;
-        }
-        /* Independent opt-in measurement. This runs only after the CIR result
-         * and SnapshotFrame/guest retirement state were committed above. */
-        wafex_cir_note_committed_range_success(
-            sc, rec, tr_b_pc, cres.completed_insns);
-        /* Drain post-retire invalidations, eagerly detach stale entry, and re-poll IRQ. */
-        uint64_t a2 = 0ULL, g2 = 0ULL, e2 = 0ULL;
-        if (!sc->auth.sync_and_get_epoch(sc->auth.ctx, &a2, &g2, &e2) ||
-            a2 != live_asid || g2 != live_gen || e2 != live_epoch) {
-            if (rec->valid && rec->asid == live_asid && rec->pc == tr_b_pc &&
-                rec->code_gen == live_gen && rec->link_epoch == live_epoch) {
-                wafex_cir_detach_slot(sc, slot, 1);
-                ++sc->stats.invalidated_before_exec;
+    for (;;) {
+        const uint32_t step_budget = run->budget > WAFEX_CIR_SIDECAR_MAX_STEP
+            ? WAFEX_CIR_SIDECAR_MAX_STEP : (uint32_t)run->budget;
+        if (rec->guest_insns > step_budget) {
+            if (chain_steps > 0u) {
+                *out_stop = (run->irq && *run->irq) ? WafexInterrupted : WafexSlice;
+                return WAFEX_CIR_STEP_EXECUTED;
             }
+            /* Force pure-JIT retry on this PC (zero side effects, zero livelock). */
+            sc->force_jit_retry_valid = 1u;
+            sc->force_jit_retry_asid = live_asid;
+            sc->force_jit_retry_pc = run->pc;
+            ++sc->stats.fallback_jit;
+            return WAFEX_CIR_STEP_FALLBACK_JIT;
         }
-        if (run->irq && *run->irq) {
-            *out_stop = WafexInterrupted;
+
+        wafex_cir_wr32(frame + SnapshotBudget, step_budget);
+        struct WafexCirExecResultMirror cres = {0};
+        int ok = 0;
+        if (sc->auth.exec_fn) {
+            ok = sc->auth.exec_fn(frame, frame_size, rec->blob, rec->blob_len,
+                                  step_budget, &sc->auth.mem_ops, &cres);
         } else {
-            *out_stop = WafexSlice;
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+            ok = WafexColdIR2BExecute(frame, frame_size, rec->blob, rec->blob_len,
+                                      step_budget, &sc->auth.mem_ops, &cres);
+#else
+            ok = 0;
+#endif
         }
-        return WAFEX_CIR_STEP_EXECUTED;
-    }
-    if (cres.status == WAFEX_CIR_SIDECAR_STATUS_ROLLBACK_FAILED ||
-        cres.committed_store != 0u) {
-        ++sc->stats.rollback_failed;
-        *out_stop = WafexUnsupported;
-        return WAFEX_CIR_STEP_FATAL;
+        if (ok && cres.status == WAFEX_CIR_SIDECAR_STATUS_OK &&
+            cres.completed_insns > 0u && cres.completed_insns <= run->budget) {
+            const uint64_t tr_b_pc = run->pc;
+            const uint64_t tr_b_budget = run->budget;
+            const uint64_t tr_b_retired = run->retired;
+            wafex_cir_wr64(frame + SnapshotRip, cres.next_rip);
+            wafex_cir_sync_run_from_frame(frame, run);
+            run->budget -= cres.completed_insns;
+            run->retired += cres.completed_insns;
+            run->blocks += 1u;
+            wafex_cir_record_trace(sc, WAFEX_CIR_TRACE_CIR_EXEC,
+                                   cres.completed_insns, cres.next_rip,
+                                   tr_b_pc, run->pc,
+                                   tr_b_budget, run->budget,
+                                   tr_b_retired, run->retired);
+            ++rec->hits;
+            rec->clock_ref = 1u;
+            if (rec->format == WAFEX_CIR_FMT_CIR4) {
+                ++sc->stats.cir4_blocks_executed;
+                sc->stats.cir4_insns_executed += cres.completed_insns;
+            } else {
+                ++sc->stats.blocks_executed;
+                sc->stats.insns_executed += cres.completed_insns;
+            }
+            /* Independent opt-in measurement. This runs only after the CIR result
+             * and SnapshotFrame/guest retirement state were committed above. */
+            wafex_cir_note_committed_range_success(
+                sc, rec, tr_b_pc, cres.completed_insns);
+            /* Drain post-retire invalidations, eagerly detach stale entry, and re-poll IRQ. */
+            uint64_t a2 = 0ULL, g2 = 0ULL, e2 = 0ULL;
+            const int epoch_ok =
+                sc->auth.sync_and_get_epoch(sc->auth.ctx, &a2, &g2, &e2) &&
+                a2 == live_asid && g2 == live_gen && e2 == live_epoch;
+            if (!epoch_ok) {
+                if (rec->valid && rec->asid == live_asid && rec->pc == tr_b_pc &&
+                    rec->code_gen == live_gen && rec->link_epoch == live_epoch) {
+                    wafex_cir_detach_slot(sc, slot, 1);
+                    ++sc->stats.invalidated_before_exec;
+                }
+                *out_stop = (run->irq && *run->irq) ? WafexInterrupted : WafexSlice;
+                return WAFEX_CIR_STEP_EXECUTED;
+            }
+            if (run->irq && *run->irq) {
+                *out_stop = WafexInterrupted;
+                return WAFEX_CIR_STEP_EXECUTED;
+            }
+            /* H3 W535: opt-in same-page/same-epoch CIR->CIR direct chain (MIT).
+             * Only chains when epoch is strictly unchanged, same 4 KiB PFN0,
+             * non-cross-page, non-promoted, hits < promote_threshold, budget > 0,
+             * no TF/IRQ/force_jit_retry. Breaks to outer dispatch on any miss or change. */
+            if (sc->chain_enabled && !rec->has_pfn1 && chain_pfn0 != 0ULL &&
+                chain_steps < chain_max && run->budget > 0u &&
+                (run->flags & 0x100ULL) == 0ULL && frame[SnapshotFlags + 8u] == 0u &&
+                (run->pc & ~0xfffULL) == chain_page0 &&
+                !(sc->force_jit_retry_valid && sc->force_jit_retry_pc == run->pc &&
+                  (sc->force_jit_retry_asid == 0ULL || sc->force_jit_retry_asid == live_asid))) {
+                const uint32_t next_slot = wafex_cir_pc_hash_find(sc, live_asid, run->pc);
+                if (next_slot != WAFEX_CIR_SIDECAR_SLOT_NONE) {
+                    struct WafexCirSidecarRecord *next_rec = &sc->records[next_slot];
+                    if (next_rec->valid && !next_rec->promoted && !next_rec->has_pfn1 &&
+                        next_rec->hits < sc->promote_threshold &&
+                        next_rec->asid == live_asid &&
+                        next_rec->code_gen == live_gen &&
+                        next_rec->link_epoch == live_epoch &&
+                        next_rec->pfn0 == chain_pfn0) {
+                        slot = next_slot;
+                        rec = next_rec;
+                        ++chain_steps;
+                        ++sc->stats.chain_hits;
+                        continue;
+                    }
+                }
+            }
+            *out_stop = WafexSlice;
+            return WAFEX_CIR_STEP_EXECUTED;
+        }
+        if (cres.status == WAFEX_CIR_SIDECAR_STATUS_ROLLBACK_FAILED ||
+            cres.committed_store != 0u) {
+            ++sc->stats.rollback_failed;
+            *out_stop = WafexUnsupported;
+            return WAFEX_CIR_STEP_FATAL;
+        }
+        if (chain_steps > 0u) {
+            /* Earlier blocks already committed; leave next PC for outer dispatch. */
+            *out_stop = (run->irq && *run->irq) ? WafexInterrupted : WafexSlice;
+            return WAFEX_CIR_STEP_EXECUTED;
+        }
+        break;
     }
     /* Zero-side-effect fallback: force pure-JIT retry (never livelock on CIR). */
     sc->force_jit_retry_valid = 1u;
