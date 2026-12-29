@@ -301,6 +301,14 @@ struct ImportSplitAudit {
   double IndexInsertMs {0.0};
 };
 
+// Lightweight phase breakdown of the most recent ExportBatchBlobPoolLZChunk call (Z3 W480).
+struct ExportSplitAudit {
+  double BlobDedupMs {0.0};
+  double HdrSerMs {0.0};
+  double IRGatherMs {0.0};
+  double HuffEncodeMs {0.0};
+};
+
 // Policy controlling which structurally proven PC-relative shapes are allowed
 // during different-PC frontend IR rebinding. Defaults preserve strict W436
 // conservatism; PIE exact-mode callers may opt into RIP-relative data refs
@@ -663,8 +671,9 @@ public:
   // All 3 modes emit the EXACT SAME BlobPoolLZ wire format (zero decoder changes):
   //   MaxRatio (default): 2-way+lazy LZ77 + 4-way canonical Huffman (3.57x ratio).
   //   FastLZ:             1-way greedy LZ77 + 4-way canonical Huffman (3x-4x faster export).
-  //   HuffmanOnly:        skip LZ77 on raw IR slots (4-way canonical Huffman only, fastest).
-  enum class ExportWireMode : uint8_t { MaxRatio = 0, FastLZ = 1, HuffmanOnly = 2 };
+  //   HuffmanOnly:        skip LZ77 on raw IR slots (4-way canonical Huffman only, fastest compressed).
+  //   RawFast:            skip LZ77 & Huffman on raw IR slots (same-host in-RAM exec transfer, IRMode=0).
+  enum class ExportWireMode : uint8_t { MaxRatio = 0, FastLZ = 1, HuffmanOnly = 2, RawFast = 3 };
   void SetExportWireMode(ExportWireMode Mode) noexcept { ExportWireMode_ = Mode; }
   [[nodiscard]] ExportWireMode GetExportWireMode() const noexcept { return ExportWireMode_; }
   // Opt-in (default 0 / OFF) bounded decoded-entry LRU cache for InMemLZ hot hits (Z3 W460).
@@ -693,6 +702,7 @@ public:
   }
   [[nodiscard]] DiffPCCollisionAudit GetDiffPCCollisionAudit() const;
   [[nodiscard]] ImportSplitAudit GetLastImportSplitAudit() const noexcept { return LastImportAudit_; }
+  [[nodiscard]] ExportSplitAudit GetLastExportSplitAudit() const noexcept { return LastExportAudit_; }
   void GetGuestBlobPoolStats(size_t& OutLiveBlobs, size_t& OutLiveBytes,
                              size_t& OutSlotCount) const noexcept;
   // Strict internal invariant check for leak audits & stress fuzzing (Z3 W462).
@@ -875,6 +885,7 @@ private:
   uint8_t MaxLZCompPct_ {85};
   ExportWireMode ExportWireMode_ {ExportWireMode::MaxRatio};
   mutable ImportSplitAudit LastImportAudit_ {};
+  mutable ExportSplitAudit LastExportAudit_ {};
   mutable std::unique_ptr<uint8_t[]> InMemLZScratch_ {};
   mutable size_t InMemLZScratchCap_ {0};
   mutable std::unique_ptr<uint8_t[]> InMemLZRawScratch_ {};

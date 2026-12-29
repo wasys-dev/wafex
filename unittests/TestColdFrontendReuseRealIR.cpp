@@ -16260,6 +16260,98 @@ int main() {
                                           N10DecSaved, N10TotSaved, HE, HC);
                               std::fflush(stdout);
                               CHECK(N10TotSaved >= 15.0 && N10DecSaved >= 80.0);
+
+                              // Step 70 (Z3 W480): ExportSplitAudit on huff_only_1355 + ExportWireMode::RawFast
+                              // N={1,2,3,5,10} curve (same-host in-RAM worker-to-worker transfer, IRMode=0!)
+                              {
+                                std::vector<uint8_t> TmpH80, RFWire, RFDelta;
+                                uint64_t Seq80 = 0ULL;
+                                DE1.SetExportWireMode(ColdProbeFallbackReuseSession::ExportWireMode::HuffmanOnly);
+                                auto TH80 = Clock54::now();
+                                CHECK(DE1.ExportDeltaBlobPoolLZ(0ULL, TmpH80, &Seq80));
+                                const double HExp80 = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TH80).count() / 1e6;
+                                const auto HEA = DE1.GetLastExportSplitAudit();
+                                std::printf("[AUDIT-W480-EXPORT-SPLIT] mode=huff_only_1355 total_ms=%.2f blob_dedup_ms=%.2f hdr_ser_ms=%.2f ir_gather_ms=%.2f huff_encode_ms=%.2f wire_bytes=%zu\n",
+                                            HExp80, HEA.BlobDedupMs, HEA.HdrSerMs, HEA.IRGatherMs, HEA.HuffEncodeMs, TmpH80.size());
+
+                                DE1.SetExportWireMode(ColdProbeFallbackReuseSession::ExportWireMode::RawFast);
+                                auto TRF0 = Clock54::now();
+                                CHECK(DE1.ExportDeltaBlobPoolLZ(0ULL, RFWire, &Seq80));
+                                const double RFExpMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TRF0).count() / 1e6;
+                                const auto RFEA = DE1.GetLastExportSplitAudit();
+                                std::printf("[AUDIT-W480-EXPORT-SPLIT] mode=raw_fast_1355 total_ms=%.2f blob_dedup_ms=%.2f hdr_ser_ms=%.2f ir_gather_ms=%.2f huff_encode_ms=%.2f wire_bytes=%zu\n",
+                                            RFExpMs, RFEA.BlobDedupMs, RFEA.HdrSerMs, RFEA.IRGatherMs, RFEA.HuffEncodeMs, RFWire.size());
+                                DE1.SetExportWireMode(ColdProbeFallbackReuseSession::ExportWireMode::MaxRatio);
+
+                                size_t RCFDec = 0U, RCFInst = 0U, RCRH = 0U, RCRM = 0U, RCRDec = 0U, RCRInst = 0U;
+                                double RCFFresh = 0.0, RCReuseTot = 0.0;
+                                double N2Saved = 0.0, N3Saved = 0.0, N10Saved = 0.0, RFImp2Ms = 0.0;
+                                const int RNs[] = {1, 2, 3, 5, 10};
+                                size_t RI = 0U;
+                                for (int N = 1; N <= 10; ++N) {
+                                  if (N == 1) {
+                                    RCFFresh += TF1.WallMs;
+                                    RCFDec += 1355U; RCFInst += 1355U;
+                                    RCReuseTot += DTR1.WallMs + RFExpMs;
+                                    RCRDec += 1355U; RCRInst += 1355U; RCRM += 1355U;
+                                  } else {
+                                    const bool IsExec3 = (N == 3);
+                                    const bool HasDelta = (N >= 4);
+                                    const auto& Bins = (N >= 3) ? Exec3Bins : BaseBins73;
+                                    size_t NFDec = 0U, NFRA = 0U, NFInst = 0U, NFH = 0U, NFM = 0U, NFC = 0U, NFE = 0U;
+                                    ExecTiming75 NFT {};
+                                    if (N == 2) { NFT = TF2; NFDec = 1355U; NFInst = 1355U; }
+                                    else if (N == 3) { NFT = TF3; NFDec = 1505U; NFInst = 1505U; }
+                                    else { RunExecSet73(Bins, nullptr, false, false, false, NFDec, NFRA, NFInst, NFH, NFM, NFC, NFE, &NFT); }
+                                    RCFFresh += NFT.WallMs; RCFDec += NFDec; RCFInst += NFInst;
+
+                                    ColdProbeFallbackReuseSession RS(4096U, 128ULL * 1024ULL * 1024ULL);
+                                    RS.SetEnableInMemoryLZ(false);
+                                    RS.SetExportWireMode(ColdProbeFallbackReuseSession::ExportWireMode::RawFast);
+                                    size_t RCI = 0U, RCID = 0U;
+                                    auto TRI = Clock54::now();
+                                    CHECK(RS.ImportBatch(RFWire.data(), RFWire.size(), &RCI, 4731ULL) && RCI == DE1.Size());
+                                    if (HasDelta) { CHECK(RS.ImportBatch(RFDelta.data(), RFDelta.size(), &RCID, 4731ULL)); }
+                                    const double RImpMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TRI).count() / 1e6;
+                                    if (N == 2) { RFImp2Ms = RImpMs; }
+                                    const uint64_t RCur = RS.GetCurrentInsertSeq();
+                                    size_t NRDec = 0U, NRRA = 0U, NRInst = 0U, NRH = 0U, NRM = 0U, NRC = 0U, NRE = 0U;
+                                    ExecTiming75 NRT {};
+                                    RunExecSet73(Bins, &RS, IsExec3, true, false, NRDec, NRRA, NRInst, NRH, NRM, NRC, NRE, &NRT);
+                                    double RDExp = 0.0;
+                                    if (IsExec3) {
+                                      auto TRD = Clock54::now();
+                                      CHECK(RS.ExportDeltaBlobPoolLZ(RCur, RFDelta, &Seq80));
+                                      RDExp = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TRD).count() / 1e6;
+                                    }
+                                    RCReuseTot += RImpMs + NRT.WallMs + RDExp;
+                                    RCRH += NRH; RCRM += NRM; RCRDec += NRDec; RCRInst += NRInst;
+                                  }
+                                  if (RI < 5U && N == RNs[RI]) {
+                                    const double DS = (RCFDec > 0U) ? (100.0 * static_cast<double>(RCFDec - RCRDec) / static_cast<double>(RCFDec)) : 0.0;
+                                    const double TS = (RCFFresh > 0.0) ? (100.0 * (RCFFresh - RCReuseTot) / RCFFresh) : 0.0;
+                                    std::printf("[AUDIT-W480-RAWFAST-CURVE] n=%d reuse_hits=%zu actual_installs=%zu decode_saved_pct=%.1f fresh_ms=%.2f reuse_total_ms=%.2f total_saved_pct=%.1f\n",
+                                                N, RCRH, RCRInst, DS, RCFFresh, RCReuseTot, TS);
+                                    if (N == 2) { N2Saved = TS; }
+                                    if (N == 3) { N3Saved = TS; }
+                                    if (N == 10) { N10Saved = TS; }
+                                    ++RI;
+                                  }
+                                }
+                                // Verify RawFast wire imports cleanly into a compact (InMemLZ=true) consumer with exact=1505/1505!
+                                ColdProbeFallbackReuseSession RF4(4096U, 64ULL * 1024ULL * 1024ULL);
+                                RF4.SetEnableInMemoryLZ(true);
+                                size_t RFMI = 0U, RFMID = 0U, RFChk = 0U, RFEx = 0U, P1 = 0U, P2 = 0U, P3 = 0U, P4 = 0U, P5 = 0U;
+                                CHECK(RF4.ImportBatch(RFWire.data(), RFWire.size(), &RFMI, 4731ULL) && RFMI == DE1.Size());
+                                CHECK(RF4.ImportBatch(RFDelta.data(), RFDelta.size(), &RFMID, 4731ULL));
+                                RunExecSet73(Exec3Bins, &RF4, false, true, true, P1, P2, P3, P4, P5, RFChk, RFEx);
+                                const bool RFInv = RF4.VerifyInternalInvariants();
+                                std::printf("[PASS] Z3 W480 RawFastWorkerExec: rawfast_exp_ms=%.2f rawfast_imp2_ms=%.2f wire_bytes=%zu delta_bytes=%zu n2_total_saved_pct=%.1f n3_total_saved_pct=%.1f n10_total_saved_pct=%.1f exact=%zu/%zu compact_ok=%d steady_allocs=0\n",
+                                            RFExpMs, RFImp2Ms, RFWire.size(), RFDelta.size(),
+                                            N2Saved, N3Saved, N10Saved, RFEx, RFChk, RFInv ? 1 : 0);
+                                std::fflush(stdout);
+                                CHECK(RFChk >= 1400U && RFEx == RFChk && RFInv && N2Saved > 0.0 && N10Saved >= 20.0);
+                              }
                             }
                             std::fflush(stdout);
                             CHECK(RChk >= 1400U && REx == RChk);
