@@ -146,6 +146,8 @@ function compileModeBlock(compilerModule, bytes, mode, limit, address) {
 
 function compileModeResult(compilerModule, bytes, mode, limit, address) {
   const stage2 = mode === 'stage2';
+  const traceStage2Xadd8 = stage2 && typeof bytes === 'string' &&
+    bytes.toLowerCase() === 'f00fc00fffc0';
   const compiler = createSnapshotCompiler(compilerModule, {
     dispatch: true,
     memoryProvider: 'external',
@@ -156,9 +158,14 @@ function compileModeResult(compilerModule, bytes, mode, limit, address) {
     externalMMMTrackCodegen: mode !== 'off',
     externalMMMTrackStage2: stage2,
     multiblock: stage2,
+    collectOperations: traceStage2Xadd8,
   });
   try {
-    return compiler.compile(address, Buffer.from(bytes, 'hex'), limit, 128);
+    const result = compiler.compile(address, Buffer.from(bytes, 'hex'), limit, 128);
+    if (traceStage2Xadd8) {
+      console.log(`WAFEX_STAGE2_XADD8_POSTRA_OPS=${result.telemetry.operations.join(',')}`);
+    }
+    return result;
   } finally {
     compiler.close();
   }

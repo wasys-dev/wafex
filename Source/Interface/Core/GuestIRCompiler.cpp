@@ -37,7 +37,6 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 
 #include <algorithm>
 #include <cstddef>
-#include <cstdio>
 #include <cstring>
 #include <optional>
 #include <sys/mman.h>
@@ -892,53 +891,6 @@ struct GuestIRCompiler::Impl {
       return false;
     }
 
-    // Keep one narrowly scoped CI trace for the Stage 2 XADD8 early-exit
-    // regression. This distinguishes flag loss in FEX's pass pipeline from
-    // loss in the Wasm64 backend without changing the generated IR.
-    const bool TraceStage2Xadd8 = ExternalMMMTrackCodegenMode == 2u &&
-      Arch == FEXCore::GuestArch::X86_64 && Region.CodeSize == 6 &&
-      Region.Code[0] == 0xf0 && Region.Code[1] == 0x0f &&
-      Region.Code[2] == 0xc0 && Region.Code[3] == 0x0f &&
-      Region.Code[4] == 0xff && Region.Code[5] == 0xc0;
-    auto DumpStage2Xadd8IR = [&](const char* Phase, const FEXCore::IR::IRListView& View) {
-      if (!TraceStage2Xadd8) return;
-      uint32_t Markers = 0;
-      uint32_t AtomicAdd = 0;
-      uint32_t AddFlags = 0;
-      uint32_t SubFlags = 0;
-      uint32_t StoreNZCV = 0;
-      uint32_t StorePF = 0;
-      uint32_t StoreAF = 0;
-      uint32_t LoadNZCV = 0;
-      uint32_t LoadPF = 0;
-      uint32_t LoadAF = 0;
-      for (auto [Block, BlockHeader] : View.GetBlocks()) {
-        (void)BlockHeader;
-        for (auto [Node, Header] : View.GetCode(Block)) {
-          (void)Node;
-          switch (Header->Op) {
-          case FEXCore::IR::OP_GUESTOPCODE: ++Markers; break;
-          case FEXCore::IR::OP_ATOMICFETCHADD: ++AtomicAdd; break;
-          case FEXCore::IR::OP_ADDWITHFLAGS: ++AddFlags; break;
-          case FEXCore::IR::OP_SUBWITHFLAGS: ++SubFlags; break;
-          case FEXCore::IR::OP_STORENZCV: ++StoreNZCV; break;
-          case FEXCore::IR::OP_STOREPF: ++StorePF; break;
-          case FEXCore::IR::OP_STOREAF: ++StoreAF; break;
-          case FEXCore::IR::OP_LOADNZCV: ++LoadNZCV; break;
-          case FEXCore::IR::OP_LOADPF: ++LoadPF; break;
-          case FEXCore::IR::OP_LOADAF: ++LoadAF; break;
-          default: break;
-          }
-        }
-      }
-      std::fprintf(stderr,
-        "WAFEX_STAGE2_XADD8_IR phase=%s markers=%u atomic_add=%u add_flags=%u sub_flags=%u store_nzcv=%u store_pf=%u store_af=%u load_nzcv=%u load_pf=%u load_af=%u\n",
-        Phase, Markers, AtomicAdd, AddFlags, SubFlags, StoreNZCV, StorePF, StoreAF,
-        LoadNZCV, LoadPF, LoadAF);
-      std::fflush(stderr);
-    };
-    DumpStage2Xadd8IR("pre_pass", Emitter.ViewIR());
-
     if (OutTelemetry) {
       CollectIRTelemetry(Emitter.ViewIR(), *OutTelemetry, false);
     }
@@ -953,7 +905,6 @@ struct GuestIRCompiler::Impl {
     FEXCore::CPU::Wasm64::SetPreserveGuestBoundaryFlags(false);
 
     const FEXCore::IR::IRListView PostIR = Emitter.ViewIR();
-    DumpStage2Xadd8IR("post_pass", PostIR);
     if (OutTelemetry) {
       CollectIRTelemetry(PostIR, *OutTelemetry, true);
     }
