@@ -1004,8 +1004,10 @@ void TestMTrackRetriesPrepareFailure() {
   CHECK(WafexDispatchPersistentWithSnapshotHooks(
             &Run, &Hooks, &MTrackHooks) == WafexSlice);
   CHECK(H.MTrackBegins == 2 && H.MTrackAfterFetch == 2);
-  CHECK(H.MTrackAfterCompile == 2 && H.MTrackBeforeEntry == 1);
-  CHECK(H.CompileCalls == 2 && H.PreparedCalls == 1);
+  // prepare_block fails before the first compile. The bounded retry must
+  // refetch and then compile/install exactly once.
+  CHECK(H.MTrackAfterCompile == 1 && H.MTrackBeforeEntry == 1);
+  CHECK(H.CompileCalls == 1 && H.PreparedCalls == 1);
   CHECK(H.PersistentInstallAttempts == 1 && H.PersistentInstalls == 1);
   CHECK(H.ActiveSlots == 1 && Run.retired == 1);
   CHECK(WafexPersistentDispatchReleaseAll(&Hooks) == 1);

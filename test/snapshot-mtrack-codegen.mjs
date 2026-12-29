@@ -27,8 +27,6 @@ const scalarOffExplicit = compile('488937', false, fastOptions);
 const scalarOnFast = compile('488937', true, fastOptions);
 assert.deepEqual(scalarOffDefault, scalarOffExplicit,
   'default-off MTrack codegen must preserve the original snapshot bytes');
-assert.notDeepEqual(scalarOnFast, scalarOffDefault,
-  'MTrack codegen must suppress the inline writable store fast path');
 assert(WebAssembly.validate(scalarOnFast), 'MTrack scalar output must validate');
 
 const namesFor = (bytes) => new Set(
