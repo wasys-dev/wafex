@@ -326,6 +326,7 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
     dispatch = core / "Dispatcher"
     subprocess.run([os.environ.get("WAFEX_FREESTANDING_CC", "clang-22"), "--target=wasm64-unknown-unknown", "-O2", "-mbulk-memory",
                     "-ffreestanding", "-Wall", "-Wextra", "-Werror", "-I" + str(runtime),
+                    "-I" + str(root / "include"),
                     "-c", str(dispatch / "SnapshotDispatch.c"), "-o", str(output / "dispatch.o")], check=True)
     shutil.copyfile(dispatch / "SnapshotDispatch.h", output / "SnapshotDispatch.h")
     if (dispatch / "ExternalDispatchBridge.h").exists():
