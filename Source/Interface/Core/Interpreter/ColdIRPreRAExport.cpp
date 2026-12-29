@@ -409,6 +409,7 @@ struct PendingPushInfo {
   std::optional<size_t> RspCopyRecIdx;
   size_t StoreRecIdx = 0u;
   size_t SubRecIdx = 0u;
+  bool FullWidthReturnEntry = false;
 };
 
 struct PendingPreSubPush {
@@ -419,6 +420,7 @@ struct PendingPreSubPush {
   uint64_t RetAddr = 0u;
   std::optional<size_t> PreStoreConstRecIdx;
   size_t StoreRecIdx = 0u;
+  bool FullWidthReturnEntry = false;
 };
 
 struct RspDeltaInfo {
@@ -465,7 +467,9 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   // A location-dependent body is never eligible for header-only relocation.
   bool BodyUsesEntry = false;
   bool BodyUsesUntrackedEntry = false;
+  bool CallOnlyTrackedEntry = false;
   uint8_t HeaderRelocations = 0;
+  uint8_t CallRelocations = 0;
   // Only call this variant where the exact, unmodified literal is emitted
   // into a separately tracked CIR3 Const. All other resolutions fail closed.
   const auto TryResolveTrackedConst = [&BodyUsesEntry](const FEXCore::IR::IRListView& View,
@@ -549,6 +553,8 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   struct TlsBaseInfo { uint16_t SegSel = 0u; uint64_t Disp = 0u; };
   SmallNodeMap<TlsBaseInfo, kFastMapCap> NodeTlsInfo;
   SmallNodeMap<uint64_t, kFastMapCap> SsaEpOffset;
+  // Only exact, full-width entry literals may enter this proof map.
+  SmallNodeMap<uint64_t, kFastMapCap> SsaFullWidthEpOffset;
   SmallNodeMap<RspDeltaInfo, kFastMapCap> RspSub8Map;
   SmallNodeMap<RspDeltaInfo, kFastMapCap> RspAdd8Map;
 
@@ -617,12 +623,25 @@ ColdIR2BExportResult ExportPreRAToCIR3(
     return (Slot >= kCir3VecTempBase && Slot < kCir3VecSlots) ? std::optional<uint8_t>{Slot} : std::nullopt;
   };
   auto LookupEpOffset = [&](FEXCore::IR::OrderedNodeWrapper Value) noexcept -> std::optional<uint64_t> {
-    if (const auto C = TryResolveConst(IR, Value, Input.EntryRIP)) {
+    if (const auto C = TryResolveTrackedConst(IR, Value, Input.EntryRIP)) {
+      // PUSH/STORE materialize this literal separately. Restrict this new
+      // tracking to proven CALL exits rather than changing other proofs.
+      if (C->IsEntrypointOffset) CallOnlyTrackedEntry = true;
       return C->IsEntrypointOffset ? std::optional<uint64_t>{C->Value} : std::nullopt;
     }
     const auto Id = NodeIdOf(Value);
     if (!Id) return std::nullopt;
     if (const uint64_t* V = SsaEpOffset.Find(*Id)) return *V;
+    return std::nullopt;
+  };
+  auto LookupFullWidthEntry = [&](FEXCore::IR::OrderedNodeWrapper Value) noexcept -> std::optional<uint64_t> {
+    if (const auto C = ResolveLiteral(IR, Value, Input.EntryRIP)) {
+      if (C->IsEntrypointOffset && C->FullWidthEntry && C->Value && IsCanonicalRIP(C->Value)) return C->Value;
+      return std::nullopt;
+    }
+    const auto Id = NodeIdOf(Value);
+    if (!Id) return std::nullopt;
+    if (const uint64_t* V = SsaFullWidthEpOffset.Find(*Id)) return *V;
     return std::nullopt;
   };
   auto IsRspDerivedNode = [&](FEXCore::IR::OrderedNodeWrapper Value) noexcept -> bool {
@@ -817,7 +836,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
             LastPush = PendingPushInfo{
                 *Dst, *Src1, PendingPush->IsCallRetAddr, PendingPush->ValIsRsp,
                 PendingPush->RetAddr, PendingPush->PreStoreConstRecIdx, std::nullopt,
-                PendingPush->StoreRecIdx, OpRecIdx};
+                PendingPush->StoreRecIdx, OpRecIdx, PendingPush->FullWidthReturnEntry};
             PendingPush.reset();
           }
         } else if (Op == Cir3Op::Add) {
@@ -1141,6 +1160,10 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         }
         MarkLastEntry(*C, *W);
         if (C->IsEntrypointOffset) (void)SsaEpOffset.Set(IR.GetID(CN).Value, C->Value);
+        if (*W == 8u && C->IsEntrypointOffset && C->FullWidthEntry &&
+            C->Value && IsCanonicalRIP(C->Value)) {
+          (void)SsaFullWidthEpOffset.Set(IR.GetID(CN).Value, C->Value);
+        }
       } else {
         const auto Src = ResolveSsaSlot(Cp->Source);
         if (!Src) return Reject(Input.EntryRIP, "undef_ssa_operand", "Copy");
@@ -1150,6 +1173,11 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         if (const auto SrcId = NodeIdOf(Cp->Source)) {
           if (const uint64_t* It = SsaEpOffset.Find(*SrcId)) {
             (void)SsaEpOffset.Set(IR.GetID(CN).Value, *It);
+          }
+          if (*W == 8u) {
+            if (const uint64_t* It = SsaFullWidthEpOffset.Find(*SrcId)) {
+              (void)SsaFullWidthEpOffset.Set(IR.GetID(CN).Value, *It);
+            }
           }
           if (IsRspNodeId(*SrcId) && *W == 8u) MarkRspDerived(CN, *Dst);
         }
@@ -1554,9 +1582,10 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       std::optional<size_t> PreStoreConstIdx;
       std::optional<uint8_t> Val = ResolveSsaSlot(P->Value);
       std::optional<uint64_t> ValEp = LookupEpOffset(P->Value);
+      const auto FullWidthVal = LookupFullWidthEntry(P->Value);
       const bool ValIsRsp = IsRspDerivedNode(P->Value);
       if (!Val) {
-        const auto CVal = TryResolveConst(IR, P->Value, Input.EntryRIP);
+        const auto CVal = TryResolveTrackedConst(IR, P->Value, Input.EntryRIP);
         if (!CVal) return Reject(Input.EntryRIP, "undef_ssa_operand", "Push");
         Val = AllocRawTemp();
         if (!Val) return Reject(Input.EntryRIP, "temp_slot_overflow", "Push");
@@ -1564,6 +1593,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         if (const char* E = Emit(Cir3Op::Const, 8u, *Val, 0u, 0u, kCir3FlagImmMode, CVal->Value); E) {
           return Reject(Input.EntryRIP, E, "Push");
         }
+        MarkLastEntry(*CVal, 8u);
         if (CVal->IsEntrypointOffset) ValEp = CVal->Value;
       }
       const auto Dst = AllocSsaTemp(CN);
@@ -1584,7 +1614,8 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         MarkRspDerived(CN, *Dst);
         (void)RspSub8Map.Set(IR.GetID(CN).Value, RspDeltaInfo{*Addr, *Dst, SubIdx});
         if (ValEp.has_value() && !ValIsRsp) {
-          LastPush = PendingPushInfo{*Dst, *Addr, true, false, *ValEp, PreStoreConstIdx, std::nullopt, StoreIdx, SubIdx};
+          LastPush = PendingPushInfo{*Dst, *Addr, true, false, *ValEp, PreStoreConstIdx,
+              std::nullopt, StoreIdx, SubIdx, FullWidthVal && *FullWidthVal == *ValEp};
         } else {
           LastPush.reset();
         }
@@ -2071,9 +2102,10 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       std::optional<size_t> PreStoreConstIdx;
       std::optional<uint8_t> Val = ResolveSsaSlot(SValue);
       std::optional<uint64_t> ValEp = LookupEpOffset(SValue);
+      const auto FullWidthVal = LookupFullWidthEntry(SValue);
       const bool ValIsRsp = IsRspDerivedNode(SValue);
       if (!Val) {
-        const auto CVal = TryResolveConst(IR, SValue, Input.EntryRIP);
+        const auto CVal = TryResolveTrackedConst(IR, SValue, Input.EntryRIP);
         if (!CVal) return Reject(Input.EntryRIP, "undef_ssa_operand", OpName);
         Val = AllocRawTemp();
         if (!Val) return Reject(Input.EntryRIP, "temp_slot_overflow", OpName);
@@ -2082,6 +2114,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         if (const char* E = Emit(Cir3Op::Const, CW, *Val, 0u, 0u, kCir3FlagImmMode, CVal->Value & WidthMask(*W)); E) {
           return Reject(Input.EntryRIP, E, OpName);
         }
+        MarkLastEntry(*CVal, CW);
         if (CVal->IsEntrypointOffset) ValEp = CVal->Value;
       }
       if (TotalStores >= kCir3MaxStores) {
@@ -2123,14 +2156,15 @@ ColdIR2BExportResult ExportPreRAToCIR3(
           }
           LastPush = PendingPushInfo{
               It->NewRspSlot, It->OldRspSlot, true, false,
-              *ValEp, PreStoreConstIdx, PriorRspCopy, StoreIdx, It->RecIdx};
+              *ValEp, PreStoreConstIdx, PriorRspCopy, StoreIdx, It->RecIdx, FullWidthVal && *FullWidthVal == *ValEp};
           PendingPush.reset();
         } else {
           LastPush.reset();
           PendingPush.reset();
         }
       } else if (*W == 8u && ValEp.has_value() && !ValIsRsp && AddrId && Neg8Off && IsRspDerivedNode(SAddr)) {
-        PendingPush = PendingPreSubPush{*AddrId, *Base, true, false, *ValEp, PreStoreConstIdx, StoreIdx};
+        PendingPush = PendingPreSubPush{*AddrId, *Base, true, false, *ValEp, PreStoreConstIdx,
+            StoreIdx, FullWidthVal && *FullWidthVal == *ValEp};
         LastPush.reset();
       } else {
         LastPush.reset();
@@ -3357,18 +3391,23 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         if (Input.ReadOnlyMemory) {
           return Reject(Input.EntryRIP, "memory_write_unavailable", "ExitFunction");
         }
-        const auto Target = TryResolveConst(IR, E->NewRIP, Input.EntryRIP);
+        const auto Target = TryResolveTrackedConst(IR, E->NewRIP, Input.EntryRIP);
         if (!Target || !IsCanonicalRIP(Target->Value) || !LastPush || !LastPush->IsCallRetAddr ||
             LastPush->ValIsRsp || !IsCanonicalRIP(LastPush->RetAddr) ||
             TotalStores == 0u || TotalStores > kCir3MaxStores ||
             LastPush->StoreRecIdx >= Records.size() || LastPush->SubRecIdx >= Records.size()) {
           return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
         }
+        bool ExactReturnEntry = false;
         if (!E->CallReturnAddress.IsInvalid()) {
-          const auto ExplicitRet = TryResolveConst(IR, E->CallReturnAddress, Input.EntryRIP);
+          const auto ExplicitRet = TryResolveTrackedConst(IR, E->CallReturnAddress, Input.EntryRIP);
           if (!ExplicitRet || ExplicitRet->Value != LastPush->RetAddr) {
             return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
           }
+          ExactReturnEntry = ExplicitRet->IsEntrypointOffset && ExplicitRet->FullWidthEntry &&
+              LastPush->FullWidthReturnEntry && ExplicitRet->Value != 0u &&
+              LastPush->RetAddr >= Input.EntryRIP && Input.GuestCodeBytes != 0u &&
+              LastPush->RetAddr - Input.EntryRIP == Input.GuestCodeBytes;
         }
         const size_t TailStart = std::max(LastPush->StoreRecIdx, LastPush->SubRecIdx) + 1u;
         size_t DropIdxs[4]{};
@@ -3416,6 +3455,13 @@ ColdIR2BExportResult ExportPreRAToCIR3(
           PendingStoreRip.reset();
         }
         DropRecordIndices(Records, RelocatableRecords, DropIdxs, DropCount);
+        // Slot 10 remains header-only. The separate expanded proof requires
+        // both the target and the exact pushed return to be 64-bit entry
+        // offsets. Dropped records have been removed from the fixup map too.
+        if (ExactReturnEntry && Target->IsEntrypointOffset && Target->FullWidthEntry &&
+            Target->Value != 0u) {
+          CallRelocations = 7u;
+        }
         TermKind = static_cast<uint8_t>(Cir3TermKind::CallRel);
         FallthroughRIP = LastPush->RetAddr;
         TakenRIP = Target->Value;
@@ -3542,7 +3588,8 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   // This proof is independent of the legacy header-only proof. Only explicit
   // 64-bit entry literals marked at their emission sites may be patched. The
   // records may have moved or been removed by stack/return folding above.
-  if (HeaderRelocations && !BodyUsesUntrackedEntry) {
+  const uint8_t ExpandedRelocations = HeaderRelocations ? HeaderRelocations : CallRelocations;
+  if (ExpandedRelocations && !BodyUsesUntrackedEntry && (!CallOnlyTrackedEntry || CallRelocations)) {
     bool Valid = true;
     for (size_t I = 0u; I < RecCount; ++I) {
       if (!RelocatableRecords[I]) continue;
@@ -3558,7 +3605,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       }
       Fixups.Entries[Fixups.Count++] = {static_cast<uint16_t>(Offset), 8u};
     }
-    if (Valid) Out.ExpandedHeaderRelocations = HeaderRelocations;
+    if (Valid) Out.ExpandedHeaderRelocations = ExpandedRelocations;
     else Out.BodyRelocations = {};
   }
   Out.RecordCount = RecCount;
