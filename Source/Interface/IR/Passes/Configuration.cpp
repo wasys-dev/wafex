@@ -148,7 +148,9 @@ public:
       NormalizeWasmDeadFlagALU(IREmit);
     }
     NormalizeWasmAlgebraic(IREmit);
-    NormalizeWasmFlagSelectsWithHints(IREmit, CtxHints);
+    if (CtxHints & (kCtxHintNZCVSelect | kCtxHintFoldCand)) {
+      NormalizeWasmFlagSelectsWithHints(IREmit, CtxHints);
+    }
     if (CtxHints & kCtxHintFormCtx) {
       NormalizeWasmContextAccesses(IREmit);
     }
