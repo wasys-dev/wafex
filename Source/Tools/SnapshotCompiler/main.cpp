@@ -931,6 +931,19 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     }
     return get_pre_ra_reuse_session().Capacity();
   }
+  case 6u: {
+    using WireMode = Wafex::GuestIR::ColdProbeFallbackReuseSession::ExportWireMode;
+    WireMode wm = WireMode::MaxRatio;
+    if (arg == 1u) {
+      wm = WireMode::FastLZ;
+    } else if (arg == 2u) {
+      wm = WireMode::HuffmanOnly;
+    } else if (arg != 0u) {
+      return UINT64_MAX;
+    }
+    get_pre_ra_reuse_session().SetExportWireMode(wm);
+    return static_cast<uint64_t>(get_pre_ra_reuse_session().GetExportWireMode());
+  }
   default:
     return 0u;
   }

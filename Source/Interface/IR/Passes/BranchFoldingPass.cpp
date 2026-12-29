@@ -973,34 +973,52 @@ inline bool IsUnconditionalNZCVWriterOp(IR::IROps Op) noexcept {
 
 void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
   auto CurrentIR = IREmit->ViewIR();
-  thread_local std::vector<IR::Ref> Nodes;
-  Nodes.clear();
-  thread_local std::vector<IR::Ref> ToRemove;
-  ToRemove.clear();
+  // Z2 W557: Cache Header + DfFlags and skip kDfFlagNeutral ops (~50% of IR) in forward scan;
+  // single thread_local scratch struct cuts TLS guards in half.
+  struct DfNode {
+    IR::Ref Node;
+    IR::IROp_Header* Header;
+    uint8_t Flags;
+  };
+  struct DfScratch {
+    std::vector<DfNode> Nodes;
+    std::vector<IR::Ref> ToRemove;
+  };
+  thread_local DfScratch S;
+  S.Nodes.clear();
+  S.ToRemove.clear();
+
+  static_assert((kDeadFlagOpFlags[static_cast<size_t>(IR::OP_GUESTOPCODE)] & kDfFlagNeutral) == 0u);
+  static_assert((kDeadFlagOpFlags[static_cast<size_t>(IR::OP_STOREMEMTSO)] & kDfFlagNeutral) == 0u);
+  static_assert((kDeadFlagOpFlags[static_cast<size_t>(IR::OP_WASMLOADMEMTSO)] & kDfFlagNeutral) == 0u);
+  static_assert((kDeadFlagOpFlags[static_cast<size_t>(IR::OP_CONDJUMP)] & kDfFlagNeutral) == 0u);
+  static_assert((kDeadFlagOpFlags[static_cast<size_t>(IR::OP_NEG)] & kDfFlagNeutral) == 0u);
 
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
-    Nodes.clear();
+    S.Nodes.clear();
     bool BlockHasDeadCand = false;
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
-      const IR::IROps Op = Header->Op;
-      const uint8_t DfFlags = DeadFlagOpFlag(Op);
-      if ((DfFlags & kDfSkip) != 0u) {
+      const uint8_t DfFlags = DeadFlagOpFlag(Header->Op);
+      if ((DfFlags & (kDfSkip | kDfFlagNeutral)) != 0u) {
         continue;
       }
       if ((DfFlags & kDfCand) != 0u) {
         BlockHasDeadCand = true;
       }
-      Nodes.push_back(Node);
+      S.Nodes.push_back({Node, const_cast<IR::IROp_Header*>(Header), DfFlags});
     }
     if (!BlockHasDeadCand) {
       continue;
     }
     bool NZCVDeadAfter = false;
     bool SawStoreMemTSOInInsn = false;
-    for (size_t I = Nodes.size(); I-- > 0;) {
-      IR::Ref Node = Nodes[I];
-      auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
-      if (Header->Op == IR::OP_GUESTOPCODE) {
+    for (size_t I = S.Nodes.size(); I-- > 0;) {
+      const DfNode Entry = S.Nodes[I];
+      IR::Ref Node = Entry.Node;
+      IR::IROp_Header* Header = Entry.Header;
+      const IR::IROps Op = Header->Op;
+      const uint8_t DfFlags = Entry.Flags;
+      if (Op == IR::OP_GUESTOPCODE) {
         if (SawStoreMemTSOInInsn) {
           // H2-w356: Standalone OP_STOREMEMTSO (not paired with an
           // OP_WASMLOADMEMTSO in the same guest instruction) can fault and
@@ -1010,42 +1028,45 @@ void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
         }
         continue;
       }
-      if (Header->Op == IR::OP_STOREMEMTSO) {
+      if (Op == IR::OP_STOREMEMTSO) {
         SawStoreMemTSOInInsn = true;
         continue;
       }
-      if (Header->Op == IR::OP_WASMLOADMEMTSO && SawStoreMemTSOInInsn) {
+      if (Op == IR::OP_WASMLOADMEMTSO && SawStoreMemTSOInInsn) {
         SawStoreMemTSOInInsn = false;
         NZCVDeadAfter = false;
         continue;
       }
-      if (Header->Op == IR::OP_CONDJUMP) {
+      if (Op == IR::OP_CONDJUMP) {
         const auto* CJ = CurrentIR.GetOp<IR::IROp_CondJump>(Node);
         if (CJ->FromNZCV) {
           NZCVDeadAfter = false;
         }
         continue;
       }
-      if (NZCVDeadAfter && Header->Op == IR::OP_CARRYINVERT && Node->GetUses() == 0) {
-        ToRemove.push_back(Node);
+      if (NZCVDeadAfter && Op == IR::OP_CARRYINVERT && Node->GetUses() == 0) {
+        S.ToRemove.push_back(Node);
         continue;
       }
-      if (IsNZCVReaderOp(CurrentIR, Header)) {
+      const bool IsReader = (Op == IR::OP_NEG)
+        ? (reinterpret_cast<const IR::IROp_Neg*>(Header)->Cond != IR::CondClass::AL)
+        : ((DfFlags & kDfReader) != 0u);
+      if (IsReader) {
         NZCVDeadAfter = false;
         continue;
       }
-      if (NZCVDeadAfter) {
-        if (Header->Op == IR::OP_ADDWITHFLAGS &&
+      if (NZCVDeadAfter && (DfFlags & kDfCand) != 0u) {
+        if (Op == IR::OP_ADDWITHFLAGS &&
             (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) {
           Header->Op = IR::OP_ADD;
           continue;
         }
-        if (Header->Op == IR::OP_SUBWITHFLAGS &&
+        if (Op == IR::OP_SUBWITHFLAGS &&
             (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) {
           Header->Op = IR::OP_SUB;
           continue;
         }
-        if (Header->Op == IR::OP_ANDWITHFLAGS &&
+        if (Op == IR::OP_ANDWITHFLAGS &&
             (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) {
           static_assert(sizeof(IR::IROp_AndWithFlags) == sizeof(IR::IROp_And));
           static_assert(offsetof(IR::IROp_AndWithFlags, Src1) == offsetof(IR::IROp_And, Src1));
@@ -1053,21 +1074,21 @@ void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
           Header->Op = IR::OP_AND;
           continue;
         }
-        if ((Header->Op == IR::OP_SUBNZCV || Header->Op == IR::OP_ADDNZCV ||
-             Header->Op == IR::OP_TESTNZ || Header->Op == IR::OP_TESTZ ||
-             Header->Op == IR::OP_CARRYINVERT) &&
+        if ((Op == IR::OP_SUBNZCV || Op == IR::OP_ADDNZCV ||
+             Op == IR::OP_TESTNZ || Op == IR::OP_TESTZ ||
+             Op == IR::OP_CARRYINVERT) &&
             Node->GetUses() == 0) {
-          ToRemove.push_back(Node);
+          S.ToRemove.push_back(Node);
           continue;
         }
       }
-      if (IsUnconditionalNZCVWriterOp(Header->Op)) {
+      if ((DfFlags & kDfWriter) != 0u) {
         NZCVDeadAfter = true;
       }
     }
   }
 
-  for (IR::Ref Node : ToRemove) {
+  for (IR::Ref Node : S.ToRemove) {
     IREmit->Remove(Node);
   }
 }

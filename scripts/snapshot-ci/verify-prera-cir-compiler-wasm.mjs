@@ -122,6 +122,7 @@ const CTRL_RESET = 2;
 const CTRL_INVALIDATE_PAGE = 3;
 const CTRL_SET_HOT_CAP = 4;
 const CTRL_SET_MAX_ENTRIES = 5;
+const CTRL_SET_EXPORT_WIRE_MODE = 6;
 
 // Locked WafexPreRAColdStats(slot) contract (#6133, 0..7) + additive slot 8:
 const STAT_PRERA_HITS = 0;
@@ -2876,6 +2877,71 @@ try {
           assert.equal(oooDupOk, 1);
           console.log(
             `PASS [REAL_ELF_WASM64_DELTA_CHAIN] funcs=${verified500.length} base_entries=${baseEntries} delta_entries=${deltaEntries} full_bytes=${fullBytes} delta_bytes=${deltaBlob.byteLength} delta_ratio=${(fullBytes / Math.max(1, deltaBlob.byteLength)).toFixed(2)}x delta_ser_ms=${deltaSerMs.toFixed(2)} ooo_dup_ok=${oooDupOk} exact=${cExact}/${verified500.length}`
+          );
+
+          // Z2 W557: Paired live Wasm64 wire-export check (Z3 W477 ExportWireMode::HuffmanOnly vs MaxRatio,
+          // 0 new Wasm exports, raw cold-miss producer -> identical BlobPoolLZ wire decoder -> 500/500 exact).
+          const runWireMode = (modeVal) => {
+            const pW = makeTrackedInst();
+            let fullBlob = null, entries = 0, serMs = 0, deltaSer = 0;
+            try {
+              assert.equal(pW.inst.setFrontendInMemoryLZ(false), 0);
+              assert.equal(pW.inst.preRAColdControl(CTRL_SET_EXPORT_WIRE_MODE, modeVal), modeVal);
+              assert.equal(pW.inst.preRAColdControl(CTRL_SET_FLAGS, 19n), 19n);
+              pW.inst.preRAColdControl(CTRL_RESET, 0n);
+              let seqSplit = 0n;
+              for (let k = 0; k < verified500.length; ++k) {
+                if (k === splitN) seqSplit = pW.inst.preRAColdStats(STAT_INSERT_SEQ);
+                const { r } = compileCounted(pW.inst, BASE_A, verified500[k], elfOpts);
+                assert(r && r.block);
+              }
+              const ts0 = performance.now();
+              const exp = pW.inst.exportFrontendBatchBlobPoolLZSince(0n);
+              serMs = performance.now() - ts0;
+              fullBlob = exp.blob;
+              entries = exp.entryCount;
+              const td0 = performance.now();
+              const dExp = pW.inst.exportFrontendBatchBlobPoolLZSince(seqSplit);
+              deltaSer = performance.now() - td0;
+              assert(dExp.entryCount > 0 && dExp.blob.byteLength < fullBlob.byteLength);
+            } finally {
+              pW.inst.close();
+            }
+            const cW = makeTrackedInst();
+            let deserMs = 0, execMs = 0, exact = 0;
+            try {
+              assert.equal(cW.inst.setFrontendInMemoryLZ(false), 0);
+              assert.equal(cW.inst.preRAColdControl(CTRL_SET_FLAGS, CTRL_RO_CONSUMER), CTRL_RO_CONSUMER);
+              cW.inst.preRAColdControl(CTRL_RESET, 0n);
+              const t0 = performance.now();
+              assert.equal(cW.inst.importFrontendBatch(fullBlob, 40n + modeVal, false), entries);
+              deserMs = performance.now() - t0;
+              const t1 = performance.now();
+              const out = new Array(verified500.length);
+              for (let k = 0; k < verified500.length; ++k) {
+                const { r } = compileCounted(cW.inst, BASE_D, verified500[k], elfOpts);
+                assert(r && r.block);
+                out[k] = r.block;
+              }
+              execMs = performance.now() - t1;
+              for (let k = 0; k < verified500.length; ++k) {
+                assert(WebAssembly.validate(out[k]));
+                assert.equal(Buffer.compare(Buffer.from(out[k]), refBlocks500[k]), 0,
+                  `wire mode=${modeVal} mismatch idx=${verified500[k]}`);
+                ++exact;
+              }
+            } finally {
+              cW.inst.close();
+            }
+            return { bytes: fullBlob.byteLength, serMs, deltaSer, deserMs, netMs: deserMs + execMs, exact };
+          };
+          const maxWire = runWireMode(0n);
+          const huffWire = runWireMode(2n);
+          assert.equal(maxWire.exact, verified500.length);
+          assert.equal(huffWire.exact, verified500.length);
+          const roHuffNetSavedPct = jMs > 0 ? ((jMs - huffWire.netMs) / jMs) * 100 : 0;
+          console.log(
+            `PASS [REAL_ELF_WASM64_HUFF_WIRE] funcs=${verified500.length} max_bytes=${maxWire.bytes} huff_bytes=${huffWire.bytes} max_ser_ms=${maxWire.serMs.toFixed(2)} huff_ser_ms=${huffWire.serMs.toFixed(2)} max_deser_ms=${maxWire.deserMs.toFixed(2)} huff_deser_ms=${huffWire.deserMs.toFixed(2)} max_delta_ser_ms=${maxWire.deltaSer.toFixed(2)} huff_delta_ser_ms=${huffWire.deltaSer.toFixed(2)} ro_huff_net_saved_pct=${roHuffNetSavedPct.toFixed(1)} exact=${huffWire.exact}/${verified500.length}`
           );
         }
       }
