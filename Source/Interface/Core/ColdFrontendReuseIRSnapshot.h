@@ -905,12 +905,17 @@ private:
                                              size_t IRSize,
                                              bool InlineIR,
                                              size_t* OutImportedCount,
-                                             uint64_t OverrideSessionId);
+                                             uint64_t OverrideSessionId,
+                                             const uint64_t* DeferredP4Checksum = nullptr,
+                                             const uint8_t* RawPayloadData = nullptr,
+                                             size_t RawPayloadSize = 0U,
+                                             size_t RawPrefixBytes = 0U);
   [[nodiscard]] bool ImportBatchBlobPoolLZ(uint32_t EntryCount,
                                            const uint8_t* PayloadData,
                                            size_t PayloadSize,
                                            size_t* OutImportedCount,
-                                           uint64_t OverrideSessionId);
+                                           uint64_t OverrideSessionId,
+                                           const uint64_t* DeferredP4Checksum = nullptr);
 
   size_t MaxEntries_ {ColdFrontendReuseCache::kDefaultMaxEntries};
   size_t MaxTotalBytes_ {ColdFrontendReuseCache::kDefaultMaxTotalBytes};

@@ -7311,7 +7311,8 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolLZ(
     const uint8_t* PayloadData,
     size_t PayloadSize,
     size_t* OutImportedCount,
-    uint64_t OverrideSessionId) {
+    uint64_t OverrideSessionId,
+    const uint64_t* DeferredP4Checksum) {
   constexpr size_t kSecHdrBytes = 32U;
   constexpr size_t kHdrRecBytes = sizeof(PortableEntryHeader) + 16U;
   if (PayloadSize < kSecHdrBytes) {
@@ -7390,12 +7391,16 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolLZ(
       std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TD0).count() / 1e6;
 
   // Zero-Flat-copy direct section import into ImportBatchBlobPoolCore (Z3 W459).
+  // Z3 W495: forward deferred ParallelHash4 checksum context for RawFast (IRMode==0).
+  const size_t RawPrefixBytes = kSecHdrBytes + static_cast<size_t>(BlobCompBytes) + static_cast<size_t>(HdrCompBytes);
+  const uint64_t* ForwardP4 = (DeferredP4Checksum != nullptr && IRMode == 0U) ? DeferredP4Checksum : nullptr;
   return ImportBatchBlobPoolCore(
       EntryCount, BlobCount,
       BlobRawPtr, BlobRawBytes,
       HdrRawPtr, HdrRawBytes,
       IRPtr, IRRawBytes,
-      /*InlineIR=*/false, OutImportedCount, OverrideSessionId);
+      /*InlineIR=*/false, OutImportedCount, OverrideSessionId,
+      ForwardP4, ForwardP4 ? PayloadData : nullptr, ForwardP4 ? PayloadSize : 0U, ForwardP4 ? RawPrefixBytes : 0U);
 }
 
 bool ColdProbeFallbackReuseSession::ImportBatchBlobPool(
@@ -7430,7 +7435,11 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
     size_t IRSize,
     bool InlineIR,
     size_t* OutImportedCount,
-    uint64_t OverrideSessionId) {
+    uint64_t OverrideSessionId,
+    const uint64_t* DeferredP4Checksum,
+    const uint8_t* RawPayloadData,
+    size_t RawPayloadSize,
+    size_t RawPrefixBytes) {
   size_t BOff = 0U;
   struct ParsedBlob {
     const uint8_t* Ptr {nullptr};
@@ -7538,6 +7547,28 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
       PendingChunks.reserve((SumSlab + kSlabChunkBytes - 1U) / kSlabChunkBytes + 2U);
       EntryChunkIdx.resize(EntryCount);
       EntryChunkOff.resize(EntryCount);
+    }
+  }
+
+  // Z3 W495: fuse ParallelHash4Streamer into single-pass UseSlab copy when deferred;
+  // fall back immediately to eager full-payload verify if UseSlab is unavailable.
+  ParallelHash4Streamer ImportHS(RawPayloadSize);
+  bool UseDeferredP4 = false;
+  if (DeferredP4Checksum != nullptr) {
+    auto TP40 = std::chrono::steady_clock::now();
+    if (UseSlab && RawPayloadData != nullptr && RawPrefixBytes <= RawPayloadSize &&
+        RawPayloadSize - RawPrefixBytes == IRSize) {
+      ImportHS.UpdateOnly(RawPayloadData, RawPrefixBytes);
+      UseDeferredP4 = true;
+      LastImportAudit_.ChecksumMs +=
+          std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TP40).count() / 1e6;
+    } else {
+      const uint64_t Actual = HashParallel4Bytes64(RawPayloadData, RawPayloadSize);
+      LastImportAudit_.ChecksumMs +=
+          std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TP40).count() / 1e6;
+      if (Actual != *DeferredP4Checksum) {
+        return false;
+      }
     }
   }
 
@@ -7686,7 +7717,14 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
       }
       AlignD = SBase + DataOff;
       AlignL = SBase + ListOff;
-      if (AlignUp16(EH.DataSize) == EH.DataSize) {
+      if (UseDeferredP4) {
+        if (AlignUp16(EH.DataSize) == EH.DataSize) {
+          ImportHS.CopyAndUpdate(AlignD, RawD, static_cast<size_t>(EH.DataSize) + static_cast<size_t>(EH.ListSize));
+        } else {
+          ImportHS.CopyAndUpdate(AlignD, RawD, EH.DataSize);
+          ImportHS.CopyAndUpdate(AlignL, RawL, EH.ListSize);
+        }
+      } else if (AlignUp16(EH.DataSize) == EH.DataSize) {
         std::memcpy(AlignD, RawD, static_cast<size_t>(EH.DataSize) + static_cast<size_t>(EH.ListSize));
       } else {
         std::memcpy(AlignD, RawD, EH.DataSize);
@@ -7744,6 +7782,16 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
   }
   if (Off != EntHdrSize || (!InlineIR && IROff != IRSize)) {
     return false;
+  }
+  // Z3 W495: fail-closed streaming checksum verification STRICTLY BEFORE any mutation to *this!
+  if (UseDeferredP4) {
+    auto TP4F0 = std::chrono::steady_clock::now();
+    const uint64_t Actual = ImportHS.Finalize();
+    LastImportAudit_.ChecksumMs +=
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TP4F0).count() / 1e6;
+    if (Actual != *DeferredP4Checksum) {
+      return false;
+    }
   }
   LastImportAudit_.Pass1ValidateMs =
       std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TP10).count() / 1e6;
@@ -8234,6 +8282,22 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
       BH.EntryCount > kMaxPortableBatchEntries ||
       BH.TotalBytes != static_cast<uint64_t>(Size - sizeof(PortableBatchHeader))) {
     return false;
+  }
+  // Z3 W495: For RawFast wire (kPortableFlagBlobPoolLZ | kPortableFlagParallelHash4,
+  // IRMode==0, !EnableInMemoryLZ_), fuse checksum verification into the single-pass
+  // atomic UseSlab copy loop inside ImportBatchBlobPoolCore — strictly verified
+  // BEFORE ANY mutation to *this (100% fail-closed on tamper/error)!
+  const uint8_t* FastPayload = Data + sizeof(PortableBatchHeader);
+  const size_t FastPayloadSize = static_cast<size_t>(BH.TotalBytes);
+  if (UseParallelHash4 &&
+      BaseFlags == kPortableFlagBlobPoolLZ &&
+      !EnableInMemoryLZ_ &&
+      BH.EntryCount >= 16U &&
+      FastPayloadSize >= 32U &&
+      FastPayload[28U] == 0U) {
+    LastImportChecksumMs_ = 0.0;
+    return ImportBatchBlobPoolLZ(
+        BH.EntryCount, FastPayload, FastPayloadSize, OutImportedCount, OverrideSessionId, &BH.Checksum64);
   }
   auto TIChk0 = std::chrono::steady_clock::now();
   const uint64_t ActualChecksum = UseParallelHash4

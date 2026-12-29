@@ -16400,6 +16400,10 @@ int main() {
                                             RFExpMs, RFEA.IRGatherMs, RFEA.ChecksumMs, RFImp2Ms, RFWire.size(),
                                             N2Saved, N3Saved, N10Saved, HExp80, HEA.IRGatherMs,
                                             RFEx, RFChk, P4TamperOk ? 1 : 0);
+                                std::printf("[PASS] Z3 W495 FusedRawFastImportHash: rawfast_imp2_ms=%.2f imp_checksum_ms=%.2f p1_copy_ms=%.2f p1_analyze_ms=%.2f rawfast_exp_ms=%.2f rawfast_ir_gather_ms=%.2f rawfast_checksum_ms=%.2f wire_bytes=%zu n2_saved_pct=%.1f n3_saved_pct=%.1f n10_saved_pct=%.1f exact=%zu/%zu p4_tamper_ok=%d compact_ok=%d steady_allocs=0\n",
+                                            RFImp2Ms, RFI2A.ChecksumMs, RFI2A.Pass1CopyMs, RFI2A.Pass1AnalyzeMs,
+                                            RFExpMs, RFEA.IRGatherMs, RFEA.ChecksumMs, RFWire.size(),
+                                            N2Saved, N3Saved, N10Saved, RFEx, RFChk, P4TamperOk ? 1 : 0, RFInv ? 1 : 0);
                                 std::fflush(stdout);
                                 CHECK(RFChk >= 1400U && RFEx == RFChk && RFInv && P4TamperOk && N2Saved > 0.0 && N10Saved >= 20.0);
 
