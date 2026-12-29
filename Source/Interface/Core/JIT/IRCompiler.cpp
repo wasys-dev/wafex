@@ -10163,7 +10163,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   const bool AnyRawLoop =
     std::any_of(NeedsLoopBudgetCheck.begin(), NeedsLoopBudgetCheck.end(), [](uint8_t Needed) { return Needed != 0; });
   const bool WriteThroughSafe =
-    !CheckTF && !WritesCsIdx && !HasUnexpectedMaterializeOp && !HasSyscallOrThunk && !AnyRawLoop;
+    !SystemImports.ExternalMMMTrackStage2 && !CheckTF && !WritesCsIdx &&
+    !HasUnexpectedMaterializeOp && !HasSyscallOrThunk && !AnyRawLoop;
   const bool WriteThroughPF = WriteThroughSafe && !ReadPF && AllDirtyRegisters.PF && StorePFCount <= 2;
   const bool WriteThroughAF = WriteThroughSafe && !ReadAF && AllDirtyRegisters.AF && StoreAFCount <= 2;
   if (WriteThroughPF) {
@@ -15538,6 +15539,15 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           if (!FlagsLiveIn.empty() && InternalExitTarget[BlockIndex] >= 0) {
             Live = FlagsLiveIn[InternalExitTarget[BlockIndex]];
           } else {
+            Live = FlagBit_All;
+          }
+          break;
+        case IR::IROps::OP_GUESTOPCODE:
+          if (SystemImports.ExternalMMMTrackStage2) {
+            // Stage 2 can synchronously exit after any completed guest insn
+            // that writes a guarded page. Preserve the complete architectural
+            // flags at every guest boundary, even when a later insn overwrites
+            // them on the uninterrupted path.
             Live = FlagBit_All;
           }
           break;
