@@ -468,7 +468,8 @@ struct GuestIRCompiler::Impl {
     uint64_t Recorded {0}, RecordRejects {0}, Imported {0}, ImportFailed {0};
     uint64_t VerifyExact {0}, VerifyMismatch {0};
     uint64_t DiagMaskNonZero {0};
-    std::string DiagRejHist;
+    uint32_t DiagRejCounts[32] {};
+    std::string DiagFirstRej;
     double ImportMs {0.0}, LookupMs {0.0}, FrontendMs {0.0}, ExportMs {0.0};
     size_t WireBytes {0};
   } Reuse;
@@ -559,6 +560,13 @@ struct GuestIRCompiler::Impl {
     if (!Reuse.StatsPath.empty()) {
       const auto Aud = Reuse.Session->GetDiffPCCollisionAudit();
       const auto Sum = Reuse.Session->GetReuseVsInstallSummary();
+      std::string RejHist;
+      for (uint32_t R = 0U; R < 32U; ++R) {
+        if (Reuse.DiagRejCounts[R] > 0U) {
+          if (!RejHist.empty()) { RejHist += ","; }
+          RejHist += "r" + std::to_string(R) + ":" + std::to_string(Reuse.DiagRejCounts[R]);
+        }
+      }
       if (FILE* F = std::fopen(Reuse.StatsPath.c_str(), "a")) {
         std::fprintf(F,
                      "WAFEX_FRONTEND_REUSE pid=%ld lookups=%llu hits=%llu misses=%llu skipped=%llu decodes=%llu "
@@ -567,7 +575,7 @@ struct GuestIRCompiler::Impl {
                      "verify_exact=%llu verify_mismatch=%llu inv_ok=%d "
                      "prefix_idx=%zu t0=%zu t1=%zu t2=%zu t3=%zu probes=%llu page_cross=%llu rebind_decl=%llu "
                      "sum_lk=%llu sum_same=%llu sum_diff=%llu sum_miss=%llu sum_decl=%llu "
-                     "diag_mask_nz=%llu diag_rej_hist=%s\n",
+                     "diag_mask_nz=%llu diag_rej_hist=%s diag_first_rej=%s\n",
                      static_cast<long>(::getpid()),
                      static_cast<unsigned long long>(Reuse.Lookups), static_cast<unsigned long long>(Reuse.Hits),
                      static_cast<unsigned long long>(Reuse.Misses), static_cast<unsigned long long>(Reuse.Skipped),
@@ -590,7 +598,8 @@ struct GuestIRCompiler::Impl {
                      static_cast<unsigned long long>(Sum.ContentOrOptionMisses),
                      static_cast<unsigned long long>(Sum.RebindDeclines),
                      static_cast<unsigned long long>(Reuse.DiagMaskNonZero),
-                     Reuse.DiagRejHist.empty() ? "none" : Reuse.DiagRejHist.c_str());
+                     RejHist.empty() ? "none" : RejHist.c_str(),
+                     Reuse.DiagFirstRej.empty() ? "none" : Reuse.DiagFirstRej.c_str());
         std::fclose(F);
       }
     }
@@ -719,9 +728,11 @@ struct GuestIRCompiler::Impl {
     FEXCore::Config::Set(FEXCore::Config::CONFIG_IS64BIT_MODE, "1");
     FEXCore::Config::Set(FEXCore::Config::CONFIG_SMCCHECKS, "0");
 #if defined(WAFEX_FRONTEND_REUSE_HOOK)
-    // Z3 W498: opt-in MultiBlockJIT on native GuestIRCompiler (default OFF).
+    // Z3 W498/W499: opt-in MultiBlockJIT toggle on native GuestIRCompiler (default unset unchanged).
     if (const char* MB = std::getenv("WAFEX_GUEST_ELF_MULTIBLOCK"); MB && MB[0] == '1') {
       FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    } else if (MB && MB[0] == '0') {
+      FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
     }
 #endif
 #if defined(WAFEX_SNAPSHOT_COMPILER)
@@ -973,13 +984,21 @@ struct GuestIRCompiler::Impl {
             ++Reuse.DiagMaskNonZero;
           }
           if (!Reuse.StatsPath.empty()) {
-            if (!Reuse.DiagRejHist.empty()) { Reuse.DiagRejHist += ","; }
-            Reuse.DiagRejHist += std::to_string(static_cast<int>(DRep.RejectReason)) +
-                                 ":c" + std::to_string(DRep.NumCallExits) +
-                                 ":r" + std::to_string(DRep.NumReturnExits) +
-                                 ":i" + std::to_string(DRep.NumIndirectExits) +
-                                 ":d" + std::to_string(DRep.NumDirectExitTargets) +
-                                 ":e" + std::to_string(DRep.NumEntrypointOffsets);
+            // Compact reason histogram: r<Reason>:<Count> + first rejected CallExit detail (Z3 W499).
+            const uint32_t RCode = static_cast<uint32_t>(DRep.RejectReason);
+            if (RCode < 32U) {
+              ++Reuse.DiagRejCounts[RCode];
+            }
+            if (!DRep.Rebindable && Reuse.DiagFirstRej.empty()) {
+              Reuse.DiagFirstRej = "r" + std::to_string(RCode) +
+                                   ":c" + std::to_string(DRep.NumCallExits) +
+                                   ":ret" + std::to_string(DRep.NumReturnExits) +
+                                   ":ind" + std::to_string(DRep.NumIndirectExits) +
+                                   ":dir" + std::to_string(DRep.NumDirectExitTargets) +
+                                   ":eo" + std::to_string(DRep.NumEntrypointOffsets) +
+                                   ":rip" + std::to_string(DRep.NumRipRelDataRefs) +
+                                   ":ieo" + std::to_string(DRep.NumInlineEntrypointOffsets);
+            }
           }
           // Z3 W498: do not persist unrebindable entries into a cross-ASLR wire file
           // (avoids exporting/importing dead bytes that can never match at another base).
