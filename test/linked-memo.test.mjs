@@ -999,3 +999,75 @@ for (const shortBlocks of [false, true]) {
   assert.equal(memo.snapshot.jitMissAfterEviction, 2);
   memo.snapshot.clear();
 }
+
+// Adaptive growth is independent of diagnostics and stops at the hard cap.
+{
+  const m = new WebAssembly.Memory({initial:2});
+  const mock = mockImports(m);
+  assert.throws(() => createLinkedMemo(mock.imports, () => m, {adaptiveWorkingSet:true}));
+  assert.throws(() => createLinkedMemo(mock.imports, () => m,
+    {expanded:true, largeWorkingSet:true, adaptiveWorkingSet:true}));
+  const memo = createLinkedMemo(mock.imports, () => m,
+    {expanded:true, adaptiveWorkingSet:true});
+  const s = memo.snapshot;
+  const resident = new Map();
+  const bytes = Uint8Array.of(1, 2, 3, 4);
+  let next = 0;
+  function request(id) {
+    assert.equal(compile(memo.imports, {pc:0x1000000n + BigInt(id * 16), bytes}, m), MODULE.length);
+    if (resident.has(id)) resident.delete(id);
+    else if (resident.size >= s.maxEntries) resident.delete(resident.keys().next().value);
+    resident.set(id, true);
+  }
+  assert.equal(s.adaptiveWorkingSetEnabled, true);
+  assert.equal(s.maxEntries, 16384);
+  assert.equal(s.maxPayloadBytes, 32 * 1024 * 1024);
+  for (let level = 1; level <= 4; ++level) {
+    while (resident.size < s.maxEntries) request(next++);
+    const victims = [...resident.keys()].slice(0, 256);
+    for (let i = 0; i < 256; ++i) request(next++);
+    for (const id of victims) request(id);
+    assert.equal(s.adaptiveLevel, level);
+    assert.equal(s.adaptiveGrowths, level);
+    assert.equal(s.maxEntries, 16384 + level * 4096);
+    assert.equal(s.maxPayloadBytes, (32 + level * 8) * 1024 * 1024);
+    assert.ok(s.adaptiveTrackedEvictedKeys <= 65536);
+  }
+  assert.equal(s.adaptiveTrackedEvictedKeys, 0);
+  assert.equal(s.jitMissAfterEviction, 0, 'diagnostics are disabled');
+  s.clear();
+  assert.equal(s.adaptiveLevel, 0);
+  assert.equal(s.adaptiveEvidence, 0);
+  assert.equal(s.adaptiveTrackedEvictedKeys, 0);
+  assert.equal(s.maxEntries, 16384);
+  assert.equal(s.maxPayloadBytes, 32 * 1024 * 1024);
+  assert.equal(s.adaptiveGrowths, 4, 'growth count is cumulative');
+}
+
+// Resetting diagnostics must not discard adaptive evidence or its history.
+// A status-5 page request does not count as a compiled output.
+{
+  const m = new WebAssembly.Memory({initial:2});
+  const mock = mockImports(m);
+  const memo = createLinkedMemo(mock.imports, () => m,
+    {expanded:true, adaptiveWorkingSet:true, trackMissBreakdown:true});
+  const s = memo.snapshot;
+  const bytes = Uint8Array.of(1, 2, 3, 4);
+  const pc = i => 0x1000000n + BigInt(i * 16);
+  const request = i => compile(memo.imports, {pc:pc(i), bytes}, m);
+  for (let i = 0; i < 16384 + 128; ++i) request(i);
+  assert.equal(compile(memo.imports, {pc:pc(0), bytes:Uint8Array.of(0xe2, 2, 3, 4)}, m), 5);
+  assert.equal(s.adaptiveEvidence, 0);
+  for (let i = 0; i < 128; ++i) request(i);
+  assert.equal(s.adaptiveEvidence, 128);
+  s.resetMissBreakdown();
+  assert.equal(s.adaptiveEvidence, 128);
+  for (let i = 128; i < 256; ++i) request(i);
+  assert.equal(s.adaptiveLevel, 1);
+  assert.equal(s.adaptiveGrowths, 1);
+  s.clear();
+  request(0);
+  assert.equal(s.adaptiveEvidence, 0);
+  assert.equal(s.maxEntries, 16384);
+  s.clear();
+}
