@@ -16,29 +16,25 @@ const framed = createSnapshotCompiler(compilerModule, options);
 const plain = createSnapshotCompiler(compilerModule, options);
 const bases = [0x400123n, 0x519abcn];
 
-// Five conditional destinations and an indirect JMP to one of them. Each
-// destination writes a distinct result and leaves the compiled region.
+// FEX only publishes external entries at call continuations. Conditional
+// destinations alone are guest block boundaries, not new entries. Selector
+// 0..4 branches directly to a continuation and 5 reaches an indirect jump.
+// A negative selector is not used, so no call may touch the guest stack.
 const buf = Buffer.alloc(256, 0x90);
-const branches = [], labels = [];
+const labels = [];
 let pos = 0;
 for (let i = 0; i < 5; ++i) {
-  buf.set([0x48, 0x83, 0xf9, i, 0x74, 0], pos); // cmp rcx,i; je rel8
-  branches.push(pos + 5);
-  pos += 6;
-}
-buf.set([0xff, 0xe0], pos); // jmp rax
-pos += 2;
-for (let i = 0; i < 5; ++i) {
+  buf.set([0x48,0x83,0xf9,i,0x74,8,       // cmp rcx,i; je continuation
+           0x48,0x83,0xf9,0xff,0x75,12,   // cmp rcx,-1; jne next case
+           0xff,0xd3], pos);                // call rbx
+  pos+=14;
   labels.push(pos);
-  buf.set([0xba, i + 1, 0, 0, 0, 0xe9, 0, 0, 0, 0], pos); // mov edx,i+1; jmp exit
+  buf.set([0xba, i + 1, 0, 0, 0, 0xe9, 0, 0, 0, 0], pos);
   buf.writeInt32LE(0x200 - (pos + 10), pos + 6);
   pos += 10;
 }
-for (let i = 0; i < labels.length; ++i) {
-  const disp = labels[i] - (branches[i] + 1);
-  assert(disp >= -128 && disp <= 127);
-  buf.writeInt8(disp, branches[i]);
-}
+buf.set([0xff, 0xe0], pos); // jmp rax
+pos += 2;
 const code = buf.subarray(0, pos);
 
 function compile(compiler, pc, frameBound) {
@@ -100,7 +96,9 @@ function countHashTables(body) {
 }
 
 const memory = new WebAssembly.Memory({initial: 32, maximum: 32});
-const instantiate = createMemoryBlockInstantiator(memory, {}, {general: true, mem32Table32: true});
+const instantiate = createMemoryBlockInstantiator(memory, {
+  WafexMemoryStore(){ throw Error('unexpected CALL stack store'); },
+}, {general: true, mem32Table32: true});
 const view = new DataView(memory.buffer);
 const frame = 0x1000;
 function run(fn, base, selector, target) {
@@ -124,6 +122,7 @@ try {
   const first = compile(framed, bases[0], true);
   const second = compile(framed, bases[1], true);
   assert.deepEqual(first, second, 'frame-bound code must be independent of entry VA');
+  console.log('Relative hash table count',countHashTables(first));
   assert(countHashTables(first) >= 2, 'both prologue and indirect hash tables must be emitted');
   const relocated = instantiate(new WebAssembly.Module(first)).exports.run;
   for (const base of bases) {

@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: MIT
+name: Exercise moved entry tables against an isolated compiler artifact
+on:
+  push:
+    branches: [codex/h3-table-fixture]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  entries:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 25.9.0
+      - name: Check fixed diagnostic binary and run both addresses
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/wasys-dev/wafex/actions/artifacts/18186130277/zip > "$RUNNER_TEMP/c.zip"
+          unset GH_TOKEN
+          echo "428fb1efb8ce2c5d49e75d34638c12d24424ab2e51510c61c450e6588e93e673  $RUNNER_TEMP/c.zip" | sha256sum -c -
+          unzip -p "$RUNNER_TEMP/c.zip" cir-compiler.wasm > "$RUNNER_TEMP/c.wasm"
+          node test/frame-entry-relative-table.mjs "$RUNNER_TEMP/c.wasm"
