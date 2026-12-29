@@ -213,6 +213,8 @@ struct WafexCirSidecarStats {
     uint64_t chain_cross_page_hits;
     /* H3 W538: once-validated CIR3 fast-path executions (appended). */
     uint64_t preval_hits;
+    uint64_t early_probes;
+    uint64_t early_hits;
 };
 
 /* Experimental per-guest-PC committed CIR3 measurement. Kept separate from
@@ -309,6 +311,7 @@ struct WafexCirSidecar {
     uint32_t chain_enabled;
     /* H3 W538: default-off lazy once-per-record CIR3 static validation. */
     uint32_t preval_enabled;
+    uint32_t early_enabled;
     uint64_t churn_seen[WAFEX_CIR_CHURN_CAP];
     /* H3 W536: speculative 1-slot chain target hint (stored as slot + 1, 0 = empty). */
     uint32_t chain_hint[WAFEX_CIR_SIDECAR_CAP];
@@ -1721,8 +1724,23 @@ static inline uint32_t wafex_cir_try_cross_asid_pfn_rebind(
     return WAFEX_CIR_SIDECAR_SLOT_NONE;
 }
 
-/* Called directly by SnapshotDispatch.c on every real block entry after a
- * persistent JIT cache miss (covers ordinary CALL/JMP/loop transitions!). */
+/* A hint about lookup order, never execution authority. A process switch or
+ * slot reuse is harmless: TryExec must still synchronize the live ASID and
+ * check bytes, page identity and execute permission before running any IR. */
+static inline int WafexCirSidecarPreferResident(
+    const struct WafexCirSidecar *sc, uint64_t pc, unsigned n, uint64_t budget) {
+    if (!sc || !sc->early_enabled || !sc->enabled || !sc->last_live_asid ||
+        sc->compile_window_open || sc->jit_busy || sc->force_jit_retry_valid ||
+        sc->pending_promote_valid || sc->cir_draft_valid) return 0;
+    const uint32_t slot = wafex_cir_pc_hash_find(sc, sc->last_live_asid, pc);
+    if (slot == WAFEX_CIR_SIDECAR_SLOT_NONE) return 0;
+    const struct WafexCirSidecarRecord *rec = &sc->records[slot];
+    return !rec->promoted && rec->hits < sc->promote_threshold &&
+           rec->has_guest_bytes && !rec->has_pfn1 && rec->guest_len <= n &&
+           rec->guest_insns <= budget;
+}
+
+/* Called by SnapshotDispatch on a persistent miss or a resident cold hint. */
 static inline enum WafexCirStepResult WafexCirSidecarTryExec(
     struct WafexCirSidecar *sc,
     uint8_t *frame,

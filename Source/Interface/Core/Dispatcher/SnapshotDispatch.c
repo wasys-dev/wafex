@@ -971,6 +971,31 @@ static enum WafexStop dispatch(
             if (writable || need_flush || force_bypass_next || budget_tail_single_steps) limit = 1;
             int lookup = WafexPersistentBlockMiss;
             unsigned lookup_attempted = 0;
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+            int cir_attempted = 0;
+            if (snapshot_hooks &&
+                snapshot_hooks->hooks_size >= WAFEX_SNAPSHOT_DISPATCH_CIR_SIDECAR_SIZE &&
+                !writable && !need_flush && !force_bypass_next && !budget_tail_single_steps &&
+                code_src && !(run->irq && *run->irq) && !(run->flags & 0x100ULL) &&
+                !inst->state[SnapshotFlags + 8u] && run->budget &&
+                WafexCirSidecarPreferResident(snapshot_hooks->cir_sidecar, pc, n, run->budget)) {
+                struct WafexCirSidecar *sc = snapshot_hooks->cir_sidecar;
+                enum WafexStop cir_stop = WafexSlice;
+                __builtin_memcpy(inst->snapshot, code_src, n);
+                ++sc->stats.early_probes;
+                cir_attempted = 1;
+                const enum WafexCirStepResult rc = WafexCirSidecarTryExec(
+                    sc, inst->state, sizeof inst->state, run, inst->snapshot, n, &cir_stop);
+                if (rc == WAFEX_CIR_STEP_EXECUTED) {
+                    ++sc->stats.early_hits;
+                    if (cir_stop != WafexSlice || !run->budget) { stop = cir_stop; break; }
+                    continue;
+                }
+                if (rc == WAFEX_CIR_STEP_FATAL) { stop = cir_stop; break; }
+                // Keep the ordinary JIT lookup, rebind and compile path, but
+                // never consume a second retry or promotion on this dispatch.
+            }
+#endif
             if (!writable && !need_flush && !force_bypass_next && !budget_tail_single_steps) {
                 lookup_attempted = 1;
                 lookup = hooks->lookup_block(hooks->opaque, run->pc, limit,
@@ -1060,7 +1085,7 @@ static enum WafexStop dispatch(
                 }
                 if (lookup != WafexPersistentBlockReady) {
 #if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
-                    if (snapshot_hooks &&
+                    if (!cir_attempted && snapshot_hooks &&
                         snapshot_hooks->hooks_size >= WAFEX_SNAPSHOT_DISPATCH_CIR_SIDECAR_SIZE &&
                         snapshot_hooks->cir_sidecar &&
                         !writable && !need_flush && !force_bypass_next &&

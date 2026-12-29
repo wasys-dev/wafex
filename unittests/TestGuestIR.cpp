@@ -2957,6 +2957,14 @@ int main(int argc, char** argv) {
     CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, AddRetCode, sizeof(AddRetCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
     CHECK(Gpr[0] == 42ULL && Run.pc == RetTarget && Gpr[4] == StackTop && ((Run.flags >> 6) & 1u) == 0u && Run.retired == AddExp.GuestInsns);
 
+    CHECK(!WafexCirSidecarPreferResident(&Sc, EntryAdd, sizeof(AddRetCode), 16u));
+    Sc.early_enabled = 1;
+    CHECK(WafexCirSidecarPreferResident(&Sc, EntryAdd, sizeof(AddRetCode), 16u));
+    CHECK(!WafexCirSidecarPreferResident(&Sc, EntryAdd, 0u, 16u));
+    CHECK(!WafexCirSidecarPreferResident(&Sc, EntryAdd, sizeof(AddRetCode), 0u));
+    Sc.force_jit_retry_valid = 1;
+    CHECK(!WafexCirSidecarPreferResident(&Sc, EntryAdd, sizeof(AddRetCode), 16u));
+    Sc.force_jit_retry_valid = 0;
     Gpr[3] = 0ULL; Gpr[1] = 0ULL; Gpr[4] = Rsp0;
     std::memcpy(S.StackPage + (Rsp0 - S.StackBase), &RetTarget, sizeof(RetTarget));
     Run.pc = EntryAdd; Run.budget = 16u;
@@ -2964,6 +2972,7 @@ int main(int argc, char** argv) {
     CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, AddRetCode, sizeof(AddRetCode), &Stop) == WAFEX_CIR_STEP_EXECUTED);
     CHECK(Gpr[0] == 0ULL && Run.pc == RetTarget && Gpr[4] == StackTop && ((Run.flags >> 6) & 1u) == 1u);
 
+    CHECK(!WafexCirSidecarPreferResident(&Sc, EntryAdd, sizeof(AddRetCode), 16u));
     // (v) Promotion-to-JIT handoff at threshold=2
     Run.pc = EntryAdd; Run.budget = 16u;
     CHECK(WafexCirSidecarTryExec(&Sc, Frame, sizeof(Frame), &Run, AddRetCode, sizeof(AddRetCode), &Stop) == WAFEX_CIR_STEP_FALLBACK_JIT);
