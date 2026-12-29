@@ -896,6 +896,10 @@ int ServeELF(const LoadedELF& Elf) {
       continue;
     }
 
+    static const bool OptInMultiblock = []() {
+      const char* MB = std::getenv("WAFEX_GUEST_ELF_MULTIBLOCK");
+      return MB && MB[0] == '1';
+    }();
     const auto T0 = std::chrono::steady_clock::now();
     const auto Res = Compiler.CompileRegion(
         Elf.Arch,
@@ -907,7 +911,11 @@ int ServeELF(const LoadedELF& Elf) {
         IsThumb,
         Elf.MemoryPages,
         true,
-        LiveSpecGPRs);
+        LiveSpecGPRs,
+        Wafex::GuestIR::WasmAddressMode::Mem64Table64,
+        false,
+        false,
+        OptInMultiblock);
     const auto T1 = std::chrono::steady_clock::now();
     const uint32_t CompileUs = static_cast<uint32_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(T1 - T0).count());

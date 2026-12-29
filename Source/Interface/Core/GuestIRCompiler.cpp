@@ -718,6 +718,12 @@ struct GuestIRCompiler::Impl {
     FEXCore::Config::Load();
     FEXCore::Config::Set(FEXCore::Config::CONFIG_IS64BIT_MODE, "1");
     FEXCore::Config::Set(FEXCore::Config::CONFIG_SMCCHECKS, "0");
+#if defined(WAFEX_FRONTEND_REUSE_HOOK)
+    // Z3 W498: opt-in MultiBlockJIT on native GuestIRCompiler (default OFF).
+    if (const char* MB = std::getenv("WAFEX_GUEST_ELF_MULTIBLOCK"); MB && MB[0] == '1') {
+      FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    }
+#endif
 #if defined(WAFEX_SNAPSHOT_COMPILER)
     // The external scheduler currently charges one decoded basic block at a time.
     if (dispatch_snapshot()) FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "0");
