@@ -563,6 +563,13 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   uint64_t VecSlotValid[kMaxFastSSA / 64u]{};
   uint8_t VecToSlot[kMaxFastSSA];
   uint64_t RspDerivedNodeBits[kMaxFastSSA / 64u]{};
+  // Only full-width copies of architectural GPRs can supply an indirect
+  // jump. Loads, arithmetic, entry literals and partial writes are deliberately
+  // excluded; their provenance needs a separate proof.
+  uint64_t IndirectRegSlotMask = 0ULL;
+  auto IsIndirectRegSlot = [&](uint8_t Slot) noexcept -> bool {
+    return Slot < 64u && (IndirectRegSlotMask & (1ULL << Slot)) != 0ULL;
+  };
   uint64_t RspDerivedSlotMask = 0ULL;
   uint64_t RspCopySlotMask = 0ULL;
   uint16_t RspCopyBySlot[64u];
@@ -925,6 +932,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   uint64_t FallthroughRIP = 0u;
   uint64_t TakenRIP = 0u;
   std::optional<uint64_t> PendingStoreRip;
+  std::optional<uint8_t> PendingStoreRipSlot;
 
   for (auto [CN, IROp] : IR.GetCode(Blocks[0].Node)) {
     if (!IROp) return Reject(Input.EntryRIP, "null_ir_op");
@@ -973,6 +981,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (const char* E = Emit(Cir3Op::Copy, *W, *Dst, static_cast<uint8_t>(Load->Reg), 0u, 0u, 0u); E) {
         return Reject(Input.EntryRIP, E, "LoadRegister");
       }
+      if (*W == 8u) IndirectRegSlotMask |= 1ULL << *Dst;
       if (Load->Reg == kGuestRspSlot && *W == 8u) {
         MarkRspDerived(CN, *Dst);
       }
@@ -1015,6 +1024,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (const char* E = Emit(Cir3Op::Copy, *W, *Dst, *GprIdx, 0u, 0u, 0u); E) {
         return Reject(Input.EntryRIP, E, "LoadContext");
       }
+      if (*W == 8u) IndirectRegSlotMask |= 1ULL << *Dst;
       if (*GprIdx == kGuestRspSlot && *W == 8u) {
         MarkRspDerived(CN, *Dst);
       }
@@ -1099,10 +1109,18 @@ ColdIR2BExportResult ExportPreRAToCIR3(
           P->Class == FEXCore::IR::RegClass::GPR &&
           static_cast<uint64_t>(P->Offset) == kRipOffset) {
         const auto C = TryResolveConst(IR, P->Value, Input.EntryRIP);
-        if (!C || !IsCanonicalRIP(C->Value)) {
-          return Reject(Input.EntryRIP, "unsupported_store_rip", "StoreContext");
+        if (C) {
+          if (!IsCanonicalRIP(C->Value) || PendingStoreRipSlot) {
+            return Reject(Input.EntryRIP, "unsupported_store_rip", "StoreContext");
+          }
+          PendingStoreRip = C->Value;
+        } else {
+          const auto Slot = ResolveSsaSlot(P->Value);
+          if (!Slot || !IsIndirectRegSlot(*Slot) || PendingStoreRip || PendingStoreRipSlot) {
+            return Reject(Input.EntryRIP, "unsupported_store_rip", "StoreContext");
+          }
+          PendingStoreRipSlot = *Slot;
         }
-        PendingStoreRip = C->Value;
         break;
       }
       const auto W = AluSizeToWidth(IROp->Size);
@@ -1169,6 +1187,9 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         if (!Src) return Reject(Input.EntryRIP, "undef_ssa_operand", "Copy");
         if (const char* E = Emit(Cir3Op::Copy, *W, *Dst, *Src, 0u, 0u, 0u); E) {
           return Reject(Input.EntryRIP, E, "Copy");
+        }
+        if (*W == 8u && IsIndirectRegSlot(*Src)) {
+          IndirectRegSlotMask |= 1ULL << *Dst;
         }
         if (const auto SrcId = NodeIdOf(Cp->Source)) {
           if (const uint64_t* It = SsaEpOffset.Find(*SrcId)) {
@@ -3387,6 +3408,10 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         return Reject(Input.EntryRIP, "patchable_exit_unsupported", "ExitFunction");
       }
 
+      if (PendingStoreRipSlot && E->Hint != FEXCore::IR::BranchHint::None) {
+        return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
+      }
+
       if (E->Hint == FEXCore::IR::BranchHint::Call) {
         if (Input.ReadOnlyMemory) {
           return Reject(Input.EntryRIP, "memory_write_unavailable", "ExitFunction");
@@ -3523,7 +3548,30 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         return Reject(Input.EntryRIP, "unsupported_exit_hint", "ExitFunction");
       }
       const auto Target = ResolveLiteral(IR, E->NewRIP, Input.EntryRIP);
-      if (!Target) return Reject(Input.EntryRIP, "indirect_exit_unsupported", "ExitFunction");
+      if (!Target) {
+        // The terminator reads the captured SSA value, never the current
+        // architectural register. Do not accept loads or computed targets:
+        // their fault and state ordering needs a separate proof.
+        const auto Slot = ResolveSsaSlot(E->NewRIP);
+        if (!Slot || !IsIndirectRegSlot(*Slot) ||
+            IR.GetOp<FEXCore::IR::IROp_Header>(E->NewRIP)->Size != FEXCore::IR::OpSize::i64Bit) {
+          return Reject(Input.EntryRIP, "indirect_exit_unsupported", "ExitFunction");
+        }
+        if (PendingStoreRip || (PendingStoreRipSlot && *PendingStoreRipSlot != *Slot)) {
+          return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
+        }
+        PendingStoreRipSlot.reset();
+        // Only the header entry is a literal here. The target slot contains
+        // no PC constant; existing body relocation tracking still applies.
+        HeaderRelocations = 1u;
+        TermKind = static_cast<uint8_t>(Cir3TermKind::IndirectJmp);
+        CondKind = *Slot;
+        FallthroughRIP = 0u;
+        TakenRIP = 0u;
+        SawTerm = true;
+        break;
+      }
+      if (PendingStoreRipSlot) return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
       if (Target->IsEntrypointOffset &&
           IR.GetOp<FEXCore::IR::IROp_Header>(E->NewRIP)->Size == FEXCore::IR::OpSize::i64Bit) {
         HeaderRelocations = 5u;
@@ -3544,7 +3592,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
     }
   }
 
-  if (PendingStoreRip) return Reject(Input.EntryRIP, "dangling_store_rip");
+  if (PendingStoreRip || PendingStoreRipSlot) return Reject(Input.EntryRIP, "dangling_store_rip");
   if (!SawTerm) return Reject(Input.EntryRIP, "missing_terminator");
   const uint32_t EffInsns = (Input.ExpectedGuestInsns > 0u) ? Input.ExpectedGuestInsns : GuestInsns;
   if (EffInsns < kCir3MinGuestInsns || EffInsns > kCir3MaxGuestInsns) {

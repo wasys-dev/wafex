@@ -213,6 +213,10 @@ int main() {
   // Use `mfence; ret` (OP_FENCE) instead of `rdtsc` because host GuestIRCompiler has no CycleCounter import.
   static constexpr uint8_t kRdtsc[]       = {0x48u, 0x89u, 0xf8u, 0x0fu, 0xaeu, 0xf0u, 0xc3u};
   static constexpr uint8_t kIndJmp[]      = {0xffu, 0xe0u};
+  static constexpr uint8_t kIndJmpR11[]   = {0x41u, 0xffu, 0xe3u};
+  static constexpr uint8_t kMovIndJmp[]    = {0x48u, 0x89u, 0xf8u, 0xffu, 0xe0u};
+  static constexpr uint8_t kIndJmpMem[]   = {0xffu, 0x20u};
+  static constexpr uint8_t kIndCall[]     = {0xffu, 0xd0u};
 
   GuestIRCompiler Compiler;
   PostRAOracle Oracle;
@@ -293,6 +297,46 @@ int main() {
     CHECK(FaultOut[0] == In[0]);
   }
 
+  // Register jumps must execute from the captured guest value, not a PC
+  // embedded in the exported artifact. Compare the full frame with Post-RA.
+  auto RunIndirect = [&](const char* Name, const uint8_t* Code, size_t Len,
+                         uint64_t EntryPC, uint32_t Insns,
+                         const std::array<uint64_t, 16>& In, uint64_t Target,
+                         uint32_t Status) {
+    std::fprintf(stderr, "[STEP] indirect %s\n", Name);
+    Compiler.SetPreRACir3Mode({true, false, false, false});
+    const auto Res = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, Code, Len, EntryPC, EntryPC, 16u);
+    CHECK(Res.Success && Res.ShortCircuitedBeforeRA);
+    CHECK(Res.Telemetry.PreRAHookAccepted && Res.Telemetry.RARunCount == 0u);
+    CHECK(Res.PreRAPayloadBytes.size() >= Wafex::ColdIR::kCir3HeaderBytes);
+    CHECK(Res.PreRAPayloadBytes[32] == static_cast<uint8_t>(Wafex::ColdIR::Cir3TermKind::IndirectJmp));
+    CHECK(Res.PreRAPayloadBytes[33] >= Wafex::ColdIR::kCir3TempSlotBase &&
+          Res.PreRAPayloadBytes[33] <= Wafex::ColdIR::kCir3MaxTempSlot);
+    CHECK(Res.Telemetry.ColdHeaderRelocations == 1u);
+    CHECK(Res.Telemetry.ColdExpandedHeaderRelocations == 1u);
+    const auto PostCir = Oracle.ExportPostRA(EntryPC, static_cast<uint32_t>(Len), 16u);
+    std::array<uint64_t, 16> Out{};
+    AssertDiffMatch(Name, Res.PreRAPayloadBytes, PostCir, EntryPC, In, nullptr,
+                    Status, Target, Insns, Out);
+  };
+  {
+    std::array<uint64_t, 16> In{};
+    In[0] = 0x123456789abcULL;
+    RunIndirect("jmp rax", kIndJmp, sizeof(kIndJmp), 0x51006000ULL, 1u, In, In[0], WAFEX_CIR3_OK);
+    // Noncanonical targets must fail without committing architectural state.
+    In[0] = 0x0000800000000000ULL;
+    RunIndirect("noncanonical rax", kIndJmp, sizeof(kIndJmp), 0x51006000ULL, 1u, In, In[0],
+                WAFEX_CIR3_ERR_BAD_RET_RIP);
+  }
+  {
+    std::array<uint64_t, 16> In{};
+    In[11] = 0x76543210abcULL;
+    RunIndirect("jmp r11", kIndJmpR11, sizeof(kIndJmpR11), 0x51007000ULL, 1u, In, In[11], WAFEX_CIR3_OK);
+    In[7] = 0x456789abcdefULL;
+    RunIndirect("mov then jmp", kMovIndJmp, sizeof(kMovIndJmp), 0x51008000ULL, 2u, In, In[7], WAFEX_CIR3_OK);
+  }
+
   // Part 2: Real Pre-RA Declines -> Same-IR Single-RA Fallback (RARunCount == 1, FrontendDecodeCount == 1)
   auto RunDecline = [&](const char* Name, const uint8_t* Code, size_t Len, uint64_t EntryPC) {
     std::fprintf(stderr, "[STEP] decline %s\n", Name);
@@ -320,7 +364,9 @@ int main() {
   };
 
   const auto RdtscBase = RunDecline("kRdtsc", kRdtsc, sizeof(kRdtsc), 0x51005000ULL);
-  (void)RunDecline("kIndJmp", kIndJmp, sizeof(kIndJmp), 0x51006000ULL);
+  // Memory targets and indirect calls require distinct proofs.
+  (void)RunDecline("jmp [rax]", kIndJmpMem, sizeof(kIndJmpMem), 0x51009000ULL);
+  (void)RunDecline("call rax", kIndCall, sizeof(kIndCall), 0x5100a000ULL);
 
   // Boundary declines: Pre-RA hook must reject BEFORE invoking ExportPreRAToCIR3.
   std::fprintf(stderr, "[STEP] boundary cross-page\n"); std::fflush(stderr);
