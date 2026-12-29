@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Tools/LinuxEmulation/SignalFrame64.h"
+#include "Tools/LinuxEmulation/SignalFrameValidation.h"
 
 #include "Interface/Core/Runtime/GuestExecutionScope.h"
 #include "Tools/LinuxEmulation/UserMemory.h"
@@ -66,7 +67,10 @@ extern "C" FEX_DEFAULT_VISIBILITY int WafexCommitSignalFrame64(
       !GetOffset(Layout->UContextLocation, UContextSize, Layout->FrameStart, FrameSize, UContextOffset) ||
       !GetOffset(Layout->SigInfoLocation, SigInfoSize, Layout->FrameStart, FrameSize, SigInfoOffset) ||
       !GetOffset(Layout->FPStateLocation, FPStateSize, Layout->FrameStart, FrameSize, FPStateOffset) ||
-      !GetOffset(Layout->HostStackLocation, sizeof(uint64_t), Layout->FrameStart, FrameSize, HostStackOffset)) {
+      !GetOffset(Layout->HostStackLocation, sizeof(uint64_t), Layout->FrameStart, FrameSize, HostStackOffset) ||
+      !FEX::HLE::ValidateSignalFrame64RegionsDisjoint(RestorerOffset, UContextOffset, UContextSize,
+                                                      SigInfoOffset, SigInfoSize, FPStateOffset, FPStateSize,
+                                                      HostStackOffset)) {
     return EFAULT;
   }
 
