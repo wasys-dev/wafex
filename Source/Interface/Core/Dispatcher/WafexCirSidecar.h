@@ -265,7 +265,10 @@ struct WafexCirSidecar {
     uint64_t pending_promote_asid;
     uint64_t pending_promote_pc;
     uint32_t force_jit_retry_valid;
-    uint32_t pad0;
+    /* Experimental. Set once before enabling this sidecar. With the option
+     * on, record and ghost heat measure retired guest instructions rather
+     * than completed block visits. This replaces a reserved word. */
+    uint32_t instruction_heat;
     uint64_t force_jit_retry_asid;
     uint64_t force_jit_retry_pc;
     uint64_t last_live_asid;
@@ -1947,7 +1950,12 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
                                        tr_b_budget, run->budget,
                                        tr_b_retired, run->retired);
             }
-            ++rec->hits;
+            /* Never charge for a speculative look-up, a failed operation,
+             * or skipped instructions after an early exit. Both entry and
+             * chain admission consume the same saturating heat counter. */
+            const uint32_t charge = sc->instruction_heat ? cres.completed_insns : 1u;
+            rec->hits = charge > 0xffffffffu - rec->hits
+                ? 0xffffffffu : rec->hits + charge;
             rec->clock_ref = 1u;
             if (rec->format == WAFEX_CIR_FMT_CIR4) {
                 ++sc->stats.cir4_blocks_executed;
