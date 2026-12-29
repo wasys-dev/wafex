@@ -1115,7 +1115,12 @@ void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
 }
 
 void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
+  NormalizeWasmFlagSelectsWithHints(IREmit, ~0u);
+}
+
+void NormalizeWasmFlagSelectsWithHints(IR::IREmitter* IREmit, uint32_t CtxHints) {
   auto CurrentIR = IREmit->ViewIR();
+  if ((CtxHints & kCtxHintNZCVSelect) != 0u) {
   struct RewriteItem {
     IR::Ref SubNode;
     IR::Ref CarryInvertNode {nullptr};
@@ -1265,10 +1270,11 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
       }
     }
   }
+  CurrentIR = IREmit->ViewIR();
+  } // if (CtxHints & kCtxHintNZCVSelect)
 
   // Fold OP_SELECT comparing two operands and selecting between those same two operands into OP_WASMMINMAX,
   // and fold OP_AND + OP_CONDJUMP(EQ/NEQ, 0) into TSTZ/TSTNZ.
-  CurrentIR = IREmit->ViewIR();
   thread_local std::vector<IR::Ref> FoldNodes;
   FoldNodes.clear();
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
@@ -1282,7 +1288,7 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
   thread_local std::vector<IR::Ref> DeadFoldOps;
   DeadFoldOps.clear();
   for (IR::Ref Node : FoldNodes) {
-    CurrentIR = IREmit->ViewIR();
+    const size_t PrevDead = DeadFoldOps.size();
     const auto* H = CurrentIR.GetOp<IR::IROp_Header>(Node);
     if (H->Op == IR::OP_SELECT &&
         (H->Size == IR::OpSize::i32Bit || H->Size == IR::OpSize::i64Bit)) {
@@ -1651,6 +1657,9 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
           }
         }
       }
+    }
+    if (DeadFoldOps.size() != PrevDead) {
+      CurrentIR = IREmit->ViewIR();
     }
   }
   for (IR::Ref Dead : DeadFoldOps) {
