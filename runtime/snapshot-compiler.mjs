@@ -90,6 +90,34 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
   const put = (p,v) => view().setBigUint64(p,BigInt(v),true);
   let thread = 0n, result, received = false, coldDecline;
   const mappings = new Map();
+  // FEX requests anonymous memory from this host, while mallocng advances
+  // a separate libc break in the same linear memory. Growing memory alone
+  // leaves live mappings available to the next allocation via sbrk.
+  function reserveCompilerMap(length) {
+    const page=65536;
+    const start=memory.buffer.byteLength;
+    const pages=Math.ceil(length/page);
+    const end=start+pages*page;
+    if (!Number.isSafeInteger(end) || (compilerMem32 && end>0x100000000)) return null;
+    const update=e.__wasm_brk_update;
+    if (typeof update==='function') {
+      // A wasm32 byte-end of exactly 4 GiB is not a representable break.
+      if (compilerMem32 && end===0x100000000) return null;
+      const result=update(_cptr(end));
+      if ((compilerMem32 ? result>>>0 : result)!==_cptr(end) ||
+          memory.buffer.byteLength<end) return null;
+      return _cptr(start);
+    }
+    // Legacy stripped snapshot binaries lack the callback. Do not allow
+    // experimental frontend storage to run with that allocator contract.
+    if (typeof e.WafexFrontendReuseControl==='function') return null;
+    try {
+      return _cptr(Number(memory.grow(_cptr(pages)))*page);
+    } catch (error) {
+      if (error instanceof RangeError) return null;
+      throw error;
+    }
+  }
   function syscall(number,...args) {
     const [a,b,c,d,e] = args.map(Number);
     switch (Number(number)) {
@@ -127,9 +155,8 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       case 172: case 96: case 178: return 1n;
       case 222: { // Fresh anonymous mappings only. Release entire heap at exit.
         assert(!a && b>0 && c===3 && d===34 && e===-1);
-        // musl can grow the same heap independently. Always allocate at the
-        // current end, never at a stale __heap_end from instantiation.
-        const p=_cptr(Number(memory.grow(compilerMem32?Math.ceil(b/65536):BigInt(Math.ceil(b/65536))))*65536);
+        const p=reserveCompilerMap(b);
+        if (p===null) return _cptr(-12); // ENOMEM, no publish on failure
         mappings.set(p,b);
         return p;
       }

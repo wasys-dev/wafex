@@ -260,7 +260,7 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
     _explicit_exports = [
         "WafexCompileSnapshot", "WafexCompileRegionBatch", "WafexCloseCompiler",
         "WafexGetLastDecodedBytes", "WafexBranchPageControl",
-        "__wasm_call_ctors", "__wasm_process_args",
+        "__wasm_call_ctors", "__wasm_process_args", "__wasm_brk_update",
         "__init_libc", "__libc_start_init", "__wasm_init_tls",
         "__stack_pointer", "__tls_base", "__tls_size", "__tls_align",
         "_start",
