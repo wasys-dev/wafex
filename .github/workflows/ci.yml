@@ -226,7 +226,21 @@ jobs:
                   raise SystemExit(f'Unexpected FEX host target: {arches}')
           print('FEX host CPUID uses the fixed x86-64-v3 baseline')
           PY
-          cmake --build build-fex-ir -j"$(nproc)" --target TestGuestIR WasmIRProbe WafexGuestELFProbe TestScalarFpHelpersProd
+          cmake --build build-fex-ir -j"$(nproc)" --target TestGuestIR TestPreRAStageSplit TestPreRACir3E2E WasmIRProbe WafexGuestELFProbe TestScalarFpHelpersProd
+
+      - name: Run Pre-RA stage-split test
+        run: |
+          set -euo pipefail
+          test_log="$RUNNER_TEMP/TestPreRAStageSplit.log"
+          build-fex-ir/TestPreRAStageSplit | tee "$test_log"
+          grep -Eq '^PASS \[Z2_W485_PRERA_STAGE_SPLIT\] cases=6$' "$test_log"
+
+      - name: Run Pre-RA CIR3 E2E integration test
+        run: |
+          set -euo pipefail
+          test_log="$RUNNER_TEMP/TestPreRACir3E2E.log"
+          build-fex-ir/TestPreRACir3E2E | tee "$test_log"
+          grep -Eq '^PASS \[Z2_W487_PRERA_CIR3_E2E\]' "$test_log"
 
       - name: Run production scalar FP helper test
         run: |
@@ -521,6 +535,11 @@ jobs:
           node test/cir-wasm/run.mjs "$RUNNER_TEMP/snapshot/compiler.wasm" \
             "$RUNNER_TEMP/cir-compiler.wasm" "$RUNNER_TEMP/cir-execute.wasm"
           mkdir -p "$RUNNER_TEMP/checks"
+          node scripts/snapshot-ci/verify-prera-cir-compiler-wasm.mjs \
+            "$RUNNER_TEMP/snapshot/compiler.wasm" "$RUNNER_TEMP/cir-compiler.wasm" \
+            "$RUNNER_TEMP/cir-execute.wasm" \
+            | tee "$RUNNER_TEMP/checks/prera-cir-wasm-e2e.log"
+          grep -Eq '^PASS \[Z2_W488_PRERA_CIR_WASM_E2E\]' "$RUNNER_TEMP/checks/prera-cir-wasm-e2e.log"
           node test/cir-wasm/run-flags.mjs "$RUNNER_TEMP/cir-compiler.wasm" \
             "$RUNNER_TEMP/cir-execute.wasm" | tee "$RUNNER_TEMP/checks/cold-flags.log"
           node test/cir-wasm/bench.mjs "$RUNNER_TEMP/cir-compiler.wasm" \
@@ -533,6 +552,7 @@ jobs:
           name: experimental-cir-${{ github.sha }}
           path: |
             ${{ runner.temp }}/cir-compiler.wasm
+            ${{ runner.temp }}/cir-compiler-manifest.json
             ${{ runner.temp }}/cir-execute.wasm
             ${{ runner.temp }}/cir-linux/
           retention-days: 3

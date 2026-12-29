@@ -92,18 +92,8 @@ namespace {
     }
   }
 
-  void NormalizeVectorExtracts(IR::IREmitter* IREmit, IR::IRListView& CurrentIR) {
-    thread_local fextl::vector<IR::Ref> ExtractNodes;
-    ExtractNodes.clear();
-    for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
-      (void)BlockHeader;
-      for (auto [CodeNode, Op] : CurrentIR.GetCode(BlockNode)) {
-        if (Op->Op == IR::OP_VEXTRACTTOGPR) {
-          ExtractNodes.push_back(CodeNode);
-        }
-      }
-    }
-
+  void NormalizeVectorExtracts(IR::IREmitter* IREmit, IR::IRListView& CurrentIR,
+                               fextl::vector<IR::Ref>& ExtractNodes) {
     IR::Ref RestoredWriteCursor = IREmit->GetWriteCursor();
     for (const IR::Ref Node : ExtractNodes) {
       const auto* Extract = CurrentIR.GetOp<IR::IROp_VExtractToGPR>(Node);
@@ -167,18 +157,27 @@ void NormalizeWasmVectors(IR::IREmitter* IREmit) {
     return;
   }
 
-  NormalizeVectorExtracts(IREmit, CurrentIR);
-
-  // Keep a stable work list since matching nodes are removed while rewriting.
+  // Collect both worklists in a single IR walk.
+  thread_local fextl::vector<IR::Ref> ExtractNodes;
   thread_local fextl::vector<IR::Ref> ShiftRightNodes;
+  ExtractNodes.clear();
   ShiftRightNodes.clear();
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     (void)BlockHeader;
     for (auto [CodeNode, Op] : CurrentIR.GetCode(BlockNode)) {
-      if (Op->Op == IR::OP_VSRSHR) {
+      if (Op->Op == IR::OP_VEXTRACTTOGPR) {
+        ExtractNodes.push_back(CodeNode);
+      } else if (Op->Op == IR::OP_VSRSHR) {
         ShiftRightNodes.push_back(CodeNode);
       }
     }
+  }
+
+  if (!ExtractNodes.empty()) {
+    NormalizeVectorExtracts(IREmit, CurrentIR, ExtractNodes);
+  }
+  if (ShiftRightNodes.empty()) {
+    return;
   }
 
   IR::Ref RestoredWriteCursor = IREmit->GetWriteCursor();

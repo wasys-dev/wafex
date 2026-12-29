@@ -1450,7 +1450,10 @@ if(_wafex_top_fex)
 
     add_library(WafexGuestIR STATIC
       Source/Interface/Core/CodeManager.cpp
+      Source/Interface/Core/ColdFrontendReuseCache.cpp
+      Source/Interface/Core/ColdFrontendReuseIRSnapshot.cpp
       Source/Interface/Core/GuestIRCompiler.cpp
+      Source/Interface/Core/Interpreter/ColdIRPreRAExport.cpp
       Source/Interface/Core/Runtime/PersistentBlockCache.cpp
       Source/Interface/Core/Helpers/CPUFeatures.cpp
       Source/Interface/Core/Helpers/ProcessorInfo.cpp
@@ -1501,6 +1504,21 @@ if(_wafex_top_fex)
       WAFEX_ENABLE_COLD_IR3=1
       WAFEX_EXPERIMENTAL_CIR_SIDECAR=1)
     target_link_libraries(TestGuestIR PRIVATE WafexGuestIR)
+
+    add_executable(TestPreRAStageSplit unittests/TestPreRAStageSplit.cpp)
+    target_link_libraries(TestPreRAStageSplit PRIVATE WafexGuestIR)
+    add_test(NAME TestPreRAStageSplit COMMAND TestPreRAStageSplit)
+
+    add_executable(TestPreRACir3E2E
+      unittests/TestPreRACir3E2E.cpp
+      Source/Interface/Core/Interpreter/ColdIR2BExport.cpp
+      Source/Interface/Core/Interpreter/ColdIR2BExecute.c
+    )
+    target_include_directories(TestPreRACir3E2E PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Interpreter")
+    target_compile_definitions(TestPreRACir3E2E PRIVATE WAFEX_ENABLE_COLD_IR3=1)
+    target_link_libraries(TestPreRACir3E2E PRIVATE WafexGuestIR)
+    add_test(NAME TestPreRACir3E2E COMMAND TestPreRACir3E2E)
 
     option(WAFEX_BUILD_OPTIN_SCALAR_FP_TEST "Build opt-in TestScalarFpHelpersProd against production SSE/x87 helpers" OFF)
     if(WAFEX_BUILD_OPTIN_SCALAR_FP_TEST)

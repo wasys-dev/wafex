@@ -318,9 +318,10 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
             rejectOpName:coldDecline?.rejectOpName ?? ''};
         }
         if (coldTrial && status===6) {
+          const magic = result ? result.block.toString('ascii',0,4) : '';
           assert(result && result.telemetry.reads>0 && result.telemetry.ops>0 &&
             markerCountTotal===result.telemetry.decoded && markerCountTotal>0 &&
-            markerCountTotal<=count && result.block.toString('ascii',0,4)==='CIR3');
+            markerCountTotal<=count && (magic==='CIR3' || magic==='CIR4'));
           return {coldIR:result.block,telemetry:{...result.telemetry,markers,
             compilerLinearBytes:memory.buffer.byteLength,request:++requests}};
         }
@@ -420,6 +421,155 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
     },
     clearBranchPage() {
       if (!closed && typeof e.WafexBranchPageControl === 'function') e.WafexBranchPageControl(4, 0n, 0);
+    },
+    preRAColdControl(op, arg = 0n) {
+      assert(!closed && !busy && typeof e.WafexPreRAColdControl === 'function');
+      return e.WafexPreRAColdControl(op >>> 0, BigInt(arg));
+    },
+    preRAColdStats(metric) {
+      assert(!closed && typeof e.WafexPreRAColdStats === 'function');
+      return e.WafexPreRAColdStats(metric >>> 0);
+    },
+    exportFrontendBatchSince(sinceSeq = 0n) {
+      assert(!closed && !busy &&
+        typeof e.WafexColdFrontendBatchBuffer === 'function' &&
+        typeof e.WafexColdFrontendExportBatchSince === 'function');
+      const metaPtr = e.WafexColdFrontendBatchBuffer(16) >>> 0;
+      assert(metaPtr > 0, 'WafexColdFrontendBatchBuffer(16) failed');
+      let res = e.WafexColdFrontendExportBatchSince(BigInt(sinceSeq), 0, 0, metaPtr);
+      assert(res !== -1, 'WafexColdFrontendExportBatchSince size probe failed');
+      const need = res < 0 ? -res : res;
+      const bufPtr = e.WafexColdFrontendBatchBuffer(16 + need) >>> 0;
+      assert(bufPtr > 0, 'WafexColdFrontendBatchBuffer grow failed');
+      res = e.WafexColdFrontendExportBatchSince(BigInt(sinceSeq), bufPtr + 16, need, bufPtr);
+      assert(res >= 0 && res === need, `WafexColdFrontendExportBatchSince copy failed: ${res} vs ${need}`);
+      const metaView = new DataView(memory.buffer, bufPtr, 16);
+      const newSeq = metaView.getBigUint64(0, true);
+      const entryCount = Number(metaView.getBigUint64(8, true));
+      return { blob: bytes(bufPtr + 16, res).slice(), newSeq, entryCount };
+    },
+    exportFrontendBatchCompressedSince(sinceSeq = 0n) {
+      assert(!closed && !busy &&
+        typeof e.WafexColdFrontendBatchBuffer === 'function' &&
+        typeof e.WafexColdFrontendExportBatchCompressedSince === 'function');
+      const metaPtr = e.WafexColdFrontendBatchBuffer(16) >>> 0;
+      assert(metaPtr > 0, 'WafexColdFrontendBatchBuffer(16) failed');
+      let res = e.WafexColdFrontendExportBatchCompressedSince(BigInt(sinceSeq), 0, 0, metaPtr);
+      assert(res !== -1, 'WafexColdFrontendExportBatchCompressedSince size probe failed');
+      const need = res < 0 ? -res : res;
+      const bufPtr = e.WafexColdFrontendBatchBuffer(16 + need) >>> 0;
+      assert(bufPtr > 0, 'WafexColdFrontendBatchBuffer grow failed');
+      res = e.WafexColdFrontendExportBatchCompressedSince(BigInt(sinceSeq), bufPtr + 16, need, bufPtr);
+      assert(res >= 0 && res === need, `WafexColdFrontendExportBatchCompressedSince copy failed: ${res} vs ${need}`);
+      const metaView = new DataView(memory.buffer, bufPtr, 16);
+      const newSeq = metaView.getBigUint64(0, true);
+      const entryCount = Number(metaView.getBigUint64(8, true));
+      return { blob: bytes(bufPtr + 16, res).slice(), newSeq, entryCount };
+    },
+    setFrontendInMemoryLZ(enable) {
+      assert(!closed && !busy &&
+        typeof e.WafexColdFrontendSetInMemoryLZ === 'function');
+      return e.WafexColdFrontendSetInMemoryLZ(enable ? 1 : 0);
+    },
+    setFrontendHotDecodedCapacity(maxEntries) {
+      assert(!closed && !busy && typeof e.WafexPreRAColdControl === 'function');
+      return Number(e.WafexPreRAColdControl(4, BigInt(maxEntries >>> 0)));
+    },
+    setFrontendMaxEntries(maxEntries) {
+      assert(!closed && !busy && typeof e.WafexPreRAColdControl === 'function');
+      return Number(e.WafexPreRAColdControl(5, BigInt(maxEntries >>> 0)));
+    },
+    exportFrontendBatchBlobPoolSince(sinceSeq = 0n) {
+      assert(!closed && !busy &&
+        typeof e.WafexColdFrontendBatchBuffer === 'function' &&
+        typeof e.WafexColdFrontendExportBatchBlobPoolSince === 'function');
+      const metaPtr = e.WafexColdFrontendBatchBuffer(16) >>> 0;
+      assert(metaPtr > 0, 'WafexColdFrontendBatchBuffer(16) failed');
+      let res = e.WafexColdFrontendExportBatchBlobPoolSince(BigInt(sinceSeq), 0, 0, metaPtr);
+      assert(res !== -1, 'WafexColdFrontendExportBatchBlobPoolSince size probe failed');
+      const need = res < 0 ? -res : res;
+      const bufPtr = e.WafexColdFrontendBatchBuffer(16 + need) >>> 0;
+      assert(bufPtr > 0, 'WafexColdFrontendBatchBuffer grow failed');
+      res = e.WafexColdFrontendExportBatchBlobPoolSince(BigInt(sinceSeq), bufPtr + 16, need, bufPtr);
+      assert(res >= 0 && res === need, `WafexColdFrontendExportBatchBlobPoolSince copy failed: ${res} vs ${need}`);
+      const metaView = new DataView(memory.buffer, bufPtr, 16);
+      const newSeq = metaView.getBigUint64(0, true);
+      const entryCount = Number(metaView.getBigUint64(8, true));
+      return { blob: bytes(bufPtr + 16, res).slice(), newSeq, entryCount };
+    },
+    exportFrontendBatchBlobPoolLZSince(sinceSeq = 0n) {
+      assert(!closed && !busy &&
+        typeof e.WafexColdFrontendBatchBuffer === 'function' &&
+        typeof e.WafexColdFrontendExportBatchBlobPoolLZSince === 'function');
+      const metaPtr = e.WafexColdFrontendBatchBuffer(16) >>> 0;
+      assert(metaPtr > 0, 'WafexColdFrontendBatchBuffer(16) failed');
+      let res = e.WafexColdFrontendExportBatchBlobPoolLZSince(BigInt(sinceSeq), 0, 0, metaPtr);
+      assert(res !== -1, 'WafexColdFrontendExportBatchBlobPoolLZSince size probe failed');
+      const need = res < 0 ? -res : res;
+      const bufPtr = e.WafexColdFrontendBatchBuffer(16 + need) >>> 0;
+      assert(bufPtr > 0, 'WafexColdFrontendBatchBuffer grow failed');
+      res = e.WafexColdFrontendExportBatchBlobPoolLZSince(BigInt(sinceSeq), bufPtr + 16, need, bufPtr);
+      assert(res >= 0 && res === need, `WafexColdFrontendExportBatchBlobPoolLZSince copy failed: ${res} vs ${need}`);
+      const metaView = new DataView(memory.buffer, bufPtr, 16);
+      const newSeq = metaView.getBigUint64(0, true);
+      const entryCount = Number(metaView.getBigUint64(8, true));
+      return { blob: bytes(bufPtr + 16, res).slice(), newSeq, entryCount };
+    },
+    exportFrontendBatchBlobPoolLZChunk(sinceSeq = 0n, maxEntries = 0) {
+      assert(!closed && !busy &&
+        typeof e.WafexColdFrontendBatchBuffer === 'function' &&
+        typeof e.WafexColdFrontendExportBatchBlobPoolLZChunk === 'function');
+      const metaPtr = e.WafexColdFrontendBatchBuffer(24) >>> 0;
+      assert(metaPtr > 0, 'WafexColdFrontendBatchBuffer(24) failed');
+      let res = e.WafexColdFrontendExportBatchBlobPoolLZChunk(
+        BigInt(sinceSeq), maxEntries >>> 0, 0, 0, metaPtr);
+      assert(res !== -1, 'WafexColdFrontendExportBatchBlobPoolLZChunk size probe failed');
+      const need = res < 0 ? -res : res;
+      const bufPtr = e.WafexColdFrontendBatchBuffer(24 + need) >>> 0;
+      assert(bufPtr > 0, 'WafexColdFrontendBatchBuffer grow failed');
+      res = e.WafexColdFrontendExportBatchBlobPoolLZChunk(
+        BigInt(sinceSeq), maxEntries >>> 0, bufPtr + 24, need, bufPtr);
+      assert(res >= 0 && res === need,
+        `WafexColdFrontendExportBatchBlobPoolLZChunk copy failed: ${res} vs ${need}`);
+      const metaView = new DataView(memory.buffer, bufPtr, 24);
+      const newSeq = metaView.getBigUint64(0, true);
+      const entryCount = Number(metaView.getBigUint64(8, true));
+      const hasMore = metaView.getBigUint64(16, true) !== 0n;
+      return { blob: bytes(bufPtr + 24, res).slice(), newSeq, entryCount, hasMore };
+    },
+    peekFrontendBranchPage(address, snapshot, limit, memoryPages, {
+      tailChaining=false,
+      mem32Table32: callMem32=mem32Table32,
+      hoistFastMem: callHoist=hoistFastMem,
+      elideStraightlineBudgetCheck: callElideBudget=elideStraightlineBudgetCheck,
+      multiblock: callMultiblock=multiblock,
+      inlineTlb: callInlineTlb=inlineTlb,
+      compat32: callCompat32=compat32,
+    }={}) {
+      assert(!closed && !busy &&
+        typeof e.WafexColdFrontendBatchBuffer === 'function' &&
+        typeof e.WafexColdFrontendPeekBranchPage === 'function');
+      if (!(snapshot instanceof Uint8Array) || snapshot.byteLength === 0 || snapshot.byteLength > 4096) {
+        return 0n;
+      }
+      const ptr = e.WafexColdFrontendBatchBuffer(snapshot.byteLength) >>> 0;
+      assert(ptr > 0, 'WafexColdFrontendBatchBuffer peek alloc failed');
+      bytes(ptr, snapshot.byteLength).set(snapshot);
+      const flags = (hasMemory?2:+dispatch) | (tailChaining?0x100:0) | (callMem32?0x200:0) | (callHoist?0x400:0) |
+        (callElideBudget?0x800:0) | (callMultiblock?0x1000:0) | (callInlineTlb?0x2000:0) |
+        (callCompat32?0x4000:0);
+      return BigInt(e.WafexColdFrontendPeekBranchPage(
+        BigInt(address), ptr, snapshot.byteLength >>> 0, limit >>> 0, flags >>> 0, BigInt(memoryPages)));
+    },
+    importFrontendBatch(blob, overrideSessionId = 0n, merge = false) {
+      assert(!closed && !busy &&
+        typeof e.WafexColdFrontendBatchBuffer === 'function' &&
+        typeof e.WafexColdFrontendImportBatch === 'function');
+      assert(blob instanceof Uint8Array);
+      const ptr = e.WafexColdFrontendBatchBuffer(blob.byteLength) >>> 0;
+      assert(ptr > 0, 'WafexColdFrontendBatchBuffer import alloc failed');
+      if (blob.byteLength > 0) bytes(ptr, blob.byteLength).set(blob);
+      return e.WafexColdFrontendImportBatch(ptr, blob.byteLength, BigInt(overrideSessionId), merge ? 1 : 0);
     }
   };
   if (warmup) {
