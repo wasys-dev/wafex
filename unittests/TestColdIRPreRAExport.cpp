@@ -5320,6 +5320,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             uint64_t TotalWarmExportNs519 = 0u;
             uint64_t TotalDeclExportNs519 = 0u;
             uint32_t DeclExportCnt519 = 0u;
+            uint64_t D520NsBlk = 0, D520NsFca = 0, D520NsF80 = 0, D520NsMs = 0, D520NsGt128 = 0, D520NsMemset = 0, D520NsOth = 0;
+            uint32_t D520CBlk = 0, D520CFca = 0, D520CF80 = 0, D520CMs = 0, D520CGt128 = 0, D520CMemset = 0, D520COth = 0;
             Wafex::ColdIR::PreRAExportSplitNs Split514{};
             uint32_t Ms513Total = 0u, Ms513App = 0u, Ms513Ops = 0u, Ms513ConstLe16 = 0u, Ms513ConstGt16 = 0u;
             uint32_t Ms513Dyn = 0u, Ms513Prefix = 0u, Ms513W1 = 0u, Ms513W2 = 0u, Ms513W4 = 0u, Ms513W8 = 0u;
@@ -5542,6 +5544,13 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   ++TotalDeclined;
                   TotalDeclExportNs519 += Cap.LastExportNs;
                   ++DeclExportCnt519;
+                  if (PreR.RejectReason == "unsupported_block_count") { D520NsBlk += Cap.LastExportNs; ++D520CBlk; }
+                  else if (PreR.RejectOpName == "FormContextAddress") { D520NsFca += Cap.LastExportNs; ++D520CFca; }
+                  else if (PreR.RejectOpName == "F80Cmp") { D520NsF80 += Cap.LastExportNs; ++D520CF80; }
+                  else if (PreR.RejectReason.find("multiple_stores_unsupported") != std::string::npos) { D520NsMs += Cap.LastExportNs; ++D520CMs; }
+                  else if (PreR.RejectOpName == "cir4_post_compact_gt128") { D520NsGt128 += Cap.LastExportNs; ++D520CGt128; }
+                  else if (PreR.RejectOpName == "MemSet") { D520NsMemset += Cap.LastExportNs; ++D520CMemset; }
+                  else { D520NsOth += Cap.LastExportNs; ++D520COth; }
                   ++TotalDeclReasons[Key];
                   if (Spec.IsAppW510) {
                     ++AppDeclReasons[Key];
@@ -9947,23 +9956,23 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 };
                 // Pass A: prioritize cyclic CIR4 loops/back-edges from AllBlobs511
                 for (const auto& B : AllBlobs511) {
-                  if (Nat518Pool.size() - PreOnlyEnd518 >= 700u) break;
+                  if (Nat518Pool.size() - PreOnlyEnd518 >= 1200u) break;
                   if (B.GuestBytes.empty() || B.GuestBytes.size() > 512u || !B.IsCir4) continue;
                   if (!SeenPc518.insert(B.EntryPC).second) continue;
                   if (IsC4Cyclic518(B.CirBytes)) {
                     Nat518Pool.push_back(BenchFuncPair{B.CirBytes, {}, B.EntryPC, B.GuestBytes});
                   }
                 }
-                // Pass B: fill remaining prioritized CIR4/CIR3 real ELF64 funcs up to 1100 extra candidates
+                // Pass B: fill remaining prioritized CIR4/CIR3 real ELF64 funcs up to 1800 extra candidates
                 for (const auto& B : AllBlobs511) {
-                  if (Nat518Pool.size() - PreOnlyEnd518 >= 1000u) break;
+                  if (Nat518Pool.size() - PreOnlyEnd518 >= 1600u) break;
                   if (B.GuestBytes.empty() || B.GuestBytes.size() > 512u) continue;
                   if (!B.IsCir4) continue;
                   if (!SeenPc518.insert(B.EntryPC).second) continue;
                   Nat518Pool.push_back(BenchFuncPair{B.CirBytes, {}, B.EntryPC, B.GuestBytes});
                 }
                 for (const auto& B : AllBlobs511) {
-                  if (Nat518Pool.size() - PreOnlyEnd518 >= 1100u) break;
+                  if (Nat518Pool.size() - PreOnlyEnd518 >= 1800u) break;
                   if (B.GuestBytes.empty() || B.GuestBytes.size() > 512u) continue;
                   if (!SeenPc518.insert(B.EntryPC).second) continue;
                   Nat518Pool.push_back(BenchFuncPair{B.CirBytes, {}, B.EntryPC, B.GuestBytes});
@@ -9971,7 +9980,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 for (size_t PoolIdx518 = 0u; PoolIdx518 < Nat518Pool.size(); ++PoolIdx518) {
                   const auto& P = Nat518Pool[PoolIdx518];
                   const bool IsPreOnly518 = (PoolIdx518 < PreOnlyEnd518);
-                  if (!IsPreOnly518 && Nat512Funcs >= 850u) break;
+                  if (!IsPreOnly518 && Nat512Funcs >= 1050u) break;
                   if (P.GuestCode.empty() || P.GuestCode.size() > 512u) continue;
                   ++Nat512Cand;
                   const bool IsC3 = (P.PreBytes.size() >= WAFEX_CIR3_HEADER_BYTES && std::memcmp(P.PreBytes.data(), "CIR3", 4u) == 0);
@@ -10775,7 +10784,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           Nat518PreOnly, Nat518Extra, Nat512Funcs, Nat512Runs,
                           Nat518C4Cyc, Nat518C4Acyc, Nat512Rip, Nat512Vec, Nat512Div, Nat512Mem,
                           Nat512Mismatches);
-              CHECK(Nat512Mismatches == 0u && Nat512Funcs >= 800u && Nat518PreOnly >= 300u);
+              CHECK(Nat512Mismatches == 0u && Nat512Funcs >= 1000u && Nat518PreOnly >= 300u);
               uint32_t MsAfter512 = 0u, AppMsAfter512 = 0u;
               for (const auto& [K, V] : TotalDeclReasons) {
                 if (K.find("multiple_stores_unsupported") != std::string::npos) MsAfter512 += V;
@@ -10889,6 +10898,20 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               const double DeclAvgUs519 = (DeclExportCnt519 > 0u) ? (static_cast<double>(TotalDeclExportNs519) / (1000.0 * DeclExportCnt519)) : 0.0;
               const double ColdVsWarm519 = AvgExpUs - WarmAvgUs519;
               const double WarmUntimed519 = WarmAvgUs519 - SumUs515;
+              auto AvgD = [](uint64_t Ns, uint32_t C) -> double { return C ? (static_cast<double>(Ns) / (1000.0 * C)) : 0.0; };
+              std::printf("[AUDIT-W520-DECL-SPLIT] total=%u avg_us=%.2f blk_gt32=%u(%.2fus) fca=%u(%.2fus) f80cmp=%u(%.2fus) multi_store=%u(%.2fus) gt128=%u(%.2fus) memset=%u(%.2fus) other=%u(%.2fus)\n",
+                          DeclExportCnt519, DeclAvgUs519,
+                          D520CBlk, AvgD(D520NsBlk, D520CBlk),
+                          D520CFca, AvgD(D520NsFca, D520CFca),
+                          D520CF80, AvgD(D520NsF80, D520CF80),
+                          D520CMs, AvgD(D520NsMs, D520CMs),
+                          D520CGt128, AvgD(D520NsGt128, D520CGt128),
+                          D520CMemset, AvgD(D520NsMemset, D520CMemset),
+                          D520COth, AvgD(D520NsOth, D520COth));
+              std::printf("[PASS] H3 W520 DeclineAndNative1000: decl_funcs=%u decl_avg_us=%.2f exp_ratio_after=%.4f cold_avg_us=%.2f warm_avg_us=%.2f sum_us=%.2f ref_us=%.1f cir_digest_match=%u prera_native_diff_funcs=%u prera_only_nat=%u cir4_cyc_nat=%u prera_native_runs=%u mismatches=%u\n",
+                          DeclExportCnt519, DeclAvgUs519, ExpAfterRatio, AvgExpUs, WarmAvgUs519, SumUs515, RefUs518,
+                          DigestMatch, Nat512Funcs, Nat518PreOnly, Nat518C4Cyc, Nat512Runs,
+                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
               std::printf("[AUDIT-W519-EXPORT-GAP] blobs=%u cold_avg_us=%.2f warm_avg_us=%.2f sum_phases_us=%.2f cold_vs_warm_us=%.2f warm_untimed_us=%.2f decl_funcs=%u decl_avg_us=%.2f\n",
                           TotalPreOk, AvgExpUs, WarmAvgUs519, SumUs515, ColdVsWarm519, WarmUntimed519, DeclExportCnt519, DeclAvgUs519);
               std::printf("[PASS] H3 W519 GapAndNative800: cold_avg_us=%.2f warm_avg_us=%.2f sum_us=%.2f setup_us=%.2f pass1_us=%.2f pass2_us=%.2f cir4_live_us=%.2f emit_us=%.2f decl_funcs=%u decl_avg_us=%.2f ref_us=%.1f cir_digest_match=%u prera_native_diff_funcs=%u prera_only_nat=%u cir4_cyc_nat=%u prera_native_runs=%u mismatches=%u\n",
