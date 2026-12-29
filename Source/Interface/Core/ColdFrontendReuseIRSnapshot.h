@@ -88,7 +88,11 @@ struct CapturedIRListSnapshot {
   struct AlignedDeleter {
     void operator()(uint8_t* Ptr) const noexcept {
       if (Ptr) {
+#if defined(__STDCPP_DEFAULT_NEW_ALIGNMENT__) && __STDCPP_DEFAULT_NEW_ALIGNMENT__ >= 16
+        ::operator delete[](Ptr);
+#else
         ::operator delete[](Ptr, std::align_val_t{kBufferAlignment});
+#endif
       }
     }
   };

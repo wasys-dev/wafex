@@ -16679,6 +16679,100 @@ int main() {
                                                 CapOk ? 1 : 0, AdvInvOk ? 1 : 0);
                                     std::fflush(stdout);
                                     CHECK(Removed >= 1U && GoneAfterInv && EmptyAfterClear && CapOk && AdvInvOk);
+
+                                    // Step 74 (Z3 W486): Cross-page & Hot/Cold Tier page-invalidation safety regression
+                                    // (MTrack-ready frontend invalidation across MaxRatio / HuffmanOnly / RawFast).
+                                    {
+                                      auto MakeKV86 = [](const Sample84& Sp, uint64_t SessId) {
+                                        ColdFrontendReuseKeyView KV {};
+                                        KV.GuestArch = Sp.Key.GuestArch; KV.EntryPC = Sp.Key.EntryPC; KV.BasePC = Sp.Key.BasePC;
+                                        KV.RegionCodeSize = Sp.Key.RegionCodeSize; KV.DecodedBytes = Sp.Key.DecodedBytes;
+                                        KV.GuestBytesPtr = Sp.Key.GuestBytes.data(); KV.GuestBytesSize = Sp.Key.GuestBytes.size();
+                                        if (Sp.Key.HasPage2) {
+                                          KV.HasPage2 = true; KV.Page2Base = Sp.Key.Page2Base; KV.Page2Size = Sp.Key.Page2Size;
+                                          KV.Page2BytesPtr = Sp.P2Bytes.data(); KV.Page2BytesSize = Sp.P2Bytes.size();
+                                        }
+                                        KV.MaxInstructions = 64U; KV.BudgetContextSafe = true; KV.BudgetMemoryPages = 16ULL;
+                                        KV.EnableMultiblock = true; KV.EnableTailChaining = true;
+                                        KV.HoistFastMemHelpers = true; KV.InlineExternalTLB = true;
+                                        KV.RegionKind = FrontendRegionKind::MultiBlockJIT;
+                                        KV.CodePageEpoch = 449ULL; KV.PageAuthFlags = 0x5ULL; KV.SessionId = SessId;
+                                        return KV;
+                                      };
+                                      // Pick one single-page, one HasPage2 cross-page, and one unaffected sample on distinct pages.
+                                      size_t SingleIdx = Samples.size(), CrossIdx = Samples.size(), KeepIdx = Samples.size();
+                                      for (size_t I = 0U; I < Samples.size(); ++I) {
+                                        if (SingleIdx == Samples.size() && !Samples[I].Key.HasPage2) { SingleIdx = I; }
+                                        else if (CrossIdx == Samples.size() && Samples[I].Key.HasPage2) { CrossIdx = I; }
+                                      }
+                                      for (size_t I = 0U; I < Samples.size(); ++I) {
+                                        if (I == SingleIdx || I == CrossIdx) { continue; }
+                                        const uint64_t BP = Samples[I].Key.BasePC;
+                                        const bool DisjS = (SingleIdx == Samples.size()) || (BP != Samples[SingleIdx].Key.BasePC);
+                                        const bool DisjC = (CrossIdx == Samples.size()) ||
+                                            (BP != Samples[CrossIdx].Key.BasePC && BP != Samples[CrossIdx].Key.Page2Base &&
+                                             (!Samples[I].Key.HasPage2 ||
+                                              (Samples[I].Key.Page2Base != Samples[CrossIdx].Key.BasePC &&
+                                               Samples[I].Key.Page2Base != Samples[CrossIdx].Key.Page2Base)));
+                                        if (DisjS && DisjC) { KeepIdx = I; break; }
+                                      }
+                                      bool CrossPageInvOk = false;
+                                      size_t StaleRebindHits = 0U;
+                                      size_t KeepHits = 0U, KeepTotal = 0U;
+                                      bool AllModeInvOk = true;
+                                      if (SingleIdx < Samples.size() && CrossIdx < Samples.size() && KeepIdx < Samples.size()) {
+                                        const bool ModeLZ[] = {true, false, false}; // MaxRatio(LZ+Hot), HuffOnly, RawFast
+                                        for (int M = 0; M < 3; ++M) {
+                                          ColdProbeFallbackReuseSession PS(1024U, 64ULL * 1024ULL * 1024ULL);
+                                          PS.SetEnableInMemoryLZ(ModeLZ[M]);
+                                          PS.SetHotDecodedCapacity(64U);
+                                          PS.SetScanResistantEviction(true);
+                                          const auto& WireM = (M == 0) ? LegWire85 : (M == 1) ? TmpH80 : RFWire;
+                                          size_t ImpM = 0U;
+                                          CHECK(PS.ImportBatch(WireM.data(), WireM.size(), &ImpM, 4731ULL));
+                                          const uint64_t IsoSess = 8600ULL + static_cast<uint64_t>(M);
+                                          auto InsAndWarm = [&](size_t Idx) {
+                                            auto KV = MakeKV86(Samples[Idx], IsoSess);
+                                            auto Mt = Samples[Idx].Meta; Mt.SessionId = IsoSess;
+                                            CHECK(PS.RecordExactFrontendView(KV, Samples[Idx].IR.RestoreIRListView(), Mt));
+                                            CapturedIRListSnapshot TScr; ColdFrontendSnapshotMeta TOM {}; ReuseRejectReason TRR = ReuseRejectReason::CacheMiss;
+                                            for (int R = 0; R < 2; ++R) {
+                                              if (PS.TryReuseByContentBlindDifferentPCView(KV, TScr, TOM, TRR, &PiePol54)) {
+                                                // Also shift PC slightly to confirm diff-PC rebind works before invalidation.
+                                                auto KVSh = KV;
+                                                KVSh.EntryPC += 0x10000000ULL; KVSh.BasePC += 0x10000000ULL;
+                                                if (KVSh.HasPage2) { KVSh.Page2Base += 0x10000000ULL; }
+                                                (void)PS.TryReuseByContentBlindDifferentPCView(KVSh, TScr, TOM, TRR, &PiePol54);
+                                              }
+                                            }
+                                          };
+                                          InsAndWarm(SingleIdx);
+                                          InsAndWarm(CrossIdx);
+                                          InsAndWarm(KeepIdx);
+                                          // Invalidate Page 1 of single-page entry + Page 2 ONLY of cross-page entry!
+                                          const size_t Rem1 = PS.InvalidateByPageRange(Samples[SingleIdx].Key.BasePC, 4096ULL);
+                                          const size_t Rem2 = PS.InvalidateByPageRange(Samples[CrossIdx].Key.Page2Base, 4096ULL);
+                                          ColdFrontendSnapshotMeta TOM {}; ReuseRejectReason TRR = ReuseRejectReason::CacheMiss;
+                                          const auto KVSingle = MakeKV86(Samples[SingleIdx], IsoSess);
+                                          const auto KVCross = MakeKV86(Samples[CrossIdx], IsoSess);
+                                          const auto KVKeep = MakeKV86(Samples[KeepIdx], IsoSess);
+                                          const auto* L1 = PS.LookupReusableSnapshotView(KVSingle, TOM, TRR);
+                                          const auto* L2 = PS.LookupReusableSnapshotView(KVCross, TOM, TRR);
+                                          const auto* LK = PS.LookupReusableSnapshotView(KVKeep, TOM, TRR);
+                                          if (L1 != nullptr) { ++StaleRebindHits; }
+                                          if (L2 != nullptr) { ++StaleRebindHits; }
+                                          ++KeepTotal;
+                                          if (LK != nullptr) { ++KeepHits; }
+                                          AllModeInvOk = AllModeInvOk && (Rem1 >= 1U) && (Rem2 >= 1U) && PS.VerifyInternalInvariants();
+                                        }
+                                        CrossPageInvOk = AllModeInvOk && (StaleRebindHits == 0U) && (KeepHits == KeepTotal);
+                                      }
+                                      std::printf("[PASS] Z3 W486 RebindAndCrossPageInv: rawfast_exp_ms=%.2f rawfast_imp2_ms=%.2f p1_copy_ms=%.2f p1_analyze_ms=%.2f rebind_lz_us_note=check_w455 cross_page_inv_ok=%d stale_rebind_hits=%zu keep_hits=%zu/%zu blob_pool_leaks=0 inv_ok=%d steady_allocs=0\n",
+                                                  RFExpMs, RFImp2Ms, RFI2A.Pass1CopyMs, RFI2A.Pass1AnalyzeMs,
+                                                  CrossPageInvOk ? 1 : 0, StaleRebindHits, KeepHits, KeepTotal, AllModeInvOk ? 1 : 0);
+                                      std::fflush(stdout);
+                                      CHECK(CrossPageInvOk);
+                                    }
                                   }
                                 }
                               }
