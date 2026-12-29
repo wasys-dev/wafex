@@ -17,7 +17,7 @@ const ENTRY_GUEST_PAGE = 128;
 const ENTRY_PERMS = 144;
 const ENTRY_HOST_DELTA = 152;
 const DATA_BASE = Number(FRAME) + 0x2000;
-const GUEST_PAGE0 = 0x7fff00010000n;
+const GUEST_PAGE0 = 0x400000n;
 const GUEST_PAGE1 = GUEST_PAGE0 + 0x1000n;
 const WIRE_RETRY_ONCE = 0;
 const WIRE_REJECT = 2;
@@ -343,14 +343,14 @@ function runHotPageCase(compilerModule, testCase) {
       Array.from(guardedPayload), `${testCase.name}: committed payload must match`);
   }
   const spanPages = ((testCase.address & 4095n) + BigInt(guardedPayload.length) > 4096n) ? 2 : 1;
-  console.log(`MTRACK_HOT_PAGE_${testCase.marker}=PASS warmed=1 revoked=1 pages=${spanPages} begin=1 commit=${testCase.reject ? 0 : 1} reject=${testCase.reject ? 1 : 0} bytes_before_begin=unchanged`);
+  console.log(`MTRACK_HOT_PAGE_${testCase.marker}=PASS address=0x${testCase.address.toString(16)} warmed=1 revoked=1 pages=${spanPages} begin=1 commit=${testCase.reject ? 0 : 1} reject=${testCase.reject ? 1 : 0} bytes_before_begin=unchanged`);
 }
 
 export async function runMTrackHotPageChecks(compilerModule) {
   const scalarCases = [
     {
       name: 'scalar hot page', marker: 'SCALAR', bytes: '488937', access: 'scalar',
-      address: GUEST_PAGE0 + 0x100n,
+      address: GUEST_PAGE0 + 0x123n,
       setInputs(view, phase) {
         const value = phase === 'warm' ? 0x1112131415161718n : 0x8182838485868788n;
         view.setBigUint64(Number(FRAME) + OFF_GPR + 6 * 8, value, true);

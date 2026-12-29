@@ -28,6 +28,11 @@ int main() {
         [&](uint64_t Address) { Pages.push_back(Address); return true; }));
     assert(Pages.size() == 1 && Pages[0] == 0x1003);
     Pages.clear();
+    assert(WafexVisitExternalMTrackSpanPages(0x400123, 8,
+        [&](uint64_t Address) { Pages.push_back(Address); return true; }));
+    assert(Pages.size() == 1 && Pages[0] == 0x400123);
+    std::puts("MTRACK_UNALIGNED_SAME_PAGE=PASS address=0x400123 pages=1 next_page_lookups=0");
+    Pages.clear();
     assert(WafexVisitExternalMTrackSpanPages(0x1FFD, 8,
         [&](uint64_t Address) { Pages.push_back(Address); return true; }));
     assert(Pages.size() == 2 && Pages[0] == 0x1FFD && Pages[1] == 0x2000);
