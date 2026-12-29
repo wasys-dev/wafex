@@ -16478,18 +16478,25 @@ int main() {
                                     const uint64_t BE = reinterpret_cast<uint64_t>(PE);
                                     auto* PtrE = static_cast<uint8_t*>(PE);
                                     struct Sys84 final : FEXCore::HLE::SyscallHandler {
-                                      FEXCore::HLE::SyscallABI GetSyscallABI(uint64_t) override { return {}; }
-                                      uint64_t HandleSyscall(FEXCore::Core::CpuStateFrame*, FEXCore::HLE::SyscallArguments*) override { return 0; }
-                                      FEXCore::HLE::ExecutableFileSectionInfo LookupExecutableFileSection(FEXCore::Core::InternalThreadState*, uint64_t) override { return {}; }
-                                      bool IsAddressReadable(uint64_t, uint64_t) override { return true; }
-                                    };
-                                    Sys84 Sy84 {};
-                                    auto Ctx84 = FEXCore::Context::Context::CreateNewContext(FEXCore::Config::HostFeatures{});
-                                    Ctx84->SetSyscallHandler(&Sy84);
-                                    Ctx84->InitCore();
-                                    auto* Thr84 = Ctx84->InitThread(BE, 0);
+                                      uint64_t BE {0}; size_t Len {0};
+                                      void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+                                      FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+                                          FEXCore::Core::InternalThreadState*, uint64_t A) override {
+                                        if (A >= BE && A - BE < Len) { return {BE, Len, false}; }
+                                        return {0, 0, false};
+                                      }
+                                      std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+                                          FEXCore::Core::InternalThreadState*, uint64_t) override { return std::nullopt; }
+                                    } Sys84H;
+                                    Sys84H.BE = BE; Sys84H.Len = B.MapLen;
+                                    auto Ctx84 = FEXCore::Context::Context::CreateNewContext(HF);
+                                    Ctx84->SetSignalDelegator(&SigDel); Ctx84->SetSyscallHandler(&Sys84H); CHECK(Ctx84->InitCore());
                                     auto* Impl84 = static_cast<FEXCore::Context::ContextImpl*>(Ctx84.get());
+                                    auto* Thr84 = Ctx84->CreateThread(); CHECK(Thr84 && Thr84->PassManager && Thr84->CurrentFrame);
+                                    FEXCore::CPU::Wasm64::ConfigureWasmPasses(*Thr84->PassManager);
                                     if (auto* TF = Thr84->CurrentFrame) {
+                                      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Gdt;
+                                      TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = Gdt;
                                       TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
                                       TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
                                     }
