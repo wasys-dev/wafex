@@ -183,6 +183,7 @@ struct PreRACaptureState {
   uint32_t LastFcaCnt {0u}, LastFcaS1 {0u}, LastFcaS2 {0u}, LastFcaS4 {0u}, LastFcaS8 {0u}, LastFcaS16 {0u}, LastFcaSOth {0u};
   uint32_t LastFcaConsLdCtx {0u}, LastFcaConsStCtx {0u}, LastFcaConsWvl {0u}, LastFcaConsLdMem {0u}, LastFcaConsStMem {0u}, LastFcaConsOth {0u};
   uint32_t LastF80CmpCnt {0u}, LastF80CmpQuiet {0u}, LastF80CmpSig {0u}, LastF80CmpHasFca {0u};
+  uint32_t LastLimBlocks {0u}, LastLimIrOps {0u}, LastLimGuestInsns {0u}, LastLimCyclic {0u};
   Wafex::ColdIR::PreRAExportSplitNs* SplitProf {nullptr};
   Wafex::ColdIR::ColdIR2BExportInput Input {};
   Wafex::ColdIR::ColdIR2BExportResult Result {};
@@ -205,6 +206,7 @@ public:
     State_->LastFcaCnt = State_->LastFcaS1 = State_->LastFcaS2 = State_->LastFcaS4 = State_->LastFcaS8 = State_->LastFcaS16 = State_->LastFcaSOth = 0u;
     State_->LastFcaConsLdCtx = State_->LastFcaConsStCtx = State_->LastFcaConsWvl = State_->LastFcaConsLdMem = State_->LastFcaConsStMem = State_->LastFcaConsOth = 0u;
     State_->LastF80CmpCnt = State_->LastF80CmpQuiet = State_->LastF80CmpSig = State_->LastF80CmpHasFca = 0u;
+    State_->LastLimBlocks = State_->LastLimIrOps = State_->LastLimGuestInsns = State_->LastLimCyclic = 0u;
     if (State_->BenchIters > 0u) {
       const auto T0 = std::chrono::steady_clock::now();
       for (uint32_t i = 0u; i < State_->BenchIters; ++i) {
@@ -307,6 +309,44 @@ public:
             }
           }
         }
+      }
+      if (!State_->Result.Success &&
+          (State_->Result.RejectReason == "unsupported_block_count" ||
+           State_->Result.RejectOpName == "cir4_post_compact_gt128")) {
+        std::vector<uint32_t> BlkIds;
+        uint32_t OpsCnt = 0u, InsnsCnt = 0u, HasBack = 0u;
+        for (auto [BN, BH] : View.GetBlocks()) {
+          (void)BH;
+          BlkIds.push_back(View.GetID(BN).Value);
+        }
+        auto BlkIdxOf = [&](uint32_t Id) -> int {
+          for (size_t i = 0u; i < BlkIds.size(); ++i) if (BlkIds[i] == Id) return static_cast<int>(i);
+          return -1;
+        };
+        int Bi = 0;
+        for (auto [BN, BH] : View.GetBlocks()) {
+          (void)BH;
+          for (auto [CN, IROp] : View.GetCode(BN)) {
+            if (!IROp) continue;
+            ++OpsCnt;
+            if (IROp->Op == FEXCore::IR::IROps::OP_GUESTOPCODE) ++InsnsCnt;
+            else if (IROp->Op == FEXCore::IR::IROps::OP_JUMP) {
+              const auto* J = View.GetOp<FEXCore::IR::IROp_Jump>(CN);
+              const int Ti = BlkIdxOf(J->TargetBlock.ID().Value);
+              if (Ti >= 0 && Ti <= Bi) HasBack = 1u;
+            } else if (IROp->Op == FEXCore::IR::IROps::OP_CONDJUMP) {
+              const auto* CJ = View.GetOp<FEXCore::IR::IROp_CondJump>(CN);
+              const int Ti = BlkIdxOf(CJ->TrueBlock.ID().Value);
+              const int Fi = BlkIdxOf(CJ->FalseBlock.ID().Value);
+              if ((Ti >= 0 && Ti <= Bi) || (Fi >= 0 && Fi <= Bi)) HasBack = 1u;
+            }
+          }
+          ++Bi;
+        }
+        State_->LastLimBlocks = static_cast<uint32_t>(BlkIds.size());
+        State_->LastLimIrOps = OpsCnt;
+        State_->LastLimGuestInsns = InsnsCnt;
+        State_->LastLimCyclic = HasBack;
       }
     }
   }
@@ -5277,6 +5317,13 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             uint32_t W516FcaLdCtx = 0u, W516FcaStCtx = 0u, W516FcaWvl = 0u, W516FcaLdMem = 0u, W516FcaStMem = 0u, W516FcaOth = 0u;
             uint32_t W516F80Funcs = 0u, W516F80Ops = 0u, W516F80Quiet = 0u, W516F80Sig = 0u, W516F80HasFca = 0u;
             uint32_t W516FCmpDecl = 0u, W516LoadCtxDecl = 0u;
+            uint32_t W517Gt128Cnt = 0u, W517Gt128MinOps = 0xffffffffu, W517Gt128MaxOps = 0u;
+            uint32_t W517Gt128B_le8 = 0u, W517Gt128B_9to16 = 0u, W517Gt128B_17to32 = 0u;
+            uint32_t W517Gt128Ops_le256 = 0u, W517Gt128Ops_257to512 = 0u, W517Gt128Ops_gt512 = 0u;
+            uint32_t W517Gt128Cyc = 0u, W517Gt128Acyc = 0u;
+            uint32_t W517BlkCnt = 0u, W517BlkApp = 0u, W517BlkMin = 0xffffffffu, W517BlkMax = 0u;
+            uint32_t W517Blk_33to48 = 0u, W517Blk_49to64 = 0u, W517Blk_gt64 = 0u;
+            uint32_t W517BlkCyc = 0u, W517BlkAcyc = 0u;
             std::vector<BenchFuncPair> PreRaOnlyPairs;
             SandMem PreMem, PostMem;
             WafexColdIRMemOps PreOps{&PreMem, SandRead, SandProbe, SandWrite};
@@ -5527,6 +5574,25 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   }
                   if (PreR.RejectReason == "unsupported_block_count") {
                     ++StillGt32;
+                    ++W517BlkCnt;
+                    if (Spec.IsAppW510) ++W517BlkApp;
+                    if (Cap.LastLimBlocks < W517BlkMin) W517BlkMin = Cap.LastLimBlocks;
+                    if (Cap.LastLimBlocks > W517BlkMax) W517BlkMax = Cap.LastLimBlocks;
+                    if (Cap.LastLimBlocks <= 48u) ++W517Blk_33to48;
+                    else if (Cap.LastLimBlocks <= 64u) ++W517Blk_49to64;
+                    else ++W517Blk_gt64;
+                    if (Cap.LastLimCyclic) ++W517BlkCyc; else ++W517BlkAcyc;
+                  } else if (PreR.RejectOpName == "cir4_post_compact_gt128") {
+                    ++W517Gt128Cnt;
+                    if (Cap.LastLimIrOps < W517Gt128MinOps) W517Gt128MinOps = Cap.LastLimIrOps;
+                    if (Cap.LastLimIrOps > W517Gt128MaxOps) W517Gt128MaxOps = Cap.LastLimIrOps;
+                    if (Cap.LastLimBlocks <= 8u) ++W517Gt128B_le8;
+                    else if (Cap.LastLimBlocks <= 16u) ++W517Gt128B_9to16;
+                    else ++W517Gt128B_17to32;
+                    if (Cap.LastLimIrOps <= 256u) ++W517Gt128Ops_le256;
+                    else if (Cap.LastLimIrOps <= 512u) ++W517Gt128Ops_257to512;
+                    else ++W517Gt128Ops_gt512;
+                    if (Cap.LastLimCyclic) ++W517Gt128Cyc; else ++W517Gt128Acyc;
                   }
                   if (Spec.IsLibc) {
                     ++AllDeclReasons[Key];
@@ -10728,6 +10794,22 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
 
               // H3 W516: Audit FormContextAddress:56 + F80Cmp:53 + FCmp + LoadContext declines
+              std::printf("[AUDIT-W517-CIR4-LIMITS] gt128=%u gt128_blks=le8:%u,9_16:%u,17_32:%u gt128_irops=min:%u,max:%u,le256:%u,257_512:%u,gt512:%u gt128_cyc=%u gt128_acyc=%u blk_gt32=%u blk_app=%u blk_range=%u..%u blk_hist=33_48:%u,49_64:%u,gt64:%u blk_cyc=%u blk_acyc=%u\n",
+                          W517Gt128Cnt, W517Gt128B_le8, W517Gt128B_9to16, W517Gt128B_17to32,
+                          (W517Gt128Cnt ? W517Gt128MinOps : 0u), W517Gt128MaxOps,
+                          W517Gt128Ops_le256, W517Gt128Ops_257to512, W517Gt128Ops_gt512,
+                          W517Gt128Cyc, W517Gt128Acyc,
+                          W517BlkCnt, W517BlkApp, (W517BlkCnt ? W517BlkMin : 0u), W517BlkMax,
+                          W517Blk_33to48, W517Blk_49to64, W517Blk_gt64, W517BlkCyc, W517BlkAcyc);
+              const double Pass2Us517 = static_cast<double>(Split514.Pass2AliasDceNs) / Denom;
+              const double C4LiveUs517 = static_cast<double>(Split514.Cir4CfgLivenessNs) / Denom;
+              std::printf("[PASS] H3 W517 Pass2AndCir4LivenessOpt: pass2_before_us=1.57 pass2_after_us=%.2f pass2_pct=%.1f cir4_live_before_us=1.71 cir4_live_after_us=%.2f cir4_live_pct=%.1f combined_before_us=3.28 combined_after_us=%.2f combined_pct=%.1f sum_before_us=10.78 sum_after_us=%.2f sum_pct=%.1f avg_export_us=%.2f cir_digest_match=%u prera_native_diff_funcs=%u mismatches=%u\n",
+                          Pass2Us517, ((Pass2Us517 / 1.57 - 1.0) * 100.0),
+                          C4LiveUs517, ((C4LiveUs517 / 1.71 - 1.0) * 100.0),
+                          (Pass2Us517 + C4LiveUs517), (((Pass2Us517 + C4LiveUs517) / 3.28 - 1.0) * 100.0),
+                          SumUs515, ((SumUs515 / 10.78 - 1.0) * 100.0),
+                          AvgExpUs, DigestMatch, Nat512Funcs,
+                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
               std::printf("[AUDIT-W516-FCA-F80CMP] fca_funcs=%u fca_ops=%u fca_stride=1:%u,2:%u,4:%u,8:%u,16:%u,oth:%u fca_cons=ldctx:%u,stctx:%u,wvl:%u,ldmem:%u,stmem:%u,oth:%u f80cmp_funcs=%u f80cmp_ops=%u f80cmp_quiet=%u f80cmp_sig=%u f80cmp_with_fca=%u fcmp_decl=%u loadctx_decl=%u\n",
                           W516FcaFuncs, W516FcaOps, W516FcaS1, W516FcaS2, W516FcaS4, W516FcaS8, W516FcaS16, W516FcaSOth,
                           W516FcaLdCtx, W516FcaStCtx, W516FcaWvl, W516FcaLdMem, W516FcaStMem, W516FcaOth,

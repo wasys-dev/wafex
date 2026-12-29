@@ -607,6 +607,8 @@ struct Cir4BlockOut {
   bool HasAnyVecRec = false;
   bool HasTempDst = false;
   bool HasTempSrcCopyOrVecMov = false;
+  uint8_t VecLocalDefMask = 0u;
+  uint8_t VecUpwardUseMask = 0u;
 };
 
 struct Cir4SharedState {
@@ -8133,8 +8135,17 @@ template<bool AllowMultiBlock>
         continue;
       }
       const uint8_t OrigSrc = R.Src;
+      const uint8_t O = R.Op;
       // 1) Rewrite READ operands to canonical alias.
-      if (Op == Cir3Op::VecAluExt && (R.FlagsMode == 90u || R.FlagsMode == 91u)) {
+      if (__builtin_expect(O >= 1u && O <= 14u, 1)) {
+        if (O != 1u) {
+          const bool Safe32 = (R.Width == 4u && O >= 2u && O <= 11u);
+          R.Src = Safe32 ? ResolveGpr32(R.Src) : ResolveGpr(R.Src);
+          if (O == 13u || ((kCir3RecInfo[O] & kRI_NoGprSrc2) == 0u && (R.FlagsMode & kCir3FlagImmMode) == 0u)) {
+            R.Src2 = Safe32 ? ResolveGpr32(R.Src2) : ResolveGpr(R.Src2);
+          }
+        }
+      } else if (Op == Cir3Op::VecAluExt && (R.FlagsMode == 90u || R.FlagsMode == 91u)) {
         // Immediate load; no source slot reads.
       } else if (Op == Cir3Op::VecAluExt && R.FlagsMode == 6u) {
         R.Src = ResolveGpr(R.Src);
@@ -8470,12 +8481,16 @@ template<bool AllowMultiBlock>
       }
       if (Op == Cir3Op::DivRem && (R.FlagsMode & 0x80u) != 0u) MarkGprRead(static_cast<uint8_t>(R.Reserved));
     };
-    uint8_t Keep[kCir3PreCompactCap];
-    for (size_t i = 0u; i < Records.Count; ++i) Keep[i] = 1u;
+    uint8_t Drop[kCir3PreCompactCap];
+    bool DroppedAny4 = false;
     size_t KeptCount = Records.Count;
     auto DropAt = [&](size_t Idx) noexcept {
       if (KeptCount > 1u || TermKind != static_cast<uint8_t>(Cir3TermKind::StraightLine)) {
-        Keep[Idx] = 0u;
+        if (!DroppedAny4) {
+          DroppedAny4 = true;
+          std::memset(Drop, 0, Records.Count);
+        }
+        Drop[Idx] = 1u;
         --KeptCount;
       }
     };
@@ -8543,10 +8558,10 @@ template<bool AllowMultiBlock>
       }
       UpdateLiveTempsForKept(R);
     }
-    if (KeptCount < Records.Count) {
+    if (DroppedAny4) {
       size_t W = 0u;
       for (size_t i = 0u; i < Records.Count; ++i) {
-        if (Keep[i]) Records.Data[W++] = Records.Data[i];
+        if (!Drop[i]) Records.Data[W++] = Records.Data[i];
       }
       Records.Count = W;
     }
@@ -8574,7 +8589,7 @@ template<bool AllowMultiBlock>
     uint64_t LocalDef = 0ULL;
     uint64_t UpwardUse = 0ULL;
     uint8_t VecLocalDef = 0u;
-    bool VecUpward = false;
+    uint8_t VecUpwardMask = 0u;
     auto UseG = [&](uint8_t S) noexcept {
       if (IsTempSlot(S)) {
         const uint64_t Bit = 1ULL << S;
@@ -8587,7 +8602,7 @@ template<bool AllowMultiBlock>
     auto UseV = [&](uint8_t S) noexcept {
       if (S >= kCir3VecTempBase && S < kCir3VecSlots) {
         const uint8_t Bit = static_cast<uint8_t>(1u << (S - kCir3VecTempBase));
-        if ((VecLocalDef & Bit) == 0u) VecUpward = true;
+        if ((VecLocalDef & Bit) == 0u) VecUpwardMask |= Bit;
       }
     };
     auto DefV = [&](uint8_t S) noexcept {
@@ -8597,7 +8612,18 @@ template<bool AllowMultiBlock>
     };
     for (size_t i = 0u; i < Records.Count; ++i) {
       const Cir3Record& R = Records.Data[i];
-      const Cir3Op Op = static_cast<Cir3Op>(R.Op);
+      const uint8_t O = R.Op;
+      if (__builtin_expect(O >= 1u && O <= 14u, 1)) {
+        if (O != 1u) {
+          UseG(R.Src);
+          if (O == 13u || ((kCir3RecInfo[O] & kRI_NoGprSrc2) == 0u && (R.FlagsMode & kCir3FlagImmMode) == 0u)) {
+            UseG(R.Src2);
+          }
+        }
+        if (O != 13u && (R.FlagsMode & kCir3FlagDiscardDst) == 0u) DefG(R.Dst);
+        continue;
+      }
+      const Cir3Op Op = static_cast<Cir3Op>(O);
       if (Op == Cir3Op::VecAluExt && R.FlagsMode == 91u) { UseV(R.Dst); DefV(R.Dst); continue; }
       if (Op == Cir3Op::VecAluExt && R.FlagsMode == 90u) { DefV(R.Dst); continue; }
       if (Op == Cir3Op::VecAluExt && R.FlagsMode == 6u)  { UseG(R.Src); DefV(R.Dst); continue; }
@@ -8699,10 +8725,12 @@ template<bool AllowMultiBlock>
     }
     OutBlk->LocalDefMask = LocalDef;
     OutBlk->UpwardUseMask = UpwardUse;
-    OutBlk->HasVecUpwardUse = VecUpward;
-    OutBlk->HasAnyVecRec = (VecLocalDef != 0u || VecUpward);
+    OutBlk->HasVecUpwardUse = (VecUpwardMask != 0u);
+    OutBlk->HasAnyVecRec = (VecLocalDef != 0u || VecUpwardMask != 0u);
     OutBlk->HasTempDst = AnyTempDst;
     OutBlk->HasTempSrcCopyOrVecMov = AnyTempSrcCopyOrVecMov;
+    OutBlk->VecLocalDefMask = VecLocalDef;
+    OutBlk->VecUpwardUseMask = VecUpwardMask;
     if (Prof) Prof->Pass2AliasDceNs += ProfNowNs(Prof) - TPass20;
     ColdIR2BExportResult Ok;
     Ok.Success = true;
@@ -8918,6 +8946,15 @@ template<bool AllowMultiBlock>
   };
 
   const uint64_t TC4Live0 = ProfNowNs(Prof);
+  uint8_t SuccCnt[kCir4MaxBlocks];
+  uint8_t SuccTbl[kCir4MaxBlocks][2];
+  for (size_t b = 0u; b < BlockCount; ++b) {
+    size_t TmpS[2];
+    const size_t N = SuccsOf(b, TmpS);
+    SuccCnt[b] = static_cast<uint8_t>(N);
+    if (N > 0u) SuccTbl[b][0] = static_cast<uint8_t>(TmpS[0]);
+    if (N > 1u) SuccTbl[b][1] = static_cast<uint8_t>(TmpS[1]);
+  }
   // Cross-block backward liveness dead-GPR-temp pruning (stack-only, uint64_t[16]).
   // Runs BEFORE TotalRecs / TotalBytes checks so dead ret Copy(tmp, rsp) and dead
   // pure temp chains never bloat CIR4 exports or trip size/record limits.
@@ -9086,20 +9123,36 @@ template<bool AllowMultiBlock>
     auto RecomputeBlockMasks = [&](size_t b) noexcept {
       uint64_t NewDef = 0ULL, NewUp = 0ULL;
       uint8_t VDef = 0u, VUp = 0u;
+      const bool BlkHasVec = LB[b].HasAnyVecRec;
       for (size_t r = 0u; r < LB[b].Records.Count; ++r) {
         const Cir3Record& Rec = LB[b].Records.Data[r];
+        const uint8_t O = Rec.Op;
+        if (__builtin_expect(O >= 1u && O <= 14u, 1)) {
+          if (O != 1u) {
+            if (IsTempSlot(Rec.Src)) { const uint64_t B = 1ULL << Rec.Src; if ((NewDef & B) == 0ULL) NewUp |= B; }
+            if ((O == 13u || ((kCir3RecInfo[O] & kRI_NoGprSrc2) == 0u && (Rec.FlagsMode & kCir3FlagImmMode) == 0u)) &&
+                IsTempSlot(Rec.Src2)) {
+              const uint64_t B = 1ULL << Rec.Src2;
+              if ((NewDef & B) == 0ULL) NewUp |= B;
+            }
+          }
+          if (O != 13u && (Rec.FlagsMode & kCir3FlagDiscardDst) == 0u && IsTempSlot(Rec.Dst)) {
+            NewDef |= (1ULL << Rec.Dst);
+          }
+          continue;
+        }
         uint64_t Uses = 0ULL, All = ~0ULL;
         StepLivenessGpr(Rec, Uses, /*KillDef=*/false, /*MarkUse=*/true);
         StepLivenessGpr(Rec, All, /*KillDef=*/true, /*MarkUse=*/false);
-        const uint64_t Defs = ~All;
         NewUp |= (Uses & ~NewDef);
-        NewDef |= Defs;
-        uint8_t VUses = 0u, VAll = 0xffu;
-        StepLivenessVec(Rec, VUses, /*KillDef=*/false, /*MarkUse=*/true);
-        StepLivenessVec(Rec, VAll, /*KillDef=*/true, /*MarkUse=*/false);
-        const uint8_t VDefs = static_cast<uint8_t>(~VAll);
-        VUp |= static_cast<uint8_t>(VUses & ~VDef);
-        VDef |= VDefs;
+        NewDef |= ~All;
+        if (BlkHasVec) {
+          uint8_t VUses = 0u, VAll = 0xffu;
+          StepLivenessVec(Rec, VUses, /*KillDef=*/false, /*MarkUse=*/true);
+          StepLivenessVec(Rec, VAll, /*KillDef=*/true, /*MarkUse=*/false);
+          VUp |= static_cast<uint8_t>(VUses & ~VDef);
+          VDef |= static_cast<uint8_t>(~VAll);
+        }
       }
       if (LB[b].TermKind == static_cast<uint8_t>(Cir3TermKind::IndirectJmp) &&
           IsTempSlot(LB[b].CondKind)) {
@@ -9114,20 +9167,9 @@ template<bool AllowMultiBlock>
       if (VDef != 0u || VUp != 0u) AnyVecTempInRegion = true;
     };
     for (size_t b = 0u; b < BlockCount; ++b) {
-      if (!LB[b].HasAnyVecRec) continue;
-      uint8_t VDef = 0u, VUp = 0u;
-      for (size_t r = 0u; r < LB[b].Records.Count; ++r) {
-        const Cir3Record& Rec = LB[b].Records.Data[r];
-        uint8_t VUses = 0u, VAll = 0xffu;
-        StepLivenessVec(Rec, VUses, /*KillDef=*/false, /*MarkUse=*/true);
-        StepLivenessVec(Rec, VAll, /*KillDef=*/true, /*MarkUse=*/false);
-        const uint8_t VDefs = static_cast<uint8_t>(~VAll);
-        VUp |= static_cast<uint8_t>(VUses & ~VDef);
-        VDef |= VDefs;
-      }
-      VecLocalDef[b] = VDef;
-      VecUpwardUse[b] = VUp;
-      if (VDef != 0u || VUp != 0u) AnyVecTempInRegion = true;
+      VecLocalDef[b] = LB[b].VecLocalDefMask;
+      VecUpwardUse[b] = LB[b].VecUpwardUseMask;
+      if (VecLocalDef[b] != 0u || VecUpwardUse[b] != 0u) AnyVecTempInRegion = true;
     }
 
     uint64_t AllUpwardGpr = 0ULL;
@@ -9153,9 +9195,7 @@ template<bool AllowMultiBlock>
         std::memset(LiveOutVec, 0, BlockCount);
         return;
       }
-      std::memset(LiveIn, 0, BlockCount * sizeof(uint64_t));
       std::memset(LiveOut, 0, BlockCount * sizeof(uint64_t));
-      std::memset(LiveInVec, 0, BlockCount);
       std::memset(LiveOutVec, 0, BlockCount);
       for (size_t b = 0u; b < BlockCount; ++b) {
         LiveIn[b] = LB[b].UpwardUseMask;
@@ -9166,13 +9206,13 @@ template<bool AllowMultiBlock>
         LiveChanged = false;
         for (size_t bi = BlockCount; bi > 0u; --bi) {
           const size_t b = bi - 1u;
-          size_t Succs[2];
-          const size_t NS = SuccsOf(b, Succs);
+          const uint8_t NS = SuccCnt[b];
           uint64_t OutB = 0ULL;
           uint8_t OutV = 0u;
-          for (size_t si = 0u; si < NS; ++si) {
-            OutB |= LiveIn[Succs[si]];
-            OutV |= LiveInVec[Succs[si]];
+          for (uint8_t si = 0u; si < NS; ++si) {
+            const uint8_t S = SuccTbl[b][si];
+            OutB |= LiveIn[S];
+            OutV |= LiveInVec[S];
           }
           LiveOut[b] = OutB;
           LiveOutVec[b] = OutV;
@@ -9224,11 +9264,18 @@ template<bool AllowMultiBlock>
         return (OutLiveVec & static_cast<uint8_t>(1u << (Slot - kCir3VecTempBase))) != 0u;
       };
       uint8_t Dropped3[kCir3PreCompactCap];
-      std::memset(Dropped3, 0, LB[b].Records.Count);
       size_t Kept3 = LB[b].Records.Count;
       bool BlkChanged = false;
+      auto MarkDrop3 = [&](size_t Idx) noexcept {
+        if (!BlkChanged) {
+          BlkChanged = true;
+          std::memset(Dropped3, 0, LB[b].Records.Count);
+        }
+        Dropped3[Idx] = 1u;
+        --Kept3;
+      };
       for (size_t j = 1u; j < PassEnd; ++j) {
-        if (Dropped3[j]) continue;
+        if (BlkChanged && Dropped3[j]) continue;
         const Cir3Record& C = LB[b].Records.Data[j];
         const Cir3Op COp = static_cast<Cir3Op>(C.Op);
         if (COp == Cir3Op::Copy && (C.Width == 4u || C.Width == 8u) &&
@@ -9237,20 +9284,17 @@ template<bool AllowMultiBlock>
           const uint8_t Dst = C.Dst;
           if (IsTempGprLiveAfter(j + 1u, TSrc)) continue;
           for (size_t p = j; p > 0u; --p) {
-            if (Dropped3[p - 1u]) continue;
+            if (BlkChanged && Dropped3[p - 1u]) continue;
             Cir3Record& P = LB[b].Records.Data[p - 1u];
             const Cir3Op POp = static_cast<Cir3Op>(P.Op);
             if (RecWritesGprSlotCir3(P, TSrc) && (P.FlagsMode & kCir3FlagDiscardDst) == 0u) {
               const bool WidthOk = (P.Width == C.Width) || (C.Width == 8u && IsZeroExt32ProducerCir3(P));
               if (WidthOk && IsFusableGprProducerCir3(POp)) {
                 P.Dst = Dst;
-                Dropped3[j] = 1u;
-                --Kept3;
-                BlkChanged = true;
+                MarkDrop3(j);
                 if (POp == Cir3Op::Copy && P.Width == 8u && P.FlagsMode == 0u &&
                     P.Imm == 0u && P.Src == Dst && (AllowEmpty || Kept3 > 1u)) {
-                  Dropped3[p - 1u] = 1u;
-                  --Kept3;
+                  MarkDrop3(p - 1u);
                 }
               }
               break;
@@ -9265,7 +9309,7 @@ template<bool AllowMultiBlock>
           const uint8_t Dst = C.Dst;
           if (IsTempVecLiveAfter(j + 1u, TSrc)) continue;
           for (size_t p = j; p > 0u; --p) {
-            if (Dropped3[p - 1u]) continue;
+            if (BlkChanged && Dropped3[p - 1u]) continue;
             Cir3Record& P = LB[b].Records.Data[p - 1u];
             const Cir3Op POp = static_cast<Cir3Op>(P.Op);
             if (RecWritesVecSlotCir3(P, TSrc)) {
@@ -9275,13 +9319,10 @@ template<bool AllowMultiBlock>
                   P.Src2 = Dst;
                 }
                 P.Dst = Dst;
-                Dropped3[j] = 1u;
-                --Kept3;
-                BlkChanged = true;
+                MarkDrop3(j);
                 if (POp == Cir3Op::VecMov && P.Width == 16u && P.FlagsMode == 0u &&
                     P.Imm == 0u && P.Src == Dst && (AllowEmpty || Kept3 > 1u)) {
-                  Dropped3[p - 1u] = 1u;
-                  --Kept3;
+                  MarkDrop3(p - 1u);
                 }
               }
               break;
@@ -9328,7 +9369,6 @@ template<bool AllowMultiBlock>
           (LB[b].TermKind != static_cast<uint8_t>(Cir3TermKind::StraightLine)) ||
           ((LB[b].EdgeFlags & kCir4EdgeFtInternal) != 0u);
       uint8_t Drop[kCir3MaxRecords];
-      std::memset(Drop, 0, LB[b].Records.Count);
       size_t Kept = LB[b].Records.Count;
       bool DroppedAny = false;
       for (size_t idx = StartIdx; idx > 0u; --idx) {
@@ -9336,9 +9376,12 @@ template<bool AllowMultiBlock>
         const Cir3Record& Rec = LB[b].Records.Data[r];
         if (IsPureDeadGprTempRec(Rec) && (Live & (1ULL << Rec.Dst)) == 0ULL &&
             (AllowEmpty || Kept > 1u)) {
+          if (!DroppedAny) {
+            DroppedAny = true;
+            std::memset(Drop, 0, LB[b].Records.Count);
+          }
           Drop[r] = 1u;
           --Kept;
-          DroppedAny = true;
           continue;
         }
         StepLivenessGpr(Rec, Live, /*KillDef=*/true, /*MarkUse=*/true);
@@ -9375,10 +9418,9 @@ template<bool AllowMultiBlock>
       for (size_t b = 0u; b < BlockCount; ++b) {
         if ((ReachMask & (1u << b)) == 0u) continue;
         const uint64_t OutB = InDef[b] | LB[b].LocalDefMask;
-        size_t Succs[2];
-        const size_t NS = SuccsOf(b, Succs);
-        for (size_t si = 0u; si < NS; ++si) {
-          const size_t s = Succs[si];
+        const uint8_t NS = SuccCnt[b];
+        for (uint8_t si = 0u; si < NS; ++si) {
+          const size_t s = SuccTbl[b][si];
           const uint32_t SBit = 1u << s;
           if ((ReachMask & SBit) == 0u) { ReachMask |= SBit; InDef[s] = OutB; Changed = true; }
           else {
@@ -9397,10 +9439,9 @@ template<bool AllowMultiBlock>
         uint64_t UnionPredDef = 0ULL;
         for (size_t p = 0u; p < BlockCount; ++p) {
           if ((ReachMask & (1u << p)) == 0u) continue;
-          size_t PSuccs[2];
-          const size_t PNS = SuccsOf(p, PSuccs);
-          for (size_t si = 0u; si < PNS; ++si) {
-            if (PSuccs[si] == b) {
+          const uint8_t PNS = SuccCnt[p];
+          for (uint8_t si = 0u; si < PNS; ++si) {
+            if (SuccTbl[p][si] == b) {
               ++NumPred;
               UnionPredDef |= (InDef[p] | LB[p].LocalDefMask);
               if (p >= b) HasBackEdge = true;
@@ -9486,10 +9527,9 @@ template<bool AllowMultiBlock>
         for (size_t i = 0u; i < LB[b].Records.Count; ++i) {
           UpdateVecAliasForRec(LB[b].Records.Data[i], OutA);
         }
-        size_t Succs[2];
-        const size_t NS = SuccsOf(b, Succs);
-        for (size_t si = 0u; si < NS; ++si) {
-          const size_t s = Succs[si];
+        const uint8_t NS = SuccCnt[b];
+        for (uint8_t si = 0u; si < NS; ++si) {
+          const size_t s = SuccTbl[b][si];
           const uint32_t SBit = 1u << s;
           if ((VecVisitMask & SBit) == 0u) {
             VecVisitMask |= SBit;
@@ -9598,10 +9638,9 @@ template<bool AllowMultiBlock>
   bool HasCycle = false;
   auto Dfs = [&](auto& Self, size_t u) noexcept -> void {
     Color[u] = 1u;
-    size_t Succs[2];
-    const size_t NS = SuccsOf(u, Succs);
-    for (size_t si = 0u; si < NS; ++si) {
-      const size_t v = Succs[si];
+    const uint8_t NS = SuccCnt[u];
+    for (uint8_t si = 0u; si < NS; ++si) {
+      const size_t v = SuccTbl[u][si];
       if (Color[v] == 1u) { HasCycle = true; return; }
       if (Color[v] == 0u) Self(Self, v);
       if (HasCycle) return;
@@ -9622,10 +9661,9 @@ template<bool AllowMultiBlock>
       if (Next > kCir3MaxStores) return false;
       if (Next <= MaxSt[u] && MaxSt[u] != 0u) return true;
       MaxSt[u] = Next;
-      size_t Succs[2];
-      const size_t NS = SuccsOf(u, Succs);
-      for (size_t si = 0u; si < NS; ++si) {
-        if (!Self(Self, Succs[si], Next)) return false;
+      const uint8_t NS = SuccCnt[u];
+      for (uint8_t si = 0u; si < NS; ++si) {
+        if (!Self(Self, SuccTbl[u][si], Next)) return false;
       }
       return true;
     };
