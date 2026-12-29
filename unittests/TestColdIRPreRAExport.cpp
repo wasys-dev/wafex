@@ -231,6 +231,15 @@ public:
         const auto Tw1 = std::chrono::steady_clock::now();
         State_->LastWarmExportNs = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(Tw1 - Tw0).count());
+      } else if (State_->SplitProf &&
+                 (State_->Result.RejectReason.find("multiple_stores_unsupported") != std::string::npos ||
+                  State_->Result.RejectOpName == "cir4_post_compact_gt128")) {
+        // Populate LastDeclSite for W524 MS/gt128 site audit without affecting warm export timing.
+        Wafex::ColdIR::PreRAExportSplitNs DeclTmp{};
+        (void)Wafex::ColdIR::ExportPreRAToCIR3Profiled(View, State_->Input, &DeclTmp);
+        State_->SplitProf->LastDeclSite = DeclTmp.LastDeclSite;
+        State_->SplitProf->LastDeclRawStores = DeclTmp.LastDeclRawStores;
+        State_->SplitProf->LastDeclBlks = DeclTmp.LastDeclBlks;
       }
       if (!State_->Result.Success && State_->Result.RejectOpName == "MemSet") {
         for (auto [BN, BH] : View.GetBlocks()) {
@@ -5460,6 +5469,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 Cap = PreRACaptureState{};
                 Cap.Active = true;
                 Cap.SplitProf = &Split514;
+                Split514.LastDeclSite = 0u;
                 Cap.Input.EntryRIP = EntryPC;
                 Cap.Input.GuestCodeBytes = CodeLen;
                 Cap.Input.CodePageWritable = false;
@@ -10936,6 +10946,12 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           W523SiteCnt[6], AvgD(W523SiteNs[6], W523SiteCnt[6]),
                           W523SiteCnt[7], AvgD(W523SiteNs[7], W523SiteCnt[7]),
                           W523SiteCnt[8], AvgD(W523SiteNs[8], W523SiteCnt[8]));
+              std::printf("[PASS] H3 W524 FastPass1AndMsSites: setup_us=%.2f pass1_before_us=4.68 pass1_after_us=%.2f pass1_pct=%.1f pass2_us=%.2f cir4_live_us=%.2f emit_us=%.2f sum_us=%.2f warm_avg_us=%.2f cold_avg_us=%.2f decl_avg_us=%.2f exp_ratio_after=%.4f ref_us=%.1f cir_digest_match=%u prera_native_diff_funcs=%u prera_native_runs=%u mismatches=%u\n",
+                          SetupUs518, Pass1Us518, ((Pass1Us518 / 4.68 - 1.0) * 100.0),
+                          Pass2Us517, C4LiveUs517, EmitUs518, SumUs515,
+                          WarmAvgUs519, AvgExpUs, DeclAvgUs519, ExpAfterRatio, RefUs518,
+                          DigestMatch, Nat512Funcs, Nat512Runs,
+                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
               std::printf("[PASS] H3 W523 AuditAndHotPathOpt: setup_before_us=2.41 setup_after_us=%.2f pass1_before_us=4.68 pass1_after_us=%.2f pass2_us=%.2f cir4_live_us=%.2f emit_us=%.2f sum_us=%.2f warm_avg_us=%.2f decl_avg_us=%.2f exp_ratio_after=%.4f ref_us=%.1f cir_digest_match=%u prera_native_diff_funcs=%u prera_native_runs=%u mismatches=%u\n",
                           SetupUs518, Pass1Us518, Pass2Us517, C4LiveUs517, EmitUs518, SumUs515,
                           WarmAvgUs519, DeclAvgUs519, ExpAfterRatio, RefUs518,
