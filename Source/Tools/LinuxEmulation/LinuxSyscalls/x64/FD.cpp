@@ -25,6 +25,7 @@ $end_info$
 
 #include <fcntl.h>
 #include <poll.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <sys/select.h>
 #include <sys/stat.h>
@@ -46,9 +47,12 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
                                 reinterpret_cast<uintptr_t>(exceptfds), reinterpret_cast<uintptr_t>(timeout));
 #else
       ///< All FD arrays need to be writable
-      FaultSafeUserMemAccess::VerifyIsWritableOrNull(readfds, sizeof(uint64_t) * nfds);
-      FaultSafeUserMemAccess::VerifyIsWritableOrNull(writefds, sizeof(uint64_t) * nfds);
-      FaultSafeUserMemAccess::VerifyIsWritableOrNull(exceptfds, sizeof(uint64_t) * nfds);
+      if (nfds > 0) {
+        const size_t SetBytes = FEXCore::AlignUp(static_cast<uint64_t>(nfds), 64) / 8;
+        FaultSafeUserMemAccess::VerifyIsWritableOrNull(readfds, SetBytes);
+        FaultSafeUserMemAccess::VerifyIsWritableOrNull(writefds, SetBytes);
+        FaultSafeUserMemAccess::VerifyIsWritableOrNull(exceptfds, SetBytes);
+      }
       FaultSafeUserMemAccess::VerifyIsReadableOrNull(timeout, sizeof(*timeout));
       ///< timeout doesn't actually need to be writable, this is a quirk of glibc. Kernel just doesn't update timeout if not possible.
       FaultSafeUserMemAccess::VerifyIsWritableOrNull(timeout, sizeof(*timeout));
@@ -166,12 +170,16 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
       // Check for and hide the RootFS FD
       for (size_t i = 0; i < Result;) {
         linux_dirent_64* Incoming = (linux_dirent_64*)(reinterpret_cast<uint64_t>(dirp) + i);
+        const uint16_t RecLen = Incoming->d_reclen;
+        if (RecLen < offsetof(linux_dirent_64, d_name) || RecLen > Result - i) {
+          break;
+        }
         if (FEX::HLE::_SyscallHandler->FM.IsProtectedFile(fd, Incoming->d_ino)) {
-          Result -= Incoming->d_reclen;
-          memmove(Incoming, (linux_dirent_64*)(reinterpret_cast<uint64_t>(Incoming) + Incoming->d_reclen), Result - i);
+          Result -= RecLen;
+          memmove(Incoming, (linux_dirent_64*)(reinterpret_cast<uint64_t>(Incoming) + RecLen), Result - i);
           continue;
         }
-        i += Incoming->d_reclen;
+        i += RecLen;
       }
     }
     SYSCALL_ERRNO();

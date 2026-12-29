@@ -21,6 +21,8 @@ $end_info$
 #include <limits.h>
 #endif
 
+#include <errno.h>
+#include <limits>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/mount.h>
@@ -92,9 +94,18 @@ void RegisterFS(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL(readlink, [](FEXCore::Core::CpuStateFrame* Frame, const char* pathname, char* buf, size_t bufsiz) -> uint64_t {
 #if defined(ARCHITECTURE_wasm64)
+    uint32_t BufferSizeBits = static_cast<uint32_t>(bufsiz);
+    if (FEX::HLE::_SyscallHandler->Is64BitMode()) {
+      if (static_cast<int64_t>(bufsiz) <= 0) {
+        return static_cast<uint64_t>(-EINVAL);
+      }
+      BufferSizeBits = bufsiz > static_cast<size_t>(std::numeric_limits<int32_t>::max())
+                         ? static_cast<uint32_t>(std::numeric_limits<int32_t>::max())
+                         : static_cast<uint32_t>(bufsiz);
+    }
     return WafexReadlink(Frame, &FEX::HLE::_SyscallHandler->FM, AT_FDCWD,
                            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pathname)),
-                           static_cast<uint64_t>(reinterpret_cast<uintptr_t>(buf)), static_cast<uint32_t>(bufsiz), false);
+                           static_cast<uint64_t>(reinterpret_cast<uintptr_t>(buf)), BufferSizeBits, false);
 #else
     uint64_t Result = FEX::HLE::_SyscallHandler->FM.Readlink(pathname, buf, bufsiz);
     SYSCALL_ERRNO();
@@ -115,6 +126,12 @@ void RegisterFS(FEX::HLE::SyscallHandler* Handler) {
     if (FEX::HLE::_SyscallHandler->Is64BitMode()) {
       return WafexGuestMknod64(Frame, reinterpret_cast<uint64_t>(pathname), mode, static_cast<uint32_t>(dev));
     }
+    char HostPath[PATH_MAX];
+    const int PathError = WafexCopyGuestPath(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pathname)), HostPath, sizeof(HostPath));
+    if (PathError != 0) {
+      return static_cast<uint64_t>(-PathError);
+    }
+    pathname = HostPath;
 #endif
     uint64_t Result = FEX::HLE::_SyscallHandler->FM.Mknod(pathname, mode, dev);
     SYSCALL_ERRNO();

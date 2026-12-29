@@ -45,6 +45,7 @@ $end_info$
 #include <bit>
 #endif
 #include <cstdint>
+#include <errno.h>
 #include <fcntl.h>
 #include <limits>
 #include <poll.h>
@@ -74,8 +75,15 @@ namespace FEX::HLE::x32 {
 // Used to ensure no bogus values are passed into readv/writev family syscalls.
 // This is mainly to sanitize vector sizing. It's fine for the bogus value
 // itself to pass into the syscall, since the kernel will handle it.
-static constexpr int SanitizeIOCount(int count) {
-  return std::max(0, count);
+template<typename T>
+static constexpr size_t SanitizeIOCount(T count) {
+  if constexpr (std::is_signed_v<T>) {
+    if (count <= 0) {
+      return 0;
+    }
+  }
+  constexpr uint64_t MaxIOV = 1024; // Linux UIO_MAXIOV
+  return static_cast<uint64_t>(count) <= MaxIOV ? static_cast<size_t>(count) : 0;
 }
 
 #ifdef ARCHITECTURE_x86_64
@@ -257,6 +265,10 @@ auto selectHandler = [](FEXCore::Core::CpuStateFrame* Frame, int nfds, fd_set32*
   if (timeout) {
     FaultSafeUserMemAccess::VerifyIsReadable(timeout, sizeof(*timeout));
     tp64 = *timeout;
+  }
+
+  if (nfds < 0 || nfds > FD_SETSIZE) {
+    return static_cast<uint64_t>(-EINVAL);
   }
 
   fd_set Host_readfds;
@@ -799,13 +811,17 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
       // if we are passing the full d_off to the 32bit application then it seems to break things?
       for (size_t i = 0, num = 0; i < Result; ++num) {
         linux_dirent_64* Incoming = (linux_dirent_64*)(reinterpret_cast<uint64_t>(dirp) + i);
+        const uint16_t RecLen = Incoming->d_reclen;
+        if (RecLen < offsetof(linux_dirent_64, d_name) || RecLen > Result - i) {
+          break;
+        }
         Incoming->d_off = num;
         if (FEX::HLE::_SyscallHandler->FM.IsProtectedFile(fd, Incoming->d_ino)) {
-          Result -= Incoming->d_reclen;
-          memmove(Incoming, (linux_dirent_64*)(reinterpret_cast<uint64_t>(Incoming) + Incoming->d_reclen), Result - i);
+          Result -= RecLen;
+          memmove(Incoming, (linux_dirent_64*)(reinterpret_cast<uint64_t>(Incoming) + RecLen), Result - i);
           continue;
         }
-        i += Incoming->d_reclen;
+        i += RecLen;
       }
     }
     SYSCALL_ERRNO();
@@ -849,10 +865,15 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
                                 tp64 = *timeout;
                               }
 
+                              if (nfds < 0 || nfds > FD_SETSIZE) {
+                                return static_cast<uint64_t>(-EINVAL);
+                              }
+
                               fd_set Host_readfds;
                               fd_set Host_writefds;
                               fd_set Host_exceptfds;
                               sigset_t HostSet {};
+                              sigset_t* HostSetPtr {};
 
                               FD_ZERO(&Host_readfds);
                               FD_ZERO(&Host_writefds);
@@ -874,18 +895,22 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
                               FaultSafeUserMemAccess::VerifyIsReadableOrNull(sigmaskpack, sizeof(*sigmaskpack));
                               if (sigmaskpack && sigmaskpack->sigset) {
+                                const size_t sigsetsize = sigmaskpack->size;
+                                if (sigsetsize != sizeof(uint64_t)) {
+                                  return static_cast<uint64_t>(-EINVAL);
+                                }
                                 FaultSafeUserMemAccess::VerifyIsReadable(sigmaskpack->sigset, sizeof(*sigmaskpack->sigset));
-                                uint64_t* sigmask = sigmaskpack->sigset;
-                                size_t sigsetsize = sigmaskpack->size;
-                                for (int32_t i = 0; i < (sigsetsize * 8); ++i) {
-                                  if (*sigmask & (1ULL << i)) {
-                                    sigaddset(&HostSet, i + 1);
+                                const uint64_t Mask = *sigmaskpack->sigset;
+                                for (uint32_t i = 0; i < 64; ++i) {
+                                  if (Mask & (1ULL << i)) {
+                                    sigaddset(&HostSet, static_cast<int>(i + 1));
                                   }
                                 }
+                                HostSetPtr = &HostSet;
                               }
 
                               uint64_t Result = ::pselect(nfds, readfds ? &Host_readfds : nullptr, writefds ? &Host_writefds : nullptr,
-                                                          exceptfds ? &Host_exceptfds : nullptr, timeout ? &tp64 : nullptr, &HostSet);
+                                                          exceptfds ? &Host_exceptfds : nullptr, timeout ? &tp64 : nullptr, HostSetPtr);
 
                               if (readfds) {
                                 SetGuestFDSet(nfds, NumWords, Host_readfds, readfds);
@@ -987,10 +1012,18 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
                                                                  static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(timeout)),
                                                                  static_cast<std::uint32_t>(static_cast<std::uintptr_t>(sigmaskpack)));
 #else
+                              if (timeout) {
+                                FaultSafeUserMemAccess::VerifyIsReadable(timeout, sizeof(*timeout));
+                              }
+                              if (nfds < 0 || nfds > FD_SETSIZE) {
+                                return static_cast<uint64_t>(-EINVAL);
+                              }
+
                               fd_set Host_readfds;
                               fd_set Host_writefds;
                               fd_set Host_exceptfds;
                               sigset_t HostSet {};
+                              sigset_t* HostSetPtr {};
 
                               FD_ZERO(&Host_readfds);
                               FD_ZERO(&Host_writefds);
@@ -1012,18 +1045,22 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 
                               FaultSafeUserMemAccess::VerifyIsReadableOrNull(sigmaskpack, sizeof(*sigmaskpack));
                               if (sigmaskpack && sigmaskpack->sigset) {
+                                const size_t sigsetsize = sigmaskpack->size;
+                                if (sigsetsize != sizeof(uint64_t)) {
+                                  return static_cast<uint64_t>(-EINVAL);
+                                }
                                 FaultSafeUserMemAccess::VerifyIsReadable(sigmaskpack->sigset, sizeof(*sigmaskpack->sigset));
-                                uint64_t* sigmask = sigmaskpack->sigset;
-                                size_t sigsetsize = sigmaskpack->size;
-                                for (int32_t i = 0; i < (sigsetsize * 8); ++i) {
-                                  if (*sigmask & (1ULL << i)) {
-                                    sigaddset(&HostSet, i + 1);
+                                const uint64_t Mask = *sigmaskpack->sigset;
+                                for (uint32_t i = 0; i < 64; ++i) {
+                                  if (Mask & (1ULL << i)) {
+                                    sigaddset(&HostSet, static_cast<int>(i + 1));
                                   }
                                 }
+                                HostSetPtr = &HostSet;
                               }
 
                               uint64_t Result = ::pselect(nfds, readfds ? &Host_readfds : nullptr, writefds ? &Host_writefds : nullptr,
-                                                          exceptfds ? &Host_exceptfds : nullptr, timeout, &HostSet);
+                                                          exceptfds ? &Host_exceptfds : nullptr, timeout, HostSetPtr);
 
                               if (readfds) {
                                 SetGuestFDSet(nfds, NumWords, Host_readfds, readfds);
