@@ -140,6 +140,26 @@ function compile(compilerModule, bytes, enabled) {
   }
 }
 
+function compileModeBlock(compilerModule, bytes, mode, limit, address) {
+  const stage2 = mode === 'stage2';
+  const compiler = createSnapshotCompiler(compilerModule, {
+    dispatch: true,
+    memoryProvider: 'external',
+    profile: 'general',
+    sharedMemory: true,
+    hoistFastMem: true,
+    inlineTlb: true,
+    externalMMMTrackCodegen: mode !== 'off',
+    externalMMMTrackStage2: stage2,
+    multiblock: stage2,
+  });
+  try {
+    return compiler.compile(address, Buffer.from(bytes, 'hex'), limit, 128).block;
+  } finally {
+    compiler.close();
+  }
+}
+
 function toBytes(value, width) {
   let remaining = BigInt(value);
   const bytes = new Uint8Array(width);
@@ -452,6 +472,337 @@ function runHotPageCase(compilerModule, testCase) {
   console.log(`MTRACK_HOT_PAGE_${testCase.marker}=PASS address=0x${testCase.address.toString(16)} warmed=1 revoked=1 pages=${spanPages} begin=${stats.begin - beginBefore} commit=${stats.commit - commitBefore} reject=${rejected ? 1 : 0} transition=${guardMode} bytes_before_begin=unchanged`);
 }
 
+function runXaddWidthCase(compilerModule, width, mode) {
+  const encoding = {
+    8: {bytes: 'f00fc00f', high: 0x1122334455667700n, old: 0x7fn, next: 0x80n},
+    16: {bytes: '66f00fc10f', high: 0x1122334455660000n, old: 0x7fffn, next: 0x8000n},
+    32: {bytes: 'f00fc10f', high: 0x1122334400000000n, old: 0x7fffffffn, next: 0x80000000n},
+    64: {bytes: 'f0480fc10f', high: 0n, old: 0x7fffffffffffffffn, next: 0x8000000000000000n},
+  }[width];
+  assert(encoding, `unsupported XADD width ${width}`);
+
+  const memory = new WebAssembly.Memory({
+    address: 'i64', shared: true, initial: 128n, maximum: 128n,
+  });
+  const view = new DataView(memory.buffer);
+  const pc = GUEST_PAGE0 + 0x100n;
+  const xaddPC = pc + 3n;
+  const target = GUEST_PAGE0 + 0x300n;
+  const frameWarm = FRAME;
+  const frameGuarded = FRAME + 0x10000n;
+  const byteWidth = width / 8;
+  const valueMask = (1n << BigInt(width)) - 1n;
+  const input = encoding.high | 1n;
+  const expectedRegister = width === 32
+    ? encoding.old
+    : (input & ~valueMask) | encoding.old;
+  const expectedStatusFlags = width === 8 ? 0x890n : 0x894n;
+  const stage2 = mode === 'stage2';
+  const instructionBytes = encoding.bytes + (stage2 ? 'ffc0' : '');
+  const instructionCount = stage2 ? 2 : 1;
+
+  const slotFor = (page) => PAGE_CACHE_BASE + Number(
+    ((page >> 7n) ^ (page >> 21n)) & BigInt(PAGE_CACHE_MASK));
+  const pageWriteEnabled = (page) =>
+    (view.getBigUint64(slotFor(page) + ENTRY_PERMS, true) & 2n) !== 0n;
+  const readBytes = (address, length) => {
+    const relative = address - GUEST_PAGE0;
+    assert(relative >= 0n && relative + BigInt(length) <= 0x2000n);
+    return new Uint8Array(memory.buffer,
+      DATA_BASE + Number(relative), length);
+  };
+  const loadLE = (address, length) => {
+    let value = 0n;
+    const bytes = readBytes(address, length);
+    for (let index = bytes.length - 1; index >= 0; --index)
+      value = (value << 8n) | BigInt(bytes[index]);
+    return value;
+  };
+  const stats = {begins: 0, commits: 0, lengths: [], kinds: []};
+  let guardActive = false;
+  let guardPageFlags = 0;
+  let guardBaseline = null;
+  let nextToken = 1n;
+
+  const markRedispatch = (state) => {
+    const offset = Number(state);
+    view.setUint8(offset + OFF_FAULT, 1);
+    view.setUint8(offset + OFF_FAULT + 1, 0);
+    view.setUint8(offset + OFF_FAULT + 2, 0);
+    view.setUint8(offset + OFF_FAULT + 3, 0x53);
+    view.setUint16(offset + OFF_FAULT + 4, 0x5802, true);
+  };
+
+  function writeGuest(address, payload, state, accessKind) {
+    const touchedPage = address & ~0xfffn;
+    const guarded = guardActive && touchedPage === GUEST_PAGE0 &&
+      (guardPageFlags & PAGE_FLAG_CODE_GUARD) !== 0;
+    if (!guarded) {
+      readBytes(address, payload.length).set(payload);
+      return true;
+    }
+
+    assert(guardBaseline, `XADD${width} ${mode}: guarded write requires a baseline`);
+    const relative = Number(address - GUEST_PAGE0);
+    assert.deepEqual(
+      Array.from(readBytes(address, payload.length)),
+      Array.from(guardBaseline.subarray(relative, relative + payload.length)),
+      `XADD${width} ${mode}: memory changed before pre-write begin`,
+    );
+    stats.begins++;
+    stats.lengths.push(payload.length);
+    stats.kinds.push(accessKind);
+    const token = nextToken++;
+    readBytes(address, payload.length).set(payload);
+    stats.commits++;
+    assert(token > 0n);
+    if (stage2) markRedispatch(state);
+    return true;
+  }
+
+  const runBlock = (bytes, address, frame, limit = 1) => {
+    const moduleBytes = compileModeBlock(
+      compilerModule, bytes, mode, limit, address);
+    assert(WebAssembly.validate(moduleBytes), `XADD${width} ${mode}: block validates`);
+    const wasmModule = new WebAssembly.Module(moduleBytes);
+    const runtime = Object.fromEntries(WebAssembly.Module.imports(wasmModule)
+      .filter(({module: source, kind}) => source === 'env' && kind === 'function')
+      .map(({name}) => [name, () => 0n]));
+    runtime.WafexMemoryLoad = (addressValue, _state, length) =>
+      loadLE(BigInt(addressValue), Number(length));
+    runtime.WafexMemoryStore = (addressValue, value, state, length) =>
+      writeGuest(BigInt(addressValue), toBytes(value, Number(length)),
+        BigInt(state), 'scalar');
+    runtime.WafexMemoryAtomic = (addressValue, deltaValue, _expected, state, length) => {
+      const byteLength = Number(length);
+      const mask = (1n << BigInt(byteLength * 8)) - 1n;
+      const old = loadLE(BigInt(addressValue), byteLength);
+      const next = (old + (BigInt(deltaValue) & mask)) & mask;
+      writeGuest(BigInt(addressValue), toBytes(next, byteLength),
+        BigInt(state), 'atomic');
+      return old;
+    };
+    for (const {name, kind} of WebAssembly.Module.imports(wasmModule)) {
+      if (kind === 'function' && !Object.hasOwn(runtime, name)) runtime[name] = () => 0n;
+    }
+    const instance = instantiateMemoryBlock(wasmModule, memory, runtime, {
+      general: true, hoistFastMem: true,
+    });
+    view.setUint32(Number(frame) + OFF_BUDGET, limit, true);
+    instance.exports.run(frame);
+  };
+
+  const initializeFrame = (frame, address) => {
+    view.setBigUint64(Number(frame) + OFF_RIP, address, true);
+    view.setBigUint64(Number(frame) + OFF_PCACHE, BigInt(PAGE_CACHE_BASE), true);
+    view.setBigUint64(Number(frame) + OFF_EPOCH, (1n << 32n) | 1n, true);
+    view.setUint8(Number(frame) + OFF_FAULT, 0);
+    for (let index = 0; index < 16; ++index)
+      view.setBigUint64(Number(frame) + OFF_GPR + index * 8, 0n, true);
+    view.setBigUint64(Number(frame) + OFF_GPR + 4 * 8, GUEST_PAGE1 + 0x800n, true);
+    view.setBigUint64(Number(frame) + OFF_GPR + 7 * 8, target, true);
+    view.setBigUint64(Number(frame) + OFF_GPR + 1 * 8, input, true);
+    view.setBigUint64(Number(frame) + OFF_GPR, 0x1234n, true);
+  };
+
+  const initializeTarget = () => readBytes(target, byteWidth).set(toBytes(encoding.old, byteWidth));
+  const expectedTarget = encoding.next;
+  setPageEntry(view, GUEST_PAGE0, DATA_BASE, 3);
+  setPageEntry(view, GUEST_PAGE1, DATA_BASE + 0x1000, 3);
+  initializeTarget();
+  initializeFrame(frameWarm, xaddPC);
+  runBlock(instructionBytes, xaddPC, frameWarm, instructionCount);
+  assert.equal(view.getBigUint64(Number(frameWarm) + OFF_GPR + 8, true), expectedRegister,
+    `XADD${width} ${mode}: writable run must return the exact old value`);
+  assert.equal(loadLE(target, byteWidth), expectedTarget,
+    `XADD${width} ${mode}: writable run must update memory at the selected width`);
+  assert.equal(view.getBigUint64(Number(frameWarm) + OFF_RIP, true),
+    xaddPC + BigInt(byteWidth === 1 ? 4 : byteWidth === 2 ? 5 : byteWidth === 4 ? 4 : 5) +
+      (stage2 ? 2n : 0n),
+    `XADD${width} ${mode}: writable run must publish the next RIP`);
+
+  if (mode === 'off') {
+    console.log(`WAFEX_XADD_WIDTH_${width}_OFF=PASS old=exact memory=exact rip=exact`);
+    return;
+  }
+
+  assert(pageWriteEnabled(GUEST_PAGE0),
+    `XADD${width} ${mode}: warm page entry must initially grant writes`);
+  initializeTarget();
+  initializeFrame(frameGuarded, pc);
+  setPageEntry(view, GUEST_PAGE0, DATA_BASE, 1);
+  setPageEntry(view, GUEST_PAGE1, DATA_BASE + 0x1000, 3);
+  assert.equal(pageWriteEnabled(GUEST_PAGE0), false,
+    `XADD${width} ${mode}: guard transition must revoke the warmed write grant`);
+  guardPageFlags = PAGE_FLAG_CODE_GUARD;
+  guardBaseline = new Uint8Array(memory.buffer, DATA_BASE, 0x2000).slice();
+  guardActive = true;
+
+  runBlock('9c', pc, frameGuarded, 1);
+  assert.equal(view.getBigUint64(Number(frameGuarded) + OFF_RIP, true), pc + 1n,
+    `XADD${width} ${mode}: PUSHFQ must advance exactly one byte`);
+  runBlock('415a', pc + 1n, frameGuarded, 1);
+  const initialFlags = view.getBigUint64(Number(frameGuarded) + OFF_GPR + 10 * 8, true);
+  assert.equal(view.getBigUint64(Number(frameGuarded) + OFF_RIP, true), pc + 3n);
+
+  const guardedXaddPC = pc + 3n;
+  view.setBigUint64(Number(frameGuarded) + OFF_RIP, guardedXaddPC, true);
+  view.setBigUint64(Number(frameGuarded) + OFF_GPR + 1 * 8, input, true);
+  view.setBigUint64(Number(frameGuarded) + OFF_GPR + 7 * 8, target, true);
+  view.setBigUint64(Number(frameGuarded) + OFF_GPR, 0x1234n, true);
+  runBlock(instructionBytes, guardedXaddPC, frameGuarded, instructionCount);
+  const guardedNextRip = guardedXaddPC +
+    BigInt(byteWidth === 1 ? 4 : byteWidth === 2 ? 5 : byteWidth === 4 ? 4 : 5);
+  assert.equal(view.getBigUint64(Number(frameGuarded) + OFF_RIP, true), guardedNextRip,
+    `XADD${width} ${mode}: guarded commit must resume at exact next RIP`);
+  assert.equal(view.getBigUint64(Number(frameGuarded) + OFF_GPR + 8, true), expectedRegister,
+    `XADD${width} ${mode}: guarded commit must publish the exact old value`);
+  assert.equal(loadLE(target, byteWidth), expectedTarget,
+    `XADD${width} ${mode}: guarded commit must update the exact memory width`);
+  assert.equal(stats.begins, 1, `XADD${width} ${mode}: exactly one pre-write begin`);
+  assert.equal(stats.commits, 1, `XADD${width} ${mode}: exactly one post-write commit`);
+  assert.equal(stats.lengths[0], byteWidth,
+    `XADD${width} ${mode}: pre-write span must match the operand width`);
+  assert.equal(stats.kinds[0], ACCESS_KIND.atomic,
+    `XADD${width} ${mode}: access kind must remain atomic`);
+
+  if (stage2) {
+    assert.equal(view.getBigUint64(Number(frameGuarded) + OFF_GPR, true), 0x1234n,
+      `XADD${width} ${mode}: following instruction must not run after guarded commit`);
+    assert.equal(view.getUint16(Number(frameGuarded) + OFF_FAULT + 4, true), 0x5802,
+      `XADD${width} ${mode}: guarded commit must use the redispatch exit`);
+    for (let offset = OFF_FAULT; offset < OFF_FAULT + 6; ++offset)
+      view.setUint8(Number(frameGuarded) + offset, 0);
+  }
+
+  runBlock('9c', guardedNextRip, frameGuarded, 1);
+  runBlock('415a', guardedNextRip + 1n, frameGuarded, 1);
+  const actualFlags = view.getBigUint64(Number(frameGuarded) + OFF_GPR + 10 * 8, true);
+  assert.equal(actualFlags, (initialFlags & ~0x8d5n) | expectedStatusFlags,
+    `XADD${width} ${mode}: full RFLAGS must match x86 ADD semantics`);
+  console.log(`WAFEX_XADD_WIDTH_${width}_${mode.toUpperCase()}=PASS old=exact memory=exact flags=exact rip=exact begin=1 commit=1`);
+}
+
+function runStage2CrossPageStore(compilerModule, reject) {
+  const mode = 'stage2';
+  const memory = new WebAssembly.Memory({
+    address: 'i64', shared: true, initial: 128n, maximum: 128n,
+  });
+  const view = new DataView(memory.buffer);
+  const pc = GUEST_PAGE0 + 0x100n;
+  const target = GUEST_PAGE0 + 0xffcn;
+  const frame = FRAME;
+  const bytes = '488907ffc0'; // MOV [RDI], RAX; INC EAX (must not run after commit).
+  const moduleBytes = compileModeBlock(compilerModule, bytes, mode, 2, pc);
+  assert(WebAssembly.validate(moduleBytes), 'Stage 2 cross-page store must validate');
+  const wasmModule = new WebAssembly.Module(moduleBytes);
+  const imports = WebAssembly.Module.imports(wasmModule);
+  const stats = {begin: 0, commit: 0, length: 0, accessKind: 0};
+  const baseline = new Uint8Array(8).map((_, index) => 0x20 + index);
+  let guardActive = false;
+  const span = (address, length) => {
+    const relative = BigInt(address) - GUEST_PAGE0;
+    assert(relative >= 0n && relative + BigInt(length) <= 0x2000n);
+    return new Uint8Array(memory.buffer, DATA_BASE + Number(relative), length);
+  };
+  const write = (address, value, state, length) => {
+    const requested = Number(length);
+    const address64 = BigInt(address);
+    if (!guardActive) {
+      span(address64, requested).set(toBytes(value, requested));
+      return;
+    }
+    assert.equal(address64, target, 'cross-page store must begin at the selected unaligned VA');
+    assert.equal(requested, 8, 'cross-page store must describe the full 8-byte span');
+    const before = span(address64, requested).slice();
+    assert.deepEqual(Array.from(before), Array.from(baseline),
+      'cross-page store must preserve both pages until pre-write begin');
+    stats.begin++;
+    stats.length = requested;
+    stats.accessKind = ACCESS_KIND.scalar;
+    if (reject) {
+      view.setUint8(Number(state) + OFF_FAULT, 1);
+      view.setUint8(Number(state) + OFF_FAULT + 1, 14);
+      view.setUint8(Number(state) + OFF_FAULT + 2, 14);
+      view.setUint8(Number(state) + OFF_FAULT + 3, 14);
+      view.setUint16(Number(state) + OFF_FAULT + 4, 2, true);
+      return;
+    }
+    span(address64, requested).set(toBytes(value, requested));
+    stats.commit++;
+    view.setUint8(Number(state) + OFF_FAULT, 1);
+    view.setUint8(Number(state) + OFF_FAULT + 1, 0);
+    view.setUint8(Number(state) + OFF_FAULT + 2, 0);
+    view.setUint8(Number(state) + OFF_FAULT + 3, 0x53);
+    view.setUint16(Number(state) + OFF_FAULT + 4, 0x5802, true);
+  };
+  const runtime = Object.fromEntries(imports
+    .filter(({module: source, kind}) => source === 'env' && kind === 'function')
+    .map(({name}) => [name, () => 0n]));
+  runtime.WafexMemoryStore = write;
+  runtime.WafexMemoryLoad = (address, _state, length) => {
+    let value = 0n;
+    const current = span(BigInt(address), Number(length));
+    for (let index = current.length - 1; index >= 0; --index)
+      value = (value << 8n) | BigInt(current[index]);
+    return value;
+  };
+  for (const {name, kind} of imports) {
+    if (kind === 'function' && !Object.hasOwn(runtime, name)) runtime[name] = () => 0n;
+  }
+  const instance = instantiateMemoryBlock(wasmModule, memory, runtime, {
+    general: true, hoistFastMem: true,
+  });
+
+  setPageEntry(view, GUEST_PAGE0, DATA_BASE, 3);
+  setPageEntry(view, GUEST_PAGE1, DATA_BASE + 0x1000, 3);
+  span(target, 8).set(baseline);
+  view.setBigUint64(Number(frame) + OFF_RIP, pc, true);
+  view.setBigUint64(Number(frame) + OFF_PCACHE, BigInt(PAGE_CACHE_BASE), true);
+  view.setBigUint64(Number(frame) + OFF_EPOCH, (1n << 32n) | 1n, true);
+  view.setBigUint64(Number(frame) + OFF_GPR + 7 * 8, target, true);
+  view.setBigUint64(Number(frame) + OFF_GPR, 0x1122334455667788n, true);
+  view.setUint32(Number(frame) + OFF_BUDGET, 2, true);
+  const warm = view.getBigUint64(Number(frame) + OFF_GPR, true);
+  instance.exports.run(frame);
+  assert.deepEqual(Array.from(span(target, 8)), Array.from(toBytes(warm, 8)),
+    'writable Stage 2 span must store across both pages');
+
+  span(target, 8).set(baseline);
+  view.setBigUint64(Number(frame) + OFF_RIP, pc, true);
+  view.setBigUint64(Number(frame) + OFF_GPR + 7 * 8, target, true);
+  view.setBigUint64(Number(frame) + OFF_GPR, 0xa1a2a3a4a5a6a7a8n, true);
+  view.setUint32(Number(frame) + OFF_BUDGET, 2, true);
+  const attempted = view.getBigUint64(Number(frame) + OFF_GPR, true);
+  const flagsBefore = new Uint8Array(memory.buffer, Number(frame) + 1008, 48).slice();
+  setPageEntry(view, GUEST_PAGE0, DATA_BASE, 1);
+  setPageEntry(view, GUEST_PAGE1, DATA_BASE + 0x1000, 1);
+  assert.equal((view.getBigUint64(slotForPage(GUEST_PAGE0) + ENTRY_PERMS, true) & 2n), 0n);
+  assert.equal((view.getBigUint64(slotForPage(GUEST_PAGE1) + ENTRY_PERMS, true) & 2n), 0n);
+  guardActive = true;
+  instance.exports.run(frame);
+
+  assert.equal(stats.begin, 1, 'cross-page preflight must begin exactly once');
+  assert.equal(stats.length, 8, 'cross-page preflight must cover the entire store');
+  assert.equal(stats.accessKind, ACCESS_KIND.scalar);
+  assert.equal(stats.commit, reject ? 0 : 1);
+  assert.equal(view.getBigUint64(Number(frame) + OFF_RIP, true), reject ? pc : pc + 3n,
+    'cross-page rejection faults at the store; commit redispatches at the next RIP');
+  assert.equal(view.getBigUint64(Number(frame) + OFF_GPR, true), attempted,
+    'the following INC must not execute after a guarded cross-page store');
+  assert.deepEqual(Array.from(new Uint8Array(memory.buffer, Number(frame) + 1008, 48)),
+    Array.from(flagsBefore), 'cross-page store exit must preserve the exact guest flags');
+  assert.deepEqual(Array.from(span(target, 8)), Array.from(reject ? baseline : toBytes(attempted, 8)),
+    reject ? 'rejected cross-page store must leave zero bytes changed'
+      : 'committed cross-page store must update both pages atomically');
+  console.log(`MTRACK_STAGE2_CROSS_PAGE_${reject ? 'REJECT' : 'COMMIT'}=PASS span=8 begin=1 commit=${stats.commit} next_rip=${reject ? 'fault' : 'exact'} flags=preserved partial_write=0 stale_next_insn=0`);
+}
+
+function slotForPage(page) {
+  return PAGE_CACHE_BASE + Number(
+    ((page >> 7n) ^ (page >> 21n)) & BigInt(PAGE_CACHE_MASK));
+}
+
 export async function runMTrackHotPageChecks(compilerModule) {
   const scalarCases = [
     ...[
@@ -683,6 +1034,14 @@ export async function runMTrackHotPageChecks(compilerModule) {
   for (const testCase of matrixCases) {
     runHotPageCase(compilerModule, testCase);
   }
+
+  for (const mode of ['off', 'stage1', 'stage2']) {
+    for (const width of [8, 16, 32, 64]) {
+      runXaddWidthCase(compilerModule, width, mode);
+    }
+  }
+  runStage2CrossPageStore(compilerModule, false);
+  runStage2CrossPageStore(compilerModule, true);
 
   const defaultBytes = compile(compilerModule, '488937', undefined);
   const offBytes = compile(compilerModule, '488937', false);

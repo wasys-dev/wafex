@@ -63,6 +63,7 @@ struct Harness {
   uint32_t CodeSecondWritable {};
   uint32_t OversizedSlot {};
   uint32_t PendingInvalidation {};
+  uint32_t MTrackInvalidateAfterExecution {};
   uint32_t NeedSecondPage {};
   uint32_t SecondPageMissing {};
   uint32_t CompileCalls {};
@@ -246,6 +247,15 @@ uint64_t ExecutePersistentBlock(uint64_t FrameAddress) {
       ++ActiveHarness->Executions;
       if (ActiveHarness->IRQAfterBlock == ActiveHarness->Executions)
         ActiveHarness->IRQ = 1;
+      if (ActiveHarness->MTrackInvalidateAfterExecution != 0u &&
+          ActiveHarness->MTrackInvalidateAfterExecution == ActiveHarness->Executions) {
+        // Model kwfex_code_write_begin_v1 synchronously advancing the epoch
+        // while a Stage 2 tail edge is warm. The next lookup must reject the
+        // old edge before it can jump into a retired slot.
+        ActiveHarness->PendingInvalidation = 1;
+        ActiveHarness->MTrackInvalidateAfterExecution = 0;
+        FEXCore::CPU::WafexBumpTailCacheEpoch();
+      }
       --Remaining;
       std::memcpy(Frame + SnapshotBudget, &Remaining, sizeof(Remaining));
       if (!Remaining) break;
@@ -1118,6 +1128,36 @@ void TestMTrackStage2GuardedMultiblockReuse() {
   ActiveHarness = nullptr;
 }
 
+void TestMTrackStage2DirectLinkInvalidation() {
+  FEXCore::CPU::GlobalWasmTailCacheEpoch.store(1, std::memory_order_release);
+  Harness H {};
+  ActiveHarness = &H;
+  H.Mode = BlockMode::Sequential;
+  H.DirectLoop = 1u;
+  H.DirectNextPC = 0x40b880;
+  H.MTrackStage2 = 1u;
+  H.MTrackInvalidateAfterExecution = 2u;
+  auto Hooks = MakePersistentHooks(
+      H, 3u | WAFEX_PERSISTENT_MTRACK_STAGE2);
+  auto MTrackHooks = MakeMTrackHooks();
+  uint64_t GPR[16] {};
+  uint64_t XMM[16][2] {};
+  uint64_t ST[8][2] {};
+  WafexX87 X87 {.st = ST};
+  WafexRun Run = MakeRun(H, 5, GPR, XMM, X87, 0x40b880, 0x202);
+
+  CHECK(WafexDispatchPersistentWithSnapshotHooks(
+            &Run, &Hooks, &MTrackHooks) == WafexSlice);
+  CHECK(H.CompileCalls == 2u && H.PersistentInstalls == 2u);
+  CHECK(H.CodeGeneration == 2u && H.Syncs >= 2u);
+  CHECK(H.DirectCacheHits >= 1u && H.StaleSlotJumps == 0u);
+  CHECK(H.ActiveSlots == 1u);
+  CHECK(WafexPersistentDispatchReleaseAll(&Hooks) == 1u);
+  CHECK(H.ActiveSlots == 0u);
+  std::puts("MTRACK_STAGE2_DIRECT_INVALIDATION=PASS guarded=1 warm_edge=1 sync_unlink=1 stale_slot_jumps=0 recompiled=1 active=0");
+  ActiveHarness = nullptr;
+}
+
 void TestMTrackStage2MixedSpanFallsBackTransient() {
   Harness H {};
   ActiveHarness = &H;
@@ -1332,6 +1372,7 @@ int main() {
   TestMTrackGuardedPersistentReuse();
   TestWatchedPCCountsCommonEntryAndActualInvocation();
   TestMTrackStage2GuardedMultiblockReuse();
+  TestMTrackStage2DirectLinkInvalidation();
   TestMTrackStage2MixedSpanFallsBackTransient();
   TestMTrackStage2RequiresExplicitGuardsAndMultiblock();
   TestMTrackRetriesStaleCompileBeforeInstall();
