@@ -233,6 +233,10 @@ struct WasmSystemImports {
   // omitted so guarded writes always reach the synchronous pre-store helper.
   // Default false; callers may enable only before compiling guest blocks.
   bool ExternalMMMTrackEnabled = false;
+  // Stage 2 may finish the current guest instruction after a committed
+  // guarded atomic store, then redispatch before the next guest instruction.
+  // This is compiler-internal mode state and does not change the wire ABI.
+  bool ExternalMMMTrackStage2 = false;
   // Opt-in: omit the redundant per-block entry cooperative budget/poll check
   // on provably acyclic DAG regions when an outer dispatcher enforces
   // budget==0 and poll between blocks (incompatible with tail chaining).
@@ -1322,7 +1326,8 @@ namespace Wasm64 {
   void EmitSegmentDescriptor(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitTelemetrySetValue(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   // Atomic operands are address, value, expected. CAS128 operands are address, expected, desired.
-  void EmitGuestMemoryAtomic(LoweringContext& Context, IR::OpSize Size, WasmGuestAtomicOperation Operation);
+  void EmitGuestMemoryAtomic(LoweringContext& Context, IR::OpSize Size,
+                             WasmGuestAtomicOperation Operation);
   void EmitGuestMemoryCAS128(LoweringContext& Context);
   void EmitVectorFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitIntegerFloatConvert(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);

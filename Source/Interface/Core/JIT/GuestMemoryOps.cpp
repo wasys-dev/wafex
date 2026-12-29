@@ -608,6 +608,41 @@ void EmitMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestState, 
   EmitMemoryFaultIfOnStack(Context, MaterializeGuestState, EmitFaultState, AccessPCInFrame);
 }
 
+void EmitAtomicMemoryFaultCheck(LoweringContext& Context) {
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  if (!Context.SystemImports || !Context.SystemImports->ExternalMMMTrackStage2) {
+    EmitMemoryFaultCheck(Context, true, {}, true);
+    return;
+  }
+
+  // A committed Stage 2 code-page write must finish this guest instruction's
+  // register and flag updates before the dispatcher exits. Defer only the
+  // synthetic post-store redispatch marker; ordinary guest faults still exit
+  // at the atomic access below.
+  auto& F = Context.Function;
+  F.LocalGet(WasmStateParameter);
+  Require(F.I32Load8U(SnapshotFaultFlag), "Stage 2 atomic load fault flag");
+  F.I32Eqz();
+  F.I32Eqz();
+  F.LocalGet(WasmStateParameter);
+  Require(F.I32Load8U(SnapshotFaultCode), "Stage 2 atomic load fault code");
+  F.I32Const(SnapshotSmcSiCode);
+  F.I32Eq();
+  F.I32And();
+  F.LocalGet(WasmStateParameter);
+  Require(F.I32Load16U(SnapshotFaultError), "Stage 2 atomic load fault error");
+  F.I32Const(SnapshotSmcRedispatch);
+  F.I32Eq();
+  F.I32And();
+  F.I32Eqz();
+  F.If();
+    EmitMemoryFaultCheck(Context, true, {}, true);
+  F.End();
+#else
+  EmitMemoryFaultCheck(Context, true, {}, true);
+#endif
+}
+
 } // namespace
 
 #if defined(WAFEX_SNAPSHOT_COMPILER)
@@ -1448,7 +1483,7 @@ void EmitGuestMemoryAtomic(LoweringContext& Context, IR::OpSize Size, WasmGuestA
     Function.I32Const(static_cast<int32_t>(Operation));
     Context.CallImport(Import);
     Function.LocalSet(WasmMemoryResultLocal);
-    EmitMemoryFaultCheck(Context, true, {}, true);
+    EmitAtomicMemoryFaultCheck(Context);
     Function.End();
     Function.LocalGet(WasmMemoryResultLocal);
     return;
@@ -1461,7 +1496,7 @@ void EmitGuestMemoryAtomic(LoweringContext& Context, IR::OpSize Size, WasmGuestA
   Context.Function.I32Const(static_cast<int32_t>(Operation));
   Context.CallImport(Import);
   Context.Function.LocalSet(WasmMemoryResultLocal);
-  EmitMemoryFaultCheck(Context, true, {}, true);
+  EmitAtomicMemoryFaultCheck(Context);
   Context.Function.LocalGet(WasmMemoryResultLocal);
 }
 

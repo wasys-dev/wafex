@@ -17180,6 +17180,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       switch (IROp->Op) {
       case IR::IROps::OP_BEGINBLOCK:
       case IR::IROps::OP_ENDBLOCK:
+        if (SystemImports.ExternalMMMTrackStage2 && Context.CurrentBlockSeenMarker) {
+          // Catch a deferred committed atomic store on the final instruction
+          // in this IR block as well as the next-guest-opcode path above.
+          EmitGuestMemoryFaultCheck(Context, true);
+        }
+        break;
       // InvalidateFlags is a pass-liveness marker with JITDispatchOverride=NoOp
       // in the shared IR contract. It marks selected flag values as undefined.
       case IR::IROps::OP_INVALIDATEFLAGS: break;
@@ -17187,6 +17193,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         const auto* Marker = IR.GetOp<IR::IROp_GuestOpcode>(CodeNode);
         Require(Marker != nullptr, "Wasm64 GuestOpcode marker missing payload");
 #if defined(WAFEX_SNAPSHOT_COMPILER)
+        if (SystemImports.ExternalMMMTrackStage2 && Context.CurrentBlockSeenMarker) {
+          // Finish any Stage 2 atomic instruction whose committed code write
+          // was deferred by EmitGuestMemoryAtomic before starting this one.
+          EmitGuestMemoryFaultCheck(Context, true);
+        }
         PendingMaskedLoadDstLocal.reset();
         PendingMaskedLoadHighNode = {};
 #endif

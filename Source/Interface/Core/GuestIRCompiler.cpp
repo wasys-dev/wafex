@@ -1109,6 +1109,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   Imports.DirectFlatGuestMemory = true;
   Imports.UseMem32Table32 = UseMem32;
   Imports.ExternalMMMTrackEnabled = ExternalMMMTrackEnabled;
+  Imports.ExternalMMMTrackStage2 = ExternalMMMTrackStage2;
   Imports.ElideStraightlineBudgetCheck = ElideStraightlineBudgetCheck && !EnableTailChaining;
   Imports.EnableMultiblock = EnableMultiblock;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
@@ -1615,6 +1616,7 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
   BaseImports.DirectFlatGuestMemory = true;
   BaseImports.NativeFloatMath = true;
   BaseImports.ExternalMMMTrackEnabled = ExternalMMMTrackEnabled;
+  BaseImports.ExternalMMMTrackStage2 = ExternalMMMTrackStage2;
   {
     static const bool UseRelaxedFma = []() {
       const char* DisableFma = std::getenv("WAFEX_DISABLE_RELAXED_FMA");
@@ -1853,6 +1855,8 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
   FEXCore::CPU::BatchModuleCodeManager::Config Runtime {};
   FEXCore::CPU::AddWasmRuntimeImports(Runtime);
   FEXCore::CPU::WasmSystemImports TemplateImports {};
+  TemplateImports.ExternalMMMTrackEnabled = ExternalMMMTrackEnabled;
+  TemplateImports.ExternalMMMTrackStage2 = ExternalMMMTrackStage2;
   for (uint32_t i = 0; i < Runtime.FunctionImports.size(); ++i) {
     const auto& Import = Runtime.FunctionImports[i];
     const std::string_view Name {Import.Field.Buf, Import.Field.Len};
@@ -1918,6 +1922,7 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
   Pass1Imports.DirectFlatGuestMemory = false;
   Pass1Imports.UseMem32Table32 = UseMem32;
   Pass1Imports.ExternalMMMTrackEnabled = ExternalMMMTrackEnabled;
+  Pass1Imports.ExternalMMMTrackStage2 = ExternalMMMTrackStage2;
   Pass1Imports.ElideStraightlineBudgetCheck = ElideStraightlineBudgetCheck && !EnableTailChaining;
   Pass1Imports.EnableMultiblock = EnableMultiblock;
   Pass1Imports.NativeFloatMath = !(Arch == FEXCore::GuestArch::X86_64 && memory_snapshot());
@@ -2008,6 +2013,7 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
   Pass2Imports.DirectFlatGuestMemory = false;
   Pass2Imports.UseMem32Table32 = UseMem32;
   Pass2Imports.ExternalMMMTrackEnabled = ExternalMMMTrackEnabled;
+  Pass2Imports.ExternalMMMTrackStage2 = ExternalMMMTrackStage2;
   Pass2Imports.ElideStraightlineBudgetCheck = ElideStraightlineBudgetCheck && !EnableTailChaining;
   Pass2Imports.EnableMultiblock = EnableMultiblock;
   Pass2Imports.NativeFloatMath = Pass1Imports.NativeFloatMath;
