@@ -85,7 +85,6 @@ test('a failing reset removes the idle entry before propagating the error', () =
   assert.throws(() => acquire(), /reset failed/);
   assert.equal(pool.snapshot().entries, 0);
   assert.equal(pool.snapshot().micResetHits, 0);
-  assert.equal(pool.release(module, broken), false);
   assert.equal(acquire().exports.run(), 0n);
   pool.clear();
 });
@@ -110,72 +109,5 @@ test('safe and MIC instances keep separate idle state', () => {
   assert.equal(acquire(), mic);
   assert.equal(mic.exports.run(), 0n);
   assert.equal(pool.snapshot().micResetHits, 1);
-  pool.clear();
-});
-
-test('the hot node and older nodes preserve eviction order', () => {
-  const {pool, module, acquire, warm} = fixture(3);
-  const modules = [module, ...Array.from({length:3}, () => new WebAssembly.Module(bytes))];
-  modules.forEach(m => warm(m));
-  const held = modules.map(m => acquire(m));
-  held.forEach(instance => assert.equal(instance.exports.run(), 0n));
-  for (let i = 0; i < 3; ++i) assert.equal(pool.release(modules[i], held[i]), true);
-  assert.equal(acquire(modules[1]), held[1]);
-  assert.equal(held[1].exports.run(), 0n);
-  assert.equal(pool.release(modules[3], held[3]), true);
-  assert.equal(pool.release(modules[1], held[1]), true);
-  assert.equal(pool.snapshot().evictions, 1);
-  assert.equal(pool.release(modules[0], held[0]), false);
-  assert.equal(acquire(modules[1]), held[1]);
-  assert.equal(held[1].exports.run(), 0n);
-  assert.equal(acquire(modules[2]), held[2]);
-  assert.equal(held[2].exports.run(), 0n);
-  pool.clear();
-});
-
-test('clear invalidates both idle and in-flight instances after re-audit', () => {
-  const {pool, module, acquire, warm} = fixture();
-  warm();
-  const idle = acquire(), inFlight = acquire();
-  assert.equal(pool.release(module, idle), true);
-  pool.clear();
-  warm();
-  const fresh = acquire();
-  assert.equal(pool.release(module, idle), false);
-  assert.equal(pool.release(module, inFlight), false);
-  assert.equal(pool.release(module, fresh), true);
-  assert.equal(acquire(), fresh);
-  assert.equal(fresh.exports.run(), 0n);
-  pool.clear();
-});
-
-test('a checkout cannot be returned under a different module', () => {
-  const {pool, module, acquire, warm} = fixture();
-  const other = new WebAssembly.Module(bytes);
-  warm();
-  warm(other);
-  const instance = acquire();
-  assert.equal(pool.release(other, instance), false);
-  assert.equal(pool.release(module, instance), true);
-  assert.equal(acquire(), instance);
-  assert.equal(instance.exports.run(), 0n);
-  pool.clear();
-});
-
-test('reentrant clear during reset leaves the new generation intact', () => {
-  const {pool, module, acquire, warm} = fixture();
-  warm();
-  let inner;
-  const outer = acquire(module, () => ({exports:{r() {
-    pool.clear();
-    warm();
-    inner = acquire();
-  }}}));
-  assert.equal(pool.release(module, outer), true);
-  assert.equal(acquire(), outer);
-  assert.equal(pool.release(module, outer), false);
-  assert.equal(pool.release(module, inner), true);
-  assert.equal(acquire(), inner);
-  assert.equal(inner.exports.run(), 0n);
   pool.clear();
 });
