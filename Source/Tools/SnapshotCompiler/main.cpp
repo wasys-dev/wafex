@@ -332,6 +332,8 @@ static uint64_t pre_ra_total_ra_runs = 0u;
 static uint64_t pre_ra_total_frontend_decodes = 0u;
 static uint64_t pre_ra_total_lower_calls = 0u;
 static uint32_t cold_header_relocations = 0u;
+static uint32_t cold_expanded_header_relocations = 0u;
+static Wafex::ColdIR::Cir3BodyRelocations cold_body_relocations {};
 static uint64_t pre_ra_session_id = 1u;
 static Wafex::GuestIR::ColdProbeFallbackReuseSession pre_ra_reuse_session;
 static Wafex::GuestIR::ColdProbeFallbackStats pre_ra_stats_base {};
@@ -382,6 +384,8 @@ void snapshot_mark_cold_declined(const char* RejectReason, const char* RejectOpN
 extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_request(uint32_t marker_mode) {
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
   cold_header_relocations = 0u;
+  cold_expanded_header_relocations = 0u;
+  cold_body_relocations = {};
 #endif
   using Frame = FEXCore::Core::CpuStateFrame;
   static_assert(sizeof(Frame) == SnapshotFrameSize && offsetof(Frame, State.rip) == SnapshotRip &&
@@ -572,6 +576,8 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
     if (t.ShortCircuitedBeforeRA && !compat32 && !multiblock && !cold_probe_active &&
         isa == WafexGuestIsaX86_64 && !cold_read_only && (page_auth_flags & 16ULL) == 0u && mode == 2u) {
       cold_header_relocations = t.ColdHeaderRelocations;
+      cold_expanded_header_relocations = t.ColdExpandedHeaderRelocations;
+      cold_body_relocations = t.ColdBodyRelocations;
     }
     const uint32_t blk_cnt = t.ShortCircuitedBeforeRA ? t.PreBlockCount : t.PostBlockCount;
     const uint32_t op_cnt = t.ShortCircuitedBeforeRA ? t.PreTotalOps : t.PostTotalOps;
@@ -706,6 +712,8 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     pre_ra_total_frontend_decodes = 0u;
     pre_ra_total_lower_calls = 0u;
     cold_header_relocations = 0u;
+    cold_expanded_header_relocations = 0u;
+    cold_body_relocations = {};
     (void)pre_ra_reuse_session.InvalidateAll();
     pre_ra_stats_base = pre_ra_reuse_session.SessionStats();
     return 0u;
@@ -730,7 +738,15 @@ uint64_t pre_ra_cold_stats(uint32_t metric) {
   case 8u: return cur.ProducerSkippedIneligible - pre_ra_stats_base.ProducerSkippedIneligible;
   case 9u: return pre_ra_total_lower_calls;
   case 10u: return cold_header_relocations;
-  default: return 0u;
+  // Separate expanded proof: mask, count, then (width << 32) | byte offset.
+  case 11u: return cold_expanded_header_relocations;
+  case 12u: return cold_body_relocations.Count;
+  default: {
+    const uint32_t index = metric - 13u;
+    if (index >= cold_body_relocations.Count) return 0u;
+    const auto& fixup = cold_body_relocations.Entries[index];
+    return (uint64_t{fixup.Width} << 32) | uint64_t{fixup.Offset};
+  }
   }
 }
 #endif

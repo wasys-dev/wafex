@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "ColdIRRelocations.h"
+
 #include <FEXCore/Core/GuestArch.h>
 
 #include <cstddef>
@@ -54,6 +56,8 @@ struct IRPassTelemetry {
   uint32_t VerifiedSnapshotReads {0};
   uint32_t VerifiedMarkerCount {0};
   uint8_t ColdHeaderRelocations {0};
+  uint8_t ColdExpandedHeaderRelocations {0};
+  ColdIR::Cir3BodyRelocations ColdBodyRelocations {};
 };
 
 class ColdFrontendReuseCache;

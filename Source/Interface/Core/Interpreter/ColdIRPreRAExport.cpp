@@ -289,6 +289,7 @@ struct SmallNodeMap {
 struct ResolvedConst {
   uint64_t Value = 0u;
   bool IsEntrypointOffset = false;
+  bool FullWidthEntry = false;
 };
 
 [[nodiscard]] std::optional<ResolvedConst> ResolveLiteral(
@@ -306,9 +307,11 @@ struct ResolvedConst {
   case FEXCore::IR::IROps::OP_CONSTANT:
     return ResolvedConst{static_cast<uint64_t>(IR.GetOp<FEXCore::IR::IROp_Constant>(Value)->Constant) & Mask, false};
   case FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET:
-    return ResolvedConst{(EntryRIP + static_cast<uint64_t>(IR.GetOp<FEXCore::IR::IROp_InlineEntrypointOffset>(Value)->Offset)) & Mask, true};
+    return ResolvedConst{(EntryRIP + static_cast<uint64_t>(IR.GetOp<FEXCore::IR::IROp_InlineEntrypointOffset>(Value)->Offset)) & Mask,
+                         true, H->Size == FEXCore::IR::OpSize::i64Bit};
   case FEXCore::IR::IROps::OP_ENTRYPOINTOFFSET:
-    return ResolvedConst{(EntryRIP + static_cast<uint64_t>(IR.GetOp<FEXCore::IR::IROp_EntrypointOffset>(Value)->Offset)) & Mask, true};
+    return ResolvedConst{(EntryRIP + static_cast<uint64_t>(IR.GetOp<FEXCore::IR::IROp_EntrypointOffset>(Value)->Offset)) & Mask,
+                         true, H->Size == FEXCore::IR::OpSize::i64Bit};
   default:
     return std::nullopt;
   }
@@ -380,7 +383,7 @@ struct BlockEntry { FEXCore::IR::Ref Node; uint32_t ID; };
          (OpK == Cir3Op::Xor && (R.FlagsMode & kCir3FlagImmMode) != 0u && R.Imm == kCarryInvertMask);
 }
 
-void DropRecordIndices(RecordVec& Records, const size_t* DropIndices, size_t DropCount) noexcept {
+void DropRecordIndices(RecordVec& Records, bool* Relocatable, const size_t* DropIndices, size_t DropCount) noexcept {
   if (DropCount == 0u) return;
   uint8_t Dropped[kCir3MaxRecords]{};
   for (size_t i = 0u; i < DropCount; ++i) {
@@ -388,7 +391,10 @@ void DropRecordIndices(RecordVec& Records, const size_t* DropIndices, size_t Dro
   }
   size_t W = 0u;
   for (size_t i = 0u; i < Records.Count; ++i) {
-    if (!Dropped[i]) Records.Data[W++] = Records.Data[i];
+    if (!Dropped[i]) {
+      Records.Data[W] = Records.Data[i];
+      Relocatable[W++] = Relocatable[i];
+    }
   }
   Records.Count = W;
 }
@@ -458,12 +464,21 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   // before arithmetic folding, including inline literals and narrow extracts.
   // A location-dependent body is never eligible for header-only relocation.
   bool BodyUsesEntry = false;
+  bool BodyUsesUntrackedEntry = false;
   uint8_t HeaderRelocations = 0;
-  const auto TryResolveConst = [&BodyUsesEntry](const FEXCore::IR::IRListView& View,
-                                               FEXCore::IR::OrderedNodeWrapper Node,
-                                               uint64_t PC) noexcept {
+  // Only call this variant where the exact, unmodified literal is emitted
+  // into a separately tracked CIR3 Const. All other resolutions fail closed.
+  const auto TryResolveTrackedConst = [&BodyUsesEntry](const FEXCore::IR::IRListView& View,
+                                                      FEXCore::IR::OrderedNodeWrapper Node,
+                                                      uint64_t PC) noexcept {
     const auto Literal = ResolveLiteral(View, Node, PC);
     if (Literal && Literal->IsEntrypointOffset) BodyUsesEntry = true;
+    return Literal;
+  };
+  const auto TryResolveConst = [&TryResolveTrackedConst, &BodyUsesUntrackedEntry](
+      const FEXCore::IR::IRListView& View, FEXCore::IR::OrderedNodeWrapper Node, uint64_t PC) noexcept {
+    const auto Literal = TryResolveTrackedConst(View, Node, PC);
+    if (Literal && Literal->IsEntrypointOffset) BodyUsesUntrackedEntry = true;
     return Literal;
   };
 
@@ -621,6 +636,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   };
 
   RecordVec Records;
+  bool RelocatableRecords[kCir3MaxRecords]{};
   auto Emit = [&](Cir3Op Op, uint8_t Width, uint8_t Dst, uint8_t Src, uint8_t Src2,
                   uint8_t FlagsMode, uint64_t Imm, uint16_t Reserved = 0u) noexcept -> const char* {
     if (Op == Cir3Op::Load || Op == Cir3Op::Store || Op == Cir3Op::LoadScaled ||
@@ -676,8 +692,21 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       return "slot_oob";
     }
     if (Records.size() >= kCir3MaxRecords) return "record_count_overflow";
+    RelocatableRecords[Records.size()] = false;
     Records.push_back(Cir3Record{static_cast<uint8_t>(Op), Width, Dst, Src, Src2, FlagsMode, Reserved, Imm});
     return nullptr;
+  };
+
+  auto MarkLastEntry = [&](const ResolvedConst& Literal, uint8_t Width) noexcept {
+    if (!Literal.IsEntrypointOffset) return;
+    // A truncated or non-user value cannot be relocated by adding a 64-bit
+    // entry delta. Keep the old proof and the expanded proof disabled.
+    if (!Literal.FullWidthEntry || Width != 8u || !Literal.Value ||
+        !IsCanonicalRIP(Literal.Value) || Records.empty()) {
+      BodyUsesUntrackedEntry = true;
+      return;
+    }
+    RelocatableRecords[Records.size() - 1u] = true;
   };
 
   std::optional<size_t> LastFlagRecIdx;
@@ -992,10 +1021,11 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         return Reject(Input.EntryRIP, "unsupported_storereg", "StoreRegister");
       }
       const uint8_t ArchDst = static_cast<uint8_t>(DPR.Reg);
-      if (const auto C = TryResolveConst(IR, St->Value, Input.EntryRIP)) {
+      if (const auto C = TryResolveTrackedConst(IR, St->Value, Input.EntryRIP)) {
         if (const char* E = Emit(Cir3Op::Const, *W, ArchDst, 0u, 0u, kCir3FlagImmMode, C->Value & WidthMask(*W)); E) {
           return Reject(Input.EntryRIP, E, "StoreRegister");
         }
+        MarkLastEntry(*C, *W);
         if (ArchDst == kGuestRspSlot) InvalidateStackTracking();
       } else {
         const auto Src = ResolveSsaSlot(St->Value);
@@ -1061,10 +1091,11 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (!W || P->Class != FEXCore::IR::RegClass::GPR || !GprIdx) {
         return Reject(Input.EntryRIP, "unsupported_ir_op", "StoreContext");
       }
-      if (const auto C = TryResolveConst(IR, P->Value, Input.EntryRIP)) {
+      if (const auto C = TryResolveTrackedConst(IR, P->Value, Input.EntryRIP)) {
         if (const char* E = Emit(Cir3Op::Const, *W, *GprIdx, 0u, 0u, kCir3FlagImmMode, C->Value & WidthMask(*W)); E) {
           return Reject(Input.EntryRIP, E, "StoreContext");
         }
+        MarkLastEntry(*C, *W);
         if (*GprIdx == kGuestRspSlot) InvalidateStackTracking();
       } else {
         const auto Src = ResolveSsaSlot(P->Value);
@@ -1104,10 +1135,11 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (!W) return Reject(Input.EntryRIP, "unsupported_copy_width", "Copy");
       const auto Dst = AllocSsaTemp(CN);
       if (!Dst) return Reject(Input.EntryRIP, "temp_slot_overflow", "Copy");
-      if (const auto C = TryResolveConst(IR, Cp->Source, Input.EntryRIP)) {
+      if (const auto C = TryResolveTrackedConst(IR, Cp->Source, Input.EntryRIP)) {
         if (const char* E = Emit(Cir3Op::Const, *W, *Dst, 0u, 0u, kCir3FlagImmMode, C->Value & WidthMask(*W)); E) {
           return Reject(Input.EntryRIP, E, "Copy");
         }
+        MarkLastEntry(*C, *W);
         if (C->IsEntrypointOffset) (void)SsaEpOffset.Set(IR.GetID(CN).Value, C->Value);
       } else {
         const auto Src = ResolveSsaSlot(Cp->Source);
@@ -1373,13 +1405,14 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         if (!Dst) return Reject(Input.EntryRIP, "vec_temp_overflow", OpName);
         std::optional<uint8_t> Base = ResolveSsaSlot(LoadAddr);
         if (!Base) {
-          const auto AddrC = TryResolveConst(IR, LoadAddr, Input.EntryRIP);
+          const auto AddrC = TryResolveTrackedConst(IR, LoadAddr, Input.EntryRIP);
           if (!AddrC) return Reject(Input.EntryRIP, "undef_ssa_operand", OpName);
           Base = AllocRawTemp();
           if (!Base) return Reject(Input.EntryRIP, "temp_slot_overflow", OpName);
           if (const char* E = Emit(Cir3Op::Const, 8u, *Base, 0u, 0u, kCir3FlagImmMode, AddrC->Value); E) {
             return Reject(Input.EntryRIP, E, OpName);
           }
+          MarkLastEntry(*AddrC, 8u);
         }
         if (!LoadOffset.IsInvalid()) {
           if (const auto OffC = TryResolveConst(IR, LoadOffset, Input.EntryRIP)) {
@@ -1433,13 +1466,14 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       }
       std::optional<uint8_t> Base = ResolveSsaSlot(LoadAddr);
       if (!Base) {
-        const auto AddrC = TryResolveConst(IR, LoadAddr, Input.EntryRIP);
+        const auto AddrC = TryResolveTrackedConst(IR, LoadAddr, Input.EntryRIP);
         if (!AddrC) return Reject(Input.EntryRIP, "undef_ssa_operand", OpName);
         Base = AllocRawTemp();
         if (!Base) return Reject(Input.EntryRIP, "temp_slot_overflow", OpName);
         if (const char* E = Emit(Cir3Op::Const, 8u, *Base, 0u, 0u, kCir3FlagImmMode, AddrC->Value); E) {
           return Reject(Input.EntryRIP, E, OpName);
         }
+        MarkLastEntry(*AddrC, 8u);
       }
       const auto Dst = AllocSsaTemp(CN);
       if (!Dst) return Reject(Input.EntryRIP, "temp_slot_overflow", OpName);
@@ -1959,13 +1993,14 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         if (!XmmSrc) return Reject(Input.EntryRIP, "undef_vec_operand", OpName);
         std::optional<uint8_t> Base = ResolveSsaSlot(SAddr);
         if (!Base) {
-          const auto AddrC = TryResolveConst(IR, SAddr, Input.EntryRIP);
+          const auto AddrC = TryResolveTrackedConst(IR, SAddr, Input.EntryRIP);
           if (!AddrC) return Reject(Input.EntryRIP, "undef_ssa_operand", OpName);
           Base = AllocRawTemp();
           if (!Base) return Reject(Input.EntryRIP, "temp_slot_overflow", OpName);
           if (const char* E = Emit(Cir3Op::Const, 8u, *Base, 0u, 0u, kCir3FlagImmMode, AddrC->Value); E) {
             return Reject(Input.EntryRIP, E, OpName);
           }
+          MarkLastEntry(*AddrC, 8u);
         }
         if (!SOffset.IsInvalid()) {
           if (const auto OffC = TryResolveConst(IR, SOffset, Input.EntryRIP)) {
@@ -2024,13 +2059,14 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       }
       std::optional<uint8_t> Base = ResolveSsaSlot(SAddr);
       if (!Base) {
-        const auto AddrC = TryResolveConst(IR, SAddr, Input.EntryRIP);
+        const auto AddrC = TryResolveTrackedConst(IR, SAddr, Input.EntryRIP);
         if (!AddrC) return Reject(Input.EntryRIP, "undef_ssa_operand", OpName);
         Base = AllocRawTemp();
         if (!Base) return Reject(Input.EntryRIP, "temp_slot_overflow", OpName);
         if (const char* E = Emit(Cir3Op::Const, 8u, *Base, 0u, 0u, kCir3FlagImmMode, AddrC->Value); E) {
           return Reject(Input.EntryRIP, E, OpName);
         }
+        MarkLastEntry(*AddrC, 8u);
       }
       std::optional<size_t> PreStoreConstIdx;
       std::optional<uint8_t> Val = ResolveSsaSlot(SValue);
@@ -3379,7 +3415,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
           if (*PendingStoreRip != Target->Value) return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
           PendingStoreRip.reset();
         }
-        DropRecordIndices(Records, DropIdxs, DropCount);
+        DropRecordIndices(Records, RelocatableRecords, DropIdxs, DropCount);
         TermKind = static_cast<uint8_t>(Cir3TermKind::CallRel);
         FallthroughRIP = LastPush->RetAddr;
         TakenRIP = Target->Value;
@@ -3428,7 +3464,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         }
         if (!TailOk) return Reject(Input.EntryRIP, "unsupported_ret_exit", "ExitFunction");
         if (PendingStoreRip) return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
-        DropRecordIndices(Records, DropIdxs, DropCount);
+        DropRecordIndices(Records, RelocatableRecords, DropIdxs, DropCount);
         HeaderRelocations = 1u;
         TermKind = static_cast<uint8_t>(Cir3TermKind::Ret);
         FallthroughRIP = 0u;
@@ -3503,6 +3539,28 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   Out.CondKind = CondKind;
   Out.GuestInsns = static_cast<uint16_t>(EffInsns);
   Out.HeaderRelocations = BodyUsesEntry ? 0u : HeaderRelocations;
+  // This proof is independent of the legacy header-only proof. Only explicit
+  // 64-bit entry literals marked at their emission sites may be patched. The
+  // records may have moved or been removed by stack/return folding above.
+  if (HeaderRelocations && !BodyUsesUntrackedEntry) {
+    bool Valid = true;
+    for (size_t I = 0u; I < RecCount; ++I) {
+      if (!RelocatableRecords[I]) continue;
+      const auto& R = Records.Data[I];
+      const size_t Offset = kCir3HeaderBytes + I * kCir3RecordBytes + 8u;
+      auto& Fixups = Out.BodyRelocations;
+      if (R.Op != static_cast<uint8_t>(Cir3Op::Const) || R.Width != 8u ||
+          R.FlagsMode != kCir3FlagImmMode || !R.Imm || !IsCanonicalRIP(R.Imm) ||
+          Offset > UINT16_MAX || Offset + 8u > TotalBytes ||
+          Fixups.Count >= kMaxCir3BodyRelocations) {
+        Valid = false;
+        break;
+      }
+      Fixups.Entries[Fixups.Count++] = {static_cast<uint16_t>(Offset), 8u};
+    }
+    if (Valid) Out.ExpandedHeaderRelocations = HeaderRelocations;
+    else Out.BodyRelocations = {};
+  }
   Out.RecordCount = RecCount;
   Out.Cir3Bytes.assign(Cir3StackBuf, Cir3StackBuf + TotalBytes);
   return Out;

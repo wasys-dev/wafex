@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "../ColdIRRelocations.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -178,6 +180,9 @@ struct ColdIR2BExportResult {
   // Pre-RA only, zero if any location dependence lacks a header fixup.
   // Bits 0, 1, 2 correspond to the entry, fallthrough and taken RIP.
   uint8_t HeaderRelocations = 0;
+  // Separate opt-in proof; never changes the legacy header-only mask.
+  uint8_t ExpandedHeaderRelocations = 0;
+  Cir3BodyRelocations BodyRelocations {};
 };
 
 // Export a single-page, read-only CIR2b ("CIR3") region extending CIR2a with
