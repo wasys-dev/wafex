@@ -1104,7 +1104,6 @@ struct GuestIRCompiler::Impl {
           if (OutDecodedBytes) {
             *OutDecodedBytes = 0u; // Exact span is not re-derived on reuse.
           }
-          if (g_snap_reuse.Verify) snapshot_verify_candidate(true);
           if (OutTelemetry) {
             CollectIRTelemetry(ReusedView, *OutTelemetry, true, OutDecodedInsns, true);
           }
@@ -1207,6 +1206,7 @@ struct GuestIRCompiler::Impl {
             *OutDecodedBytes = ReusedSpan;
             set_snapshot_decoded_end(ReusedSpan);
           }
+          if (g_snap_reuse.Verify) snapshot_verify_candidate(true);
           if (OutTelemetry) {
             CollectIRTelemetry(ReusedView, *OutTelemetry, true, OutDecodedInsns, true);
           }
