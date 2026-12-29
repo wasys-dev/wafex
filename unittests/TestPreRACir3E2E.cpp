@@ -1539,6 +1539,13 @@ int main() {
           Sb.IrEmitMs, 100.0 * Sb.IrEmitMs / std::max(Sb.TotalMs, 0.01),
           Sb.FinalizeMs, 100.0 * Sb.FinalizeMs / std::max(Sb.TotalMs, 0.01),
           Sb.BlkHdrMs, Sb.OpLoopMs, Sb.EpilogueMs, Sb.HelpersMs, Sb.FinishMs);
+      // W565 baseline (920283af9, CI 52430915692):
+      // SB32: cfg_scc_locals=0.32ms (W561 baseline; mru_plans+allops_scan=2.50ms)
+      std::printf(
+          "[PASS] Z2 W566 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=csr_forward_succs cfg_scc_ms=%.2f z3_w484_folded=1 h3_w519_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.CfgSccMs);
       // W564 baseline (f8ae30119, CI 52429373479):
       // SB32: allops_scan=0.86ms (W561 baseline; mru_plans=1.66ms)
       std::printf(

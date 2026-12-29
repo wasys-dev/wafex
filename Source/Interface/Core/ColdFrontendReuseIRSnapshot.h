@@ -309,6 +309,8 @@ struct ImportSplitAudit {
   double SlotCopyMs {0.0};
   double IndexInsertMs {0.0};
   double ChecksumMs {0.0};
+  double Pass1CopyMs {0.0};
+  double Pass1AnalyzeMs {0.0};
 };
 
 // Lightweight phase breakdown of the most recent ExportBatchBlobPoolLZChunk call (Z3 W480/W481).
@@ -692,6 +694,9 @@ public:
   // RawFast and HuffmanOnly enable kPortableFlagParallelHash4 automatically (Z3 W482).
   void SetEnableParallelChecksum(bool Enable) noexcept { EnableParallelChecksum_ = Enable; }
   [[nodiscard]] bool GetEnableParallelChecksum() const noexcept { return EnableParallelChecksum_; }
+  // Toggle scan-resistant second-chance eviction (default true; false = strict plain LRU for A/B audits, Z3 W484).
+  void SetScanResistantEviction(bool Enable) noexcept { ScanResistantEviction_ = Enable; }
+  [[nodiscard]] bool GetScanResistantEviction() const noexcept { return ScanResistantEviction_; }
   // Opt-in (default 0 / OFF) bounded decoded-entry LRU cache for InMemLZ hot hits (Z3 W460).
   void SetHotDecodedCapacity(size_t MaxEntries);
   [[nodiscard]] size_t GetHotDecodedCapacity() const noexcept { return HotDecodedCap_; }
@@ -760,6 +765,7 @@ private:
     DirectSlot Data {};
   };
   static constexpr uint32_t kMaxEvictScan = 4U;
+  static constexpr uint32_t kMaxScanResistantSteps = 512U;
   static constexpr uint8_t kMaxReuseToken = 4U;
 
   void RecordReject(ReuseRejectReason Reason) noexcept;
@@ -903,6 +909,7 @@ private:
   uint8_t MaxLZCompPct_ {85};
   ExportWireMode ExportWireMode_ {ExportWireMode::MaxRatio};
   bool EnableParallelChecksum_ {false};
+  bool ScanResistantEviction_ {true};
   mutable ImportSplitAudit LastImportAudit_ {};
   mutable ExportSplitAudit LastExportAudit_ {};
   mutable std::unique_ptr<uint8_t[]> InMemLZScratch_ {};
@@ -1098,6 +1105,7 @@ public:
 private:
   static constexpr uint32_t kInvalidSlotIdx = 0xFFFFFFFFU;
   static constexpr uint32_t kMaxEvictScan = 4U;
+  static constexpr uint32_t kMaxScanResistantSteps = 512U;
   static constexpr uint8_t kMaxReuseToken = 4U;
 
   struct SlotNode {

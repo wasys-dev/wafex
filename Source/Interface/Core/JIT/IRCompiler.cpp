@@ -10699,60 +10699,59 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   if (!CheckTF && !WritesCsIdx && Blocks.size() == 1) {
     ReachDirtyRegisters[0] = BlockDirtyRegisters[0];
   } else if (!CheckTF && !WritesCsIdx && EntryPointTargets.size() <= 64) {
-    thread_local fextl::vector<fextl::vector<uint32_t>> ForwardSuccs;
+    // Z2 W566: Flat CSR ForwardSuccs (eliminates per-block heap vectors & improves L1 locality).
+    thread_local fextl::vector<uint32_t> ForwardSuccData;
+    thread_local fextl::vector<uint32_t> ForwardSuccOff;
     const uint32_t NumBlocks = static_cast<uint32_t>(Blocks.size());
-    if (ForwardSuccs.size() < NumBlocks) {
-      ForwardSuccs.resize(NumBlocks);
-    }
+    ForwardSuccData.clear();
+    ForwardSuccOff.resize(NumBlocks + 1u);
     for (uint32_t BlockIdx = 0; BlockIdx < NumBlocks; ++BlockIdx) {
-      ForwardSuccs[BlockIdx].clear();
-    }
-    for (uint32_t BlockIdx = 0; BlockIdx < Blocks.size(); ++BlockIdx) {
+      ForwardSuccOff[BlockIdx] = static_cast<uint32_t>(ForwardSuccData.size());
       ReachDirtyRegisters[BlockIdx] = BlockDirtyRegisters[BlockIdx];
       const auto& B = Blocks[BlockIdx];
       switch (B.TermOp) {
       case IR::IROps::OP_JUMP: {
         const auto* Jump = IR.GetOp<IR::IROp_Jump>(B.TermNode);
         if (const int32_t Target = BlockIndexByNode.Find(Jump->TargetBlock.ID().Value); Target >= 0) {
-          ForwardSuccs[BlockIdx].push_back(static_cast<uint32_t>(Target));
+          ForwardSuccData.push_back(static_cast<uint32_t>(Target));
         }
         break;
       }
       case IR::IROps::OP_CONDJUMP: {
         const auto* Jump = IR.GetOp<IR::IROp_CondJump>(B.TermNode);
         if (const int32_t Target = BlockIndexByNode.Find(Jump->TrueBlock.ID().Value); Target >= 0) {
-          ForwardSuccs[BlockIdx].push_back(static_cast<uint32_t>(Target));
+          ForwardSuccData.push_back(static_cast<uint32_t>(Target));
         }
         if (const int32_t Target = BlockIndexByNode.Find(Jump->FalseBlock.ID().Value); Target >= 0) {
-          ForwardSuccs[BlockIdx].push_back(static_cast<uint32_t>(Target));
+          ForwardSuccData.push_back(static_cast<uint32_t>(Target));
         }
         break;
       }
       case IR::IROps::OP_SYSCALL:
       case IR::IROps::OP_WASMSYSCALL: {
         if (B.TermSyscallNextBlock >= 0) {
-          ForwardSuccs[BlockIdx].push_back(static_cast<uint32_t>(B.TermSyscallNextBlock));
+          ForwardSuccData.push_back(static_cast<uint32_t>(B.TermSyscallNextBlock));
         }
         break;
       }
       case IR::IROps::OP_EXITFUNCTION: {
         const auto* Exit = IR.GetOp<IR::IROp_ExitFunction>(B.TermNode);
         if (InternalExitTarget[BlockIdx] >= 0) {
-          ForwardSuccs[BlockIdx].push_back(static_cast<uint32_t>(InternalExitTarget[BlockIdx]));
+          ForwardSuccData.push_back(static_cast<uint32_t>(InternalExitTarget[BlockIdx]));
         } else if (Exit->Hint == IR::BranchHint::Return) {
           for (const auto& Site : BlockReturnTargets[BlockIdx]) {
-            ForwardSuccs[BlockIdx].push_back(Site.BlockIndex);
+            ForwardSuccData.push_back(Site.BlockIndex);
           }
           if (!B.TermExitHasConstRIP && BlockReturnTargets[BlockIdx].empty() && EntryPointTargets.size() <= 8) {
             for (const auto& Target : EntryPointTargets) {
-              ForwardSuccs[BlockIdx].push_back(Target.BlockIndex);
+              ForwardSuccData.push_back(Target.BlockIndex);
             }
           }
         } else if (!B.TermExitHasConstRIP &&
                    (EntryPointTargets.size() <= 4 ||
                     (Exit->Hint == IR::BranchHint::None && EntryPointTargets.size() <= 64))) {
           for (const auto& Target : EntryPointTargets) {
-            ForwardSuccs[BlockIdx].push_back(Target.BlockIndex);
+            ForwardSuccData.push_back(Target.BlockIndex);
           }
         }
         break;
@@ -10761,12 +10760,16 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         break;
       }
     }
+    ForwardSuccOff[NumBlocks] = static_cast<uint32_t>(ForwardSuccData.size());
     bool Changed = true;
     while (Changed) {
       Changed = false;
-      for (uint32_t Bi = 0; Bi < Blocks.size(); ++Bi) {
+      for (uint32_t Bi = 0; Bi < NumBlocks; ++Bi) {
         const auto& Src = ReachDirtyRegisters[Bi];
-        for (const uint32_t Succ : ForwardSuccs[Bi]) {
+        const uint32_t S0 = ForwardSuccOff[Bi];
+        const uint32_t S1 = ForwardSuccOff[Bi + 1u];
+        for (uint32_t SI = S0; SI < S1; ++SI) {
+          const uint32_t Succ = ForwardSuccData[SI];
           auto& Dst = ReachDirtyRegisters[Succ];
           const uint32_t OldGPR = Dst.GPRMask;
           const uint16_t OldExtGPR = Dst.ExtGPRMask;

@@ -1025,7 +1025,7 @@ ColdIR2BExportResult ExportPreRAToCIR3Profiled(
     return Reject(Input.EntryRIP, "trap_flag_active");
   }
 
-  BlockEntry Blocks[kCir4MaxBlocks]{};
+  BlockEntry Blocks[kCir4MaxBlocks];
   size_t BlockCount = 0u;
   for (auto [BN, BH] : IR.GetBlocks()) {
     if (BlockCount >= kCir4MaxBlocks) {
@@ -1078,7 +1078,6 @@ ColdIR2BExportResult ExportPreRAToCIR3Profiled(
       uint32_t ScanInsns = 0u;
       uint16_t ScanIdx = 0u;
       bool ScanSawTerm = false;
-      if (!RecordSingleLive) EnsureCir4PreInit();
       for (auto [CN, IROp] : IR.GetCode(Blocks[b].Node)) {
         if (!IROp) return Reject(Input.EntryRIP, "null_ir_op");
         ++ScanIdx;
@@ -1155,6 +1154,7 @@ ColdIR2BExportResult ExportPreRAToCIR3Profiled(
               LUV = PreLive.LastUseValid;
               LUO = PreLive.LastUseOpIdx;
             } else {
+              EnsureCir4PreInit();
               FG = Cir4Pre.FirstGprWriteOpIdx[b];
               FV = Cir4Pre.FirstVecWriteOpIdx[b];
               LUO = Cir4Pre.LastUseOpIdx;
@@ -2498,20 +2498,23 @@ template<bool AllowMultiBlock>
       }
       GprWrittenBeforeMask |= static_cast<uint16_t>(1u << *GprIdx);
       InvalGprSignExt(*GprIdx);
-      if (const auto StValId = NodeIdOf(P->Value)) {
+      const auto StValId = NodeIdOf(P->Value);
+      if (StValId) {
         if (const SignExtInfo* Se = NodeSignExt.Find(*StValId); Se && Se->Width <= *W) {
           GprSignExt[*GprIdx] = *Se;
           GprSignExtMask |= static_cast<uint16_t>(1u << *GprIdx);
         }
       }
-      if (const auto C = TryResolveConst(IR, P->Value, Input.EntryRIP)) {
+      const std::optional<uint8_t> Src = (StValId && HasSlot(*StValId) && SsaToSlot[*StValId] <= kCir3MaxTempSlot)
+                                             ? std::optional<uint8_t>{SsaToSlot[*StValId]} : std::nullopt;
+      if (!Src) {
+        const auto C = TryResolveConst(IR, P->Value, Input.EntryRIP);
+        if (!C) return Reject(Input.EntryRIP, "undef_ssa_operand", "StoreContext");
         if (const char* E = Emit(Cir3Op::Const, *W, *GprIdx, 0u, 0u, kCir3FlagImmMode, C->Value & WidthMask(*W)); E) {
           return Reject(Input.EntryRIP, E, "StoreContext");
         }
         if (*GprIdx == kGuestRspSlot) InvalidateStackTracking();
       } else {
-        const auto Src = ResolveSsaSlot(P->Value);
-        if (!Src) return Reject(Input.EntryRIP, "undef_ssa_operand", "StoreContext");
         if (TryFuseGprStore(*GprIdx, *W, P->Value)) {
           break;
         }
@@ -8913,6 +8916,33 @@ template<bool AllowMultiBlock>
   uint32_t TotalRecs = 0u;
   uint32_t TotalGuestInsns = 0u;
   bool AnyVecUpwardUse = false;
+  // Precompute duplicate-free GuestEntryOffset mask and fast O(B) BlockGuestInsns lookup.
+  const bool HasBlkGuestInsns = !Input.BlockGuestInsns.empty();
+  uint32_t UniqueOffMask = 0u;
+  if (HasBlkGuestInsns) {
+    for (size_t a = 0u; a < BlockCount; ++a) {
+      if (!Blocks[a].GuestBlockBoundary) continue;
+      bool Unique = true;
+      for (size_t b = 0u; b < BlockCount; ++b) {
+        if (b != a && Blocks[b].GuestBlockBoundary &&
+            Blocks[b].GuestEntryOffset == Blocks[a].GuestEntryOffset) {
+          Unique = false; break;
+        }
+      }
+      if (Unique) UniqueOffMask |= (1u << a);
+    }
+  }
+  size_t BgHint = 0u;
+  const size_t BgSize = Input.BlockGuestInsns.size();
+  bool BgSortedUnique = false;
+  if (HasBlkGuestInsns) {
+    BgSortedUnique = true;
+    for (size_t k = 1u; k < BgSize; ++k) {
+      if (Input.BlockGuestInsns[k].first <= Input.BlockGuestInsns[k - 1u].first) {
+        BgSortedUnique = false; break;
+      }
+    }
+  }
   if (Prof) Prof->SetupResetNs += ProfNowNs(Prof) - TC4Setup0;
   for (size_t i = 0u; i < BlockCount; ++i) {
     LB[i].Records.Data = RecPool + RecPoolUsed;
@@ -8922,20 +8952,20 @@ template<bool AllowMultiBlock>
     if (!BR.Success) return BR;
     RecPoolUsed += LB[i].Records.Count;
     if (LB[i].HasVecUpwardUse) AnyVecUpwardUse = true;
-    if (!Input.BlockGuestInsns.empty() && Blocks[i].GuestBlockBoundary) {
+    if (HasBlkGuestInsns && (UniqueOffMask & (1u << i)) != 0u) {
       const uint64_t BlkPC = Input.EntryRIP + static_cast<uint64_t>(Blocks[i].GuestEntryOffset);
-      uint32_t DupCount = 0u;
-      for (size_t j = 0u; j < BlockCount; ++j) {
-        if (Blocks[j].GuestBlockBoundary && Blocks[j].GuestEntryOffset == Blocks[i].GuestEntryOffset) ++DupCount;
-      }
-      if (DupCount == 1u) {
-        uint32_t MatchCount = 0u;
-        uint32_t ExactInsns = 0u;
-        for (const auto& [PC, N] : Input.BlockGuestInsns) {
-          if (PC == BlkPC) { ++MatchCount; ExactInsns = N; }
+      uint32_t ExactInsns = 0u;
+      uint32_t MatchCount = 0u;
+      if (BgSortedUnique && BgHint < BgSize && Input.BlockGuestInsns[BgHint].first == BlkPC) {
+        ExactInsns = Input.BlockGuestInsns[BgHint].second;
+        MatchCount = 1u;
+        ++BgHint;
+      } else {
+        for (size_t k = 0u; k < BgSize; ++k) {
+          if (Input.BlockGuestInsns[k].first == BlkPC) { ++MatchCount; ExactInsns = Input.BlockGuestInsns[k].second; BgHint = k + 1u; }
         }
-        if (MatchCount == 1u && ExactInsns > 0u) LB[i].GuestInsns = ExactInsns;
       }
+      if (MatchCount == 1u && ExactInsns > 0u) LB[i].GuestInsns = ExactInsns;
     }
     if (LB[i].GuestInsns > kCir3MaxGuestInsns ||
         (!LB[i].Records.empty() && LB[i].GuestInsns == 0u)) {
