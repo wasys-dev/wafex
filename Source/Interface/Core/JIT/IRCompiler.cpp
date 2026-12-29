@@ -5488,20 +5488,44 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
           Require(Function.BrIfUnlikely(0), "Wasm64 could not branch on null TailCache pointer on const cap miss");
         }
         // Constant-RIP 2-way TailCache probe: skip Compat32Tag and runtime hash math.
-        const uint32_t SetByteOff = static_cast<uint32_t>(
-          Entries + WasmTailCache::Index(*ConstNewRIP) * sizeof(WasmTailCacheEntry) * WasmTailCacheWays);
+        // Under PcRel template capture, the hash bucket offset depends on the
+        // absolute RIP, so compute the set byte offset at runtime from an
+        // explicit I64ConstPcRel slot instead of baking SetByteOff as an immediate.
         const uint32_t SlotOut = MicBase.has_value() ? SlotTmpLocal : WasmScratchLocal1;
         const bool ProbePtrI32 = SystemImports->UseMem32Table32;
-        if (ProbePtrI32) {
+        const bool DynPcRelProbe = Function.IsPcRelActive();
+        uint32_t SetByteOff = 0u;
+        uint32_t BaseLocal = ProbePtrI32 ? WasmMemFastPtr32Local : WasmScratchLocal0;
+        std::optional<uint64_t> ProbeConstKey = *ConstNewRIP;
+        if (DynPcRelProbe) {
+          Function.I64ConstPcRel(*ConstNewRIP, GuestEntry);
+          Function.LocalSet(WasmScratchLocal1);
+          EmitTailCacheSetByteOffset(Function, WasmScratchLocal1);
           Function.LocalGet(WasmScratchLocal0);
-          Function.I32WrapI64();
-          Function.LocalSet(WasmMemFastPtr32Local);
+          Function.I64Add();
+          if (ProbePtrI32) {
+            Function.I32WrapI64();
+            Function.LocalSet(WasmMemFastPtr32Local);
+          } else {
+            Function.LocalSet(WasmScratchLocal2);
+            BaseLocal = WasmScratchLocal2;
+          }
+          SetByteOff = Entries;
+          ProbeConstKey = std::nullopt;
+        } else {
+          SetByteOff = static_cast<uint32_t>(
+            Entries + WasmTailCache::Index(*ConstNewRIP) * sizeof(WasmTailCacheEntry) * WasmTailCacheWays);
+          if (ProbePtrI32) {
+            Function.LocalGet(WasmScratchLocal0);
+            Function.I32WrapI64();
+            Function.LocalSet(WasmMemFastPtr32Local);
+          }
         }
         const std::optional<uint32_t> ProbeEpLocal =
           MicBase.has_value() ? std::optional<uint32_t>{ProbePtrI32 ? WasmNZCVLocal : CurEpLocal} : std::nullopt;
         EmitTailCacheTwoWayProbe(
-          Function, WasmStateParameter, ProbePtrI32 ? WasmMemFastPtr32Local : WasmScratchLocal0, WasmScratchLocal1, SlotOut,
-          SetByteOff, *ConstNewRIP, [&]() {
+          Function, WasmStateParameter, BaseLocal, WasmScratchLocal1, SlotOut,
+          SetByteOff, ProbeConstKey, [&]() {
             if (ProbePtrI32) {
               Function.LocalGet(SlotOut);
               Function.I32WrapI64();
