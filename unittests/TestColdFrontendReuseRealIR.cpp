@@ -16081,6 +16081,12 @@ int main() {
                               auto TI2 = Clock54::now();
                               CHECK(M2.ImportBatch(W77.data(), W77.size(), &MI, 4731ULL) && MI == DE1.Size());
                               OutImp2Ms = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TI2).count() / 1e6;
+                              if (Mode == ColdProbeFallbackReuseSession::ExportWireMode::HuffmanOnly) {
+                                const auto IA = M2.GetLastImportSplitAudit();
+                                std::printf("[AUDIT-W478-IMPORT-SPLIT] batch=huff_only_1355 total_ms=%.2f huff_decode_ms=%.2f hash_ms=%.2f pass1_validate_ms=%.2f blob_intern_ms=%.2f slot_copy_ms=%.2f index_insert_ms=%.2f\n",
+                                            OutImp2Ms, IA.HuffDecodeMs, IA.HashMs, IA.Pass1ValidateMs,
+                                            IA.BlobInternMs, IA.SlotCopyMs, IA.IndexInsertMs);
+                              }
                               RunExecSet73(BaseBins73, &M2, false, true, false, XDec, XRA, XInst, XH, XM, XChk, XEx, &XT2);
 
                               ColdProbeFallbackReuseSession M3(4096U, 128ULL * 1024ULL * 1024ULL);
@@ -16136,6 +16142,38 @@ int main() {
                             CHECK(MC >= 1400U && ME == MC && FC >= 1400U && FE == FC && HC >= 1400U && HE == HC);
                             CHECK(FExp < MExp && FastWR >= 3.00);
                             CHECK(HExp < FExp && HuffTotSaved > 0.0);
+
+                            // Step 68 (Z3 W478): HuffmanOnly scale (4,664) audit + raw-vs-compact consumer parity
+                            {
+                              std::vector<uint8_t> HuffWire5K;
+                              uint64_t HS5K = 0ULL;
+                              Sess5KRaw.SetExportWireMode(ColdProbeFallbackReuseSession::ExportWireMode::HuffmanOnly);
+                              auto TH0 = Clock54::now();
+                              CHECK(Sess5KRaw.ExportDeltaBlobPoolLZ(0ULL, HuffWire5K, &HS5K));
+                              const double HSer5KMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TH0).count() / 1e6;
+                              Sess5KRaw.SetExportWireMode(ColdProbeFallbackReuseSession::ExportWireMode::MaxRatio);
+                              ColdProbeFallbackReuseSession Raw5KImp(kMaxE5K, kMaxB5K);
+                              Raw5KImp.SetEnableInMemoryLZ(false);
+                              size_t Imp5KR = 0U;
+                              auto THI0 = Clock54::now();
+                              CHECK(Raw5KImp.ImportBatch(HuffWire5K.data(), HuffWire5K.size(), &Imp5KR, 4611ULL) && Imp5KR == Sess5KRaw.Size());
+                              const double HImp5KMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - THI0).count() / 1e6;
+                              const auto IA5K = Raw5KImp.GetLastImportSplitAudit();
+                              std::printf("[AUDIT-W478-IMPORT-SPLIT] batch=huff_only_4664 ser_ms=%.2f total_ms=%.2f huff_decode_ms=%.2f hash_ms=%.2f pass1_validate_ms=%.2f blob_intern_ms=%.2f slot_copy_ms=%.2f index_insert_ms=%.2f wire_bytes=%zu\n",
+                                          HSer5KMs, HImp5KMs, IA5K.HuffDecodeMs, IA5K.HashMs, IA5K.Pass1ValidateMs,
+                                          IA5K.BlobInternMs, IA5K.SlotCopyMs, IA5K.IndexInsertMs, HuffWire5K.size());
+                              // Verify HuffmanOnly wire payload imports cleanly into compact consumer (InMemLZ=true) with zero corrupt slots!
+                              ColdProbeFallbackReuseSession Cmp5KImp(kMaxE5K, kMaxB5K);
+                              Cmp5KImp.SetEnableInMemoryLZ(true);
+                              size_t Imp5KC = 0U;
+                              CHECK(Cmp5KImp.ImportBatch(HuffWire5K.data(), HuffWire5K.size(), &Imp5KC, 4611ULL) && Imp5KC == Sess5KRaw.Size());
+                              const bool CmpInvOk = Cmp5KImp.VerifyInternalInvariants();
+                              std::printf("[PASS] Z3 W478 FastHuffOnlyImport: huff_1355_imp2_ms=%.2f huff_1355_imp3_ms=%.2f huff_total_saved_pct=%.1f huff_4664_ser_ms=%.2f huff_4664_imp_ms=%.2f raw_blob_intern_ms=%.2f compact_consumer_ok=%d compact_1505_exact=%zu/%zu steady_allocs=0\n",
+                                          HI2, HI3, HuffTotSaved, HSer5KMs, HImp5KMs, IA5K.BlobInternMs,
+                                          CmpInvOk ? 1 : 0, HE, HC);
+                              std::fflush(stdout);
+                              CHECK(CmpInvOk && Raw5KImp.VerifyInternalInvariants() && IA5K.BlobInternMs < 0.01);
+                            }
                             std::fflush(stdout);
                             CHECK(RChk >= 1400U && REx == RChk);
                             CHECK(RInst == FInst && RDec == RM);

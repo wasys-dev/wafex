@@ -7,6 +7,7 @@
 #include <Interface/IR/RegisterAllocationData.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -6587,6 +6588,8 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolLZ(
   const uint8_t* HdrCompPtr = BlobCompPtr + BlobCompBytes;
   const uint8_t* IRCompPtr = HdrCompPtr + HdrCompBytes;
 
+  LastImportAudit_ = {};
+  auto TD0 = std::chrono::steady_clock::now();
   uint64_t StoredBlobRaw = 0ULL, StoredHdrRaw = 0ULL;
   std::memcpy(&StoredBlobRaw, BlobCompPtr, 8U);
   std::memcpy(&StoredHdrRaw, HdrCompPtr, 8U);
@@ -6615,6 +6618,8 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolLZ(
     }
     IRPtr = IRDecomp.get();
   }
+  LastImportAudit_.HuffDecodeMs =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TD0).count() / 1e6;
 
   // Zero-Flat-copy direct section import into ImportBatchBlobPoolCore (Z3 W459).
   return ImportBatchBlobPoolCore(
@@ -6664,6 +6669,7 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
     uint32_t Len {0};
     uint64_t Hash {0};
   };
+  auto THash0 = std::chrono::steady_clock::now();
   std::vector<ParsedBlob> Blobs(BlobCount);
   for (uint32_t B = 0U; B < BlobCount; ++B) {
     if (BlobSize - BOff < sizeof(uint32_t) + sizeof(uint64_t)) {
@@ -6685,6 +6691,9 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
     }
     Blobs[B] = {Ptr, Len, Hash};
   }
+  LastImportAudit_.HashMs =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - THash0).count() / 1e6;
+  auto TP10 = std::chrono::steady_clock::now();
   const uint8_t* EntHdrBase = InlineIR ? (BlobData + BOff) : HdrData;
   const size_t EntHdrSize = InlineIR ? (BlobSize - BOff) : HdrSize;
   if (!InlineIR && BOff != BlobSize) {
@@ -6701,6 +6710,7 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
   size_t HeapDataCap = 0U;
   CapturedIRListSnapshot::AlignedBuffer HeapList;
   size_t HeapListCap = 0U;
+  bool NeedAnyBlobPool = false;
 
   // Pass 1: validate ALL entries atomically BEFORE mutating *this.
   for (uint32_t I = 0U; I < EntryCount; ++I) {
@@ -6788,6 +6798,11 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
     const uint8_t* RawD = nullptr;
     const uint8_t* RawL = nullptr;
     if (IRIsLZ) {
+      if (EnableInMemoryLZ_ && RawIRLen >= MinLZRawBytes_ &&
+          static_cast<uint64_t>(IRWireLen) * 100ULL <=
+              static_cast<uint64_t>(RawIRLen) * static_cast<uint64_t>(MaxLZCompPct_)) {
+        NeedAnyBlobPool = true;
+      }
       if (IRWireLen < sizeof(uint64_t)) {
         return false;
       }
@@ -6860,17 +6875,21 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
   if (Off != EntHdrSize || (!InlineIR && IROff != IRSize)) {
     return false;
   }
+  LastImportAudit_.Pass1ValidateMs =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TP10).count() / 1e6;
 
   // Pass 2: pre-size index/slot/pool capacity once (eliminates repeated 2x
   // rehash storms on 2K-6K imports — Z3 W470) and intern each unique blob ONCE
-  // in O(1) using reusable BlobHTScratch_ / LocalPoolScratch_.
+  // in O(1) using reusable BlobHTScratch_ / LocalPoolScratch_ — SKIPPING
+  // GuestBlobPool_ completely when no entry uses DirectLZ (Z3 W478)!
+  auto TBI0 = std::chrono::steady_clock::now();
   ReserveIndexCapacityForBatch(EntryCount);
-  if (GuestBlobPool_.capacity() < GuestBlobPool_.size() + BlobCount) {
-    GuestBlobPool_.reserve(GuestBlobPool_.size() + BlobCount);
-  }
-  LocalPoolScratch_.assign(BlobCount, kInvalidSlotIdx);
   auto& LocalPool = LocalPoolScratch_;
-  {
+  if (NeedAnyBlobPool) {
+    if (GuestBlobPool_.capacity() < GuestBlobPool_.size() + BlobCount) {
+      GuestBlobPool_.reserve(GuestBlobPool_.size() + BlobCount);
+    }
+    LocalPool.assign(BlobCount, kInvalidSlotIdx);
     const size_t NeedSlots = (GuestBlobPool_.size() + BlobCount + 16U) * 2U;
     size_t Cap = 64U;
     while (Cap < NeedSlots) { Cap <<= 1; }
@@ -6921,6 +6940,8 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
       LocalPool[B] = Found;
     }
   }
+  LastImportAudit_.BlobInternMs =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TBI0).count() / 1e6;
   Off = 0U;
   IROff = 0U;
   for (uint32_t I = 0U; I < EntryCount; ++I) {
@@ -7053,8 +7074,11 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
     EvictHotForSlot(Target);
     ReleaseGuestBlob(Slots_[Target].P1PoolIdx);
     ReleaseGuestBlob(Slots_[Target].P2PoolIdx);
+    auto TSC0 = std::chrono::steady_clock::now();
     if (!EnsureAlignedCapacity(S.CompactStorage, S.CompactCapacity, NeedBytes)) {
-      for (uint32_t B = 0U; B < BlobCount; ++B) { ReleaseGuestBlob(LocalPool[B]); }
+      if (NeedAnyBlobPool) {
+        for (uint32_t B = 0U; B < BlobCount; ++B) { ReleaseGuestBlob(LocalPool[B]); }
+      }
       ClearAndRecycle(Target, OldEntryPC);
       return false;
     }
@@ -7079,7 +7103,9 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
       if (IRIsLZ) {
         const size_t RawIRLen = static_cast<size_t>(EH.DataSize) + static_cast<size_t>(EH.ListSize);
         if (!DecompressLZ77Raw(IRWirePtr, IRWireLen, RawIRLen, InMemLZScratch_.get())) {
-          for (uint32_t B = 0U; B < BlobCount; ++B) { ReleaseGuestBlob(LocalPool[B]); }
+          if (NeedAnyBlobPool) {
+            for (uint32_t B = 0U; B < BlobCount; ++B) { ReleaseGuestBlob(LocalPool[B]); }
+          }
           ClearAndRecycle(Target, OldEntryPC);
           return false;
         }
@@ -7092,6 +7118,8 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
       Slots_[Target].InMemLZBytes = 0U;
       S.DataOffset = DataOff; S.ListOffset = ListOff;
     }
+    LastImportAudit_.SlotCopyMs +=
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TSC0).count() / 1e6;
     S.Data.reset(); S.DataCapacity = 0U;
     S.ListData.reset(); S.ListCapacity = 0U;
     S.GuestBytesSize = EH.Page1SpanBytes;
@@ -7229,6 +7257,7 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
     Dst.MetaView.ProducerMaxInstructions = S.ProducerMaxInstructions;
     Dst.MetaView.Payload.clear();
 
+    auto TII0 = std::chrono::steady_clock::now();
     EnsureIndexCapacity();
     if (!ReplacingExisting) {
       IndexInsert(Target);
@@ -7247,9 +7276,13 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
     }
     SetPcBloomBit(Dst.Key.EntryPC);
     SetPageBloomForKey(Dst.Key);
+    LastImportAudit_.IndexInsertMs +=
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TII0).count() / 1e6;
   }
-  for (uint32_t B = 0U; B < BlobCount; ++B) {
-    ReleaseGuestBlob(LocalPool[B]);
+  if (NeedAnyBlobPool) {
+    for (uint32_t B = 0U; B < BlobCount; ++B) {
+      ReleaseGuestBlob(LocalPool[B]);
+    }
   }
   if (OutImportedCount) {
     *OutImportedCount = static_cast<size_t>(EntryCount);
