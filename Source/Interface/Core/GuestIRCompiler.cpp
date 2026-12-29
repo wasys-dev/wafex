@@ -968,8 +968,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   Result.Arch = Arch;
   Result.EntryPC = EntryPC;
 
-  const bool ExternalMMMTrackEnabled =
-      memory_snapshot() && ExternalMMMTrackEnabledForCodegen();
+  const bool ExternalMMMTrackEnabled = ExternalMMMTrackEnabledForCodegen();
   if (ExternalMMMTrackEnabled) {
     // Stage 1 publishes single-instruction guarded blocks only. Direct/tail
     // links and multiblock emission remain gated until later race tests pass.
@@ -1552,8 +1551,7 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegions(
     return Result;
   }
 
-  const bool ExternalMMMTrackEnabled =
-      memory_snapshot() && ExternalMMMTrackEnabledForCodegen();
+  const bool ExternalMMMTrackEnabled = ExternalMMMTrackEnabledForCodegen();
   if (ExternalMMMTrackEnabled) {
     EnableTailChaining = false;
     EnableDirectModuleCalls = false;
