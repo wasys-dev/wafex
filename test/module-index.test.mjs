@@ -2,6 +2,39 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createBoundedModuleReuse} from '../runtime/bounded-module-reuse.mjs';
+import {createBlockReuse} from '../runtime/block-reuse.mjs';
+
+test('bound prepares share only an immutable hit ticket, never the checkout', () => {
+  const bytes = Uint8Array.of(0,97,115,109,1,0,0,0);
+  const memory = new WebAssembly.Memory({initial:1, maximum:2});
+  let validated = 0;
+  const host = createBlockReuse({
+    memory, allowInstanceReuse:true,
+    validate() { ++validated; },
+    instantiate:module => new WebAssembly.Instance(module),
+  });
+  const first = host.prepare(bytes);
+  host.publish(first);
+  host.release(first);
+  const left = host.prepare(bytes);
+  memory.grow(1);
+  const right = host.prepare(bytes);
+  assert.equal(validated, 3);
+  assert.equal(left.instance, first.instance);
+  assert.notEqual(left.instance, right.instance);
+  assert.equal(left.ticket, right.ticket);
+  assert.ok(Object.isFrozen(left.ticket));
+  assert.equal(left.ticket.bytes, null);
+  host.publish(left);
+  assert.equal(right.ticket.module, first.compiled);
+  host.publish(right);
+  host.release(left);
+  host.release(right);
+  host.clear();
+  const next = host.prepare(bytes);
+  assert.notEqual(next.compiled, first.compiled);
+  host.clear();
+});
 
 // Distinct two-word fixtures with identical bucket keys. Always compare the
 // full snapshot, including when a duplicate is published after another miss.

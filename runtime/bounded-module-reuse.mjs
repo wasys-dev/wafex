@@ -72,6 +72,7 @@ export function createBoundedModuleReuse({
   maxEntries = HARD_MAX_ENTRIES,
   maxBytes = HARD_MAX_BYTES,
   maxSingleBytes = HARD_MAX_SINGLE_BYTES,
+  reuseHitTicket = false,
 } = {}) {
   maxEntries = positiveLimit(maxEntries, 'maxEntries', HARD_MAX_ENTRIES);
   maxBytes = positiveLimit(maxBytes, 'maxBytes', HARD_MAX_BYTES);
@@ -223,6 +224,12 @@ export function createBoundedModuleReuse({
       ++stats.hits;
       recordGroupHit(entry);
       touch(entry);
+      // Bound hosts discard the ticket at publication. The immutable hit
+      // contains no input view, instance or slot metadata and can be shared
+      // across concurrent prepares. Miss snapshots remain caller-owned.
+      if (reuseHitTicket) return entry.hitTicket ??= Object.freeze({
+        module:entry.module, cacheable:false, bytes:null,
+      });
       return {module: entry.module, cacheable: false, bytes: null};
     }
     ++stats.misses;
@@ -281,7 +288,7 @@ export function createBoundedModuleReuse({
       if (!evictOldest()) return false;
     // Eviction may have changed this bucket, including its head.
     const entry = {hash, bytes, module, chain: buckets[i], prior: null, prev: null, next: null,
-      words: byteWords, secondaryHash: null, group: null};
+      words: byteWords, secondaryHash: null, group: null, hitTicket:null};
     for (let peer = buckets[i]; peer; peer = peer.chain) {
       if (peer.hash === hash) {
         if (peer.group) {

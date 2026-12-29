@@ -7,7 +7,7 @@ import {createBoundedInstanceReuse} from './instance-reuse.mjs';
 export function createBlockReuse({memory, table, runtime, general, tailChaining,
   boundInstantiator, instantiate, validate, allowInstanceReuse = false,
   maxIdleInstances = 256, resetMIC = false}) {
-  const modules = createBoundedModuleReuse();
+  const modules = createBoundedModuleReuse({reuseHitTicket:true});
   const instances = allowInstanceReuse ? createBoundedInstanceReuse({
     maxEntries: maxIdleInstances,
     boundTailTable: resetMIC === true && tailChaining && table instanceof WebAssembly.Table &&
@@ -15,6 +15,11 @@ export function createBlockReuse({memory, table, runtime, general, tailChaining,
     resetMIC: resetMIC === true && general && boundInstantiator &&
       memory instanceof WebAssembly.Memory,
   }) : null;
+  // A bound WebAssembly.Memory can grow and replace its buffer, but cannot
+  // switch between shared and private storage. Do not retain the buffer.
+  const shared = instances && memory instanceof WebAssembly.Memory
+    ? typeof SharedArrayBuffer !== 'undefined' && memory.buffer instanceof SharedArrayBuffer
+    : undefined;
   return {
     prepare(bytes) {
       const ticket = modules.lookup(bytes);
@@ -22,7 +27,7 @@ export function createBlockReuse({memory, table, runtime, general, tailChaining,
       validate(compiled);
       const instance = instances
         ? instances.acquire(compiled, ticket.bytes ?? bytes,
-          typeof SharedArrayBuffer !== 'undefined' && memory.buffer instanceof SharedArrayBuffer,
+          shared ?? (typeof SharedArrayBuffer !== 'undefined' && memory.buffer instanceof SharedArrayBuffer),
           instantiate, Boolean(ticket.bytes))
         : instantiate(compiled);
       return {compiled, instance, ticket};
