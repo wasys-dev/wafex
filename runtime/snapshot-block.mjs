@@ -81,11 +81,11 @@ function getCachedFastMemHelpers(memory, mem32Table32, fallbackImports) {
 }
 
 // Only the installer that validated the compiler's binding section supplies
-// an unsigned entry PC. Wasm requires an immutable i64 import for a BigInt.
+// a validated user entry PC. A typed import rejects mismatched globals.
 function entryValue(pc) {
-  if (typeof pc !== 'bigint' || BigInt.asUintN(64, pc) !== pc)
+  if (typeof pc !== 'bigint' || pc <= 0n || pc >= (1n << 47n))
     throw new TypeError('invalid snapshot entry PC');
-  return pc;
+  return new WebAssembly.Global({value:'i64', mutable:false}, pc);
 }
 
 function memoryImports(compiled, {general = false, tailChaining = false, hoistFastMem = false, entryPC} = {}) {
@@ -139,7 +139,7 @@ export function createMemoryBlockInstantiator(memory, runtime, {general = false,
   // accepts trusted compiler modules. Do not carry an address to a later
   // install if linking fails or a nested install occurs.
   let bound;
-  return (compiled, entryPC) => {
+  const instantiate = (compiled, entryPC) => {
     if (entryPC === undefined) return new WebAssembly.Instance(compiled, importObject);
     bound ??= { env: { ...env, wafex_entry_pc: undefined } };
     const previous = bound.env.wafex_entry_pc;
@@ -147,6 +147,8 @@ export function createMemoryBlockInstantiator(memory, runtime, {general = false,
     try { return new WebAssembly.Instance(compiled, bound); }
     finally { bound.env.wafex_entry_pc = previous; }
   };
+  Object.defineProperty(instantiate, 'supportsEntryPc', {value:true});
+  return instantiate;
 }
 
 // Bind only the requested functions. In particular, v128 never crosses
