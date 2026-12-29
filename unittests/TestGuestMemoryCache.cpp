@@ -471,6 +471,18 @@ int main() {
            GuestMemSrc.find("MarkGuestDirtyRange") != std::string::npos);
     assert(GuestMemSrc.find("CurDst, ChunkBytes") != std::string::npos);
     assert(GuestMemSrc.find("OverlapForward") != std::string::npos);
+    assert(GuestMemSrc.find("const bool IsCompat32 = (Frame->State.cs_idx & 0xfffcU) == 0x20U;") != std::string::npos);
+    assert(GuestMemSrc.find("if (__builtin_expect(DstWraps32, 0))") != std::string::npos);
+    assert(GuestMemSrc.find("if (__builtin_expect(DstWraps32 || SrcWraps32, 0))") != std::string::npos);
+    assert(GuestMemSrc.find("CurDst = static_cast<uint32_t>(Backward ? (CurDst - ElemWidth) : (CurDst + ElemWidth));") !=
+           std::string::npos);
+
+    const std::string ExtGuestMemSrc = ReadFileStr(Root + "Source/Interface/Core/Runtime/ExternalGuestMemory.cpp");
+    assert(ExtGuestMemSrc.find("const bool IsCompat32 = (F->State.cs_idx & 0xfffcU) == 0x20U;") != std::string::npos);
+    assert(ExtGuestMemSrc.find("if (__builtin_expect(DstWraps32, 0))") != std::string::npos);
+    assert(ExtGuestMemSrc.find("if (__builtin_expect(DstWraps32 || SrcWraps32, 0))") != std::string::npos);
+    assert(ExtGuestMemSrc.find("CurDst = static_cast<uint32_t>(Backward ? (CurDst - ElemWidth) : (CurDst + ElemWidth));") !=
+           std::string::npos);
 
     const std::string AddressSpaceSrc = ReadFileStr(Root + "Source/Interface/Core/Runtime/GuestAddressSpace.cpp");
     assert(AddressSpaceSrc.find("WasmGuestMemorySeqWriteScope") != std::string::npos);
