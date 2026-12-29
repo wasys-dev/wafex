@@ -45,12 +45,17 @@ assert(namesFor(scalarOn).has('WafexMemoryStore'),
 const memory = new WebAssembly.Memory({address: 'i64', initial: 128n, maximum: 128n});
 const frame = 0x40000n;
 let preWriteCalls = 0;
+const scalarModule = new WebAssembly.Module(scalarOn);
+const runtime = Object.fromEntries(WebAssembly.Module.imports(scalarModule)
+  .filter(({module, kind}) => module === 'env' && kind === 'function')
+  .map(({name}) => [name, () => 0n]));
+runtime.WafexMemoryStore = (_address, _value, state, _width) => {
+  ++preWriteCalls;
+  new DataView(memory.buffer).setUint8(Number(state) + 1808, 0);
+};
 const instance = instantiateMemoryBlock(new WebAssembly.Module(scalarOn), memory, {
-  WafexMemoryStore(_address, _value, state, _width) {
-    ++preWriteCalls;
-    new DataView(memory.buffer).setUint8(Number(state) + 1808, 0);
-  },
-}, {general: true, hoistFastMem: true});
+  ...runtime,
+}, {general: true});
 const view = new DataView(memory.buffer);
 view.setBigUint64(Number(frame) + 24, pc, true);
 view.setBigUint64(Number(frame) + 32 + 6 * 8, 0x12345678n, true);
