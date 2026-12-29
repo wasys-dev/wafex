@@ -583,12 +583,16 @@ namespace Wasm64 {
     WasmPrivateGlobalMICTracker* PrivateGlobalMIC = nullptr;
     std::optional<uint64_t> LastConstantRIP {};
     std::optional<uint64_t> LastConstantArm64SyscallNr {};
-    std::array<std::optional<uint64_t>, Wasm64AllocatedGPRCount> KnownGPRConstants {};
-    std::array<std::optional<uint64_t>, Wasm64FixedGPRCount> KnownFixedGPRConstants {};
+    std::array<uint64_t, Wasm64AllocatedGPRCount> KnownGPRConstants {};
+    std::array<uint64_t, Wasm64FixedGPRCount> KnownFixedGPRConstants {};
+    uint32_t KnownGPRConstMask = 0;
+    uint32_t KnownFixedGPRConstMask = 0;
     WasmReadOnlyMemoryReader ReadOnlyMemory {};
     fextl::vector<uint64_t>* ExtraCodePages = nullptr;
-    std::array<std::optional<uint64_t>, Wasm64AllocatedGPRCount> KnownReadOnlyBasePage {};
-    std::array<std::optional<uint64_t>, Wasm64FixedGPRCount> KnownFixedReadOnlyBasePage {};
+    std::array<uint64_t, Wasm64AllocatedGPRCount> KnownReadOnlyBasePage {};
+    std::array<uint64_t, Wasm64FixedGPRCount> KnownFixedReadOnlyBasePage {};
+    uint32_t KnownROBasePageMask = 0;
+    uint32_t KnownFixedROBasePageMask = 0;
     // H2-w362: BB-local zero-extended i32 GPR tracking (strictly cleared on any
     // clobber, merge, call, thunk, MRU cold-tail, or overlapping StoreContext).
     uint32_t KnownZeroExt32GPRMask = 0;
