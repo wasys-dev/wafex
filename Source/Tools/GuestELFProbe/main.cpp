@@ -26,6 +26,17 @@
 
 namespace {
 
+// Z3 W497: opt-in ASLR-style PIE load bias (WAFEX_GUEST_ELF_LOAD_BIAS, page
+// aligned, [64 KiB, 64 MiB)). Unset/invalid keeps the historical 0x01000000.
+uint64_t PieLoadBias() {
+  const char* B = std::getenv("WAFEX_GUEST_ELF_LOAD_BIAS");
+  if (B && *B) {
+    const uint64_t V = std::strtoull(B, nullptr, 0);
+    if (V >= 0x10000ULL && V < 0x4000000ULL && (V & 0xfffULL) == 0ULL) return V;
+  }
+  return 0x01000000ULL;
+}
+
 struct Segment {
   uint64_t VAddr {0};
   uint64_t MemSz {0};
@@ -124,7 +135,7 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
       return false;
     }
     Out.Is64Bit = true;
-    Out.LoadBias = (Ehdr.e_type == ET_DYN) ? 0x01000000ULL : 0ULL;
+    Out.LoadBias = (Ehdr.e_type == ET_DYN) ? PieLoadBias() : 0ULL;
     Out.Entry = Ehdr.e_entry + Out.LoadBias;
     Out.PhentSize = Ehdr.e_phentsize;
     Out.Phnum = Ehdr.e_phnum;
@@ -221,7 +232,7 @@ bool LoadELFFile(const std::string& Path, LoadedELF& Out, std::string& Err) {
       return false;
     }
     Out.Is64Bit = false;
-    Out.LoadBias = (Ehdr.e_type == ET_DYN) ? 0x01000000ULL : 0ULL;
+    Out.LoadBias = (Ehdr.e_type == ET_DYN) ? PieLoadBias() : 0ULL;
     Out.Entry = static_cast<uint64_t>(Ehdr.e_entry) + Out.LoadBias;
 
     for (uint16_t i = 0; i < Ehdr.e_phnum; ++i) {

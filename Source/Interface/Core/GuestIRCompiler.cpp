@@ -49,6 +49,19 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 #include <utility>
 #include <vector>
 
+#if !defined(WAFEX_SNAPSHOT_COMPILER) && !defined(ARCHITECTURE_wasm64)
+// Z3 W497: opt-in (default OFF) cross-process frontend reuse hook. Native
+// WafexGuestIR builds only; snapshot/wasm64 compilers are untouched.
+#define WAFEX_FRONTEND_REUSE_HOOK 1
+#include "Interface/Core/ColdFrontendReuseIRSnapshot.h"
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <string>
+#include <unistd.h>
+#endif
+
 #if !defined(ARCHITECTURE_wasm64)
 namespace FEX {
 void ApplyWasmHostFeatures(FEXCore::HostFeatures& HostFeatures);
@@ -426,6 +439,190 @@ struct GuestIRCompiler::Impl {
   FEXCore::Core::CPUState::gdt_segment GDT[32] {};
   bool X86GdtInitialized {false};
 
+#if defined(WAFEX_FRONTEND_REUSE_HOOK)
+  // Z3 W497: opt-in cross-process frontend reuse, enabled ONLY when
+  // WAFEX_FRONTEND_REUSE_DIR is set (one getenv per compiler, zero work when
+  // unset). For eligible x86-64 regions it skips FEX decode + IR passes + RA
+  // when the exact guest bytes, compile options and build/epoch provenance
+  // match an entry recorded by an earlier process, rebinding PCs to this
+  // process's load base. Wasm emission always runs locally against the live
+  // imports; no host pointers, grants or instance state are persisted.
+  struct FrontendReuseState {
+    bool Initialized {false};
+    bool Enabled {false};
+    bool Write {false};
+    bool Verify {false};
+    bool QueryArmed {false};
+    bool TailChaining {false};
+    bool Hoist {false};
+    bool Elide {false};
+    bool InlineTLB {false};
+    bool Mem32 {false};
+    uint64_t MemoryPages {0};
+    uint64_t EpochKey {0};
+    std::string WirePath;
+    std::string StatsPath;
+    std::unique_ptr<ColdProbeFallbackReuseSession> Session;
+    CapturedIRListSnapshot Scratch;
+    uint64_t Lookups {0}, Hits {0}, Misses {0}, Skipped {0}, Decodes {0};
+    uint64_t Recorded {0}, RecordRejects {0}, Imported {0}, ImportFailed {0};
+    uint64_t VerifyExact {0}, VerifyMismatch {0};
+    double ImportMs {0.0}, LookupMs {0.0}, FrontendMs {0.0}, ExportMs {0.0};
+    size_t WireBytes {0};
+  } Reuse;
+  static constexpr uint64_t kReuseSessionId = 0x5A33F00DULL;
+
+  static double ReuseMsSince(std::chrono::steady_clock::time_point T0) {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - T0).count() / 1e6;
+  }
+
+  void InitFrontendReuse() {
+    if (Reuse.Initialized) return;
+    Reuse.Initialized = true;
+    const char* Dir = std::getenv("WAFEX_FRONTEND_REUSE_DIR");
+    if (!Dir || !*Dir) return;
+    Reuse.WirePath = std::string(Dir) + "/frontend-reuse.wire";
+    const char* W = std::getenv("WAFEX_FRONTEND_REUSE_WRITE");
+    Reuse.Write = W && W[0] == '1';
+    const char* V = std::getenv("WAFEX_FRONTEND_REUSE_VERIFY");
+    Reuse.Verify = V && V[0] == '1';
+    uint64_t Epoch = 1ULL;
+    if (const char* E = std::getenv("WAFEX_FRONTEND_REUSE_EPOCH"); E && *E) Epoch = std::strtoull(E, nullptr, 0);
+    size_t Cap = 4096U;
+    if (const char* C = std::getenv("WAFEX_FRONTEND_REUSE_CAP"); C && *C) {
+      Cap = static_cast<size_t>(std::strtoull(C, nullptr, 0));
+      if (Cap == 0U) Cap = 4096U;
+    }
+    if (const char* S = std::getenv("WAFEX_FRONTEND_REUSE_STATS"); S && *S) Reuse.StatsPath = S;
+    // Provenance: bind entries to this exact build and the opt-in epoch. Any
+    // other build or epoch fails the CodePageEpoch match and simply misses.
+    uint64_t H = 0xCBF29CE484222325ULL;
+    const char* const Parts[] = {__DATE__, __TIME__, "z3-w497-frontend-reuse-v1"};
+    for (const char* P : Parts) {
+      for (; *P; ++P) {
+        H ^= static_cast<uint8_t>(*P);
+        H *= 0x100000001B3ULL;
+      }
+    }
+    H ^= Epoch;
+    H *= 0x100000001B3ULL;
+    Reuse.EpochKey = H | 1ULL;
+    Reuse.Session = std::make_unique<ColdProbeFallbackReuseSession>(Cap, 64ULL * 1024ULL * 1024ULL);
+    Reuse.Session->SetExportWireMode(ColdProbeFallbackReuseSession::ExportWireMode::RawFast);
+    Reuse.Enabled = true;
+    if (FILE* F = std::fopen(Reuse.WirePath.c_str(), "rb")) {
+      std::vector<uint8_t> Wire;
+      if (std::fseek(F, 0, SEEK_END) == 0) {
+        const long Len = std::ftell(F);
+        if (Len > 0 && std::fseek(F, 0, SEEK_SET) == 0) {
+          Wire.resize(static_cast<size_t>(Len));
+          if (std::fread(Wire.data(), 1U, Wire.size(), F) != Wire.size()) Wire.clear();
+        }
+      }
+      std::fclose(F);
+      if (!Wire.empty()) {
+        const auto T0 = std::chrono::steady_clock::now();
+        size_t Imp = 0U;
+        // Atomic and fail-closed: a corrupt/tampered wire leaves the session empty.
+        if (Reuse.Session->ImportBatch(Wire.data(), Wire.size(), &Imp, kReuseSessionId)) {
+          Reuse.Imported = Imp;
+        } else {
+          ++Reuse.ImportFailed;
+        }
+        Reuse.ImportMs = ReuseMsSince(T0);
+      }
+    }
+  }
+
+  void FinishFrontendReuse() {
+    if (!Reuse.Enabled || !Reuse.Session) return;
+    if (Reuse.Write && Reuse.Recorded > 0U) {
+      const auto T0 = std::chrono::steady_clock::now();
+      std::vector<uint8_t> Wire;
+      uint64_t Seq = 0ULL;
+      if (Reuse.Session->ExportDeltaBlobPoolLZ(0ULL, Wire, &Seq) && !Wire.empty()) {
+        const std::string Tmp = Reuse.WirePath + ".tmp." + std::to_string(static_cast<long>(::getpid()));
+        if (FILE* F = std::fopen(Tmp.c_str(), "wb")) {
+          const bool WriteOk = std::fwrite(Wire.data(), 1U, Wire.size(), F) == Wire.size();
+          const bool CloseOk = std::fclose(F) == 0;
+          if (WriteOk && CloseOk && std::rename(Tmp.c_str(), Reuse.WirePath.c_str()) == 0) {
+            Reuse.WireBytes = Wire.size();
+          } else {
+            std::remove(Tmp.c_str());
+          }
+        }
+      }
+      Reuse.ExportMs = ReuseMsSince(T0);
+    }
+    if (!Reuse.StatsPath.empty()) {
+      if (FILE* F = std::fopen(Reuse.StatsPath.c_str(), "a")) {
+        std::fprintf(F,
+                     "WAFEX_FRONTEND_REUSE pid=%ld lookups=%llu hits=%llu misses=%llu skipped=%llu decodes=%llu "
+                     "recorded=%llu record_rejects=%llu imported=%llu import_failed=%llu import_ms=%.3f lookup_ms=%.3f "
+                     "frontend_ms=%.3f export_ms=%.3f wire_bytes=%zu size=%zu cap=%zu evictions=%llu "
+                     "verify_exact=%llu verify_mismatch=%llu inv_ok=%d\n",
+                     static_cast<long>(::getpid()),
+                     static_cast<unsigned long long>(Reuse.Lookups), static_cast<unsigned long long>(Reuse.Hits),
+                     static_cast<unsigned long long>(Reuse.Misses), static_cast<unsigned long long>(Reuse.Skipped),
+                     static_cast<unsigned long long>(Reuse.Decodes), static_cast<unsigned long long>(Reuse.Recorded),
+                     static_cast<unsigned long long>(Reuse.RecordRejects), static_cast<unsigned long long>(Reuse.Imported),
+                     static_cast<unsigned long long>(Reuse.ImportFailed), Reuse.ImportMs, Reuse.LookupMs,
+                     Reuse.FrontendMs, Reuse.ExportMs, Reuse.WireBytes, Reuse.Session->Size(),
+                     Reuse.Session->Capacity(),
+                     static_cast<unsigned long long>(Reuse.Session->CacheStats().Evictions),
+                     static_cast<unsigned long long>(Reuse.VerifyExact),
+                     static_cast<unsigned long long>(Reuse.VerifyMismatch),
+                     Reuse.Session->VerifyInternalInvariants() ? 1 : 0);
+        std::fclose(F);
+      }
+    }
+  }
+
+  // Eligible only when every unkeyed frontend input is in its default state.
+  // Guest bytes come from this process's own mapping at the live guest PC.
+  bool BuildFrontendReuseKey(const GuestRegionSpec& Region, bool EnableMultiblock, bool Compat32,
+                             ColdFrontendReuseKeyView& KQ, bool& HasP2, uint64_t& P1) const {
+    if (Compat32 || Region.IsThumb || !Region.LiveSpecGPRs.empty() || !Region.AllowedIndirectTargets.empty() ||
+        !Region.AllowedReturnTargets.empty() || !Region.Code || Region.CodeSize == 0U ||
+        Region.EntryPC < Region.BasePC || Region.EntryPC - Region.BasePC >= Region.CodeSize ||
+        Region.CodeSize > UINT64_MAX - 8192ULL - Region.BasePC) {
+      return false;
+    }
+    const uint64_t MapEnd = (Region.BasePC + Region.CodeSize + 4095ULL) & ~4095ULL;
+    P1 = Region.EntryPC & ~4095ULL;
+    HasP2 = (P1 + 8192ULL <= MapEnd);
+    KQ = ColdFrontendReuseKeyView {};
+    KQ.GuestArch = static_cast<uint8_t>(FEXCore::GuestArch::X86_64);
+    KQ.EntryPC = Region.EntryPC;
+    KQ.BasePC = P1;
+    KQ.RegionCodeSize = 4096U;
+    KQ.DecodedBytes = 4096U;
+    KQ.GuestBytesPtr = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(P1));
+    KQ.GuestBytesSize = 4096U;
+    if (HasP2) {
+      KQ.HasPage2 = true;
+      KQ.Page2Base = P1 + 4096ULL;
+      KQ.Page2Size = 4096U;
+      KQ.Page2BytesPtr = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(P1 + 4096ULL));
+      KQ.Page2BytesSize = 4096U;
+    }
+    KQ.MaxInstructions = Region.MaxInstructions;
+    KQ.BudgetContextSafe = true;
+    KQ.BudgetMemoryPages = Reuse.MemoryPages;
+    KQ.AddressMode = Reuse.Mem32 ? 1U : 0U;
+    KQ.EnableMultiblock = EnableMultiblock;
+    KQ.EnableTailChaining = Reuse.TailChaining;
+    KQ.HoistFastMemHelpers = Reuse.Hoist;
+    KQ.ElideStraightlineBudgetCheck = Reuse.Elide;
+    KQ.InlineExternalTLB = Reuse.InlineTLB;
+    KQ.RegionKind = EnableMultiblock ? FrontendRegionKind::MultiBlockJIT : FrontendRegionKind::SingleBlockJIT;
+    KQ.CodePageEpoch = Reuse.EpochKey;
+    KQ.PageAuthFlags = 0x5ULL;
+    KQ.SessionId = kReuseSessionId;
+    return true;
+  }
+#endif
+
   bool EnsureMappedX86Region(uint64_t BasePC, const uint8_t* Code, size_t CodeSize, std::string& OutError) {
 #if defined(WAFEX_SNAPSHOT_COMPILER)
     if (!bind_snapshot(BasePC, Code, CodeSize)) {
@@ -533,6 +730,9 @@ struct GuestIRCompiler::Impl {
   }
 
   ~Impl() {
+#if defined(WAFEX_FRONTEND_REUSE_HOOK)
+    FinishFrontendReuse();
+#endif
     for (const auto& M : HostMappings) {
       if (M.MapAddr && M.MapAddr != MAP_FAILED) {
         munmap(M.MapAddr, M.MapLen);
@@ -661,6 +861,51 @@ struct GuestIRCompiler::Impl {
 #endif
         }
       } ModeGuard(CtxImpl, GDT[FEXCore::Core::CPUState::DEFAULT_USER_CS], Compat32);
+#if defined(WAFEX_FRONTEND_REUSE_HOOK)
+      // Z3 W497: opt-in cross-process frontend reuse lookup (no-op unless armed).
+      ColdFrontendReuseKeyView ReuseKQ {};
+      bool ReuseEligible = false;
+      bool ReuseHasP2 = false;
+      bool ReuseVerifyPending = false;
+      uint64_t ReuseP1 = 0ULL;
+      decltype(OutCompilation.FunctionBody) ReuseVerifyBody {};
+      if (Reuse.QueryArmed && Reuse.Session) {
+        ReuseEligible = BuildFrontendReuseKey(Region, EnableMultiblock, Compat32, ReuseKQ, ReuseHasP2, ReuseP1);
+        if (!ReuseEligible) ++Reuse.Skipped;
+      }
+      if (ReuseEligible) {
+        ++Reuse.Lookups;
+        ColdFrontendSnapshotMeta ReuseMeta {};
+        ReuseRejectReason ReuseReason = ReuseRejectReason::CacheMiss;
+        const FrontendPCRebindPolicy ReusePolicy {true, true, false};
+        const auto TL0 = std::chrono::steady_clock::now();
+        const bool Hit = Reuse.Session->TryReuseByContentBlindDifferentPCView(
+            ReuseKQ, Reuse.Scratch, ReuseMeta, ReuseReason, &ReusePolicy);
+        Reuse.LookupMs += ReuseMsSince(TL0);
+        if (Hit) {
+          ++Reuse.Hits;
+          const auto ReusedView = Reuse.Scratch.RestoreIRListView();
+          OutDecodedInsns = ReuseMeta.DecodedInstructions;
+          if (OutDecodedBytes) {
+            *OutDecodedBytes = 0u; // Exact span is not re-derived on reuse.
+          }
+          if (OutTelemetry) {
+            CollectIRTelemetry(ReusedView, *OutTelemetry, true, OutDecodedInsns, true);
+          }
+          OutCompilation = FEXCore::CPU::CompileWasm64IR(
+              ReusedView, Region.EntryPC, false, std::nullopt, Imports, FEXCore::IR::OpSize::i64Bit);
+          if (!Reuse.Verify) {
+            return true;
+          }
+          // Verification mode: also decode fresh and compare the emitted Wasm bytes.
+          ReuseVerifyBody = OutCompilation.FunctionBody;
+          ReuseVerifyPending = true;
+        } else {
+          ++Reuse.Misses;
+        }
+      }
+      const auto ReuseFe0 = std::chrono::steady_clock::now();
+#endif
       Thread->CurrentFrame->State.rip = Region.EntryPC;
       Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, Region.EntryPC, Region.MaxInstructions);
       auto Generated = CtxImpl->GenerateIR(Thread, Region.EntryPC, false, Region.MaxInstructions);
@@ -693,6 +938,39 @@ struct GuestIRCompiler::Impl {
         return false;
       }
       OutDecodedInsns = static_cast<uint32_t>(Generated.TotalInstructions);
+#if defined(WAFEX_FRONTEND_REUSE_HOOK)
+      if (ReuseEligible && !ReuseVerifyPending) {
+        ++Reuse.Decodes;
+        Reuse.FrontendMs += ReuseMsSince(ReuseFe0);
+        if (Reuse.Write && Thread->FrontendDecoder) {
+          const auto Sp = ComputeExactDecodedPageSpans(
+              Thread->FrontendDecoder.get(), ReuseP1, 4096U, ReuseHasP2,
+              ReuseHasP2 ? (ReuseP1 + 4096ULL) : 0ULL, ReuseHasP2 ? 4096U : 0U, false);
+          bool Stored = false;
+          if (Sp.Sound) {
+            ReuseKQ.ProvenPage1Offset = Sp.Page1Offset;
+            ReuseKQ.ProvenPage1SpanBytes = Sp.Page1SpanBytes;
+            if (ReuseHasP2) {
+              ReuseKQ.ProvenPage2Offset = Sp.Page2Offset;
+              ReuseKQ.ProvenPage2SpanBytes = Sp.Page2SpanBytes;
+            }
+            ColdFrontendSnapshotMeta MS {};
+            MS.DecodedInstructions = OutDecodedInsns;
+            MS.DecodedBytes = ReuseKQ.DecodedBytes;
+            MS.ExactExceptionBoundaryPC = Region.EntryPC + Sp.Page1SpanBytes;
+            MS.PageAuthFlags = ReuseKQ.PageAuthFlags;
+            MS.CodePageEpoch = ReuseKQ.CodePageEpoch;
+            MS.SessionId = ReuseKQ.SessionId;
+            Stored = Reuse.Session->RecordExactFrontendView(ReuseKQ, *Generated.IRView, MS);
+          }
+          if (Stored) {
+            ++Reuse.Recorded;
+          } else {
+            ++Reuse.RecordRejects;
+          }
+        }
+      }
+#endif
       if (OutDecodedBytes) {
         uint32_t ProvenSpan = 0u;
         if (Thread->FrontendDecoder &&
@@ -834,6 +1112,17 @@ struct GuestIRCompiler::Impl {
 #endif
       OutCompilation = FEXCore::CPU::CompileWasm64IR(
           *Generated.IRView, Region.EntryPC, false, std::nullopt, BlockImports, FEXCore::IR::OpSize::i64Bit);
+#if defined(WAFEX_FRONTEND_REUSE_HOOK)
+      if (ReuseVerifyPending) {
+        if (ReuseVerifyBody.size() == OutCompilation.FunctionBody.size() &&
+            (ReuseVerifyBody.empty() ||
+             std::memcmp(ReuseVerifyBody.data(), OutCompilation.FunctionBody.data(), ReuseVerifyBody.size()) == 0)) {
+          ++Reuse.VerifyExact;
+        } else {
+          ++Reuse.VerifyMismatch;
+        }
+      }
+#endif
       return true;
     }
 
@@ -1332,6 +1621,28 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   Spec.LiveSpecGPRs.assign(LiveSpecGPRs.begin(), LiveSpecGPRs.end());
   FEXCore::CPU::Wasm64IRCompileResult Compilation;
   Impl::DirectCallSite CallSite {};
+#if defined(WAFEX_FRONTEND_REUSE_HOOK)
+  // Z3 W497: arm the opt-in frontend reuse query for this single CompileRegion.
+  Impl_->InitFrontendReuse();
+  if (Impl_->Reuse.Enabled && Arch == FEXCore::GuestArch::X86_64) {
+    Impl_->Reuse.QueryArmed = true;
+    Impl_->Reuse.TailChaining = EnableTailChaining;
+    Impl_->Reuse.Hoist = HoistFastMemHelpers;
+    Impl_->Reuse.Elide = ElideStraightlineBudgetCheck;
+    Impl_->Reuse.InlineTLB = InlineExternalTLB;
+    Impl_->Reuse.Mem32 = UseMem32;
+    Impl_->Reuse.MemoryPages = MemoryPages;
+  }
+  const bool SingleRegionOk = Impl_->CompileSingleRegionIR(
+          Arch, Spec, Imports,
+          Result.DecodedInstructions, &Result.Telemetry, Compilation, Result.Error,
+          EnableMultiblock && Arch == FEXCore::GuestArch::X86_64, &Result.DecodedBytes, Compat32,
+          EnableTailChaining ? &CallSite : nullptr);
+  Impl_->Reuse.QueryArmed = false;
+  if (!SingleRegionOk) {
+    return Result;
+  }
+#else
   if (!Impl_->CompileSingleRegionIR(
           Arch, Spec, Imports,
           Result.DecodedInstructions, &Result.Telemetry, Compilation, Result.Error,
@@ -1339,6 +1650,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
           EnableTailChaining ? &CallSite : nullptr)) {
     return Result;
   }
+#endif
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
   if (const auto* Dest = snapshot_cold_destination(); Dest && !Dest->empty()) {
     Result.Success = true;

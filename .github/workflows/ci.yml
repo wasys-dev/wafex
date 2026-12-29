@@ -309,6 +309,7 @@ jobs:
           WAFEX_GUEST_IR_TEST_DIR=/tmp/wafex-guest-ir-test \
             WAFEX_GUEST_IR_BIN=build-fex-ir/TestGuestIR \
             node --test test/guest-ir-v8.test.mjs test/guest-elf-v8.test.mjs
+          node test/z3-frontend-reuse-pie.mjs build-fex-ir/Bin/WafexGuestELFProbe
           scripts/check-elf-reference.sh build-fex-ir/Bin/WasmIRProbe
           node test/vector-shift-vpmulhrsw.mjs build-fex-ir/Bin/WasmIRProbe "$RUNNER_TEMP/vpmulhrsw"
 
