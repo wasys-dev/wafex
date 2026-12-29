@@ -523,24 +523,30 @@ struct ResolvedConst {
   bool IsEntrypointOffset = false;
 };
 
-[[nodiscard]] std::optional<ResolvedConst> TryResolveConst(
+[[nodiscard]] inline std::optional<ResolvedConst> TryResolveConst(
     const FEXCore::IR::IRListView& IR,
     FEXCore::IR::OrderedNodeWrapper Value,
     uint64_t EntryRIP) noexcept {
   if (Value.IsInvalid() || Value.IsImmediate()) return std::nullopt;
   const auto* H = IR.GetOp<FEXCore::IR::IROp_Header>(Value);
   if (!H) return std::nullopt;
-  const auto W = AluSizeToWidth(H->Size);
-  const uint64_t Mask = W ? WidthMask(*W) : ~0ULL;
   switch (H->Op) {
-  case FEXCore::IR::IROps::OP_INLINECONSTANT:
+  case FEXCore::IR::IROps::OP_INLINECONSTANT: {
+    const uint64_t Mask = (H->Size == FEXCore::IR::OpSize::i32Bit) ? 0xffff'ffffULL : ~0ULL;
     return ResolvedConst{static_cast<uint64_t>(IR.GetOp<FEXCore::IR::IROp_InlineConstant>(Value)->Constant) & Mask, false};
-  case FEXCore::IR::IROps::OP_CONSTANT:
+  }
+  case FEXCore::IR::IROps::OP_CONSTANT: {
+    const uint64_t Mask = (H->Size == FEXCore::IR::OpSize::i32Bit) ? 0xffff'ffffULL : ~0ULL;
     return ResolvedConst{static_cast<uint64_t>(IR.GetOp<FEXCore::IR::IROp_Constant>(Value)->Constant) & Mask, false};
-  case FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET:
+  }
+  case FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET: {
+    const uint64_t Mask = (H->Size == FEXCore::IR::OpSize::i32Bit) ? 0xffff'ffffULL : ~0ULL;
     return ResolvedConst{(EntryRIP + static_cast<uint64_t>(IR.GetOp<FEXCore::IR::IROp_InlineEntrypointOffset>(Value)->Offset)) & Mask, true};
-  case FEXCore::IR::IROps::OP_ENTRYPOINTOFFSET:
+  }
+  case FEXCore::IR::IROps::OP_ENTRYPOINTOFFSET: {
+    const uint64_t Mask = (H->Size == FEXCore::IR::OpSize::i32Bit) ? 0xffff'ffffULL : ~0ULL;
     return ResolvedConst{(EntryRIP + static_cast<uint64_t>(IR.GetOp<FEXCore::IR::IROp_EntrypointOffset>(Value)->Offset)) & Mask, true};
+  }
   default:
     return std::nullopt;
   }
@@ -1465,9 +1471,8 @@ template<bool AllowMultiBlock>
   auto& GprSlotPinned = St.GprSlotPinned;
   uint64_t CurOpScratchMask = 0ULL;
   uint32_t SweepCurOpIdx = 0u;
-  uint32_t SweepCurDefId = 0xffffffffu;
-  uint32_t SweepCurArgs[8u]{};
-  uint8_t SweepCurNumArgs = 0u;
+  FEXCore::IR::Ref SweepCurNode{};
+  const FEXCore::IR::IROp_Header* SweepCurIROp = nullptr;
   const std::optional<uint8_t>* SweepLastFlagDstSlot = nullptr;
   const std::optional<PendingPushInfo>* SweepLastPush = nullptr;
   const std::optional<PendingPreSubPush>* SweepPendingPush = nullptr;
@@ -1501,13 +1506,20 @@ template<bool AllowMultiBlock>
         IsTempSlot(*SweepCondKind)) {
       LiveTempMask |= (1ULL << *SweepCondKind);
     }
-    if (SweepCurDefId < kMaxFastSSA && HasSlot(SweepCurDefId)) {
-      LiveTempMask |= (1ULL << SsaToSlot[SweepCurDefId]);
-    }
-    for (uint8_t a = 0u; a < SweepCurNumArgs; ++a) {
-      const uint32_t AId = SweepCurArgs[a];
-      if (AId < kMaxFastSSA && HasSlot(AId)) {
-        LiveTempMask |= (1ULL << SsaToSlot[AId]);
+    if (SweepCurIROp) {
+      const uint32_t DefId = IR.GetID(SweepCurNode).Value;
+      if (DefId < kMaxFastSSA && HasSlot(DefId)) {
+        LiveTempMask |= (1ULL << SsaToSlot[DefId]);
+      }
+      const uint8_t NArg = FEXCore::IR::GetArgs(SweepCurIROp->Op);
+      for (uint8_t a = 0u; a < NArg && a < 8u; ++a) {
+        const auto& Arg = SweepCurIROp->Args[a];
+        if (!Arg.IsInvalid() && !Arg.IsImmediate()) {
+          const uint32_t AId = Arg.ID().Value;
+          if (AId < kMaxFastSSA && HasSlot(AId)) {
+            LiveTempMask |= (1ULL << SsaToSlot[AId]);
+          }
+        }
       }
     }
     const uint32_t MaxId = (MaxScanSsaId < kMaxFastSSA) ? (MaxScanSsaId + 1u) : kMaxFastSSA;
@@ -1865,8 +1877,15 @@ template<bool AllowMultiBlock>
     if (!Dst) return "temp_slot_overflow";
     const uint8_t BaseFlags = static_cast<uint8_t>((SetsFlag ? kCir3FlagWriteNZCV : uint8_t{0u}) | ExtraFlags);
     const bool Commutative = (Op == Cir3Op::Add || Op == Cir3Op::And || Op == Cir3Op::Or || Op == Cir3Op::Xor);
-    const auto C1 = TryResolveConst(IR, S1, Input.EntryRIP);
-    const auto C2 = TryResolveConst(IR, S2, Input.EntryRIP);
+    const auto S1Id = NodeIdOf(S1);
+    const auto S2Id = NodeIdOf(S2);
+    const std::optional<uint8_t> Src1Opt = (S1Id && HasSlot(*S1Id) && SsaToSlot[*S1Id] <= kCir3MaxTempSlot)
+                                               ? std::optional<uint8_t>{SsaToSlot[*S1Id]} : std::nullopt;
+    const std::optional<uint8_t> Src2Opt = (S2Id && HasSlot(*S2Id) && SsaToSlot[*S2Id] <= kCir3MaxTempSlot)
+                                               ? std::optional<uint8_t>{SsaToSlot[*S2Id]} : std::nullopt;
+    std::optional<ResolvedConst> C1, C2;
+    if (!Src1Opt) C1 = TryResolveConst(IR, S1, Input.EntryRIP);
+    if (!Src2Opt) C2 = TryResolveConst(IR, S2, Input.EntryRIP);
     const char* Err = nullptr;
     if (C1 && C2 && !SetsFlag && Op != Cir3Op::AdcSbb) {
       const uint64_t A = C1->Value & WidthMask(*W);
@@ -1889,26 +1908,22 @@ template<bool AllowMultiBlock>
         if (const char* E = Emit(Cir3Op::Const, *W, *Scratch, 0u, 0u, kCir3FlagImmMode, C1->Value & WidthMask(*W)); E) return E;
         Err = Emit(Op, *W, *Dst, *Scratch, 0u, static_cast<uint8_t>(BaseFlags | kCir3FlagImmMode), C2->Value & WidthMask(*W));
       } else {
-        const auto Src1 = ResolveSsaSlot(S1);
-        if (!Src1) return "undef_ssa_operand";
-        Err = Emit(Op, *W, *Dst, *Src1, 0u, static_cast<uint8_t>(BaseFlags | kCir3FlagImmMode), C2->Value & WidthMask(*W));
+        if (!Src1Opt) return "undef_ssa_operand";
+        Err = Emit(Op, *W, *Dst, *Src1Opt, 0u, static_cast<uint8_t>(BaseFlags | kCir3FlagImmMode), C2->Value & WidthMask(*W));
       }
     } else if (C1) {
-      const auto Src2 = ResolveSsaSlot(S2);
-      if (!Src2) return "undef_ssa_operand";
+      if (!Src2Opt) return "undef_ssa_operand";
       if (Commutative) {
-        Err = Emit(Op, *W, *Dst, *Src2, 0u, static_cast<uint8_t>(BaseFlags | kCir3FlagImmMode), C1->Value & WidthMask(*W));
+        Err = Emit(Op, *W, *Dst, *Src2Opt, 0u, static_cast<uint8_t>(BaseFlags | kCir3FlagImmMode), C1->Value & WidthMask(*W));
       } else {
         const auto Scratch = AllocRawTemp();
         if (!Scratch) return "temp_slot_overflow";
         if (const char* E = Emit(Cir3Op::Const, *W, *Scratch, 0u, 0u, kCir3FlagImmMode, C1->Value & WidthMask(*W)); E) return E;
-        Err = Emit(Op, *W, *Dst, *Scratch, *Src2, BaseFlags, 0u);
+        Err = Emit(Op, *W, *Dst, *Scratch, *Src2Opt, BaseFlags, 0u);
       }
     } else {
-      const auto Src1 = ResolveSsaSlot(S1);
-      const auto Src2 = ResolveSsaSlot(S2);
-      if (!Src1 || !Src2) return "undef_ssa_operand";
-      Err = Emit(Op, *W, *Dst, *Src1, *Src2, BaseFlags, 0u);
+      if (!Src1Opt || !Src2Opt) return "undef_ssa_operand";
+      Err = Emit(Op, *W, *Dst, *Src1Opt, *Src2Opt, BaseFlags, 0u);
     }
     if (Err) return Err;
     const size_t OpRecIdx = Records.size() - 1u;
@@ -2180,17 +2195,9 @@ template<bool AllowMultiBlock>
     if (CurOpScratchMask != 0ULL) ReclaimCurOpScratch();
     ++CurOpIdx;
     SweepCurOpIdx = CurOpIdx;
-    SweepCurDefId = IR.GetID(CN).Value;
-    SweepCurNumArgs = 0u;
+    SweepCurNode = CN;
+    SweepCurIROp = IROp;
     if (!IROp) return Reject(Input.EntryRIP, "null_ir_op");
-    if (const uint8_t NArg = FEXCore::IR::GetArgs(IROp->Op); NArg != 0u) {
-      for (uint8_t A = 0u; A < NArg && SweepCurNumArgs < 8u; ++A) {
-        const auto& Arg = IROp->Args[A];
-        if (!Arg.IsInvalid() && !Arg.IsImmediate()) {
-          SweepCurArgs[SweepCurNumArgs++] = Arg.ID().Value;
-        }
-      }
-    }
     if (SawTerm && IROp->Op != FEXCore::IR::IROps::OP_ENDBLOCK && IROp->Op != FEXCore::IR::IROps::OP_DUMMY) {
       return Reject(Input.EntryRIP, "op_after_terminator", FEXCore::IR::GetName(IROp->Op));
     }
@@ -2380,20 +2387,23 @@ template<bool AllowMultiBlock>
       const uint8_t ArchDst = static_cast<uint8_t>(DPR.Reg);
       GprWrittenBeforeMask |= static_cast<uint16_t>(1u << ArchDst);
       InvalGprSignExt(ArchDst);
-      if (const auto StValId = NodeIdOf(St->Value)) {
+      const auto StValId = NodeIdOf(St->Value);
+      if (StValId) {
         if (const SignExtInfo* Se = NodeSignExt.Find(*StValId); Se && Se->Width <= *W) {
           GprSignExt[ArchDst] = *Se;
           GprSignExtMask |= static_cast<uint16_t>(1u << ArchDst);
         }
       }
-      if (const auto C = TryResolveConst(IR, St->Value, Input.EntryRIP)) {
+      const std::optional<uint8_t> Src = (StValId && HasSlot(*StValId) && SsaToSlot[*StValId] <= kCir3MaxTempSlot)
+                                             ? std::optional<uint8_t>{SsaToSlot[*StValId]} : std::nullopt;
+      if (!Src) {
+        const auto C = TryResolveConst(IR, St->Value, Input.EntryRIP);
+        if (!C) return Reject(Input.EntryRIP, "undef_ssa_operand", "StoreRegister");
         if (const char* E = Emit(Cir3Op::Const, *W, ArchDst, 0u, 0u, kCir3FlagImmMode, C->Value & WidthMask(*W)); E) {
           return Reject(Input.EntryRIP, E, "StoreRegister");
         }
         if (ArchDst == kGuestRspSlot) InvalidateStackTracking();
       } else {
-        const auto Src = ResolveSsaSlot(St->Value);
-        if (!Src) return Reject(Input.EntryRIP, "undef_ssa_operand", "StoreRegister");
         if (TryFuseGprStore(ArchDst, *W, St->Value)) {
           break;
         }
@@ -7841,14 +7851,19 @@ template<bool AllowMultiBlock>
     };
     if (!AllowMultiBlock || (Shared && Shared->HasCrossBlkUseBits)) {
       if (FreeGprTempMask != ~0x0000'0000'0000'ffffULL || FreeVecTempMask != 0xffu) {
-        for (uint8_t A = 0u; A < SweepCurNumArgs; ++A) {
-          const uint32_t ArgId = SweepCurArgs[A];
-          if (ArgId < kMaxFastSSA && GetLastUse(ArgId) == CurOpIdx) {
-            TryRecycleId(ArgId);
+        const uint8_t NArg = FEXCore::IR::GetArgs(IROp->Op);
+        for (uint8_t A = 0u; A < NArg; ++A) {
+          const auto& Arg = IROp->Args[A];
+          if (!Arg.IsInvalid() && !Arg.IsImmediate()) {
+            const uint32_t ArgId = Arg.ID().Value;
+            if (ArgId < kMaxFastSSA && GetLastUse(ArgId) == CurOpIdx) {
+              TryRecycleId(ArgId);
+            }
           }
         }
-        if (SweepCurDefId < kMaxFastSSA && GetLastUse(SweepCurDefId) == 0u) {
-          TryRecycleId(SweepCurDefId);
+        const uint32_t DefId = IR.GetID(CN).Value;
+        if (DefId < kMaxFastSSA && GetLastUse(DefId) == 0u) {
+          TryRecycleId(DefId);
         }
       }
     }

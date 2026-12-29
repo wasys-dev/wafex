@@ -57,6 +57,7 @@ uint64_t gW507NatSavedRsp = 0u;
 #include <cstring>
 #include <elf.h>
 #include <map>
+#include <unordered_set>
 #include <optional>
 #include <string>
 #include <sys/mman.h>
@@ -9472,6 +9473,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               // Expanded hardware native_x86_64 real-ELF64 Pre-RA-only differential oracle (>= 40 funcs).
               uint32_t Nat512Funcs = 0u, Nat512Runs = 0u, Nat512Mismatches = 0u;
               uint32_t Nat512C3 = 0u, Nat512C4 = 0u, Nat512Mem = 0u, Nat512Vec = 0u, Nat512Div = 0u, Nat512Rip = 0u;
+              uint32_t Nat518PreOnly = 0u, Nat518Extra = 0u, Nat518C4Cyc = 0u, Nat518C4Acyc = 0u;
               uint32_t Nat512Cand = 0u, Nat512SkipEdge = 0u, Nat512SkipOp = 0u, Nat512SkipDec = 0u, Nat512SkipExec = 0u;
               uint32_t Nat512EdgeC3Call = 0u, Nat512EdgeC3Ind = 0u, Nat512EdgeC4Call = 0u, Nat512EdgeC4Ind = 0u, Nat512EdgeOther = 0u;
               uint32_t Nat512FailSegv = 0u, Nat512FailGpr = 0u, Nat512FailXmm = 0u, Nat512FailRfl = 0u, Nat512FailMem = 0u, Nat512FailStk = 0u;
@@ -9911,7 +9913,53 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   EmitTramp(1024u, false);
                   EmitTramp(1056u, true);
                 }
+                std::vector<BenchFuncPair> Nat518Pool;
+                Nat518Pool.reserve(PreRaOnlyPairs.size() + 600u);
+                std::unordered_set<uint64_t> SeenPc518;
                 for (const auto& P : PreRaOnlyPairs) {
+                  Nat518Pool.push_back(P);
+                  SeenPc518.insert(P.EntryPC);
+                }
+                const size_t PreOnlyEnd518 = Nat518Pool.size();
+                auto IsC4Cyclic518 = [](const std::vector<uint8_t>& Bytes) -> bool {
+                  if (Bytes.size() < WAFEX_CIR4_HEADER_BYTES || std::memcmp(Bytes.data(), "CIR4", 4u) != 0) return false;
+                  const uint8_t BC = Bytes[16];
+                  if (BC == 0u || BC > 32u || Bytes.size() < WAFEX_CIR4_HEADER_BYTES + static_cast<size_t>(BC) * WAFEX_CIR4_BLOCK_BYTES) return false;
+                  for (uint32_t bi = 0u; bi < BC; ++bi) {
+                    const uint8_t* Bd = Bytes.data() + WAFEX_CIR4_HEADER_BYTES + static_cast<size_t>(bi) * WAFEX_CIR4_BLOCK_BYTES;
+                    const uint8_t Ef = Bd[6];
+                    if ((Ef & WAFEX_CIR4_EDGE_FT_INTERNAL) != 0 && Rd64(Bd + 8u) <= bi) return true;
+                    if ((Ef & WAFEX_CIR4_EDGE_TK_INTERNAL) != 0 && Rd64(Bd + 16u) <= bi) return true;
+                  }
+                  return false;
+                };
+                // Pass A: prioritize cyclic CIR4 loops/back-edges from AllBlobs511
+                for (const auto& B : AllBlobs511) {
+                  if (Nat518Pool.size() - PreOnlyEnd518 >= 400u) break;
+                  if (B.GuestBytes.empty() || B.GuestBytes.size() > 512u || !B.IsCir4) continue;
+                  if (!SeenPc518.insert(B.EntryPC).second) continue;
+                  if (IsC4Cyclic518(B.CirBytes)) {
+                    Nat518Pool.push_back(BenchFuncPair{B.CirBytes, {}, B.EntryPC, B.GuestBytes});
+                  }
+                }
+                // Pass B: fill remaining prioritized CIR4/CIR3 real ELF64 funcs up to 500 extra candidates
+                for (const auto& B : AllBlobs511) {
+                  if (Nat518Pool.size() - PreOnlyEnd518 >= 500u) break;
+                  if (B.GuestBytes.empty() || B.GuestBytes.size() > 512u) continue;
+                  if (!B.IsCir4) continue;
+                  if (!SeenPc518.insert(B.EntryPC).second) continue;
+                  Nat518Pool.push_back(BenchFuncPair{B.CirBytes, {}, B.EntryPC, B.GuestBytes});
+                }
+                for (const auto& B : AllBlobs511) {
+                  if (Nat518Pool.size() - PreOnlyEnd518 >= 550u) break;
+                  if (B.GuestBytes.empty() || B.GuestBytes.size() > 512u) continue;
+                  if (!SeenPc518.insert(B.EntryPC).second) continue;
+                  Nat518Pool.push_back(BenchFuncPair{B.CirBytes, {}, B.EntryPC, B.GuestBytes});
+                }
+                for (size_t PoolIdx518 = 0u; PoolIdx518 < Nat518Pool.size(); ++PoolIdx518) {
+                  const auto& P = Nat518Pool[PoolIdx518];
+                  const bool IsPreOnly518 = (PoolIdx518 < PreOnlyEnd518);
+                  if (!IsPreOnly518 && Nat512Funcs >= 600u) break;
                   if (P.GuestCode.empty() || P.GuestCode.size() > 512u) continue;
                   ++Nat512Cand;
                   const bool IsC3 = (P.PreBytes.size() >= WAFEX_CIR3_HEADER_BYTES && std::memcmp(P.PreBytes.data(), "CIR3", 4u) == 0);
@@ -10347,7 +10395,21 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   if (FnOk == 3u) {
                     ++Nat512Funcs;
                     Nat512Runs += FnOk;
-                    if (IsC3) ++Nat512C3; else ++Nat512C4;
+                    if (IsPreOnly518) ++Nat518PreOnly; else ++Nat518Extra;
+                    if (IsC3) ++Nat512C3; else {
+                      ++Nat512C4;
+                      bool HasBack518 = false;
+                      const uint8_t BC518 = P.PreBytes[16];
+                      for (uint32_t bi = 0u; bi < BC518; ++bi) {
+                        const uint8_t* Bd = P.PreBytes.data() + WAFEX_CIR4_HEADER_BYTES + static_cast<size_t>(bi) * WAFEX_CIR4_BLOCK_BYTES;
+                        const uint8_t Ef = Bd[6];
+                        if (((Ef & WAFEX_CIR4_EDGE_FT_INTERNAL) != 0 && Rd64(Bd + 8u) <= bi) ||
+                            ((Ef & WAFEX_CIR4_EDGE_TK_INTERNAL) != 0 && Rd64(Bd + 16u) <= bi)) {
+                          HasBack518 = true; break;
+                        }
+                      }
+                      if (HasBack518) ++Nat518C4Cyc; else ++Nat518C4Acyc;
+                    }
                     if (HasMem) ++Nat512Mem;
                     if (HasVec) ++Nat512Vec;
                     if (HasDiv) ++Nat512Div;
@@ -10697,7 +10759,11 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 std::printf("\n");
               }
               std::fflush(stdout);
-              CHECK(Nat512Mismatches == 0u && Nat512Funcs >= 300u);
+              std::printf("[AUDIT-W518-NAT-ORACLE] prera_only_funcs=%u extra_elf_funcs=%u total_nat_funcs=%u total_runs=%u cir4_cyc_funcs=%u cir4_acyc_funcs=%u rip_funcs=%u vec_funcs=%u div_funcs=%u mem_funcs=%u mismatches=%u\n",
+                          Nat518PreOnly, Nat518Extra, Nat512Funcs, Nat512Runs,
+                          Nat518C4Cyc, Nat518C4Acyc, Nat512Rip, Nat512Vec, Nat512Div, Nat512Mem,
+                          Nat512Mismatches);
+              CHECK(Nat512Mismatches == 0u && Nat512Funcs >= 500u && Nat518PreOnly >= 300u);
               uint32_t MsAfter512 = 0u, AppMsAfter512 = 0u;
               for (const auto& [K, V] : TotalDeclReasons) {
                 if (K.find("multiple_stores_unsupported") != std::string::npos) MsAfter512 += V;
@@ -10803,6 +10869,15 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           W517Blk_33to48, W517Blk_49to64, W517Blk_gt64, W517BlkCyc, W517BlkAcyc);
               const double Pass2Us517 = static_cast<double>(Split514.Pass2AliasDceNs) / Denom;
               const double C4LiveUs517 = static_cast<double>(Split514.Cir4CfgLivenessNs) / Denom;
+              const double Pass1Us518 = static_cast<double>(Split514.Pass1LowerNs) / Denom;
+              const double SetupUs518 = static_cast<double>(Split514.SetupResetNs) / Denom;
+              const double EmitUs518 = static_cast<double>(Split514.EmitSerializeNs) / Denom;
+              const double RefUs518 = RefUs509;
+              std::printf("[PASS] H3 W518 Pass1AndNative500: pass1_us=%.2f setup_us=%.2f pass2_us=%.2f cir4_live_us=%.2f emit_us=%.2f sum_us=%.2f ref_us=%.1f pass1_over_sum_pct=%.1f avg_export_us=%.2f cir_digest_match=%u prera_native_diff_funcs=%u prera_only_nat=%u cir4_cyc_nat=%u prera_native_runs=%u mismatches=%u\n",
+                          Pass1Us518, SetupUs518, Pass2Us517, C4LiveUs517, EmitUs518, SumUs515, RefUs518,
+                          (SumUs515 > 0.0 ? (100.0 * Pass1Us518 / SumUs515) : 0.0),
+                          AvgExpUs, DigestMatch, Nat512Funcs, Nat518PreOnly, Nat518C4Cyc, Nat512Runs,
+                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
               std::printf("[PASS] H3 W517 Pass2AndCir4LivenessOpt: pass2_before_us=1.57 pass2_after_us=%.2f pass2_pct=%.1f cir4_live_before_us=1.71 cir4_live_after_us=%.2f cir4_live_pct=%.1f combined_before_us=3.28 combined_after_us=%.2f combined_pct=%.1f sum_before_us=10.78 sum_after_us=%.2f sum_pct=%.1f avg_export_us=%.2f cir_digest_match=%u prera_native_diff_funcs=%u mismatches=%u\n",
                           Pass2Us517, ((Pass2Us517 / 1.57 - 1.0) * 100.0),
                           C4LiveUs517, ((C4LiveUs517 / 1.71 - 1.0) * 100.0),
