@@ -144,7 +144,7 @@ function launch(label, elf, reuseEnv) {
     (reuse.prefix_idx !== undefined
       ? ` prefix_idx=${reuse.prefix_idx} t=${reuse.t0}/${reuse.t1}/${reuse.t2}/${reuse.t3} probes=${reuse.probes} page_cross=${reuse.page_cross} rebind_decl=${reuse.rebind_decl} diag_mask_nz=${reuse.diag_mask_nz} diag=${reuse.diag_rej_hist}`
       : ''));
-  if (r.status !== 0) {
+  if (r.status !== 0 || (reuseEnv && reuseEnv.WAFEX_FRONTEND_REUSE_TRACE)) {
     process.stderr.write(r.stderr || '');
   }
   return res;
