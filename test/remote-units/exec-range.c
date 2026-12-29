@@ -21,7 +21,7 @@ static struct MockAuth mock;
 static struct WafexCirSidecar sidecar;
 static uint8_t frame[SnapshotFrameSize];
 static uint64_t gpr[16], xmm[16][2], x87[8][2];
-static uint32_t mock_completed;
+static uint32_t mock_completed, mock_status, mock_next, mock_calls;
 
 int WafexColdIR2BExecute(uint8_t *fr, size_t frame_size, const uint8_t *blob,
                          size_t blob_len, uint32_t budget,
@@ -58,9 +58,10 @@ static int mock_exec(uint8_t *fr, size_t frame_size, const uint8_t *blob,
                      struct WafexCirExecResultMirror *result) {
     (void)fr; (void)frame_size; (void)blob; (void)blob_len;
     (void)budget; (void)mem_ops;
-    result->status = WAFEX_CIR_SIDECAR_STATUS_OK;
+    ++mock_calls;
+    result->status = mock_status;
     result->completed_insns = mock_completed;
-    result->next_rip = GUEST_PC + GUEST_LEN;
+    result->next_rip = GUEST_PC + mock_next;
     result->taken = 0u;
     result->committed_store = 0u;
     return 1;
@@ -97,25 +98,115 @@ static enum WafexCirStepResult try_once(void) {
         &mock.page[GUEST_PC - 0x401000ULL], GUEST_LEN, &stop);
 }
 
-static void setup(void) {
+static void setup_counted(uint16_t insns, uint32_t len, uint32_t heat, uint32_t threshold) {
     memset(&mock, 0, sizeof(mock));
     memset(frame, 0, sizeof(frame));
     mock.asid = 11u; mock.gen = 19u; mock.epoch = 23u;
-    mock.page[GUEST_PC - 0x401000ULL] = 0x90u;
-    mock.page[GUEST_PC - 0x401000ULL + 1u] = 0x90u;
+    memset(&mock.page[GUEST_PC - 0x401000ULL], 0x90, 8u);
+    mock_completed = 0u;
+    mock_status = WAFEX_CIR_SIDECAR_STATUS_OK;
+    mock_next = GUEST_LEN;
+    mock_calls = 0u;
     struct WafexCirPageAuthOps auth = {0};
     auth.ctx = &mock;
     auth.sync_and_get_epoch = sync_epoch;
     auth.authorize_exec_block = authorize;
     auth.exec_fn = mock_exec;
-    WafexCirSidecarInit(&sidecar, &auth, 1u, 32u);
+    WafexCirSidecarInit(&sidecar, &auth, 0u, threshold);
+    assert(sidecar.instruction_heat == 0u); // default is block visits
+    sidecar.instruction_heat = heat;
+    sidecar.enabled = 1u; // configure heat before enabling
     assert(WafexCirSidecarSetExecRangeStats(&sidecar, 1u,
                                             GUEST_PC, GUEST_PC + 8u));
     uint8_t blob[WAFEX_CIR3_HEADER_BYTES + WAFEX_CIR3_RECORD_BYTES];
     make_blob(blob);
+    put16(blob + 34u, insns);
+    put64(blob + 16u, GUEST_PC + len);
     assert(WafexCirSidecarRegisterRecordEx(&sidecar, GUEST_PC,
-        &mock.page[GUEST_PC - 0x401000ULL], GUEST_LEN, blob, sizeof(blob),
+        &mock.page[GUEST_PC - 0x401000ULL], len, blob, sizeof(blob),
         WAFEX_CIR_SRC_REAL_FEX_IR));
+}
+
+static void setup(void) {
+    setup_counted(GUEST_INSNS, GUEST_LEN, 0u, 32u);
+}
+
+/* The executor reports committed instructions, including a possible early
+ * exit. Exercise the real sidecar accounting and promotion handoff. */
+static enum WafexCirStepResult counted_step(uint32_t len, uint32_t budget,
+                                            struct WafexRun *run) {
+    memset(frame, 0, sizeof(frame));
+    put64(frame + SnapshotRip, GUEST_PC);
+    memset(run, 0, sizeof(*run));
+    run->gpr = gpr; run->xmm = xmm; run->x87.st = x87;
+    run->pc = GUEST_PC; run->budget = budget; run->retired = 11u;
+    mock_next = mock_completed;
+    enum WafexStop stop = WafexSlice;
+    return WafexCirSidecarTryExec(&sidecar, frame, sizeof(frame), run,
+        &mock.page[GUEST_PC - 0x401000ULL], len, &stop);
+}
+
+static void test_instruction_heat(void) {
+    struct WafexRun run;
+    uint32_t slot;
+
+    // Two-instruction blocks accumulate only successful retirement.
+    setup_counted(2u, 2u, 1u, 5u);
+    slot = wafex_cir_pc_hash_find(&sidecar, mock.asid, GUEST_PC);
+    assert(slot != WAFEX_CIR_SIDECAR_SLOT_NONE);
+    mock_completed = 2u;
+    assert(counted_step(2u, 10u, &run) == WAFEX_CIR_STEP_EXECUTED);
+    assert(run.retired == 13u && run.budget == 8u && sidecar.records[slot].hits == 2u);
+    assert(sidecar.stats.insns_executed == 2u);
+
+    // A failed executor result must not charge even if it reports a count.
+    mock_status = 1u;
+    assert(counted_step(2u, 10u, &run) == WAFEX_CIR_STEP_FALLBACK_JIT);
+    assert(run.retired == 11u && run.budget == 10u && sidecar.records[slot].hits == 2u);
+    assert(sidecar.stats.insns_executed == 2u && !sidecar.pending_promote_valid);
+    mock_status = WAFEX_CIR_SIDECAR_STATUS_OK;
+    // Consume the one-shot JIT retry, then try an insufficient budget.
+    assert(counted_step(2u, 10u, &run) == WAFEX_CIR_STEP_FALLBACK_JIT);
+    const uint32_t before_budget = mock_calls;
+    assert(counted_step(2u, 1u, &run) == WAFEX_CIR_STEP_FALLBACK_JIT);
+    assert(mock_calls == before_budget && run.retired == 11u && run.budget == 1u);
+    assert(sidecar.records[slot].hits == 2u && !sidecar.pending_promote_valid);
+    assert(counted_step(2u, 10u, &run) == WAFEX_CIR_STEP_FALLBACK_JIT);
+    assert(counted_step(2u, 10u, &run) == WAFEX_CIR_STEP_EXECUTED);
+    assert(counted_step(2u, 10u, &run) == WAFEX_CIR_STEP_EXECUTED);
+    assert(sidecar.records[slot].hits == 6u);
+    const uint32_t before_promote = mock_calls;
+    assert(counted_step(2u, 10u, &run) == WAFEX_CIR_STEP_FALLBACK_JIT);
+    assert(mock_calls == before_promote && sidecar.pending_promote_valid);
+    assert(WafexCirSidecarNoteJitInstalled(&sidecar, GUEST_PC) == 1);
+    assert(sidecar.records[slot].promoted && sidecar.stats.promoted_entries == 1u);
+
+    // A long block's early exit charges completed_insns, not guest_insns.
+    setup_counted(8u, 8u, 1u, 5u);
+    slot = wafex_cir_pc_hash_find(&sidecar, mock.asid, GUEST_PC);
+    assert(slot != WAFEX_CIR_SIDECAR_SLOT_NONE);
+    mock_completed = 3u;
+    assert(counted_step(8u, 12u, &run) == WAFEX_CIR_STEP_EXECUTED);
+    assert(run.retired == 14u && run.budget == 9u && run.pc == GUEST_PC + 3u);
+    assert(sidecar.records[slot].hits == 3u && sidecar.stats.insns_executed == 3u);
+    mock_completed = 2u;
+    assert(counted_step(8u, 12u, &run) == WAFEX_CIR_STEP_EXECUTED);
+    assert(sidecar.records[slot].hits == 5u && sidecar.stats.insns_executed == 5u);
+    assert(counted_step(8u, 12u, &run) == WAFEX_CIR_STEP_FALLBACK_JIT);
+    assert(sidecar.pending_promote_valid && WafexCirSidecarNoteJitInstalled(&sidecar, GUEST_PC) == 1);
+
+    // Default mode still charges one visit regardless of block length.
+    setup_counted(8u, 8u, 0u, 5u);
+    slot = wafex_cir_pc_hash_find(&sidecar, mock.asid, GUEST_PC);
+    assert(slot != WAFEX_CIR_SIDECAR_SLOT_NONE);
+    mock_completed = 8u;
+    for (uint32_t visits = 1u; visits <= 5u; ++visits) {
+        assert(counted_step(8u, 12u, &run) == WAFEX_CIR_STEP_EXECUTED);
+        assert(sidecar.records[slot].hits == visits);
+    }
+    assert(sidecar.stats.insns_executed == 40u);
+    assert(counted_step(8u, 12u, &run) == WAFEX_CIR_STEP_FALLBACK_JIT);
+    assert(sidecar.pending_promote_valid);
 }
 
 int main(void) {
@@ -138,6 +229,7 @@ int main(void) {
     sidecar.records[wafex_cir_pc_hash_find(&sidecar, mock.asid, GUEST_PC)].promoted = 1u;
     assert(try_once() == WAFEX_CIR_STEP_FALLBACK_JIT);
     assert(sidecar.exec_range_stats.cir3_blocks == 0u);
-    puts("CIR committed range PASS");
+    test_instruction_heat();
+    puts("CIR committed range and instruction heat PASS");
     return 0;
 }
