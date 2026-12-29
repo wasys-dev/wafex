@@ -42,6 +42,10 @@ uint64_t snapshot_reuse_invalidate(uint64_t Base, uint32_t Size);
 uint64_t snapshot_reuse_stat(uint32_t Idx);
 uint64_t snapshot_reuse_rej_count(uint32_t Reason);
 uint64_t snapshot_reuse_tpl_decline_count(uint32_t Reason);
+uint64_t snapshot_template_export_wire();
+uint64_t snapshot_template_export_ptr();
+uint64_t snapshot_template_import_stage(uint32_t Len);
+uint64_t snapshot_template_import_commit();
 } // namespace Wafex::GuestIR
 static bool g_snap_reuse_read = true;
 static bool g_snap_reuse_write = true;
@@ -76,6 +80,10 @@ uint64_t frontend_reuse_control(uint32_t op, uint64_t arg0, uint32_t arg1) {
     Wafex::GuestIR::snapshot_reuse_set_template_mode(
         (arg1 & 1u) != 0u, (arg1 & 2u) != 0u, (arg1 & 4u) != 0u);
     return 1ULL;
+  case 12u: return Wafex::GuestIR::snapshot_template_export_wire();
+  case 13u: return Wafex::GuestIR::snapshot_template_export_ptr();
+  case 14u: return Wafex::GuestIR::snapshot_template_import_stage(arg1);
+  case 15u: return Wafex::GuestIR::snapshot_template_import_commit();
   default: return 0ULL;
   }
 }

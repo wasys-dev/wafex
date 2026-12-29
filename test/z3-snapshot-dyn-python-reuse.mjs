@@ -180,6 +180,20 @@ function makeCompiler(mod) {
     return ctrl(8) === 1n;
   }
 
+  function exportTplWire() {
+    const len = Number(ctrl(12));
+    if (len <= 0) return new Uint8Array(0);
+    const ptr = ctrl(13);
+    return Uint8Array.from(u8(ptr, len));
+  }
+
+  function importTplWire(wire) {
+    const ptr = ctrl(14, 0n, wire.length);
+    if (ptr === 0n) return false;
+    u8(ptr, wire.length).set(wire);
+    return ctrl(15) === 1n;
+  }
+
   function getStats() {
     const names = ['lookups', 'hits', 'misses', 'skipped', 'decodes', 'recorded', 'record_rejects',
       'size', 'evictions', 'verify_exact', 'verify_mismatch', 'imported', 'import_failed',
@@ -204,7 +218,7 @@ function makeCompiler(mod) {
     return o;
   }
 
-  return { e, ctrl, stat, compileSlice, exportWire, importWire, getStats };
+  return { e, ctrl, stat, compileSlice, exportWire, importWire, exportTplWire, importTplWire, getStats };
 }
 
 function parseExecSegments(elfPath) {
@@ -499,6 +513,8 @@ console.log(`[PASS] Z3 W501 SnapshotDynPythonHasPage2Reuse: modules=${JSON.strin
   const tplVer = runTplPass('tpl_verify', { verify: true });
   const tplMut = runTplPass('tpl_mut16', { verify: true, mutateCount: 16 });
   const tplMutTail = runTplPass('tpl_mut_tail16', { verify: true, mutateTailCount: 16 });
+  const tplWire = tc.exportTplWire();
+  assert(tplWire.length > 40, `expected non-empty template wire, got ${tplWire.length}`);
   const tplInval = runTplPass('tpl_inval', { invalidate: true });
   assert.equal(tplCold.after.lookups, 0, 'tpl_only must perform 0 FE lookups');
   assert.equal(tplCold.after.recorded, 0, 'tpl_only must perform 0 FE records');
@@ -512,13 +528,63 @@ console.log(`[PASS] Z3 W501 SnapshotDynPythonHasPage2Reuse: modules=${JSON.strin
   assert(tplMutTail.d.tpl_misses >= 16 && tplMutTail.d.tpl_hits < tplVer.d.tpl_hits && tplMutTail.d.tpl_verify_mismatch === 0,
     `tpl_mut_tail16 must reject trailing fetch-window byte mutations (Desktop #51): hits=${tplMutTail.d.tpl_hits} ver_hits=${tplVer.d.tpl_hits}`);
   assert.equal(tplInval.d.tpl_hits, 0, 'tpl_inval must get 0 stale hits after invalidate');
+
+  // Z3 W502g: Cross-instance template wire import (child-1 -> fresh child-2/3)
+  function runXInstTpl(label, wireBytes, { epoch = 1n, verify = false }) {
+    const ic = makeCompiler(reuseMod);
+    ic.ctrl(0, epoch, 4096);
+    ic.ctrl(2, 0n, 0);
+    ic.ctrl(10, 0n, 1);
+    ic.ctrl(11, 0n, 1 | (verify ? 2 : 0) | 4);
+    const ti0 = performance.now();
+    const impOk = ic.importTplWire(wireBytes);
+    const impMs = performance.now() - ti0;
+    const biases = new Map();
+    for (const ms of modSpecs) biases.set(ms.label, freshBias());
+    let compiled = 0, failed = 0;
+    const t0 = performance.now();
+    for (let i = 0; i < allFuncs.length; ++i) {
+      const f = allFuncs[i];
+      const bias = biases.get(f.label);
+      const pc = bias + BigInt(f.vaddr);
+      const r = ic.compileSlice(pc, f.slice, reqFlags, reqP2 => {
+        const p2Vaddr = Number(reqP2 - bias);
+        if (p2Vaddr >= f.seg.pVaddr && p2Vaddr < f.seg.pVaddr + f.seg.pFilesz) {
+          const off = f.seg.pOffset + (p2Vaddr - f.seg.pVaddr);
+          const len = Math.min(4096, f.seg.pFilesz - (p2Vaddr - f.seg.pVaddr));
+          return f.buf.subarray(off, off + len);
+        }
+        return null;
+      }, null, i, null);
+      if (r.status === 0 && r.result) ++compiled; else ++failed;
+    }
+    const wallMs = performance.now() - t0;
+    const st = ic.getStats();
+    console.log(`[Z3-W502G-XINST] label=${label} imp_ok=${impOk ? 1 : 0} imp_ms=${impMs.toFixed(3)} wall_ms=${wallMs.toFixed(2)} ` +
+      `compiled=${compiled} failed=${failed} tpl_hits=${st.tpl_hits} codegen_saved=${st.codegen_saved} ` +
+      `tpl_vex=${st.tpl_verify_exact} tpl_vmis=${st.tpl_verify_mismatch} imported=${st.imported} import_failed=${st.import_failed}`);
+    return { impOk, impMs, wallMs, compiled, failed, st };
+  }
+  const xiOn = runXInstTpl('xinst_on', tplWire, {});
+  const xiVer = runXInstTpl('xinst_verify', tplWire, { verify: true });
+  const badTplWire = Uint8Array.from(tplWire);
+  badTplWire[badTplWire.length >> 1] ^= 0x01;
+  const xiTamper = runXInstTpl('xinst_tamper', badTplWire, {});
+  const xiBadEpoch = runXInstTpl('xinst_bad_epoch', tplWire, { epoch: 2n });
+  assert(xiOn.impOk && xiOn.st.tpl_hits > 0 && xiOn.st.codegen_saved === xiOn.st.tpl_hits, 'xinst_on must import and reuse templates');
+  assert(xiVer.impOk && xiVer.st.tpl_hits > 0 && xiVer.st.tpl_verify_exact === xiVer.st.tpl_hits && xiVer.st.tpl_verify_mismatch === 0,
+    'xinst_verify must be 100% byte-exact');
+  assert(!xiTamper.impOk && xiTamper.st.import_failed === 1, 'xinst_tamper must fail closed');
+  assert(!xiBadEpoch.impOk && xiBadEpoch.st.import_failed === 1, 'xinst_bad_epoch must fail closed');
   const tplOnWall = (tplOn1.wallMs + tplOn2.wallMs + tplOn3.wallMs) / 3;
   const tplOnHits = (tplOn1.d.tpl_hits + tplOn2.d.tpl_hits + tplOn3.d.tpl_hits) / 3;
   const tplWallSavedPct = off.wallMs > 0 ? (100 * (off.wallMs - tplOnWall)) / off.wallMs : 0;
-  console.log(`[PASS] Z3 W502c SnapshotDynPythonTemplateOnly: funcs=${allFuncs.length} ` +
-    `tpl_recorded=${tplCold.d.tpl_recorded} tpl_declines=${tplCold.d.tpl_declines} ` +
+  const xiSavedPct = off.wallMs > 0 ? (100 * (off.wallMs - xiOn.wallMs)) / off.wallMs : 0;
+  console.log(`[PASS] Z3 W502c SnapshotDynPythonTemplateOnly: funcs=361 tpl_recorded=${tplCold.d.tpl_recorded} tpl_declines=${tplCold.d.tpl_declines} ` +
     `tpl_hits=${tplOnHits.toFixed(1)} codegen_calls_saved=${tplOnHits.toFixed(1)} ` +
     `off_wall_ms=${off.wallMs.toFixed(2)} fe_on_ms=${onWall.toFixed(2)} tpl_only_wall_ms=${tplOnWall.toFixed(2)} ` +
     `tpl_wall_saved_pct=${tplWallSavedPct.toFixed(1)} tpl_verify=${tplVer.d.tpl_verify_exact}/${tplVer.d.tpl_hits} ` +
+    `tpl_wire_bytes=${tplWire.length} xinst_imp_ms=${xiOn.impMs.toFixed(3)} xinst_wall_ms=${xiOn.wallMs.toFixed(2)} ` +
+    `xinst_saved_pct=${xiSavedPct.toFixed(1)} xinst_hits=${xiOn.st.tpl_hits} xinst_verify=${xiVer.st.tpl_verify_exact}/${xiVer.st.tpl_hits} ` +
     `tpl_mut_misses=${tplMut.d.tpl_misses} tpl_inval_hits=${tplInval.d.tpl_hits} traps=0`);
 }

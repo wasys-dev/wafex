@@ -179,6 +179,7 @@ struct SnapshotReuseState {
     uint32_t VerP2Span {0};
     uint32_t MarkerCount {0};
     std::vector<uint32_t> MarkerOffsets {};
+    const uint32_t* MarkerOffsetsView {nullptr};
     uint8_t MarkerNormBits[32] {};
   };
   struct PendingTemplateCapture {
@@ -421,7 +422,10 @@ static bool SnapshotTemplateTryPatch(
       OutMeta.HasCallSite = E.HasCallSite;
       OutMeta.CallSiteTargetDelta = E.CallSiteTargetDelta;
       OutMeta.MarkerCount = E.MarkerCount;
-      OutMeta.MarkerOffsets = E.MarkerOffsets;
+      OutMeta.MarkerOffsetsView = E.MarkerOffsets.empty() ? nullptr : E.MarkerOffsets.data();
+      if (g_snap_reuse.TemplateVerify) {
+        OutMeta.MarkerOffsets = E.MarkerOffsets;
+      }
       std::memcpy(OutMeta.MarkerNormBits, E.MarkerNormBits, sizeof(OutMeta.MarkerNormBits));
       E.Ref = true; // SIEVE: O(1) hit mark without list mutation
       return true;
@@ -611,6 +615,221 @@ void snapshot_reuse_set_request(bool Active, uint32_t MemoryPages, bool Mem32,
 }
 
 bool snapshot_reuse_last_hit() { return g_snap_reuse.LastHit; }
+
+static uint64_t SnapshotTemplateFnv64(const uint8_t* Data, size_t Len) {
+  uint64_t H = 0xCBF29CE484222325ULL;
+  for (size_t I = 0U; I < Len; ++I) {
+    H ^= static_cast<uint64_t>(Data[I]);
+    H *= 0x100000001B3ULL;
+  }
+  return H;
+}
+
+template<typename T>
+static void TplWriteLE(std::vector<uint8_t>& Out, T V) {
+  const size_t Off = Out.size();
+  Out.resize(Off + sizeof(T));
+  std::memcpy(Out.data() + Off, &V, sizeof(T));
+}
+
+template<typename T>
+static bool TplReadLE(const uint8_t* Data, size_t Len, size_t& Pos, T& Out) {
+  if (Pos > Len || sizeof(T) > Len - Pos) return false;
+  std::memcpy(&Out, Data + Pos, sizeof(T));
+  Pos += sizeof(T);
+  return true;
+}
+
+static bool TplReadBytes(const uint8_t* Data, size_t Len, size_t& Pos, size_t N, const uint8_t*& Out) {
+  if (Pos > Len || N > Len - Pos) return false;
+  Out = Data + Pos;
+  Pos += N;
+  return true;
+}
+
+uint64_t snapshot_template_export_wire() {
+  g_snap_reuse.ExportWire.clear();
+  if (!g_snap_reuse.Enabled || g_snap_reuse.TemplateLiveCount == 0U) return 0ULL;
+  auto& W = g_snap_reuse.ExportWire;
+  static constexpr uint8_t kMagic[8] = {'Z', '3', 'T', 'P', 'L', '0', '0', '1'};
+  W.insert(W.end(), kMagic, kMagic + 8U);
+  TplWriteLE<uint32_t>(W, 1U);
+  TplWriteLE<uint32_t>(W, static_cast<uint32_t>(g_snap_reuse.TemplateLiveCount));
+  TplWriteLE<uint64_t>(W, g_snap_reuse.EpochKey);
+  TplWriteLE<uint64_t>(W, g_snap_reuse.SessionId);
+  const size_t ChecksumOff = W.size();
+  TplWriteLE<uint64_t>(W, 0ULL);
+  uint32_t Written = 0U;
+  for (const auto& E : g_snap_reuse.Templates) {
+    if (!E.Alive || E.WasmBytes.empty()) continue;
+    TplWriteLE<uint64_t>(W, E.ModeHash);
+    TplWriteLE<uint64_t>(W, E.EntryPageOff);
+    TplWriteLE<uint64_t>(W, E.BasePC);
+    TplWriteLE<uint64_t>(W, E.P2Base);
+    TplWriteLE<uint64_t>(W, std::bit_cast<uint64_t>(E.CallSiteTargetDelta));
+    const uint32_t Flags = (E.HasPage2 ? 1U : 0U) | (E.HasCallSite ? 2U : 0U);
+    TplWriteLE<uint32_t>(W, Flags);
+    TplWriteLE<uint32_t>(W, E.DecodedInsns);
+    TplWriteLE<uint32_t>(W, E.DecodedBytes);
+    TplWriteLE<uint32_t>(W, E.PostBlockCount);
+    TplWriteLE<uint32_t>(W, E.PostTotalOps);
+    TplWriteLE<uint32_t>(W, E.SnapshotMarkerFlags);
+    TplWriteLE<uint32_t>(W, E.VerP2Offset);
+    TplWriteLE<uint32_t>(W, E.VerP2Span);
+    TplWriteLE<uint32_t>(W, static_cast<uint32_t>(E.P1Bytes.size()));
+    TplWriteLE<uint32_t>(W, static_cast<uint32_t>(E.P2Bytes.size()));
+    TplWriteLE<uint32_t>(W, static_cast<uint32_t>(E.WasmBytes.size()));
+    TplWriteLE<uint32_t>(W, static_cast<uint32_t>(E.Relocs.size()));
+    TplWriteLE<uint32_t>(W, E.MarkerCount);
+    W.insert(W.end(), E.MarkerNormBits, E.MarkerNormBits + 32U);
+    W.insert(W.end(), E.P1Bytes.begin(), E.P1Bytes.end());
+    if (!E.P2Bytes.empty()) W.insert(W.end(), E.P2Bytes.begin(), E.P2Bytes.end());
+    W.insert(W.end(), E.WasmBytes.begin(), E.WasmBytes.end());
+    for (const auto& R : E.Relocs) {
+      TplWriteLE<uint32_t>(W, R.ModuleOffset);
+      TplWriteLE<uint64_t>(W, std::bit_cast<uint64_t>(R.DeltaFromEntry));
+    }
+    if (E.MarkerCount > 0U) {
+      const size_t MBytes = static_cast<size_t>(E.MarkerCount) * sizeof(uint32_t);
+      const size_t Off = W.size();
+      W.resize(Off + MBytes);
+      std::memcpy(W.data() + Off, E.MarkerOffsets.data(), MBytes);
+    }
+    ++Written;
+  }
+  if (Written != g_snap_reuse.TemplateLiveCount) { W.clear(); return 0ULL; }
+  const uint64_t Sum = SnapshotTemplateFnv64(W.data() + 40U, W.size() - 40U);
+  std::memcpy(W.data() + ChecksumOff, &Sum, sizeof(uint64_t));
+  return static_cast<uint64_t>(W.size());
+}
+
+uint64_t snapshot_template_export_ptr() {
+  return g_snap_reuse.ExportWire.empty()
+      ? 0ULL
+      : static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g_snap_reuse.ExportWire.data()));
+}
+
+uint64_t snapshot_template_import_stage(uint32_t Len) {
+  if (Len < 40U || Len > 64U * 1024U * 1024U) return 0ULL;
+  g_snap_reuse.ImportStage.resize(Len);
+  return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g_snap_reuse.ImportStage.data()));
+}
+
+uint64_t snapshot_template_import_commit() {
+  auto Fail = [&]() -> uint64_t {
+    g_snap_reuse.ImportStage.clear();
+    g_snap_reuse.ImportStage.shrink_to_fit();
+    ++g_snap_reuse.ImportFailed;
+    return 0ULL;
+  };
+  if (!g_snap_reuse.Enabled || g_snap_reuse.ImportStage.size() < 40U) return Fail();
+  const uint8_t* Data = g_snap_reuse.ImportStage.data();
+  const size_t Len = g_snap_reuse.ImportStage.size();
+  static constexpr uint8_t kMagic[8] = {'Z', '3', 'T', 'P', 'L', '0', '0', '1'};
+  if (std::memcmp(Data, kMagic, 8U) != 0) return Fail();
+  size_t Pos = 8U;
+  uint32_t Ver = 0U, Count = 0U;
+  uint64_t Epoch = 0ULL, Sess = 0ULL, WantSum = 0ULL;
+  if (!TplReadLE(Data, Len, Pos, Ver) || Ver != 1U) return Fail();
+  if (!TplReadLE(Data, Len, Pos, Count) || Count == 0U || Count > g_snap_reuse.TemplateCap) return Fail();
+  if (!TplReadLE(Data, Len, Pos, Epoch) || Epoch != g_snap_reuse.EpochKey) return Fail();
+  if (!TplReadLE(Data, Len, Pos, Sess) || Sess != g_snap_reuse.SessionId) return Fail();
+  if (!TplReadLE(Data, Len, Pos, WantSum)) return Fail();
+  if (SnapshotTemplateFnv64(Data + 40U, Len - 40U) != WantSum) return Fail();
+  std::vector<SnapshotReuseState::WasmTemplateEntry> Staged;
+  Staged.reserve(Count);
+  size_t TotalBytes = 0U;
+  for (uint32_t I = 0U; I < Count; ++I) {
+    SnapshotReuseState::WasmTemplateEntry E {};
+    uint64_t CSDeltaU = 0ULL;
+    uint32_t Flags = 0U, P1Len = 0U, P2Len = 0U, WLen = 0U, RCount = 0U, MCount = 0U;
+    if (!TplReadLE(Data, Len, Pos, E.ModeHash) ||
+        !TplReadLE(Data, Len, Pos, E.EntryPageOff) ||
+        !TplReadLE(Data, Len, Pos, E.BasePC) ||
+        !TplReadLE(Data, Len, Pos, E.P2Base) ||
+        !TplReadLE(Data, Len, Pos, CSDeltaU) ||
+        !TplReadLE(Data, Len, Pos, Flags) ||
+        !TplReadLE(Data, Len, Pos, E.DecodedInsns) ||
+        !TplReadLE(Data, Len, Pos, E.DecodedBytes) ||
+        !TplReadLE(Data, Len, Pos, E.PostBlockCount) ||
+        !TplReadLE(Data, Len, Pos, E.PostTotalOps) ||
+        !TplReadLE(Data, Len, Pos, E.SnapshotMarkerFlags) ||
+        !TplReadLE(Data, Len, Pos, E.VerP2Offset) ||
+        !TplReadLE(Data, Len, Pos, E.VerP2Span) ||
+        !TplReadLE(Data, Len, Pos, P1Len) ||
+        !TplReadLE(Data, Len, Pos, P2Len) ||
+        !TplReadLE(Data, Len, Pos, WLen) ||
+        !TplReadLE(Data, Len, Pos, RCount) ||
+        !TplReadLE(Data, Len, Pos, MCount)) return Fail();
+    if ((Flags & ~3U) != 0U || P1Len == 0U || P1Len > 65536U || P2Len > 65536U ||
+        WLen == 0U || WLen > 256U * 1024U || RCount > 4096U || MCount > 256U) return Fail();
+    E.HasPage2 = (Flags & 1U) != 0U;
+    E.HasCallSite = (Flags & 2U) != 0U;
+    E.CallSiteTargetDelta = std::bit_cast<int64_t>(CSDeltaU);
+    if (!E.HasPage2 && P2Len != 0U) return Fail();
+    const size_t EntryBytes = static_cast<size_t>(P1Len) + static_cast<size_t>(P2Len) + static_cast<size_t>(WLen);
+    if (EntryBytes > g_snap_reuse.TemplateMaxBytes - TotalBytes) return Fail();
+    const uint8_t* NormP = nullptr;
+    const uint8_t* P1P = nullptr;
+    const uint8_t* P2P = nullptr;
+    const uint8_t* WP = nullptr;
+    if (!TplReadBytes(Data, Len, Pos, 32U, NormP) ||
+        !TplReadBytes(Data, Len, Pos, P1Len, P1P) ||
+        !TplReadBytes(Data, Len, Pos, P2Len, P2P) ||
+        !TplReadBytes(Data, Len, Pos, WLen, WP)) return Fail();
+    std::memcpy(E.MarkerNormBits, NormP, 32U);
+    E.P1Offset = 0U;
+    E.P2Offset = 0U;
+    E.P1Bytes.assign(P1P, P1P + P1Len);
+    if (P2Len > 0U) E.P2Bytes.assign(P2P, P2P + P2Len);
+    E.WasmBytes.assign(WP, WP + WLen);
+    E.Relocs.reserve(RCount);
+    for (uint32_t R = 0U; R < RCount; ++R) {
+      uint32_t ModOff = 0U;
+      uint64_t DeltaU = 0ULL;
+      if (!TplReadLE(Data, Len, Pos, ModOff) || !TplReadLE(Data, Len, Pos, DeltaU)) return Fail();
+      if (ModOff == 0U || ModOff + 10U > WLen || E.WasmBytes[ModOff - 1U] != 0x42U) return Fail();
+      const int64_t Delta = std::bit_cast<int64_t>(DeltaU);
+      uint8_t ExpectedSlot[10];
+      CodeEmitter::CodeBuffer::EncodeSLEB128Fixed10(
+          ExpectedSlot, std::bit_cast<int64_t>(E.BasePC + static_cast<uint64_t>(Delta)));
+      if (std::memcmp(E.WasmBytes.data() + ModOff, ExpectedSlot, 10U) != 0) return Fail();
+      E.Relocs.push_back({ModOff, Delta});
+    }
+    const uint8_t* MP = nullptr;
+    if (!TplReadBytes(Data, Len, Pos, static_cast<size_t>(MCount) * sizeof(uint32_t), MP)) return Fail();
+    E.MarkerCount = MCount;
+    if (MCount > 0U) {
+      E.MarkerOffsets.resize(MCount);
+      std::memcpy(E.MarkerOffsets.data(), MP, static_cast<size_t>(MCount) * sizeof(uint32_t));
+    }
+    TotalBytes += EntryBytes;
+    E.Alive = true;
+    E.Ref = false;
+    E.BucketPos = SnapshotReuseState::kTplNull;
+    E.LruPrev = SnapshotReuseState::kTplNull;
+    E.LruNext = SnapshotReuseState::kTplNull;
+    Staged.push_back(std::move(E));
+  }
+  if (Pos != Len) return Fail();
+  SnapshotTemplateClear();
+  g_snap_reuse.Templates.swap(Staged);
+  for (size_t Slot = 0U; Slot < g_snap_reuse.Templates.size(); ++Slot) {
+    auto& E = g_snap_reuse.Templates[Slot];
+    const uint32_t PLen = E.P1Bytes.size() < 8U ? static_cast<uint32_t>(E.P1Bytes.size()) : 8U;
+    g_snap_reuse.TemplatePrefixLenMask |= static_cast<uint16_t>(1U << PLen);
+    const uint64_t BKey = SnapshotTemplateBucketKey(
+        E.ModeHash, E.HasPage2, E.BasePC, E.P1Bytes.data(), PLen);
+    SnapshotTemplateBucketInsert(Slot, BKey);
+    SnapshotTemplateLruPushFront(Slot);
+  }
+  g_snap_reuse.TemplateLiveCount = g_snap_reuse.Templates.size();
+  g_snap_reuse.TemplateBytes = TotalBytes;
+  g_snap_reuse.Imported = static_cast<uint64_t>(Count);
+  g_snap_reuse.ImportStage.clear();
+  g_snap_reuse.ImportStage.shrink_to_fit();
+  return 1ULL;
+}
 
 uint64_t snapshot_reuse_export_wire() {
   g_snap_reuse.ExportWire.clear();
@@ -2616,7 +2835,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
           snapshot_record_used_page2(TplP2Base, TplMeta.VerP2Offset, TplMeta.VerP2Span);
         }
         snapshot_replay_markers(
-            TplMeta.MarkerOffsets.empty() ? nullptr : TplMeta.MarkerOffsets.data(),
+            TplMeta.MarkerOffsetsView,
             TplMeta.MarkerNormBits, TplMeta.MarkerCount,
             (TplMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedRmw) != 0U);
         Result.DecodedInstructions = TplMeta.DecodedInsns;
