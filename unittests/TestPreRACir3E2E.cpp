@@ -45,11 +45,15 @@ struct MemState {
   uint64_t Base {0};
   std::vector<uint8_t> Data;
   bool AllowRead {true};
+  bool AllowWrite {false};
+  uint32_t Reads {0}, Probes {0}, Writes {0};
 };
 
 int MemRead(void* Ctx, uint64_t Addr, uint8_t Width, uint64_t* OutVal) {
   auto* M = static_cast<MemState*>(Ctx);
-  if (!M || !M->AllowRead || Addr < M->Base) return -1;
+  if (!M) return -1;
+  ++M->Reads;
+  if (!M->AllowRead || Addr < M->Base) return -1;
   const uint64_t Off = Addr - M->Base;
   if (Off + Width > M->Data.size()) return -1;
   uint64_t V = 0;
@@ -57,19 +61,44 @@ int MemRead(void* Ctx, uint64_t Addr, uint8_t Width, uint64_t* OutVal) {
   *OutVal = V;
   return 0;
 }
-int MemProbeWrite(void*, uint64_t, uint8_t) { return -1; }
-int MemWrite(void*, uint64_t, uint8_t, uint64_t) { return -1; }
+bool CanWrite(const MemState& M, uint64_t Addr, uint8_t Width) {
+  if (!M.AllowWrite || Addr < M.Base) return false;
+  const uint64_t Off = Addr - M.Base;
+  return Off <= M.Data.size() && Width <= M.Data.size() - Off;
+}
+int MemProbeWrite(void* Ctx, uint64_t Addr, uint8_t Width) {
+  auto* M = static_cast<MemState*>(Ctx);
+  if (!M) return -1;
+  ++M->Probes;
+  return CanWrite(*M, Addr, Width) ? 0 : -1;
+}
+int MemWrite(void* Ctx, uint64_t Addr, uint8_t Width, uint64_t Value) {
+  auto* M = static_cast<MemState*>(Ctx);
+  if (!M) return -1;
+  ++M->Writes;
+  if (!CanWrite(*M, Addr, Width)) return -1;
+  std::memcpy(M->Data.data() + (Addr - M->Base), &Value, Width);
+  return 0;
+}
+
+using XmmFrame = std::array<uint8_t, 16u * 16u>;
 
 WafexColdIR2BResult ExecCir3(const std::vector<uint8_t>& Bytes,
                              uint64_t EntryRIP,
                              const std::array<uint64_t, 16>& InGpr,
                              MemState* Mem,
                              int* OutRc,
-                             std::array<uint64_t, 16>& OutGpr) {
+                             std::array<uint64_t, 16>& OutGpr,
+                             const XmmFrame* InXmm = nullptr,
+                             XmmFrame* OutXmm = nullptr, bool* Unchanged = nullptr) {
   std::vector<uint8_t> Frame(sizeof(FEXCore::Core::CpuStateFrame), 0u);
   std::memcpy(Frame.data() + offsetof(FEXCore::Core::CpuStateFrame, State.rip), &EntryRIP, 8u);
   std::memcpy(Frame.data() + offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]),
               InGpr.data(), sizeof(InGpr));
+  constexpr size_t XmmOffset = offsetof(FEXCore::Core::CpuStateFrame, State.xmm.sse.data[0]);
+  if (InXmm) std::memcpy(Frame.data() + XmmOffset, InXmm->data(), InXmm->size());
+  std::vector<uint8_t> Original;
+  if (Unchanged) Original = Frame;
   WafexColdIRMemOps Ops {Mem, MemRead, MemProbeWrite, MemWrite};
   WafexColdIR2BResult Res {};
   *OutRc = WafexColdIR2BExecute(Frame.data(), Frame.size(),
@@ -77,6 +106,8 @@ WafexColdIR2BResult ExecCir3(const std::vector<uint8_t>& Bytes,
   std::memcpy(OutGpr.data(),
               Frame.data() + offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]),
               sizeof(OutGpr));
+  if (OutXmm) std::memcpy(OutXmm->data(), Frame.data() + XmmOffset, OutXmm->size());
+  if (Unchanged) *Unchanged = Frame == Original;
   return Res;
 }
 
@@ -213,6 +244,10 @@ int main() {
   // Use `mfence; ret` (OP_FENCE) instead of `rdtsc` because host GuestIRCompiler has no CycleCounter import.
   static constexpr uint8_t kRdtsc[]       = {0x48u, 0x89u, 0xf8u, 0x0fu, 0xaeu, 0xf0u, 0xc3u};
   static constexpr uint8_t kIndJmp[]      = {0xffu, 0xe0u};
+  static constexpr uint8_t kMovapsLoad[]  = {0x0fu, 0x28u, 0x07u, 0xebu, 0x20u};
+  static constexpr uint8_t kMovapsStore[] = {0x0fu, 0x29u, 0x07u, 0xebu, 0x20u};
+  static constexpr uint8_t kMovupsLoad[]  = {0x0fu, 0x10u, 0x07u, 0xebu, 0x20u};
+  static constexpr uint8_t kMovapsRip[] = {0x0fu, 0x28u, 0x05u, 0x09u, 0x00u, 0x00u, 0x00u, 0xebu, 0x20u};
 
   GuestIRCompiler Compiler;
   PostRAOracle Oracle;
@@ -291,6 +326,109 @@ int main() {
     In[0] = 0xfeedfacecafebeefULL;
     RunPositive("LoadMemFault", kLoadMem, sizeof(kLoadMem), 0x51004000ULL, 2u, In, &Mem, WAFEX_CIR3_ERR_MEM_READ_FAULT, FaultOut);
     CHECK(FaultOut[0] == In[0]);
+  }
+
+  // Alignment checks must run before data access, even for an unmapped
+  // address. Compare the entire vector state and the faulted frame with Post-RA.
+  auto RunAlignedMove = [&](bool Store, bool RequireAlign, bool Allowed, uint64_t Offset,
+                            uint32_t Status, uint64_t EntryPC) {
+    const uint8_t* Code = Store ? kMovapsStore : (RequireAlign ? kMovapsLoad : kMovupsLoad);
+    constexpr size_t Len = sizeof(kMovapsLoad);
+    Compiler.SetPreRACir3Mode({true, false, false, false});
+    const auto Res = Compiler.CompileRegion(FEXCore::GuestArch::X86_64, Code, Len, EntryPC, EntryPC, 16u);
+    CHECK(Res.Success && Res.ShortCircuitedBeforeRA && Res.Telemetry.RARunCount == 0u);
+    CHECK(Res.PreRAPayloadBytes.size() >= Wafex::ColdIR::kCir3HeaderBytes);
+    CHECK((Res.PreRAPayloadBytes.size() - Wafex::ColdIR::kCir3HeaderBytes) %
+          Wafex::ColdIR::kCir3RecordBytes == 0u);
+    unsigned Checks = 0;
+    for (size_t I = Wafex::ColdIR::kCir3HeaderBytes; I < Res.PreRAPayloadBytes.size();
+         I += Wafex::ColdIR::kCir3RecordBytes) {
+      if (Res.PreRAPayloadBytes[I] != static_cast<uint8_t>(Wafex::ColdIR::Cir3Op::CheckAlign)) continue;
+      ++Checks;
+      uint64_t Align = 0u;
+      std::memcpy(&Align, Res.PreRAPayloadBytes.data() + I + 8u, sizeof(Align));
+      CHECK(Align == 16u);
+    }
+    CHECK(Checks == (RequireAlign ? 1u : 0u));
+    const auto PostCir = Oracle.ExportPostRA(EntryPC, Len, 16u);
+    MemState PreMem {0x60000000ULL, std::vector<uint8_t>(64u), Allowed, Allowed};
+    for (size_t I = 0; I < PreMem.Data.size(); ++I) PreMem.Data[I] = static_cast<uint8_t>(0x80u + I);
+    const auto OriginalMem = PreMem.Data;
+    MemState PostMem = PreMem;
+    std::array<uint64_t, 16> In{}, PreGpr{}, PostGpr{};
+    In[7] = PreMem.Base + Offset;
+    XmmFrame InXmm{}, PreXmm{}, PostXmm{};
+    for (size_t I = 0; I < InXmm.size(); ++I) InXmm[I] = static_cast<uint8_t>(I ^ 0x5au);
+    int PreRc = -1, PostRc = -1;
+    bool PreUnchanged = false, PostUnchanged = false;
+    const auto Pre = ExecCir3(Res.PreRAPayloadBytes, EntryPC, In, &PreMem, &PreRc, PreGpr,
+                              &InXmm, &PreXmm, &PreUnchanged);
+    const auto Post = ExecCir3(PostCir, EntryPC, In, &PostMem, &PostRc, PostGpr,
+                               &InXmm, &PostXmm, &PostUnchanged);
+    CHECK(PreRc == PostRc && Pre.status == Status && Post.status == Status);
+    CHECK(Pre.next_rip == Post.next_rip && Pre.completed_insns == Post.completed_insns);
+    CHECK(PreGpr == PostGpr && PreGpr == In && PreXmm == PostXmm && PreMem.Data == PostMem.Data);
+    if (Status == WAFEX_CIR3_OK) {
+      CHECK(PreRc == 1 && Pre.completed_insns == 2u && Pre.next_rip == EntryPC + Len + 0x20u);
+      if (Store) {
+        CHECK(PreXmm == InXmm && std::memcmp(PreMem.Data.data() + Offset, InXmm.data(), 16u) == 0);
+        CHECK(PreMem.Probes && PreMem.Writes && PostMem.Probes && PostMem.Writes);
+      } else {
+        XmmFrame Expected = InXmm;
+        std::memcpy(Expected.data(), OriginalMem.data() + Offset, 16u);
+        CHECK(PreXmm == Expected && PreMem.Data == OriginalMem && PreMem.Reads && PostMem.Reads);
+      }
+    } else {
+      CHECK(PreRc == 0 && PreUnchanged && PostUnchanged && PreXmm == InXmm);
+      CHECK(PreMem.Data == OriginalMem && !PreMem.Writes && !PostMem.Writes);
+      if (RequireAlign && Offset == 1u) {
+        CHECK(!PreMem.Reads && !PreMem.Probes && !PostMem.Reads && !PostMem.Probes);
+      } else if (Store) {
+        CHECK(PreMem.Probes && PostMem.Probes);
+      } else {
+        CHECK(PreMem.Reads && PostMem.Reads);
+      }
+    }
+  };
+  RunAlignedMove(false, true, true, 0u, WAFEX_CIR3_OK, 0x51010000ULL);
+  RunAlignedMove(true, true, true, 0u, WAFEX_CIR3_OK, 0x51011000ULL);
+  RunAlignedMove(false, true, false, 1u, WAFEX_CIR3_ERR_MEM_PROBE_FAULT, 0x51012000ULL);
+  RunAlignedMove(true, true, false, 1u, WAFEX_CIR3_ERR_MEM_PROBE_FAULT, 0x51013000ULL);
+  RunAlignedMove(false, true, false, 0u, WAFEX_CIR3_ERR_MEM_READ_FAULT, 0x51014000ULL);
+  RunAlignedMove(true, true, false, 0u, WAFEX_CIR3_ERR_MEM_PROBE_FAULT, 0x51015000ULL);
+  RunAlignedMove(false, false, true, 1u, WAFEX_CIR3_OK, 0x51016000ULL);
+
+  // A PC-relative constant folded by the alignment check cannot retain a
+  // relocation proof for that check. Recompile at a differently aligned PC.
+  {
+    constexpr uint64_t PC = 0x51020000ULL;
+    Compiler.SetPreRACir3Mode({true, false, false, false});
+    const auto Aligned = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, kMovapsRip, sizeof(kMovapsRip), PC, PC, 16u);
+    CHECK(Aligned.Success && Aligned.ShortCircuitedBeforeRA);
+    bool HasCheck = false;
+    for (size_t I = Wafex::ColdIR::kCir3HeaderBytes; I < Aligned.PreRAPayloadBytes.size();
+         I += Wafex::ColdIR::kCir3RecordBytes) {
+      HasCheck |= Aligned.PreRAPayloadBytes[I] == static_cast<uint8_t>(Wafex::ColdIR::Cir3Op::CheckAlign);
+    }
+    if (!HasCheck) {
+      CHECK(Aligned.Telemetry.ColdHeaderRelocations == 0u &&
+            Aligned.Telemetry.ColdExpandedHeaderRelocations == 0u);
+    }
+    const auto Misaligned = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, kMovapsRip, sizeof(kMovapsRip), PC + 1u, PC + 1u, 16u);
+    CHECK(Misaligned.Success);
+    if (Misaligned.ShortCircuitedBeforeRA) {
+      MemState Mem {PC + 17u, std::vector<uint8_t>(32u), false};
+      std::array<uint64_t, 16> In{}, Out{};
+      int Rc = -1;
+      bool Unchanged = false;
+      const auto Fault = ExecCir3(Misaligned.PreRAPayloadBytes, PC + 1u, In, &Mem, &Rc, Out,
+                                  nullptr, nullptr, &Unchanged);
+      CHECK(Rc == 0 && Fault.status == WAFEX_CIR3_ERR_MEM_PROBE_FAULT && Unchanged && !Mem.Reads);
+    } else {
+      CHECK(Misaligned.Telemetry.PostRA && !Misaligned.PreRARejectReason.empty());
+    }
   }
 
   // Part 2: Real Pre-RA Declines -> Same-IR Single-RA Fallback (RARunCount == 1, FrontendDecodeCount == 1)
