@@ -437,6 +437,24 @@ constexpr std::array<uint64_t, kPreRAOpBitWords> BuildPreRASupportedOpBits() noe
 }
 inline constexpr std::array<uint64_t, kPreRAOpBitWords> kPreRASupportedOpBits = BuildPreRASupportedOpBits();
 
+inline constexpr std::array<uint64_t, kPreRAOpBitWords> kPreRAWriteOpBits = []() constexpr noexcept {
+  std::array<uint64_t, kPreRAOpBitWords> Bits{};
+  const FEXCore::IR::IROps Ops[] = {
+    FEXCore::IR::IROps::OP_STOREREGISTER,
+    FEXCore::IR::IROps::OP_STORECONTEXT,
+    FEXCore::IR::IROps::OP_PUSH,
+    FEXCore::IR::IROps::OP_POP,
+    FEXCore::IR::IROps::OP_PUSHTWO,
+    FEXCore::IR::IROps::OP_POPTWO,
+    FEXCore::IR::IROps::OP_RMWHANDLE,
+  };
+  for (const auto Op : Ops) {
+    const uint32_t Idx = static_cast<uint32_t>(Op);
+    Bits[Idx >> 6] |= (1ULL << (Idx & 63u));
+  }
+  return Bits;
+}();
+
 [[nodiscard]] constexpr bool IsSupportedPreRAOp(FEXCore::IR::IROps Op) noexcept {
   const uint32_t Idx = static_cast<uint32_t>(Op);
   return Idx < (kPreRAOpBitWords * 64u) &&
@@ -1084,21 +1102,21 @@ ColdIR2BExportResult ExportPreRAToCIR3Profiled(
         if (++TotalScanOps > MaxTotalScanOps) {
           return Reject(Input.EntryRIP, "ir_op_count_overflow");
         }
+        const auto Op = IROp->Op;
+        if (ScanSawTerm && Op != FEXCore::IR::IROps::OP_ENDBLOCK && Op != FEXCore::IR::IROps::OP_DUMMY) {
+          return Reject(Input.EntryRIP, "op_after_terminator", FEXCore::IR::GetName(Op));
+        }
+        if (!IsSupportedPreRAOp(Op)) {
+          return Reject(Input.EntryRIP, "unsupported_ir_op", FEXCore::IR::GetName(Op));
+        }
+        if (Op == FEXCore::IR::IROps::OP_JUMP && BlockCount == 1u) {
+          return Reject(Input.EntryRIP, "unsupported_ir_op", "Jump");
+        }
         const uint32_t Id = IR.GetID(CN).Value;
         if (Id >= kMaxFastSSA) {
           return Reject(Input.EntryRIP, "ssa_id_overflow");
         }
         if (Id > MaxScanSsaId) MaxScanSsaId = Id;
-        const auto Op = IROp->Op;
-        if (ScanSawTerm && Op != FEXCore::IR::IROps::OP_ENDBLOCK && Op != FEXCore::IR::IROps::OP_DUMMY) {
-          return Reject(Input.EntryRIP, "op_after_terminator", FEXCore::IR::GetName(Op));
-        }
-        if (Op == FEXCore::IR::IROps::OP_JUMP && BlockCount == 1u) {
-          return Reject(Input.EntryRIP, "unsupported_ir_op", "Jump");
-        }
-        if (!IsSupportedPreRAOp(Op)) {
-          return Reject(Input.EntryRIP, "unsupported_ir_op", FEXCore::IR::GetName(Op));
-        }
         if (Op == FEXCore::IR::IROps::OP_GUESTOPCODE) {
           if (++ScanInsns > kCir3MaxGuestInsns) {
             return Reject(Input.EntryRIP, "guest_insn_count_overflow", "GuestOpcode");
@@ -1134,13 +1152,9 @@ ColdIR2BExportResult ExportPreRAToCIR3Profiled(
         }
         if (Op != FEXCore::IR::IROps::OP_BEGINBLOCK &&
             Op != FEXCore::IR::IROps::OP_ENDBLOCK && Op != FEXCore::IR::IROps::OP_DUMMY) {
-          const bool IsWrite = (Op == FEXCore::IR::IROps::OP_STOREREGISTER ||
-                                Op == FEXCore::IR::IROps::OP_STORECONTEXT ||
-                                Op == FEXCore::IR::IROps::OP_PUSH ||
-                                Op == FEXCore::IR::IROps::OP_POP ||
-                                Op == FEXCore::IR::IROps::OP_PUSHTWO ||
-                                Op == FEXCore::IR::IROps::OP_POPTWO ||
-                                Op == FEXCore::IR::IROps::OP_RMWHANDLE);
+          const uint32_t OpU = static_cast<uint32_t>(Op);
+          const bool IsWrite = OpU < (kPreRAOpBitWords * 64u) &&
+                               ((kPreRAWriteOpBits[OpU >> 6] >> (OpU & 63u)) & 1ULL) != 0ULL;
           const uint8_t NumArgs = FEXCore::IR::GetArgs(Op);
           if (IsWrite || NumArgs > 0u) {
             uint16_t* FG = nullptr;
@@ -2055,16 +2069,18 @@ template<bool AllowMultiBlock>
   uint16_t GprWrittenBeforeMask = 0u;
   uint16_t VecWrittenBeforeMask = 0u;
   auto CanAliasGprRead = [&](uint32_t Id, uint8_t Reg, uint8_t W) noexcept -> bool {
-    const uint16_t LU = (Id < kMaxFastSSA) ? GetLastUse(Id) : uint16_t{0u};
-    return W == 8u && Reg < kGuestGPRCount &&
-           ((GprWrittenBeforeMask & (1u << Reg)) == 0u) &&
-           LU > 0u && LU < EffFirstGprWrite[Reg];
+    if (W != 8u || Reg >= kGuestGPRCount || (GprWrittenBeforeMask & (1u << Reg)) != 0u || Id >= kMaxFastSSA) {
+      return false;
+    }
+    const uint16_t LU = GetLastUse(Id);
+    return LU > 0u && LU < EffFirstGprWrite[Reg];
   };
   auto CanAliasVecRead = [&](uint32_t Id, uint8_t Xmm) noexcept -> bool {
-    const uint16_t LU = (Id < kMaxFastSSA) ? GetLastUse(Id) : uint16_t{0u};
-    return Xmm < kGuestXmmCount &&
-           ((VecWrittenBeforeMask & (1u << Xmm)) == 0u) &&
-           LU > 0u && LU < EffFirstVecWrite[Xmm];
+    if (Xmm >= kGuestXmmCount || (VecWrittenBeforeMask & (1u << Xmm)) != 0u || Id >= kMaxFastSSA) {
+      return false;
+    }
+    const uint16_t LU = GetLastUse(Id);
+    return LU > 0u && LU < EffFirstVecWrite[Xmm];
   };
   auto IsFusableGprProducer = [](Cir3Op Op) noexcept -> bool {
     return IsFusableGprProducerCir3(Op);

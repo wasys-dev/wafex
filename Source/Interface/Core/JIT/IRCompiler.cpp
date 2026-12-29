@@ -12601,7 +12601,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   BlockDirectJumpTables.clear();
   if (ReadOnlyMemory.Read != nullptr && !CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit &&
       UseBlockLabels && EntryPointTargets.size() >= 2 && EntryPointTargets.size() <= 64) {
-    BlockDirectJumpTables.resize(Blocks.size());
+    // Z2 W568: Lazy-allocate BlockDirectJumpTables only when a jump table is found.
     for (uint32_t Bi = 0; Bi < Blocks.size(); ++Bi) {
       if ((UseDispatchTable && Blocks[Bi].SelfLoopBranch != nullptr) ||
           Blocks[Bi].TermOp != IR::IROps::OP_EXITFUNCTION || Blocks[Bi].OpTermLen < 2) {
@@ -12758,6 +12758,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
         TargetBlocks.resize(LastFoundLen);
         if (FoundCount >= 2) {
+          if (BlockDirectJumpTables.empty()) {
+            BlockDirectJumpTables.resize(Blocks.size());
+          }
           BlockDirectJumpTables[Bi] = DirectJumpTableInfo {
             .TriggerIdx = TriggerIdx,
             .IndexWrapper = IndexWrapper,
@@ -12882,8 +12885,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   };
   SharedSubAssignReplayInfo SharedSubAssignReplay;
   if (!FlagsLiveIn.empty() && EntryPointTargets.size() <= 96) {
-    BlockDeferredCondTails.resize(Blocks.size());
-    BlockColdEdgeFlagReplays.resize(Blocks.size());
+    // Z2 W568: Lazy-allocate BlockDeferredCondTails and BlockColdEdgeFlagReplays on first write.
     for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
       const auto& Block = Blocks[BlockIndex];
       const auto* SelfLoopBranch = (UseDispatchTable || SnapshotLoopMemory) ? Block.SelfLoopBranch : nullptr;
@@ -13837,6 +13839,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                 Plan.InvConst = InvConst;
                 Plan.InvWidth = InvWidth;
                 Plan.InvCarryInvert = InvCarryInvert;
+                if (BlockColdEdgeFlagReplays.empty()) {
+                  BlockColdEdgeFlagReplays.resize(Blocks.size());
+                }
                 BlockColdEdgeFlagReplays[SuccBi] = std::move(Plan);
               } else if (!ReducedEdgeMask) {
                 EdgeMask = static_cast<uint8_t>(EdgeMask | FaultMissing);
@@ -13864,6 +13869,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
           if (FDefer != 0) {
             RegionDeferredExtRetFlagKinds |= static_cast<uint8_t>(1u << FDefer);
+          }
+          if (BlockDeferredCondTails.empty()) {
+            BlockDeferredCondTails.resize(Blocks.size());
           }
           BlockDeferredCondTails[BlockIndex] = std::move(Cand);
         }
@@ -14316,7 +14324,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           const uint32_t LoadBlk = InH ? H : (H + 1);
           const size_t LoadIdx = InH ? HInfo->LoadIdx : B1Info->LoadIdx;
           const size_t LastIdx = InH ? HInfo->LastMemIdx : B1Info->LastMemIdx;
-          const bool CondOk = !BlockDeferredCondTails[LoadBlk].has_value() ||
+          const bool CondOk = LoadBlk >= BlockDeferredCondTails.size() ||
+                              !BlockDeferredCondTails[LoadBlk].has_value() ||
                               LastIdx < BlockDeferredCondTails[LoadBlk]->TriggerIdx;
           if (CondOk) {
             const auto& LInfo = InH ? *HInfo : *B1Info;
