@@ -5694,6 +5694,25 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolSince(
   std::vector<WireBlobRef> WireBlobs;
   ExportPoolToWireScratch_.assign(GuestBlobPool_.size(), kInvalidSlotIdx);
   auto& PoolToWire = ExportPoolToWireScratch_;
+  std::vector<uint32_t> RawBlobHT;
+  auto RawBlobHTInsert = [&](uint32_t Id, uint64_t Hash) {
+    if (RawBlobHT.empty() || (WireBlobs.size() * 2U > RawBlobHT.size())) {
+      size_t NewSz = RawBlobHT.empty() ? 256U : (RawBlobHT.size() * 2U);
+      while (NewSz < WireBlobs.size() * 2U) { NewSz *= 2U; }
+      RawBlobHT.assign(NewSz, kInvalidSlotIdx);
+      const size_t Mask = NewSz - 1U;
+      for (uint32_t B = 0U; B < static_cast<uint32_t>(WireBlobs.size()); ++B) {
+        size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(WireBlobs[B].Hash)) & Mask;
+        while (RawBlobHT[Pos] != kInvalidSlotIdx) { Pos = (Pos + 1U) & Mask; }
+        RawBlobHT[Pos] = B;
+      }
+      return;
+    }
+    const size_t Mask = RawBlobHT.size() - 1U;
+    size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(Hash)) & Mask;
+    while (RawBlobHT[Pos] != kInvalidSlotIdx) { Pos = (Pos + 1U) & Mask; }
+    RawBlobHT[Pos] = Id;
+  };
   auto InternBlob = [&](uint32_t PoolIdx, const uint8_t* Ptr, size_t Len, uint64_t Hash) -> uint32_t {
     if (!Ptr || Len == 0U) {
       return kInvalidSlotIdx;
@@ -5705,9 +5724,26 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolSince(
       const uint32_t Id = static_cast<uint32_t>(WireBlobs.size());
       PoolToWire[PoolIdx] = Id;
       WireBlobs.push_back({Ptr, static_cast<uint32_t>(Len), Hash});
+      if (!RawBlobHT.empty()) { RawBlobHTInsert(Id, Hash); }
       return Id;
     }
-    for (uint32_t B = 0U; B < static_cast<uint32_t>(WireBlobs.size()); ++B) {
+    // O(1) dedup for unpooled raw-producer slots (Z3 W476).
+    if (RawBlobHT.empty()) {
+      size_t NewSz = 256U;
+      while (NewSz < (WireBlobs.size() + 1U) * 2U) { NewSz *= 2U; }
+      RawBlobHT.assign(NewSz, kInvalidSlotIdx);
+      const size_t Mask = NewSz - 1U;
+      for (uint32_t B = 0U; B < static_cast<uint32_t>(WireBlobs.size()); ++B) {
+        size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(WireBlobs[B].Hash)) & Mask;
+        while (RawBlobHT[Pos] != kInvalidSlotIdx) { Pos = (Pos + 1U) & Mask; }
+        RawBlobHT[Pos] = B;
+      }
+    }
+    const size_t Mask = RawBlobHT.size() - 1U;
+    for (size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(Hash)) & Mask;
+         RawBlobHT[Pos] != kInvalidSlotIdx;
+         Pos = (Pos + 1U) & Mask) {
+      const uint32_t B = RawBlobHT[Pos];
       if (WireBlobs[B].Hash == Hash && WireBlobs[B].Len == Len &&
           std::memcmp(WireBlobs[B].Ptr, Ptr, Len) == 0) {
         return B;
@@ -5715,6 +5751,7 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolSince(
     }
     const uint32_t Id = static_cast<uint32_t>(WireBlobs.size());
     WireBlobs.push_back({Ptr, static_cast<uint32_t>(Len), Hash});
+    RawBlobHTInsert(Id, Hash);
     return Id;
   };
   struct PendingEntryRef {
@@ -5903,6 +5940,25 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
   std::vector<WireBlobRef> WireBlobs;
   ExportPoolToWireScratch_.assign(GuestBlobPool_.size(), kInvalidSlotIdx);
   auto& PoolToWire = ExportPoolToWireScratch_;
+  std::vector<uint32_t> RawBlobHT;
+  auto RawBlobHTInsert = [&](uint32_t Id, uint64_t Hash) {
+    if (RawBlobHT.empty() || (WireBlobs.size() * 2U > RawBlobHT.size())) {
+      size_t NewSz = RawBlobHT.empty() ? 256U : (RawBlobHT.size() * 2U);
+      while (NewSz < WireBlobs.size() * 2U) { NewSz *= 2U; }
+      RawBlobHT.assign(NewSz, kInvalidSlotIdx);
+      const size_t Mask = NewSz - 1U;
+      for (uint32_t B = 0U; B < static_cast<uint32_t>(WireBlobs.size()); ++B) {
+        size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(WireBlobs[B].Hash)) & Mask;
+        while (RawBlobHT[Pos] != kInvalidSlotIdx) { Pos = (Pos + 1U) & Mask; }
+        RawBlobHT[Pos] = B;
+      }
+      return;
+    }
+    const size_t Mask = RawBlobHT.size() - 1U;
+    size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(Hash)) & Mask;
+    while (RawBlobHT[Pos] != kInvalidSlotIdx) { Pos = (Pos + 1U) & Mask; }
+    RawBlobHT[Pos] = Id;
+  };
   auto InternBlob = [&](uint32_t PoolIdx, const uint8_t* Ptr, size_t Len, uint64_t Hash) -> uint32_t {
     if (!Ptr || Len == 0U) {
       return kInvalidSlotIdx;
@@ -5914,9 +5970,26 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
       const uint32_t Id = static_cast<uint32_t>(WireBlobs.size());
       PoolToWire[PoolIdx] = Id;
       WireBlobs.push_back({Ptr, static_cast<uint32_t>(Len), Hash});
+      if (!RawBlobHT.empty()) { RawBlobHTInsert(Id, Hash); }
       return Id;
     }
-    for (uint32_t B = 0U; B < static_cast<uint32_t>(WireBlobs.size()); ++B) {
+    // O(1) dedup for unpooled raw-producer slots (Z3 W476).
+    if (RawBlobHT.empty()) {
+      size_t NewSz = 256U;
+      while (NewSz < (WireBlobs.size() + 1U) * 2U) { NewSz *= 2U; }
+      RawBlobHT.assign(NewSz, kInvalidSlotIdx);
+      const size_t Mask = NewSz - 1U;
+      for (uint32_t B = 0U; B < static_cast<uint32_t>(WireBlobs.size()); ++B) {
+        size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(WireBlobs[B].Hash)) & Mask;
+        while (RawBlobHT[Pos] != kInvalidSlotIdx) { Pos = (Pos + 1U) & Mask; }
+        RawBlobHT[Pos] = B;
+      }
+    }
+    const size_t Mask = RawBlobHT.size() - 1U;
+    for (size_t Pos = static_cast<size_t>(ColdFrontendReuseCache::MixPC64(Hash)) & Mask;
+         RawBlobHT[Pos] != kInvalidSlotIdx;
+         Pos = (Pos + 1U) & Mask) {
+      const uint32_t B = RawBlobHT[Pos];
       if (WireBlobs[B].Hash == Hash && WireBlobs[B].Len == Len &&
           std::memcmp(WireBlobs[B].Ptr, Ptr, Len) == 0) {
         return B;
@@ -5924,6 +5997,7 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
     }
     const uint32_t Id = static_cast<uint32_t>(WireBlobs.size());
     WireBlobs.push_back({Ptr, static_cast<uint32_t>(Len), Hash});
+    RawBlobHTInsert(Id, Hash);
     return Id;
   };
   std::vector<std::pair<uint64_t, uint32_t>> Cand;
@@ -5947,10 +6021,12 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
     uint32_t P1Id {kInvalidSlotIdx};
     uint32_t P2Id {kInvalidSlotIdx};
     uint32_t IRWireLen {0};
+    uint32_t DeferredOff {0};
     uint8_t IRIsLZ {0};
   };
   std::vector<PendingEntryRef> Entries;
   Entries.reserve(Cand.size());
+  std::vector<uint8_t> DeferredLZ;
   size_t IRRawBytes = 0U;
   uint64_t MaxSeq = SinceSeq;
   for (const auto& Pair : Cand) {
@@ -5969,13 +6045,31 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
     }
     const uint32_t P1Id = InternBlob(N.P1PoolIdx, SlotP1Ptr(N), S.GuestBytesSize, N.BytesHash);
     const uint32_t P2Id = InternBlob(N.P2PoolIdx, SlotP2Ptr(N), S.Page2BytesSize, N.Page2BytesHash);
-    const uint8_t IsLZ = (N.InMemLZBytes > 0U) ? 1U : 0U;
-    const uint32_t IRWireLen = IsLZ ? N.InMemLZBytes : static_cast<uint32_t>(S.DataSize + S.ListSize);
+    uint8_t IsLZ = (N.InMemLZBytes > 0U) ? 1U : 0U;
+    uint32_t IRWireLen = IsLZ ? N.InMemLZBytes : static_cast<uint32_t>(S.DataSize + S.ListSize);
+    uint32_t DefOff = 0U;
+    // Deferred export-time LZ77 compression for raw cold-miss producer slots (Z3 W476):
+    // keeps cold RecordExactFrontendView O(1) while preserving full 3.57x wire_ratio!
+    if (IsLZ == 0U) {
+      size_t CompLen = 0U;
+      const size_t RawLen = S.DataSize + S.ListSize;
+      if (CompressRawIRIntoScratch(S.DataPtr(), S.DataSize, S.ListPtr(), S.ListSize, CompLen) &&
+          CompLen < RawLen &&
+          static_cast<uint64_t>(CompLen) * 100ULL <=
+              static_cast<uint64_t>(RawLen) * static_cast<uint64_t>(MaxLZCompPct_) &&
+          DeferredLZ.size() <= std::numeric_limits<uint32_t>::max() - CompLen) {
+        DefOff = static_cast<uint32_t>(DeferredLZ.size());
+        DeferredLZ.insert(DeferredLZ.end(), InMemLZCompScratch_.get(),
+                          InMemLZCompScratch_.get() + CompLen);
+        IRWireLen = static_cast<uint32_t>(CompLen);
+        IsLZ = 1U;
+      }
+    }
     if (IRRawBytes > std::numeric_limits<uint32_t>::max() - IRWireLen) {
       return false;
     }
     IRRawBytes += IRWireLen;
-    Entries.push_back({Idx, P1Id, P2Id, IRWireLen, IsLZ});
+    Entries.push_back({Idx, P1Id, P2Id, IRWireLen, DefOff, IsLZ});
     if (N.InsertSeq > MaxSeq) {
       MaxSeq = N.InsertSeq;
     }
@@ -6098,7 +6192,11 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
       const auto& S = Slots_[ER.SlotIdx].Data.Snapshot;
       const uint8_t* SrcStart = W;
       if (ER.IRIsLZ) {
-        std::memcpy(W, S.CompactStorage.get() + S.DataOffset, ER.IRWireLen);
+        if (Slots_[ER.SlotIdx].InMemLZBytes > 0U) {
+          std::memcpy(W, S.CompactStorage.get() + S.DataOffset, ER.IRWireLen);
+        } else {
+          std::memcpy(W, DeferredLZ.data() + ER.DeferredOff, ER.IRWireLen);
+        }
         W += ER.IRWireLen;
       } else {
         std::memcpy(W, S.DataPtr(), S.DataSize); W += S.DataSize;

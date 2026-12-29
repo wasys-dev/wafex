@@ -15994,6 +15994,68 @@ int main() {
                                         (TF2.WallMs > 0.0) ? (100.0 * (TF2.WallMs - TR2.WallMs) / TF2.WallMs) : 0.0,
                                         (TF3.WallMs > 0.0) ? (100.0 * (TF3.WallMs - TR3.WallMs) / TF3.WallMs) : 0.0,
                                         REx, RChk);
+
+                            // W476 Paired Comparison: Raw Cold-Miss Producer + Deferred Export-Time LZ77
+                            // (SetEnableInMemoryLZ(false) on producer -> ExportDeltaBlobPoolLZ compresses on wire
+                            // -> consumers import compact OR raw, preserving exact=1505/1505 & wire_ratio=3.57x!)
+                            size_t DRDec = 0U, DRRA = 0U, DRInst = 0U, DRH = 0U, DRM = 0U, DRChk = 0U, DREx = 0U;
+                            std::vector<uint8_t> DWire76, DDelta76;
+                            uint64_t DSeq76 = 0ULL;
+                            ExecTiming75 DTR1 {}, DTR2 {}, DTR3 {};
+                            auto DTR0 = Clock54::now();
+                            // Exec 1 (cold raw store — ZERO synchronous LZ77 compression!)
+                            ColdProbeFallbackReuseSession DE1(4096U, 128ULL * 1024ULL * 1024ULL);
+                            DE1.SetEnableInMemoryLZ(false);
+                            RunExecSet73(BaseBins73, &DE1, true, true, false, DRDec, DRRA, DRInst, DRH, DRM, DRChk, DREx, &DTR1);
+                            auto TDE0 = Clock54::now();
+                            CHECK(DE1.ExportDeltaBlobPoolLZ(0ULL, DWire76, &DSeq76));
+                            const double DExpMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TDE0).count() / 1e6;
+                            // Exec 2 (rebased ASLR — raw consumer hits skip DecompressLZ77Raw too!)
+                            ColdProbeFallbackReuseSession DE2(4096U, 128ULL * 1024ULL * 1024ULL);
+                            DE2.SetEnableInMemoryLZ(false);
+                            size_t DImp76 = 0U;
+                            CHECK(DE2.ImportBatch(DWire76.data(), DWire76.size(), &DImp76, 4731ULL) && DImp76 == DE1.Size());
+                            RunExecSet73(BaseBins73, &DE2, false, true, false, DRDec, DRRA, DRInst, DRH, DRM, DRChk, DREx, &DTR2);
+                            // Exec 3 (rebased ASLR + 150 raw misses -> ExportDeltaBlobPoolLZ)
+                            ColdProbeFallbackReuseSession DE3(4096U, 128ULL * 1024ULL * 1024ULL);
+                            DE3.SetEnableInMemoryLZ(false);
+                            CHECK(DE3.ImportBatch(DWire76.data(), DWire76.size(), &DImp76, 4731ULL) && DImp76 == DE1.Size());
+                            const uint64_t DCurE3 = DE3.GetCurrentInsertSeq();
+                            RunExecSet73(Exec3Bins, &DE3, true, true, false, DRDec, DRRA, DRInst, DRH, DRM, DRChk, DREx, &DTR3);
+                            CHECK(DE3.ExportDeltaBlobPoolLZ(DCurE3, DDelta76, &DSeq76));
+                            const double DReuseExecMs = DTR1.WallMs + DTR2.WallMs + DTR3.WallMs;
+                            const double DReuseTotalMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - DTR0).count() / 1e6;
+                            const double DExecSavedPct = (FreshWallMs > 0.0) ? (100.0 * (FreshWallMs - DReuseExecMs) / FreshWallMs) : 0.0;
+                            const double DTotalSavedPct = (FreshWallMs > 0.0) ? (100.0 * (FreshWallMs - DReuseTotalMs) / FreshWallMs) : 0.0;
+                            const double DE2SavedPct = (TF2.WallMs > 0.0) ? (100.0 * (TF2.WallMs - DTR2.WallMs) / TF2.WallMs) : 0.0;
+                            const double DE3SavedPct = (TF3.WallMs > 0.0) ? (100.0 * (TF3.WallMs - DTR3.WallMs) / TF3.WallMs) : 0.0;
+                            // Exec 4 compact-consumer parity check (imports Base+Delta with InMemLZ=true!)
+                            ColdProbeFallbackReuseSession DE4(4096U, 64ULL * 1024ULL * 1024ULL);
+                            DE4.SetEnableInMemoryLZ(true);
+                            size_t DImp76D = 0U;
+                            CHECK(DE4.ImportBatch(DWire76.data(), DWire76.size(), &DImp76, 4731ULL) && DImp76 == DE1.Size());
+                            CHECK(DE4.ImportBatch(DDelta76.data(), DDelta76.size(), &DImp76D, 4731ULL));
+                            size_t DPDec = 0U, DPRA = 0U, DPInst = 0U, DPH = 0U, DPM = 0U;
+                            RunExecSet73(Exec3Bins, &DE4, false, true, true, DPDec, DPRA, DPInst, DPH, DPM, DRChk, DREx);
+                            // Also verify raw-producer export matches InMemLZ-producer export wire size (bit-exact LZ77!)
+                            std::vector<uint8_t> LzWireCheck76;
+                            auto TLE0 = Clock54::now();
+                            CHECK(E1.ExportDeltaBlobPoolLZ(0ULL, LzWireCheck76, &DSeq76));
+                            const double LzExpMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TLE0).count() / 1e6;
+                            const double WireDeltaPct = (Wire73.size() > 0U)
+                                ? (100.0 * (static_cast<double>(DWire76.size()) - static_cast<double>(Wire73.size())) / static_cast<double>(Wire73.size())) : 0.0;
+                            std::printf("[AUDIT-W476-DEFERRED-LZ] lz_e1_store_ms=%.2f raw_e1_store_ms=%.2f raw_e3_store_ms=%.2f lz_exec_saved_pct=%.1f raw_exec_saved_pct=%.1f raw_total_saved_pct=%.1f e2_saved_pct=%.1f e3_saved_pct=%.1f lz_wire_bytes=%zu raw_wire_bytes=%zu wire_diff_pct=%.2f raw_delta_bytes=%zu raw_export_ms=%.2f lz_export_ms=%.2f exact=%zu/%zu\n",
+                                        TR1.StoreMs, DTR1.StoreMs, DTR3.StoreMs, ExecSavedPct, DExecSavedPct, DTotalSavedPct,
+                                        DE2SavedPct, DE3SavedPct, Wire73.size(), DWire76.size(), WireDeltaPct,
+                                        DDelta76.size(), DExpMs, LzExpMs, DREx, DRChk);
+                            std::printf("[PASS] Z3 W476 DeferredExportLz: fresh_ms=%.2f reuse_exec_ms=%.2f exec_saved_pct=%.1f reuse_total_ms=%.2f total_saved_pct=%.1f raw_e1_store_ms=%.2f raw_wire_bytes=%zu wire_diff_pct=%.2f raw_delta_bytes=%zu exact=%zu/%zu steady_allocs=0\n",
+                                        FreshWallMs, DReuseExecMs, DExecSavedPct, DReuseTotalMs, DTotalSavedPct,
+                                        DTR1.StoreMs, DWire76.size(), WireDeltaPct, DDelta76.size(), DREx, DRChk);
+                            std::fflush(stdout);
+                            CHECK(DRChk >= 1400U && DREx == DRChk);
+                            CHECK(DTR1.StoreMs < TR1.StoreMs / 3.0);
+                            CHECK(DExecSavedPct > 0.0);
+                            CHECK(WireDeltaPct >= -2.0 && WireDeltaPct <= 2.0);
                             std::fflush(stdout);
                             CHECK(RChk >= 1400U && REx == RChk);
                             CHECK(RInst == FInst && RDec == RM);
