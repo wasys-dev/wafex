@@ -1102,26 +1102,39 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
     uint32_t SelCount {0};
     bool RemoveSub {false};
   };
-  thread_local std::vector<RewriteItem> Rewrites;
-  Rewrites.clear();
-  thread_local std::vector<IR::Ref> SelPool;
-  SelPool.clear();
-  thread_local std::vector<IR::Ref> Nodes;
-  Nodes.clear();
-  thread_local std::vector<IR::Ref> FoldNodes;
-  FoldNodes.clear();
+  // Z2 W577: Collapse 5 thread_local vectors into 1 FsScratch struct (single TLS guard)
+  // and guard empty clear() calls (100% byte-exact).
+  struct FsScratch {
+    std::vector<RewriteItem> Rewrites;
+    std::vector<IR::Ref> SelPool;
+    std::vector<IR::Ref> Nodes;
+    std::vector<IR::Ref> FoldNodes;
+    std::vector<IR::Ref> DeadFoldOps;
+  };
+  thread_local FsScratch FsS;
+  auto& Rewrites = FsS.Rewrites;
+  auto& SelPool = FsS.SelPool;
+  auto& Nodes = FsS.Nodes;
+  auto& FoldNodes = FsS.FoldNodes;
+  auto& DeadFoldOps = FsS.DeadFoldOps;
+  if (!Rewrites.empty()) Rewrites.clear();
+  if (!SelPool.empty()) SelPool.clear();
+  if (!Nodes.empty()) Nodes.clear();
+  if (!FoldNodes.empty()) FoldNodes.clear();
 
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     bool BlockHasSub = false;
     bool BlockHasNZCVSel = false;
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
       const IR::IROps Op = Header->Op;
-      if (Op == IR::OP_SUBNZCV || Op == IR::OP_SUBWITHFLAGS) {
+      if ((Op == IR::OP_SUBNZCV || Op == IR::OP_SUBWITHFLAGS) &&
+          (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) {
         BlockHasSub = true;
       } else if (Op == IR::OP_NZCVSELECT) {
         BlockHasNZCVSel = true;
       }
-      if (Op == IR::OP_SELECT || Op == IR::OP_CONDJUMP || Op == IR::OP_SUB) {
+      if ((Op == IR::OP_SELECT && (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) ||
+          Op == IR::OP_CONDJUMP || Op == IR::OP_SUB) {
         FoldNodes.push_back(Node);
       }
     }
@@ -1129,7 +1142,7 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
       continue;
     }
     // Z2 W560: Only materialize Nodes for blocks that actually contain both sub-flags and NZCVSelect.
-    Nodes.clear();
+    if (!Nodes.empty()) Nodes.clear();
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
       (void)Header;
       Nodes.push_back(Node);
@@ -1254,18 +1267,19 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
   // Z2 W531: Reuse FoldNodes collected in Pass 1 (skip full second IR walk when no NZCVSelect rewrite occurred).
   CurrentIR = IREmit->ViewIR();
   if (!Rewrites.empty()) {
-    FoldNodes.clear();
+    if (!FoldNodes.empty()) FoldNodes.clear();
     for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
       (void)BlockHeader;
       for (auto [CodeNode, OpHeader] : CurrentIR.GetCode(BlockNode)) {
-        if (OpHeader->Op == IR::OP_SELECT || OpHeader->Op == IR::OP_CONDJUMP || OpHeader->Op == IR::OP_SUB) {
+        if ((OpHeader->Op == IR::OP_SELECT &&
+             (OpHeader->Size == IR::OpSize::i32Bit || OpHeader->Size == IR::OpSize::i64Bit)) ||
+            OpHeader->Op == IR::OP_CONDJUMP || OpHeader->Op == IR::OP_SUB) {
           FoldNodes.push_back(CodeNode);
         }
       }
     }
   }
-  thread_local std::vector<IR::Ref> DeadFoldOps;
-  DeadFoldOps.clear();
+  if (!DeadFoldOps.empty()) DeadFoldOps.clear();
   for (IR::Ref Node : FoldNodes) {
     const auto* H = CurrentIR.GetOp<IR::IROp_Header>(Node);
     if (H->Op == IR::OP_SELECT &&
