@@ -359,8 +359,6 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
   };
   std::optional<PendingStoreRipInfo> PendingStoreRip;
   bool InShiftFlagPack = false;
-  std::optional<uint8_t> ShiftDstSlot;
-  uint8_t ShiftWidth = 0;
   std::array<bool, 64> SlotIsZero{};
   // Maps dst slot -> (src slot, width_bytes) when dst == Ashr(src, wbits-1) (cdq/cqo).
   std::array<std::pair<uint8_t, uint8_t>, 64> SlotSignExtSrc{};
@@ -2094,13 +2092,13 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
       } else {
         const auto Src = TryResolveRegSlot(IR, St->Value);
         if (!Src) return Reject(Input.EntryRIP, "unsupported_storereg_src", "StoreRegister");
-        const uint8_t EffW = (ShiftDstSlot && *ShiftDstSlot == *Src && ShiftWidth != 0u) ? ShiftWidth : *W;
-        if (!(EffW == 8u && DPR.Reg == *Src)) {
-          if (auto E = Emit(Cir3Op::Copy, EffW, static_cast<uint8_t>(DPR.Reg), *Src, 0u, 0u, 0u); !E.empty()) {
+        // Shifts already mask their own results. A physical slot may now hold
+        // an unrelated value, so only StoreRegister defines the copy width.
+        if (!(*W == 8u && DPR.Reg == *Src)) {
+          if (auto E = Emit(Cir3Op::Copy, *W, static_cast<uint8_t>(DPR.Reg), *Src, 0u, 0u, 0u); !E.empty()) {
             return Reject(Input.EntryRIP, std::move(E), "StoreRegister");
           }
         }
-        ShiftDstSlot.reset(); ShiftWidth = 0u;
       }
       break;
     }
@@ -3130,7 +3128,6 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
         LastFlagWasNarrowSubNZCV = false;
         LastFlagWasNarrowTestNZ = false;
         if (IsImm && IsShiftFlagPackAhead(OpIdx)) InShiftFlagPack = true;
-        ShiftDstSlot = *Dst; ShiftWidth = NW;
         break;
       }
       // H1 W375: only enter shift-flag-pack / write NZCV on immediate shifts when
@@ -3154,7 +3151,6 @@ ColdIR2BExportResult ExportPostRAToCIR2B(
           SlotSignExtSrc[*SarDst] = {*SarSrc, *W};
         }
       }
-      ShiftDstSlot = LastFlagDstSlot; ShiftWidth = *W;
       break;
     }
     case FEXCore::IR::IROps::OP_RMIFNZCV: {
