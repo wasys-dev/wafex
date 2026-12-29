@@ -102,7 +102,7 @@ function prepareCompiler(module, asynchronous, {dispatch=false,externalMM=false,
   const view = () => new DataView(memory.buffer);
   const bytes = (p,n) => new Uint8Array(memory.buffer,Number(p),Number(n));
   const put = (p,v) => view().setBigUint64(p,BigInt(v),true);
-  let thread = 0n, result, received = false, coldDecline;
+  let thread = 0n, result, received = false, coldDecline, compilerExports;
   const mappings = new Map();
   const decoder = new TextDecoder();
   function diagnostic(data) {
@@ -112,8 +112,36 @@ function prepareCompiler(module, asynchronous, {dispatch=false,externalMM=false,
       console.error(decoder.decode(data.slice()));
     }
   }
+  // The compiler's libc break and FEX's anonymous mappings share one
+  // linear memory. Claim each mapping in libc before FEX writes to it.
+  function reserveCompilerMap(length) {
+    // Instantiation can invoke imports before start() receives the exports.
+    // Do not publish a mapping until its allocator contract is known.
+    if (!compilerExports) return null;
+    const page=65536, start=memory.buffer.byteLength;
+    const pages=Math.ceil(length/page), end=start+pages*page;
+    if (!Number.isSafeInteger(end) || (compilerMem32 && end>0x100000000)) return null;
+    const update=compilerExports.__wasm_brk_update;
+    if (typeof update==='function') {
+      // A wasm32 break at exactly 4 GiB cannot be represented.
+      if (compilerMem32 && end===0x100000000) return null;
+      const result=update(_cptr(end));
+      if ((compilerMem32 ? result>>>0 : result)!==_cptr(end) || memory.buffer.byteLength<end)
+        return null;
+      return _cptr(start);
+    }
+    // Legacy stripped compilers can grow memory, but experimental frontend
+    // storage requires the break callback to keep live mappings isolated.
+    if (typeof compilerExports.WafexFrontendReuseControl==='function') return null;
+    try {
+      return _cptr(Number(memory.grow(_cptr(pages)))*page);
+    } catch (error) {
+      if (error instanceof RangeError) return null;
+      throw error;
+    }
+  }
   function syscall(number,...args) {
-    const [a,b,c,d,e] = args.map(Number);
+    const [a,b,c,d,fd] = args.map(Number);
     switch (Number(number)) {
       case 113: {
         assert.equal(a,1); // CLOCK_MONOTONIC
@@ -148,10 +176,9 @@ function prepareCompiler(module, asynchronous, {dispatch=false,externalMM=false,
       case 278: randomFillSync(bytes(a,b)); return BigInt(b);
       case 172: case 96: case 178: return 1n;
       case 222: { // Fresh anonymous mappings only. Release entire heap at exit.
-        assert(!a && b>0 && c===3 && d===34 && e===-1);
-        // musl can grow the same heap independently. Always allocate at the
-        // current end, never at a stale __heap_end from instantiation.
-        const p=_cptr(Number(memory.grow(compilerMem32?Math.ceil(b/65536):BigInt(Math.ceil(b/65536))))*65536);
+        assert(!a && b>0 && c===3 && d===34 && fd===-1);
+        const p=reserveCompilerMap(b);
+        if (p===null) return _cptr(-12); // ENOMEM; no mapping is published
         mappings.set(p,b);
         return p;
       }
@@ -252,6 +279,7 @@ function prepareCompiler(module, asynchronous, {dispatch=false,externalMM=false,
   return start(new WebAssembly.Instance(module,imports));
 
   function start({exports:e}) {
+    compilerExports=e;
     // Match musl's wasm crt_arch startup but leave main/exit to the one-shot
     // executable. The reactor remains alive until close().
     const args=view().getBigUint64(Number(e.__wasm_process_args.value),true);
