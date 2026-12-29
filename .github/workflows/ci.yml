@@ -542,6 +542,7 @@ jobs:
           grep -Eq '^PASS \[Z2_W488_PRERA_CIR_WASM_E2E\]' "$RUNNER_TEMP/checks/prera-cir-wasm-e2e.log"
           node test/frame-entry-tail.mjs "$RUNNER_TEMP/cir-compiler.wasm"
           node test/frame-entry-sb3.mjs "$RUNNER_TEMP/cir-compiler.wasm"
+          node test/tls-fetch.mjs "$RUNNER_TEMP/cir-compiler.wasm"
           node test/frame-entry-relative-table.mjs "$RUNNER_TEMP/cir-compiler.wasm"
           node test/frame-tail-target.mjs "$RUNNER_TEMP/cir-compiler.wasm"
           node test/cir-wasm/run-flags.mjs "$RUNNER_TEMP/cir-compiler.wasm" \

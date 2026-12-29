@@ -18536,6 +18536,40 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
         }
 
+        // FEX may put the displacement first in a segment-base add. Emit the
+        // base first so a dead LoadContext result can remain on the Wasm stack
+        // instead of being stored to, then read back from, a temporary.
+        if (!CheckTF && !SuppressMruConsumeDead && IROp->Size == IR::OpSize::i64Bit &&
+            CurOpIndex < LiveAfterGpr.size()) {
+          const auto* Add = IR.GetOp<IR::IROp_Add>(CodeNode);
+          uint64_t Displacement = 0;
+          if (TryGetIntegerConstant(IR, Add->Src1, Displacement) &&
+              !Add->Src2.IsInvalid() && !Add->Src2.IsImmediate()) {
+            const auto* BaseHeader = IR.GetOp<IR::IROp_Header>(Add->Src2);
+            const uint32_t BaseMask = TempGPRMaskForWrapper(IR, Add->Src2);
+            if (BaseHeader->Op == IR::IROps::OP_LOADCONTEXT && BaseHeader->Size == IR::OpSize::i64Bit &&
+                BaseMask != 0 &&
+                ((LiveAfterGpr[CurOpIndex] & BaseMask) == 0 ||
+                 TempGPRBit(IR::PhysicalRegister(CodeNode)) == BaseMask)) {
+              const auto* Base = IR.GetOp<IR::IROp_LoadContext>(Add->Src2);
+              constexpr uint32_t FsOffset = offsetof(FEXCore::Core::CpuStateFrame, State.fs_cached);
+              constexpr uint32_t GsOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gs_cached);
+              if (Base->Class == IR::RegClass::GPR && (Base->Offset == FsOffset || Base->Offset == GsOffset)) {
+                const IR::PhysicalRegister BaseReg(IR.GetNode(Add->Src2));
+                Function.SetConsumeDeadLocal(LocalForRegister(BaseReg));
+                EmitValue(Function, IR, Add->Src2, GuestEntry);
+                Function.ClearConsumeDeadLocal();
+                if (Displacement != 0) {
+                  EmitValue(Function, IR, Add->Src1, GuestEntry);
+                  Function.I64Add();
+                }
+                Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+                break;
+              }
+            }
+          }
+        }
+
         auto TryFuseI32BinOpPair = [&](size_t ProducerIdx, IR::Ref ProducerNode, IR::IROps ProducerOp,
                                        IR::OrderedNodeWrapper PSrc1, IR::OrderedNodeWrapper PSrc2) -> bool {
           if (CheckTF || ProducerIdx + 1 >= BlockOps.size() || PSrc1.IsInvalid() || PSrc2.IsInvalid()) {
