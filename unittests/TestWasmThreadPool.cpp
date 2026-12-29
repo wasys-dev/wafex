@@ -268,6 +268,35 @@ void TestBurstAndForkDrain() {
   REQUIRE(Pool.GetLiveCount() == 0);
 }
 
+void TestRetiringWorkersDrainedBeforeForkReturn() {
+  for (int Round = 0; Round < 40; ++Round) {
+    WasmThreadPoolCore Pool({.PivotStackSize = 0, .MaxIdleWorkers = 0});
+
+    std::atomic<int> Completed {0};
+    std::vector<std::unique_ptr<WasmThreadPoolCore::Handle>> Handles;
+    for (int i = 0; i < 4; ++i) {
+      auto H = Pool.Create(
+        [](void* Arg) -> void* {
+          auto* Done = static_cast<std::atomic<int>*>(Arg);
+          Done->fetch_add(1, std::memory_order_release);
+          return nullptr;
+        },
+        &Completed, false, "retire_drain");
+      REQUIRE(H != nullptr);
+      Handles.push_back(std::move(H));
+    }
+
+    for (auto& H : Handles) {
+      REQUIRE(H->join(nullptr));
+    }
+
+    Pool.Drain(false, true);
+    REQUIRE(Completed.load(std::memory_order_acquire) == 4);
+    REQUIRE(Pool.GetLiveCount() == 0);
+    REQUIRE(Pool.GetIdleCount() == 0);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -275,6 +304,7 @@ int main() {
   TestDetachAndIdleTidTracking();
   TestSignalMaskInheritance();
   TestBurstAndForkDrain();
+  TestRetiringWorkersDrainedBeforeForkReturn();
   std::printf("TestWasmThreadPool: all checks passed\n");
   return 0;
 }
