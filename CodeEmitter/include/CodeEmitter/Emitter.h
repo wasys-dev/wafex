@@ -1812,17 +1812,47 @@ public:
   bool MemoryAtomicNotify(uint64_t Offset, uint32_t MemoryIndex = 0) {
     return EmitAtomicMemoryAccess(0x00, Offset, 2, MemoryIndex);
   }
+  bool MemoryAtomicWait32(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(0x01, Offset, 2, MemoryIndex);
+  }
+  bool MemoryAtomicWait64(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(0x02, Offset, 3, MemoryIndex);
+  }
   bool I32AtomicLoad(uint64_t Offset, uint32_t MemoryIndex = 0) {
     return EmitAtomicMemoryAccess(0x10, Offset, 2, MemoryIndex);
+  }
+  bool I32AtomicLoad8U(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(0x12, Offset, 0, MemoryIndex);
+  }
+  bool I32AtomicLoad16U(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(0x13, Offset, 1, MemoryIndex);
   }
   bool I32AtomicStore(uint64_t Offset, uint32_t MemoryIndex = 0) {
     return EmitAtomicMemoryAccess(0x17, Offset, 2, MemoryIndex);
   }
+  bool I32AtomicStore8(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(0x19, Offset, 0, MemoryIndex);
+  }
+  bool I32AtomicStore16(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(0x1A, Offset, 1, MemoryIndex);
+  }
   bool I32AtomicRmwAdd(uint64_t Offset, uint32_t MemoryIndex = 0) {
     return EmitAtomicMemoryAccess(0x1E, Offset, 2, MemoryIndex);
   }
+  bool I32AtomicRmw8AddU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(0x20, Offset, 0, MemoryIndex);
+  }
+  bool I32AtomicRmw16AddU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(0x21, Offset, 1, MemoryIndex);
+  }
   bool I32AtomicRmwCmpxchg(uint64_t Offset, uint32_t MemoryIndex = 0) {
     return EmitAtomicMemoryAccess(0x48, Offset, 2, MemoryIndex);
+  }
+  bool I32AtomicRmw8CmpxchgU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(0x4A, Offset, 0, MemoryIndex);
+  }
+  bool I32AtomicRmw16CmpxchgU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(0x4B, Offset, 1, MemoryIndex);
   }
   bool I64AtomicLoad8U(uint64_t Offset, uint32_t MemoryIndex = 0) {
     const bool Ok = EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicLoad8U, Offset, 0, MemoryIndex);
@@ -2408,16 +2438,40 @@ private:
       return false;
     }
     if (WrapMem32Addresses) {
-      if (Subopcode == Wasm::Atomic::I64AtomicLoad || Subopcode == Wasm::Atomic::I64AtomicLoad8U ||
-          Subopcode == Wasm::Atomic::I64AtomicLoad16U || Subopcode == Wasm::Atomic::I64AtomicLoad32U ||
-          Subopcode == 0x10 /* i32.atomic.load */) {
+      if (Subopcode == 0x01 /* memory.atomic.wait32 */) {
+        // Stack: [addr:i64, expected:i32, timeout:i64] -> [addr:i32, expected:i32, timeout:i64]
+        const uint32_t TimeoutLocal = GetOrAddScratchLocal(ValType::I64, ScratchI64A);
+        const uint32_t ExpectedLocal = GetOrAddScratchLocal(ValType::I32, ScratchI32A);
+        LocalSet(TimeoutLocal);
+        LocalSet(ExpectedLocal);
         I32WrapI64();
-      } else if (Subopcode == 0x00 /* memory.atomic.notify */ || Subopcode == 0x17 /* i32.atomic.store */ ||
-                 Subopcode == 0x1E /* i32.atomic.rmw.add */) {
+        LocalGet(ExpectedLocal);
+        LocalGet(TimeoutLocal);
+      } else if (Subopcode == 0x02 /* memory.atomic.wait64 */) {
+        // Stack: [addr:i64, expected:i64, timeout:i64] -> [addr:i32, expected:i64, timeout:i64]
+        WrapTwoValueStoreAddr(ValType::I64, ScratchI64A, ScratchI64B);
+      } else if (Subopcode >= 0x10 && Subopcode <= 0x16) {
+        // All i32/i64 atomic loads (0x10..0x16) consume only [addr:i64].
+        I32WrapI64();
+      } else if (Subopcode == 0x00 /* memory.atomic.notify */ ||
+                 Subopcode == 0x17 /* i32.atomic.store */ ||
+                 Subopcode == 0x19 /* i32.atomic.store8 */ ||
+                 Subopcode == 0x1A /* i32.atomic.store16 */) {
         WrapOneValueStoreAddr(ValType::I32, ScratchI32A);
-      } else if (Subopcode == 0x48 /* i32.atomic.rmw.cmpxchg */) {
+      } else if (Subopcode >= 0x1E && Subopcode <= 0x47) {
+        // RMW groups (add/sub/and/or/xor/xchg) have stride 7:
+        // offsets 0, 2, 3 are i32 (full, 8_u, 16_u); offsets 1, 4, 5, 6 are i64.
+        const uint8_t GroupOffset = static_cast<uint8_t>((Subopcode - 0x1E) % 7);
+        if (GroupOffset == 0 || GroupOffset == 2 || GroupOffset == 3) {
+          WrapOneValueStoreAddr(ValType::I32, ScratchI32A);
+        } else {
+          WrapOneValueStoreAddr(ValType::I64, ScratchI64A);
+        }
+      } else if (Subopcode == 0x48 /* i32.atomic.rmw.cmpxchg */ ||
+                 Subopcode == 0x4A /* i32.atomic.rmw8.cmpxchg_u */ ||
+                 Subopcode == 0x4B /* i32.atomic.rmw16.cmpxchg_u */) {
         WrapTwoValueStoreAddr(ValType::I32, ScratchI32A, ScratchI32B);
-      } else if (Subopcode >= 0x49 && Subopcode <= 0x4E) {
+      } else if (Subopcode == 0x49 || (Subopcode >= 0x4C && Subopcode <= 0x4E)) {
         WrapTwoValueStoreAddr(ValType::I64, ScratchI64A, ScratchI64B);
       } else {
         WrapOneValueStoreAddr(ValType::I64, ScratchI64A);
