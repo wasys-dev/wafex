@@ -227,6 +227,9 @@ function compileBlock(rip, fromGuestMemory = false) {
   if (result.status !== 0) {
     throw new Error(`FEX IR compilation failed (${result.status ?? result.signal})\n${result.stderr}`);
   }
+  if (expectedFault && process.env.WAFEX_TRACE_GUEST_FAULT_IR === '1') {
+    console.error(`Guest IR trace for ${path.basename(compilePath)}:\n${result.stderr ?? ''}`);
+  }
   return { prefix, manifest: JSON.parse(fs.readFileSync(`${prefix}.json`, 'utf8')) };
 }
 

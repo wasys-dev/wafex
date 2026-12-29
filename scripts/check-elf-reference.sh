@@ -55,7 +55,7 @@ for atomic_case in CMPXCHG8 CMPXCHG16 CMPXCHG32 CMPXCHG64 CMPXCHG8B CMPXCHG16B X
       expected_gprs='rbx:0x1122334455667788,rbp:0x1122334455667788,r13:0x10000000'
       ;;
   esac
-  if ! "$node_binary" "$prototype_dir/test/run-elf.mjs" \
+  if ! WAFEX_TRACE_GUEST_FAULT_IR=1 "$node_binary" "$prototype_dir/test/run-elf.mjs" \
     "--expect-fault=11,14,1,$fault_rip" --expect-fault-error=6 --expect-fault-cf=1 \
     "--initial-gprs=$initial_gprs" "--expect-fault-gprs=$expected_gprs" \
     "$probe" "$executable" >"$temporary/$name.wasm.stdout" 2>"$temporary/$name.wasm.stderr"; then

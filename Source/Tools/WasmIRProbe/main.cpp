@@ -1132,6 +1132,9 @@ void PrintIR(const FEXCore::IR::IRListView& IR) {
         std::fprintf(stderr, "    size=%u\n", static_cast<unsigned>(Op->Size));
         PrintValue("src1", Sub->Src1);
         PrintValue("src2", Sub->Src2);
+      } else if (Op->Op == FEXCore::IR::IROps::OP_GUESTOPCODE) {
+        const auto* Marker = IR.GetOp<FEXCore::IR::IROp_GuestOpcode>(CodeNode);
+        std::fprintf(stderr, "    guest_offset=%" PRIu64 "\n", Marker->GuestEntryOffset);
       } else if (Op->Op == FEXCore::IR::IROps::OP_JUMP) {
         const auto* Jump = IR.GetOp<FEXCore::IR::IROp_Jump>(CodeNode);
         std::fprintf(stderr, "    target_node=%u\n", Jump->TargetBlock.ID().Value);
