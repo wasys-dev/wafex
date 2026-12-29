@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: MIT
+#include <cassert>
+#include <filesystem>
+#include <fstream>
+#include <string>
 #include "LinuxSyscalls/Guest/GuestSyscallTable.h"
 
 using FEXCore::GuestArch;
@@ -15,4 +19,12 @@ static_assert(TranslateGuestSyscallToX32(GuestArch::X86_32, 179) == 179);
 static_assert(TranslateGuestSyscallToX64(GuestArch::Arm64, 134) == 13);
 static_assert(TranslateGuestSyscallToX64(GuestArch::Arm64, 135) == 14);
 
-int main() { return 0; }
+int main() {
+  const std::filesystem::path RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+  std::ifstream In(RepoRoot / "Source/Tools/LinuxEmulation/GuestAffinity.cpp");
+  assert(In.is_open());
+  const std::string AffinitySrc((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+  assert(AffinitySrc.find("std::byte Dummy {};\n    errno = 0;\n    const long Result =\n      Wafex::HostSyscall(SYS_sched_getaffinity") !=
+         std::string::npos);
+  return 0;
+}

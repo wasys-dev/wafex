@@ -143,8 +143,9 @@ std::uint64_t GuestFiemap(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t FD,
 
   bool CopyFailed {};
   bool InvalidMappedCount {};
+  const std::uint32_t AllocatedExtents = CountTooLarge ? 0U : InputHeader.ExtentCount;
   if (InputHeader.ExtentCount != 0) {
-    if (OutputHeader.MappedExtents > InputHeader.ExtentCount) {
+    if (OutputHeader.MappedExtents > AllocatedExtents) {
       InvalidMappedCount = true;
     } else if (OutputHeader.MappedExtents != 0) {
       const std::size_t ExtentBytes = static_cast<std::size_t>(OutputHeader.MappedExtents) * FiemapExtentSize;
