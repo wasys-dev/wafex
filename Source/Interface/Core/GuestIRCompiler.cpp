@@ -214,6 +214,7 @@ struct SnapshotReuseState {
   uint64_t TemplateDeclineReasons[8] {};
   uint64_t CodegenCallsSaved {0}, TemplateVerifyExact {0}, TemplateVerifyMismatch {0};
   uint64_t TemplateEvictions {0};
+  uint64_t TemplateP2Peeks {0};
   uint32_t RequestedMaxInsns {0};
   uint32_t LastTplImportReject {0};
 };
@@ -377,7 +378,9 @@ static bool SnapshotTemplateTryPatch(
     uint64_t EntryPC, const uint8_t* Code, size_t CodeSize,
     bool HasPage2, uint64_t P2Base, const uint8_t* P2Ptr, size_t P2Size,
     uint32_t MaxInsns, std::vector<uint8_t>& OutWasm,
-    SnapshotReuseState::WasmTemplateEntry& OutMeta) {
+    SnapshotReuseState::WasmTemplateEntry& OutMeta,
+    uint64_t* OutP2HintTarget = nullptr) {
+  if (OutP2HintTarget) *OutP2HintTarget = 0ULL;
   if (!g_snap_reuse.TemplateMode || !g_snap_reuse.Read || g_snap_reuse.TemplateLiveCount == 0U ||
       !Code || CodeSize == 0U) {
     return false;
@@ -393,6 +396,8 @@ static bool SnapshotTemplateTryPatch(
     for (size_t Idx : It->second) {
       auto& E = g_snap_reuse.Templates[Idx];
       if (!E.Alive || E.ModeHash != MHash || E.HasPage2 != HasPage2) continue;
+      // Fast reject on P1 size mismatch before touching P2 memcmp.
+      if (E.P1Offset != 0U || E.P1Bytes.size() != CodeSize) continue;
       if (HasPage2) {
         if (E.EntryPageOff != EntryPageOff) continue;
         if ((P2Base - EntryPC) != (E.P2Base - E.BasePC)) continue;
@@ -404,7 +409,6 @@ static bool SnapshotTemplateTryPatch(
       }
       // Desktop #51 soundness rule: match the COMPLETE P1 fetch window
       // (consumed-only prefixes can alias across page-tail decode boundary changes).
-      if (E.P1Offset != 0U || E.P1Bytes.size() != CodeSize) continue;
       if (std::memcmp(Code, E.P1Bytes.data(), CodeSize) != 0) continue;
       // Exact byte proof on BOTH P1 & P2 passed: copy template and apply explicit relocs.
       OutWasm = E.WasmBytes;
@@ -431,6 +435,36 @@ static bool SnapshotTemplateTryPatch(
       std::memcpy(OutMeta.MarkerNormBits, E.MarkerNormBits, sizeof(OutMeta.MarkerNormBits));
       E.Ref = true; // SIEVE: O(1) hit mark without list mutation
       return true;
+    }
+  }
+  // Z3 W502j: O(1) P2-peek hint for status 5 retries using the existing index
+  // (zero extra map, zero wire change). Call 2 still runs full P1+P2 memcmp proof.
+  if (OutP2HintTarget && !HasPage2 && snapshot_branch_page_allowed()) {
+    const uint64_t P2MHash = SnapshotTemplateModeHash(MaxInsns, true, EntryPC, CodeSize);
+    const uint64_t P2EntryPageOff = EntryPC & 4095ULL;
+    const uint64_t P1PageBase = EntryPC & ~4095ULL;
+    for (uint32_t L = MaxL; L >= 1U; --L) {
+      if ((g_snap_reuse.TemplatePrefixLenMask & static_cast<uint16_t>(1U << L)) == 0U) continue;
+      const uint64_t BKey = SnapshotTemplateBucketKey(P2MHash, true, EntryPC, Code, L);
+      auto It = g_snap_reuse.TemplatePrefixIdx.find(BKey);
+      if (It == g_snap_reuse.TemplatePrefixIdx.end()) continue;
+      for (size_t Idx : It->second) {
+        auto& E = g_snap_reuse.Templates[Idx];
+        if (!E.Alive || !E.HasPage2 || E.ModeHash != P2MHash || E.EntryPageOff != P2EntryPageOff) continue;
+        if (E.P1Offset != 0U || E.P1Bytes.size() != CodeSize) continue;
+        if (std::memcmp(Code, E.P1Bytes.data(), CodeSize) != 0) continue;
+        const int64_t PageDelta =
+            static_cast<int64_t>(E.P2Base) - static_cast<int64_t>(E.BasePC & ~4095ULL);
+        const int64_t HintSigned = static_cast<int64_t>(P1PageBase) + PageDelta;
+        if (HintSigned >= 0) {
+          const uint64_t HintPC = static_cast<uint64_t>(HintSigned);
+          if (HintPC < (1ULL << 47) && (HintPC & 4095ULL) == 0ULL && HintPC != P1PageBase) {
+            E.Ref = true;
+            *OutP2HintTarget = HintPC;
+            return false;
+          }
+        }
+      }
     }
   }
   return false;
@@ -943,6 +977,7 @@ uint64_t snapshot_reuse_stat(uint32_t Idx) {
   case 28U: return g_snap_reuse.TemplateVerifyMismatch;
   case 29U: return g_snap_reuse.TemplateEvictions;
   case 30U: return g_snap_reuse.LastTplImportReject;
+  case 31U: return g_snap_reuse.TemplateP2Peeks;
   default: return 0ULL;
   }
 }
@@ -2850,9 +2885,10 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     size_t TplP2Size = 0U;
     const bool TplHasP2 = snapshot_has_page2() && snapshot_get_page2(&TplP2Base, &TplP2Size);
     const uint8_t* TplP2Ptr = TplHasP2 ? snapshot_get_page2_ptr() : nullptr;
+    uint64_t P2HintTarget = 0ULL;
     if (SnapshotTemplateTryPatch(
             EntryPC, Code, CodeSize, TplHasP2, TplP2Base, TplP2Ptr, TplP2Size,
-            MaxInstructions, TplVerifyBytes, TplMeta)) {
+            MaxInstructions, TplVerifyBytes, TplMeta, &P2HintTarget)) {
       if (TplMeta.HasCallSite && !TplHasP2 && snapshot_branch_page_allowed() &&
           snapshot_try_request_branch_page(
               EntryPC + static_cast<uint64_t>(TplMeta.CallSiteTargetDelta))) {
@@ -2884,6 +2920,11 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
         return Result;
       }
       TplVerifyPending = true;
+    } else if (P2HintTarget != 0ULL && snapshot_try_request_branch_page(P2HintTarget)) {
+      ++g_snap_reuse.TemplateP2Peeks;
+      ++g_snap_reuse.Status5Aborts;
+      Result.Success = false;
+      return Result;
     } else {
       ++g_snap_reuse.TemplateMisses;
     }

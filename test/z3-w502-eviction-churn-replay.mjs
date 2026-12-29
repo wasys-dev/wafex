@@ -152,7 +152,7 @@ function makeCompiler(mod) {
       'wire_bytes', 'inv_ok', 'p2_skips', 'verify_p2_aborts', 'status5_aborts',
       'p1_hits', 'p2_hits', 'p2_recorded', 'p2_peek_hits',
       'tpl_hits', 'tpl_misses', 'tpl_recorded', 'tpl_declines',
-      'codegen_saved', 'tpl_verify_exact', 'tpl_verify_mismatch', 'tpl_evictions'];
+      'codegen_saved', 'tpl_verify_exact', 'tpl_verify_mismatch', 'tpl_evictions', 'tpl_imp_rej', 'tpl_p2_peeks'];
     const o = {};
     names.forEach((k, i) => { o[k] = stat(i); });
     const td = {};
@@ -351,7 +351,7 @@ assert(onTplOnly32.st.tpl_recorded > 0, `expected tpl_only recorded > 0, got ${o
 assert(onTplOnly32.st.tpl_evictions > 0, `expected tpl_only cap4096 churn evictions > 0, got ${onTplOnly32.st.tpl_evictions}`);
 assert.equal(onTplOnly32.st.codegen_saved, onTplOnly32.st.tpl_hits, 'tpl_only codegen_saved must equal tpl_hits');
 assert.equal(onTplOnly8k.traps, 0, `on_template_only_mem32_cap8192 trapped ${onTplOnly8k.traps} times!`);
-assert(onTplOnly8k.st.tpl_hits > 0 && onTplOnly8k.st.codegen_saved === onTplOnly8k.st.tpl_hits, 'tpl_only_8k must save codegen per hit');
+assert(onTplOnly8k.st.tpl_hits > 0 && onTplOnly8k.st.tpl_p2_peeks > 0 && onTplOnly8k.st.codegen_saved === onTplOnly8k.st.tpl_hits, 'tpl_only_8k must save codegen per hit and skip status-5 decodes via P2-peek');
 assert.equal(verTpl32.traps, 0, 'verify_template_mem32 trapped');
 assert(verTpl32.st.tpl_hits > 0, `expected verify_template_mem32 tpl_hits > 0, got ${verTpl32.st.tpl_hits}`);
 assert.equal(verTpl32.st.tpl_verify_mismatch, 0, `verify_template_mem32 byte mismatch: ${verTpl32.st.tpl_verify_mismatch}`);

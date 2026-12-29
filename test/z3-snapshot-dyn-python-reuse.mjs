@@ -200,7 +200,7 @@ function makeCompiler(mod) {
       'wire_bytes', 'inv_ok', 'p2_skips', 'verify_p2_aborts', 'status5_aborts',
       'p1_hits', 'p2_hits', 'p2_recorded', 'p2_peek_hits',
       'tpl_hits', 'tpl_misses', 'tpl_recorded', 'tpl_declines',
-      'codegen_saved', 'tpl_verify_exact', 'tpl_verify_mismatch', 'tpl_evictions', 'tpl_imp_rej'];
+      'codegen_saved', 'tpl_verify_exact', 'tpl_verify_mismatch', 'tpl_evictions', 'tpl_imp_rej', 'tpl_p2_peeks'];
     const o = {};
     names.forEach((k, i) => { o[k] = stat(i); });
     const rej = {};
@@ -506,7 +506,7 @@ console.log(`[PASS] Z3 W501 SnapshotDynPythonHasPage2Reuse: modules=${JSON.strin
     const d = {};
     for (const k of Object.keys(after)) d[k] = after[k] - before[k];
     console.log(`[Z3-W502C-PY] label=${label} compiled=${compiled} failed=${failed} wall_ms=${wallMs.toFixed(2)} ` +
-      `tpl_hits=${d.tpl_hits} tpl_misses=${d.tpl_misses} tpl_rec=${d.tpl_recorded} tpl_decl=${d.tpl_declines} ` +
+      `tpl_hits=${d.tpl_hits} tpl_misses=${d.tpl_misses} tpl_p2_peeks=${d.tpl_p2_peeks} tpl_rec=${d.tpl_recorded} tpl_decl=${d.tpl_declines} ` +
       `codegen_saved=${d.codegen_saved} tpl_vex=${d.tpl_verify_exact} tpl_vmis=${d.tpl_verify_mismatch} ` +
       `fe_lookups=${d.lookups} fe_rec=${d.recorded} tpl_decl_hist=${JSON.stringify(after.tplDecl)}`);
     if (recDiag.length > 0) console.log(`[Z3-W502H-REREC] label=${label} sample=${JSON.stringify(recDiag)}`);
@@ -527,9 +527,11 @@ console.log(`[PASS] Z3 W501 SnapshotDynPythonHasPage2Reuse: modules=${JSON.strin
   assert.equal(tplCold.after.recorded, 0, 'tpl_only must perform 0 FE records');
   assert(tplCold.d.tpl_recorded > 0, 'tpl_cold must record templates');
   for (const r of [tplOn1, tplOn2, tplOn3]) {
-    assert(r.d.tpl_hits > 0 && r.d.codegen_saved === r.d.tpl_hits, 'tpl_on must save codegen per hit');
+    assert(r.d.tpl_hits === tplCold.d.tpl_recorded && r.d.tpl_recorded === 0 && r.d.codegen_saved === r.d.tpl_hits,
+      'tpl_on must hit 100% of recorded templates with 0 re-records');
+    assert(r.d.tpl_p2_peeks > 0, 'tpl_on must skip status-5 decodes via P2-peek');
   }
-  assert(tplVer.d.tpl_hits > 0 && tplVer.d.tpl_verify_exact === tplVer.d.tpl_hits && tplVer.d.tpl_verify_mismatch === 0,
+  assert(tplVer.d.tpl_hits === tplCold.d.tpl_recorded && tplVer.d.tpl_verify_exact === tplVer.d.tpl_hits && tplVer.d.tpl_verify_mismatch === 0,
     `tpl_verify mismatch: exact=${tplVer.d.tpl_verify_exact} hits=${tplVer.d.tpl_hits} mis=${tplVer.d.tpl_verify_mismatch}`);
   assert(tplMut.d.tpl_misses >= 16 && tplMut.d.tpl_verify_mismatch === 0, 'tpl_mut16 must reject mutated P1 bytes');
   assert(tplMutTail.d.tpl_misses >= 16 && tplMutTail.d.tpl_hits < tplVer.d.tpl_hits && tplMutTail.d.tpl_verify_mismatch === 0,
@@ -568,7 +570,7 @@ console.log(`[PASS] Z3 W501 SnapshotDynPythonHasPage2Reuse: modules=${JSON.strin
     const wallMs = performance.now() - t0;
     const st = ic.getStats();
     console.log(`[Z3-W502G-XINST] label=${label} imp_ok=${impOk ? 1 : 0} imp_ms=${impMs.toFixed(3)} wall_ms=${wallMs.toFixed(2)} ` +
-      `compiled=${compiled} failed=${failed} tpl_hits=${st.tpl_hits} codegen_saved=${st.codegen_saved} ` +
+      `compiled=${compiled} failed=${failed} tpl_hits=${st.tpl_hits} tpl_p2_peeks=${st.tpl_p2_peeks} codegen_saved=${st.codegen_saved} ` +
       `tpl_vex=${st.tpl_verify_exact} tpl_vmis=${st.tpl_verify_mismatch} imported=${st.imported} import_failed=${st.import_failed} rej=${st.tpl_imp_rej}`);
     return { impOk, impMs, wallMs, compiled, failed, st };
   }
@@ -643,17 +645,19 @@ console.log(`[PASS] Z3 W501 SnapshotDynPythonHasPage2Reuse: modules=${JSON.strin
     negPassed.push(checkRejectWire('bad_reloc_slot', reSignTplWire(wRel)));
   }
   console.log(`[Z3-W502H-NEG] rejected=${negPassed.length} cases=${JSON.stringify(negPassed)}`);
-  assert(xiOn.impOk && xiOn.st.tpl_hits > 0 && xiOn.st.codegen_saved === xiOn.st.tpl_hits, 'xinst_on must import and reuse templates');
-  assert(xiVer.impOk && xiVer.st.tpl_hits > 0 && xiVer.st.tpl_verify_exact === xiVer.st.tpl_hits && xiVer.st.tpl_verify_mismatch === 0,
+  assert(xiOn.impOk && xiOn.st.imported === tplCold.d.tpl_recorded && xiOn.st.tpl_hits === tplCold.d.tpl_recorded &&
+    xiOn.st.tpl_p2_peeks > 0 && xiOn.st.codegen_saved === xiOn.st.tpl_hits, 'xinst_on must import and reuse 100% of templates');
+  assert(xiVer.impOk && xiVer.st.tpl_hits === tplCold.d.tpl_recorded && xiVer.st.tpl_verify_exact === xiVer.st.tpl_hits && xiVer.st.tpl_verify_mismatch === 0,
     'xinst_verify must be 100% byte-exact');
   assert(!xiTamper.impOk && xiTamper.st.import_failed === 1, 'xinst_tamper must fail closed');
   assert(!xiBadEpoch.impOk && xiBadEpoch.st.import_failed === 1, 'xinst_bad_epoch must fail closed');
   const tplOnWall = (tplOn1.wallMs + tplOn2.wallMs + tplOn3.wallMs) / 3;
   const tplOnHits = (tplOn1.d.tpl_hits + tplOn2.d.tpl_hits + tplOn3.d.tpl_hits) / 3;
+  const tplOnPeeks = (tplOn1.d.tpl_p2_peeks + tplOn2.d.tpl_p2_peeks + tplOn3.d.tpl_p2_peeks) / 3;
   const tplWallSavedPct = off.wallMs > 0 ? (100 * (off.wallMs - tplOnWall)) / off.wallMs : 0;
   const xiSavedPct = off.wallMs > 0 ? (100 * (off.wallMs - xiOn.wallMs)) / off.wallMs : 0;
   console.log(`[PASS] Z3 W502c SnapshotDynPythonTemplateOnly: funcs=361 tpl_recorded=${tplCold.d.tpl_recorded} tpl_declines=${tplCold.d.tpl_declines} ` +
-    `tpl_hits=${tplOnHits.toFixed(1)} codegen_calls_saved=${tplOnHits.toFixed(1)} ` +
+    `tpl_hits=${tplOnHits.toFixed(1)} tpl_p2_peeks=${tplOnPeeks.toFixed(1)} codegen_calls_saved=${tplOnHits.toFixed(1)} ` +
     `off_wall_ms=${off.wallMs.toFixed(2)} fe_on_ms=${onWall.toFixed(2)} tpl_only_wall_ms=${tplOnWall.toFixed(2)} ` +
     `tpl_wall_saved_pct=${tplWallSavedPct.toFixed(1)} tpl_verify=${tplVer.d.tpl_verify_exact}/${tplVer.d.tpl_hits} ` +
     `tpl_wire_bytes=${tplWire.length} xinst_imp_ms=${xiOn.impMs.toFixed(3)} xinst_wall_ms=${xiOn.wallMs.toFixed(2)} ` +
