@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import {sameBytes} from './same-bytes.mjs';
+import {sameBytes, comparisonView, sameViews} from './same-bytes.mjs';
 
 const MAX_ENTRIES = 4096;
 const MAX_PAYLOAD_BYTES = 8 * 1024 * 1024;
@@ -51,6 +51,13 @@ function equalViewToCopy(view, copy) {
   return view.byteLength === copy.byteLength && sameBytes(view, copy);
 }
 
+function sameInput(context, entry) {
+  if (entry.input.byteLength !== context.inputLength) return false;
+  return entry.inputWords && context.inputWords
+    ? sameViews(context.inputWords, entry.inputWords)
+    : sameBytes(context.input, entry.input);
+}
+
 // A single-page entry is keyed by PC; a two-page entry by PC and staged-page
 // base. Hits compare current guest bytes; owned input copies are made before
 // compilation can overwrite an aliased source region.
@@ -100,13 +107,16 @@ export function createLinkedMemo(imports, getMemory, {
   // the views, never their contents. A new memory buffer needs new views
   // even when growth left the previous shared buffer attached.
   let inputView = null;
+  let inputWords = null;
   let outputView = null;
   let countView = null;
   function stagedInput(buffer, ptr, length) {
     if (inputView && inputView.buffer !== buffer) outputView = countView = null;
     if (!inputView || inputView.buffer !== buffer ||
         inputView.byteOffset !== ptr || inputView.byteLength !== length) {
-      inputView = new Uint8Array(buffer, ptr, length);
+      const next = new Uint8Array(buffer, ptr, length);
+      inputWords = comparisonView(next);
+      inputView = next;
     }
     return inputView;
   }
@@ -266,6 +276,7 @@ export function createLinkedMemo(imports, getMemory, {
       hintOnly,
       pc,
       input,
+      inputWords,
       inputLength,
       countPtr,
       outputPtr,
@@ -347,7 +358,7 @@ export function createLinkedMemo(imports, getMemory, {
           entry.pageLength !== twoPageContext.pageLength || entry.flags !== twoPageContext.flags))) {
       return 'context';
     }
-    if (entry.input.byteLength !== context.inputLength || !equalViewToCopy(context.input, entry.input)) {
+    if (!sameInput(context, entry)) {
       return 'input';
     }
     if (entry.wasm.byteLength > context.capacity) return 'capacity';
@@ -395,8 +406,8 @@ export function createLinkedMemo(imports, getMemory, {
     if (activeBuffer !== context.buffer || activeBuffer.byteLength !== context.pages * MEMORY_PAGE_SIZE) return false;
     const entry = entries.get(branchHintKey(context));
     if (!entry || entry.kind !== 'branch-hint' || entry.limit !== context.limit ||
-        entry.pages !== context.pages || entry.input.byteLength !== context.inputLength ||
-        !equalViewToCopy(context.input, entry.input)) return false;
+        entry.pages !== context.pages ||
+        !sameInput(context, entry)) return false;
     pendingConsumedBytes = 0;
     pendingBranchPage = entry.requestedPage;
     touch(entry);
@@ -420,6 +431,7 @@ export function createLinkedMemo(imports, getMemory, {
       key,
       kind,
       input: inputCopy,
+      inputWords: comparisonView(inputCopy),
       wasm: wasmBytes,
       decoded,
       consumed,
@@ -626,7 +638,7 @@ export function createLinkedMemo(imports, getMemory, {
     resetMissBreakdown,
     clear() {
       entries.clear();
-      inputView = outputView = countView = null;
+      inputView = inputWords = outputView = countView = null;
       lruHead = null;
       lruTail = null;
       payloadBytes = 0;
