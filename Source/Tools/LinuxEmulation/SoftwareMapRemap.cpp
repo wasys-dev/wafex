@@ -267,6 +267,7 @@ namespace {
         }
         const std::uint64_t PageFileOffset = FileOffset + OffsetInTail;
         const std::uint64_t ValidBytes = std::min<std::uint64_t>(GuestPageSize, FileSize - PageFileOffset);
+        errno = 0;
         auto Page = AddressSpace.GetSharedFileBacking().AcquirePage(FileSource, PageFileOffset, static_cast<std::uint32_t>(ValidBytes));
         if (!Page) {
           const int Error = errno;

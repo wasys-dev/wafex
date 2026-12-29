@@ -364,6 +364,19 @@ int main() {
 
     const std::string BorrowedFaultExitSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/BorrowedFaultExit.cpp");
     CHECK(BorrowedFaultExitSrc.find("std::_Exit(125);") != std::string::npos);
+
+    const std::string GuestForkSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestFork.cpp");
+    CHECK(GuestForkSrc.find("StackError != 0 ? StackError : ENOMEM") != std::string::npos);
+    CHECK(GuestForkSrc.find("CloneError != 0 ? CloneError : EAGAIN") != std::string::npos);
+    CHECK(GuestForkSrc.find("ErrorResult(errno)") == std::string::npos);
+
+    const std::string InProcExecSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/GuestInProcessExec.cpp");
+    CHECK(InProcExecSrc.find("Entry->d_reclen < offsetof(LinuxDirent64, d_name) + 1") != std::string::npos);
+    CHECK(InProcExecSrc.find("static_cast<long>(Entry->d_reclen) > Remaining") != std::string::npos);
+
+    const std::string RemapSrc = ReadFileStr(Root + "Source/Tools/LinuxEmulation/SoftwareMapRemap.cpp");
+    CHECK(RemapSrc.find("errno = 0;\n        auto Page = AddressSpace.GetSharedFileBacking().AcquirePage(") !=
+          std::string::npos);
   }
 
   return 0;

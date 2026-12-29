@@ -182,6 +182,11 @@ std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-Error);
 }
 
+std::uint64_t ErrnoResult() noexcept {
+  const int Error = errno;
+  return ErrorResult(Error != 0 ? Error : EIO);
+}
+
 bool CopyFromGuest(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Address, void* HostDestination,
                    std::size_t Size) noexcept {
   if (Size == 0) {
@@ -244,7 +249,7 @@ std::uint64_t SetWatchQueueFilter(FEXCore::Core::CpuStateFrame* Frame, std::int3
   errno = 0;
   const int Duplicate = ::fcntl(FD, F_DUPFD_CLOEXEC, 0);
   if (Duplicate == -1) {
-    return ErrorResult(errno);
+    return ErrnoResult();
   }
   // This stable duplicate prevents descriptor reuse between the read-only
   // preflight, guest capture, and final ioctl. It adds an EMFILE/ENFILE failure
@@ -266,7 +271,7 @@ std::uint64_t SetWatchQueueFilter(FEXCore::Core::CpuStateFrame* Frame, std::int3
   errno = 0;
   const int Probe = ::ioctl(StableFD.Get(), IOC_WATCH_QUEUE_SET_FILTER, Inaccessible);
   if (Probe == 0 || errno != EFAULT) {
-    return Probe == -1 ? ErrorResult(errno) : static_cast<std::uint64_t>(Probe);
+    return Probe == -1 ? ErrnoResult() : static_cast<std::uint64_t>(Probe);
   }
 
   WatchNotificationFilterHeaderWire Header {};
@@ -315,7 +320,7 @@ std::uint64_t MeasureVerity(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
       // kernel's next failure would be its get_user(digest_size) fault.
       return ErrorResult(EFAULT);
     }
-    return ErrorResult(errno);
+    return ErrnoResult();
   }
   if (!CapacityReadable) {
     return ErrorResult(EFAULT);
@@ -372,7 +377,7 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
     errno = 0;
     const int Result = ::ioctl(FD, Command, &AvailableBytes);
     if (Result == -1) {
-      return ErrorResult(errno);
+      return ErrnoResult();
     }
     if (!CopyToGuest(Frame, GuestArgument, &AvailableBytes, sizeof(AvailableBytes))) {
       return ErrorResult(EFAULT);
@@ -385,7 +390,7 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
     if (!CopyFromGuest(Frame, GuestArgument, &FlagValue, sizeof(FlagValue))) {
       errno = 0;
       if (::fcntl(FD, F_GETFD) == -1) {
-        return ErrorResult(errno);
+        return ErrnoResult();
       }
       return ErrorResult(EFAULT);
     }
@@ -398,7 +403,7 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
     errno = 0;
     const int Result = ::ioctl(FD, Command, &FileBytes);
     if (Result == -1) {
-      return ErrorResult(errno);
+      return ErrnoResult();
     }
     if (!CopyToGuest(Frame, GuestArgument, &FileBytes, sizeof(FileBytes))) {
       return ErrorResult(EFAULT);
@@ -433,7 +438,7 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
     errno = 0;
     const long Result = Wafex::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(&Termios));
     if (Result == -1) {
-      return ErrorResult(errno);
+      return ErrnoResult();
     }
     if (!CopyToGuest(Frame, GuestArgument, &Termios, sizeof(Termios))) {
       return ErrorResult(EFAULT);
@@ -457,7 +462,7 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
     errno = 0;
     const long Result = Wafex::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(&Termio));
     if (Result == -1) {
-      return ErrorResult(errno);
+      return ErrnoResult();
     }
     if (GuestArgument == 0 || GuestArgument > UINTPTR_MAX || sizeof(Termio) > UINTPTR_MAX - GuestArgument ||
         Wasm64CopyToUserPartial(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Termio,
@@ -483,7 +488,7 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
     errno = 0;
     const long Result = Wafex::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(&Termios));
     if (Result == -1) {
-      return ErrorResult(errno);
+      return ErrnoResult();
     }
     if (!CopyToGuest(Frame, GuestArgument, &Termios, sizeof(Termios))) {
       return ErrorResult(EFAULT);
@@ -507,7 +512,7 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
     errno = 0;
     const long Result = Wafex::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(&PTYNumber));
     if (Result == -1) {
-      return ErrorResult(errno);
+      return ErrnoResult();
     }
     if (!CopyToGuest(Frame, GuestArgument, &PTYNumber, sizeof(PTYNumber))) {
       return ErrorResult(EFAULT);
@@ -529,7 +534,7 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
     errno = 0;
     const long Result = Wafex::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(&Lock));
     if (Result == -1) {
-      return ErrorResult(errno);
+      return ErrnoResult();
     }
     if (!CopyToGuest(Frame, GuestArgument, &Lock, sizeof(Lock))) {
       return ErrorResult(EFAULT);
@@ -551,7 +556,7 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
     const long Result = Wafex::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command),
                                              HostPointerWord(&MntNsId));
     if (Result == -1) {
-      return ErrorResult(errno);
+      return ErrnoResult();
     }
     if (!CopyToGuest(Frame, GuestArgument, &MntNsId, sizeof(MntNsId))) {
       return ErrorResult(EFAULT);

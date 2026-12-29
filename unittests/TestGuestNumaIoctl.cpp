@@ -317,6 +317,20 @@ int main() {
     const auto FionbioBody = IoctlSrc.substr(FionbioPos, 350);
     assert(FionbioBody.find("if (!CopyFromGuest(Frame, GuestArgument, &FlagValue, sizeof(FlagValue)))") != std::string::npos);
     assert(FionbioBody.find("::fcntl(FD, F_GETFD)") != std::string::npos);
+    assert(IoctlSrc.find("ErrorResult(errno)") == std::string::npos);
+    assert(IoctlSrc.find("return ErrnoResult();") != std::string::npos);
+  }
+
+  // 12. GuestSocketOptions clears errno and never returns raw ErrorResult(errno).
+  {
+    const auto SockOptRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    std::ifstream SockOptIn(SockOptRoot / "Source/Tools/LinuxEmulation/GuestSocketOptions.cpp");
+    assert(SockOptIn.is_open());
+    const std::string SockOptSrc((std::istreambuf_iterator<char>(SockOptIn)), std::istreambuf_iterator<char>());
+    assert(SockOptSrc.find("ErrorResult(errno)") == std::string::npos);
+    assert(SockOptSrc.find("return ErrnoResult();") != std::string::npos);
+    assert(SockOptSrc.find("errno = 0;\n  if (::setsockopt(FD, Level, HostOption, Optval, HostOptlen) < 0)") != std::string::npos);
+    assert(SockOptSrc.find("errno = 0;\n  if (::getsockopt(FD, Level, HostOption, HostOptval, &HostOptlen) < 0)") != std::string::npos);
   }
 
   std::printf("TestGuestNumaIoctl: all pass\n");
