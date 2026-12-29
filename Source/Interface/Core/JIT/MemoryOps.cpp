@@ -1060,8 +1060,19 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
       --PendingAlignCount;
     }
   }
-  if (Stream1.Count == 0 ? (Stream0.Count < 2u)
-                         : (Stream0.Count < 2 || (Stream1.Count < 2 && !(Stream0.HasWrite && Stream1.Count == 1)))) {
+  // A short leaf may load A, then B, then another field of A. Only
+  // speculate on translations here. The slow arm retains original fault order.
+  bool InterleavedRead = false;
+#if defined(WAFEX_H3_READ_SANDWICH)
+  InterleavedRead = Count == 3 && StreamMask == 2 && !WriteMask && !VectorMask &&
+                    !PendingAlignCount && !PriorAlignCount &&
+                    Stream0.Count == 2 && Stream1.Count == 1 &&
+                    Stream0.IndexLocal == UINT32_MAX && Stream1.IndexLocal == UINT32_MAX &&
+                    Stream0.BaseLocal != Stream1.BaseLocal &&
+                    static_cast<int64_t>(Stream0.High) - Stream0.Low <= 96;
+#endif
+  if (!InterleavedRead && (Stream1.Count == 0 ? (Stream0.Count < 2u)
+                         : (Stream0.Count < 2 || (Stream1.Count < 2 && !(Stream0.HasWrite && Stream1.Count == 1))))) {
     return std::nullopt;
   }
 
@@ -1126,7 +1137,7 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
   for (uint32_t I = 0; I < Count; ++I) {
     Span.Offsets[I] -= (StreamMask & (1U << I)) ? Stream1.Low : Stream0.Low;
   }
-  return Planned64BitSpan {Stream0, Stream1};
+  return Planned64BitSpan {Stream0, Stream1, InterleavedRead};
 }
 
 void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, std::optional<uint32_t> SlowBranchDepth) {

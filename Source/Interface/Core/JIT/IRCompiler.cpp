@@ -20007,7 +20007,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               PlannedSpan->Stream1.IndexLocal == UINT32_MAX));
           const bool AcyclicStackOnly =
             SpanContainsRmwLoad ||
-            (!BlockInLoop[BlockIndex] && !IsAcyclicStackSpan && !IsAcyclicNonStackMultiSpan);
+            (!BlockInLoop[BlockIndex] && !IsAcyclicStackSpan && !IsAcyclicNonStackMultiSpan &&
+             !PlannedSpan->InterleavedRead);
           if (AcyclicStackOnly) {
             Context.Span.Next = 0;
             Context.Span.Count = 0;
@@ -20438,7 +20439,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               Idx = *EndIdx;
               continue;
             }
-            if (Context.Span.ElidedAlignCount > 0) {
+            if (Context.Span.ElidedAlignCount > 0 || PlannedSpan->InterleavedRead) {
               Context.Span.Next = 0;
               Context.Span.Count = 0;
               Context.Span.ElidedAlignCount = 0;

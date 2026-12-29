@@ -1205,6 +1205,7 @@ namespace Wasm64 {
   struct Planned64BitSpan {
     Planned64BitSpanStream Stream0 {};
     Planned64BitSpanStream Stream1 {};
+    bool InterleavedRead {false};
   };
   std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref First);
   void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, std::optional<uint32_t> SlowBranchDepth);
