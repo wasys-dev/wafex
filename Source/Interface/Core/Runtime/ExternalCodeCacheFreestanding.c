@@ -2012,7 +2012,14 @@ static int rebind_prepared_with_snapshot(struct WafexExtCache *cache,
       const struct WafexExtCacheEntry *entry = &cache->entries[idx];
       int match = !entry_is_bound_current_as(cache, idx) &&
                   entry->page_count == prepared->page_count &&
-                  entry->code_gen == prepared->code_gen &&
+                  (entry->code_gen == prepared->code_gen ||
+                   (cache->recheck_batch && entry->code_gen < prepared->code_gen &&
+                    prepared->code_gen == cache->last_code_gen &&
+                    prepared->as_id == cache->last_as_id &&
+                    prepared->page_count == 1u && !prepared->pages[0].writable &&
+                    prepared->pages[0].page_generation == prepared->code_gen &&
+                    entry->source_len == snapshot_length &&
+                    entry_effective_hash_len(entry) == snapshot_length)) &&
                   pfn_key_matches_entry(entry, pfn0, pfn1, prepared->guest_pc,
                                         prepared->mode) &&
                   prepared_page_bases_match_entry(entry, prepared);
@@ -2034,7 +2041,10 @@ static int rebind_prepared_with_snapshot(struct WafexExtCache *cache,
                                            cached_hi)) {
             cache->stats.rebind_hash_mismatches += 1u;
           } else {
-            return rebind_matched_entry(cache, idx);
+            const int detached = entry->code_gen != prepared->code_gen;
+            const int restored = rebind_matched_entry(cache, idx);
+            if (restored && detached) ++cache->rechecked_slots;
+            return restored;
           }
         }
       }
@@ -3216,7 +3226,8 @@ int WafexExtCacheRecordPreparedSourceExact(struct WafexExtCache *cache,
       cache->prepared.guest_pc != guest_pc) {
     return 0;
   }
-  const unsigned proven = (consumed_bytes > 0u && consumed_bytes <= source_length)
+  const unsigned proven = (!cache->recheck_batch &&
+                           consumed_bytes > 0u && consumed_bytes <= source_length)
                               ? consumed_bytes
                               : 0u;
   const unsigned hlen = proven ? proven : source_length;
@@ -4001,6 +4012,38 @@ void WafexExtCacheReleaseBlock(void *opaque, uint64_t handle,
 const uint32_t WafexExtCacheSupportsMultiBatchDrainV1 = 1u;
 #endif
 
+// A generation change normally destroys the entire cache. An opt-in client
+// may keep detached translations if *only* complete wildcard write reports
+// explain the transition. The old generation remains on each entry. Neither
+// the handle path nor a prepared fingerprint can promote it to the new one.
+static int can_detach_write_batch(const struct WafexExtCache *cache,
+                                  uint32_t count, uint32_t overflowed,
+                                  uint64_t generation) {
+  if (!cache->recheck_batch || overflowed || !count ||
+      count >= WAFEX_EXT_CACHE_MAX_EVENTS || generation <= cache->last_code_gen ||
+      cache->need_data_cache_flush || cache->force_single_step) return 0;
+  uint64_t newest_write = 0u;
+  for (uint32_t i = 0u; i < count; ++i) {
+    const struct WafexExtCacheInvEvent *ev = &cache->event_buf[i];
+    if (!ev->seq || (i && ev->seq != cache->event_buf[i - 1u].seq + 1u))
+      return 0;
+    switch (ev->kind) {
+    case WafexExtCacheInvAsSwitch:
+    case WafexExtCacheInvUnbindAllMappings:
+    case WafexExtCacheInvKernelWriteRebindable:
+      break;
+    case WafexExtCacheInvKernelWrite:
+      if (ev->phys_pfn || ev->va_start || (ev->va_end && ev->va_end != ~0ULL))
+        return 0;
+      newest_write = ev->seq;
+      break;
+    default:
+      return 0;
+    }
+  }
+  return generation == newest_write;
+}
+
 int WafexExtCacheSyncInvalidation(void *opaque, uint64_t *out_epoch,
                                   uint32_t *out_flags) {
   struct WafexExtCache *cache = (struct WafexExtCache *)opaque;
@@ -4033,7 +4076,12 @@ int WafexExtCacheSyncInvalidation(void *opaque, uint64_t *out_epoch,
         if (cache->invalidation_serial == 0u) cache->invalidation_serial = 1u;
       }
       if (cache->have_epoch && code_gen != cache->last_code_gen) {
-        flush_all_entries(cache, code_gen);
+        if (can_detach_write_batch(cache, count, overflowed, code_gen)) {
+          switch_address_space(cache, as_id);
+          cache->detached_batches++;
+        } else {
+          flush_all_entries(cache, code_gen);
+        }
         cache->last_as_id = as_id;
         cache->last_code_gen = code_gen;
         cache->have_epoch = 1u;

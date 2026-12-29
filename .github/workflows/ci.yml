@@ -540,6 +540,12 @@ jobs:
             "$RUNNER_TEMP/cir-execute.wasm" \
             | tee "$RUNNER_TEMP/checks/prera-cir-wasm-e2e.log"
           grep -Eq '^PASS \[Z2_W488_PRERA_CIR_WASM_E2E\]' "$RUNNER_TEMP/checks/prera-cir-wasm-e2e.log"
+          for cc in gcc clang; do
+            "$cc" -std=c11 -O2 -I"$core/Runtime" -I"$core/Dispatcher" -I"$core" \
+              "$core/Runtime/ExternalCodeCacheFreestanding.c" unittests/TestExternalCodeCacheFreestanding.c \
+              -o "$RUNNER_TEMP/recheck-batch"
+            "$RUNNER_TEMP/recheck-batch"
+          done
           node test/frame-entry-tail.mjs "$RUNNER_TEMP/cir-compiler.wasm"
           node test/frame-entry-sb3.mjs "$RUNNER_TEMP/cir-compiler.wasm"
           node test/frame-entry-relative-table.mjs "$RUNNER_TEMP/cir-compiler.wasm"

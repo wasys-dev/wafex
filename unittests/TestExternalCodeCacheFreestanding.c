@@ -330,6 +330,45 @@ int main(void) {
   assert(st.live_count == 0u);
   assert(st.bump_before_release_ok == 1u);
 
+  // A coarse generation advance revokes all execution rights. An opt-in
+  // singleton may reclaim its handle only after a complete fresh snapshot.
+  cache->recheck_batch = 1u;
+  const uint64_t pc = 0x6000000ull;
+  const uint64_t gen = st.cur_code_gen;
+  prepare_one(cache, 2, pc, 6000u, gen, 0);
+  assert(WafexExtCacheRecordPreparedSourceExact(cache, pc, bytes, 4, 2));
+  assert(hooks.install_block(hooks.opaque, pc, bytes, 4, 16, 0, &h, &slot,
+                             &fn, &cnt, &pers) == WafexPersistentBlockReady);
+  const uint64_t old_handle = h;
+  st.cur_code_gen += 12;
+  st.queued[0] = (struct WafexExtCacheInvEvent){
+      .kind = WafexExtCacheInvKernelWrite, .seq = st.cur_code_gen,
+      .as_id = 2, .va_end = UINT64_MAX};
+  st.queued_count = 1;
+  assert(hooks.sync_invalidation(hooks.opaque, &epoch, &flags) == 1);
+  assert(cache->active == 1 && cache->detached_batches == 1);
+  prepare_one(cache, 2, pc, 6000u, st.cur_code_gen, 0);
+  assert(hooks.lookup_block(hooks.opaque, pc, 16, &h, &slot, &fn, &cnt, &wr)
+         == WafexPersistentBlockMiss);
+  const unsigned char changed[4] = {0x00, 0x61, 0x73, 0x90};
+  for (unsigned trial = 0; trial < 4; ++trial) {
+    prepare_one(cache, 2, pc, 6000u + (trial == 1), st.cur_code_gen, trial == 2);
+    assert(WafexExtCacheLookupBlockWithSnapshot(cache, pc, 16,
+        trial == 0 ? changed : bytes, trial == 3 ? 2 : 4, &h, &slot, &fn, &cnt, &wr)
+        == WafexPersistentBlockMiss);
+    assert(cache->rechecked_slots == 0);
+  }
+  prepare_one(cache, 2, pc, 6000u, st.cur_code_gen, 0);
+  assert(WafexExtCacheLookupBlockWithSnapshot(cache, pc, 16, bytes, 4,
+      &h, &slot, &fn, &cnt, &wr) == WafexPersistentBlockReady);
+  assert(cache->rechecked_slots == 1 && h == old_handle && st.live_count == 1);
+  st.queued_count = 1;
+  st.queued[0].seq = ++st.cur_code_gen;
+  st.queued_overflow = 1;
+  assert(hooks.sync_invalidation(hooks.opaque, &epoch, &flags) == 1);
+  assert(cache->active == 0 && st.live_count == 0);
+  assert(cache->detached_batches == 1);
+  printf("RECHECK_BATCH_PASS\n");
   free(cache);
   printf("FREESTANDING_CODECACHE_UNIT_PASS\n");
   return 0;

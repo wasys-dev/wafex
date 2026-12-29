@@ -642,6 +642,12 @@ struct WafexExtCache {
 #endif
   uint64_t last_reported_evictions;
   uint8_t wasm_buf[WAFEX_EXT_CACHE_WASM_BUF];
+  // Optional, per-cache experiment. Revocation always discards executable
+  // authority. Only a new, full-window snapshot can revive a detached slot.
+#define WAFEX_EXT_CACHE_RECHECK_BATCH_V1 1
+  uint32_t recheck_batch;
+  uint64_t detached_batches;
+  uint64_t rechecked_slots;
 };
 
 #ifdef __cplusplus
