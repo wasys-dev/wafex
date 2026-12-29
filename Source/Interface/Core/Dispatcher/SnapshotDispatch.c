@@ -1636,6 +1636,10 @@ static enum WafexStop dispatch(
         unsigned remaining = load32(inst, SnapshotBudget);
         if (remaining > dispatch_budget) __builtin_trap();
         unsigned consumed = dispatch_budget - remaining;
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+        if (consumed && persistent_hit && tail_sc && tail_sc->force_jit_retry_valid)
+            WafexCirSidecarNoteJitProgress(tail_sc, pc);
+#endif
         if ((reason == 6 || reason == SnapshotTranslationMiss) &&
             inst->state[SnapshotFaultFlag] &&
             inst->state[SnapshotFaultSignal] == 0 &&

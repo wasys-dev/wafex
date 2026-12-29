@@ -207,6 +207,14 @@ int main(void) {
     assert(try_pc(pc, TEST_LEN) == WAFEX_CIR_STEP_EXECUTED);
     assert(sc.rebind_unrelated_retry == 1u && sc.force_jit_retry_valid);
     assert(WafexCirSidecarShouldBypassCold(&sc, pc + 8u));
+    WafexCirSidecarNoteJitProgress(&sc, pc);
+    assert(sc.force_jit_retry_valid);
+    ++st.asid;
+    WafexCirSidecarNoteJitProgress(&sc, pc + 8u);
+    assert(sc.force_jit_retry_valid);
+    --st.asid;
+    WafexCirSidecarNoteJitProgress(&sc, pc + 8u);
+    assert(!sc.force_jit_retry_valid && !sc.force_jit_retry_pc && !sc.force_jit_retry_asid);
 
     setup(pc, TEST_LEN, 1u, 1u); ++st.gen;
     sc.pending_promote_valid = 1u;

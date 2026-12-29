@@ -2172,6 +2172,20 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
     return WAFEX_CIR_STEP_FALLBACK_JIT;
 }
 
+/* A validated cache hit can satisfy the requested pure-JIT retry without
+ * installing a block. Only a completed entry with a matching live process
+ * consumes this guard. Do not report a promotion or touch the code index. */
+static inline void WafexCirSidecarNoteJitProgress(struct WafexCirSidecar *sc, uint64_t pc) {
+    if (!sc || !sc->enabled || !sc->force_jit_retry_valid ||
+        sc->force_jit_retry_pc != pc || !sc->auth.sync_and_get_epoch) return;
+    uint64_t asid = 0, gen = 0, epoch = 0;
+    if (!sc->auth.sync_and_get_epoch(sc->auth.ctx, &asid, &gen, &epoch) ||
+        !asid || (sc->force_jit_retry_asid && sc->force_jit_retry_asid != asid)) return;
+    sc->force_jit_retry_valid = 0u;
+    sc->force_jit_retry_asid = 0ULL;
+    sc->force_jit_retry_pc = 0ULL;
+}
+
 /* Called by SnapshotDispatch.c ONLY after hooks->install_block succeeds and
  * valid_block() passes. Ensures promoted_entries reflects real JIT install! */
 static inline int WafexCirSidecarNoteJitInstalled(struct WafexCirSidecar *sc,
