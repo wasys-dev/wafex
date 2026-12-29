@@ -543,6 +543,7 @@ public:
   static constexpr uint32_t kPortableFlagLZ = 1U << 1;           // Lossless byte-oriented LZ77 (Z3 W451).
   static constexpr uint32_t kPortableFlagBlobPool = 1U << 2;     // Deduped guest-blob table + direct InMemLZ IR (Z3 W456).
   static constexpr uint32_t kPortableFlagBlobPoolLZ = 1U << 3;   // LZ77 BlobTable/Headers + canonical Huffman IR (Z3 W458).
+  static constexpr uint32_t kPortableFlagParallelHash4 = 1U << 4; // 4-lane parallel multiply-xorshift checksum (Z3 W482).
   static constexpr uint32_t kMaxPortableBatchEntries = 16384U;
 
   [[nodiscard]] bool ExportBatch(std::vector<uint8_t>& OutBlob) const;
@@ -678,6 +679,10 @@ public:
   enum class ExportWireMode : uint8_t { MaxRatio = 0, FastLZ = 1, HuffmanOnly = 2, RawFast = 3 };
   void SetExportWireMode(ExportWireMode Mode) noexcept { ExportWireMode_ = Mode; }
   [[nodiscard]] ExportWireMode GetExportWireMode() const noexcept { return ExportWireMode_; }
+  // Opt-in (default false) 4-lane parallel checksum for MaxRatio/FastLZ BlobPoolLZ exports.
+  // RawFast and HuffmanOnly enable kPortableFlagParallelHash4 automatically (Z3 W482).
+  void SetEnableParallelChecksum(bool Enable) noexcept { EnableParallelChecksum_ = Enable; }
+  [[nodiscard]] bool GetEnableParallelChecksum() const noexcept { return EnableParallelChecksum_; }
   // Opt-in (default 0 / OFF) bounded decoded-entry LRU cache for InMemLZ hot hits (Z3 W460).
   void SetHotDecodedCapacity(size_t MaxEntries);
   [[nodiscard]] size_t GetHotDecodedCapacity() const noexcept { return HotDecodedCap_; }
@@ -886,6 +891,7 @@ private:
   size_t MinLZRawBytes_ {0};
   uint8_t MaxLZCompPct_ {85};
   ExportWireMode ExportWireMode_ {ExportWireMode::MaxRatio};
+  bool EnableParallelChecksum_ {false};
   mutable ImportSplitAudit LastImportAudit_ {};
   mutable ExportSplitAudit LastExportAudit_ {};
   mutable std::unique_ptr<uint8_t[]> InMemLZScratch_ {};

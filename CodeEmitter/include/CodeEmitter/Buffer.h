@@ -13,7 +13,6 @@ $end_info$
 #include <FEXCore/fextl/vector.h>
 
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <limits>
 
@@ -23,19 +22,12 @@ class CodeBuffer {
 public:
   CodeBuffer() = default;
 
-  ~CodeBuffer() {
-    std::free(Buf);
-  }
-
   CodeBuffer(const CodeBuffer& Other) {
     if (Other.Len != 0) {
-      Buf = static_cast<uint8_t*>(std::malloc(Other.Len));
-      if (!Buf) {
-        std::abort();
-      }
-      memcpy(Buf, Other.Buf, Other.Len);
+      Data.assign(Other.Buf, Other.Buf + Other.Len);
+      Buf = Data.data();
       Len = Other.Len;
-      Cap = Other.Len;
+      Cap = Data.size();
     }
   }
 
@@ -44,23 +36,17 @@ public:
       if (Other.Len == 0) {
         Len = 0;
       } else {
-        if (Other.Len > Cap) {
-          uint8_t* NewBuf = static_cast<uint8_t*>(std::realloc(Buf, Other.Len));
-          if (!NewBuf) {
-            std::abort();
-          }
-          Buf = NewBuf;
-          Cap = Other.Len;
-        }
-        memcpy(Buf, Other.Buf, Other.Len);
+        Data.assign(Other.Buf, Other.Buf + Other.Len);
+        Buf = Data.data();
         Len = Other.Len;
+        Cap = Data.size();
       }
     }
     return *this;
   }
 
   CodeBuffer(CodeBuffer&& Other) noexcept
-    : Buf(Other.Buf), Len(Other.Len), Cap(Other.Cap) {
+    : Data(std::move(Other.Data)), Buf(Data.data()), Len(Other.Len), Cap(Data.size()) {
     Other.Buf = nullptr;
     Other.Len = 0;
     Other.Cap = 0;
@@ -68,10 +54,10 @@ public:
 
   CodeBuffer& operator=(CodeBuffer&& Other) noexcept {
     if (this != &Other) {
-      std::free(Buf);
-      Buf = Other.Buf;
+      Data = std::move(Other.Data);
+      Buf = Data.data();
       Len = Other.Len;
-      Cap = Other.Cap;
+      Cap = Data.size();
       Other.Buf = nullptr;
       Other.Len = 0;
       Other.Cap = 0;
@@ -147,16 +133,17 @@ public:
     if (__builtin_expect(V < 0x80, 1)) {
       return 1;
     }
-    return (static_cast<size_t>(64 - __builtin_clzll(V)) + 6u) / 7u;
+    size_t N = 0;
+    do {
+      V >>= 7;
+      ++N;
+    } while (V != 0);
+    return N;
   }
 
   void EmitULEB128(uint64_t V) {
     if (__builtin_expect(V < 0x80, 1)) {
       Emit8(static_cast<uint8_t>(V));
-      return;
-    }
-    if (__builtin_expect(V < 0x4000, 1)) {
-      EmitU8x2(static_cast<uint8_t>((V & 0x7Fu) | 0x80u), static_cast<uint8_t>(V >> 7));
       return;
     }
     if (__builtin_expect(Cap - Len < 10, 0)) {
@@ -242,16 +229,6 @@ public:
   void EmitOpcodeAndULEB128(uint8_t Op, uint64_t V) {
     if (__builtin_expect(V < 0x80, 1)) {
       EmitU8x2(Op, static_cast<uint8_t>(V));
-      return;
-    }
-    if (__builtin_expect(V < 0x4000, 1)) {
-      if (__builtin_expect(Cap - Len < 3, 0)) {
-        GrowSlow(3);
-      }
-      Buf[Len] = Op;
-      Buf[Len + 1] = static_cast<uint8_t>((V & 0x7Fu) | 0x80u);
-      Buf[Len + 2] = static_cast<uint8_t>(V >> 7);
-      Len += 3;
       return;
     }
     if (__builtin_expect(Cap - Len < 11, 0)) {
@@ -378,7 +355,7 @@ public:
 
   void ShrinkIfExceeds(size_t MaxCap) {
     if (__builtin_expect(Cap > MaxCap, 0)) {
-      std::free(Buf);
+      fextl::vector<uint8_t>().swap(Data);
       Buf = nullptr;
       Len = 0;
       Cap = 0;
@@ -386,39 +363,32 @@ public:
   }
 
   fextl::vector<uint8_t> TakeData() {
-    fextl::vector<uint8_t> Out;
-    if (Len != 0) {
-      Out.resize(Len);
-      memcpy(Out.data(), Buf, Len);
-    }
-    std::free(Buf);
+    Data.resize(Len);
     Buf = nullptr;
     Len = 0;
     Cap = 0;
-    return Out;
+    return std::move(Data);
   }
 
 private:
-  // Z2 W562: Use uninitialized realloc backing (eliminates memset(0) on every Reserve/GrowSlow).
   __attribute__((noinline)) void GrowSlow(size_t Need) {
-    const size_t MaxSize = std::numeric_limits<size_t>::max() / 2;
-    size_t NewCap = MaxSize;
-    if (__builtin_expect(Need <= MaxSize - Len, 1)) {
+    const size_t MaxSize = Data.max_size();
+    if (__builtin_expect(Need > MaxSize - Len, 0)) {
+      Data.resize(MaxSize);
+    } else {
       const size_t Required = Len + Need;
       const size_t Doubled = Cap <= MaxSize / 2 ? Cap * 2 : MaxSize;
-      NewCap = Doubled > Required ? Doubled : Required;
-      if (NewCap < 256 && MaxSize >= 256) {
-        NewCap = 256;
+      size_t NewCap = Doubled > Required ? Doubled : Required;
+      if (NewCap < 64 && MaxSize >= 64) {
+        NewCap = 64;
       }
+      Data.resize(NewCap);
     }
-    uint8_t* NewBuf = static_cast<uint8_t*>(std::realloc(Buf, NewCap));
-    if (__builtin_expect(!NewBuf, 0)) {
-      std::abort();
-    }
-    Buf = NewBuf;
-    Cap = NewCap;
+    Buf = Data.data();
+    Cap = Data.size();
   }
 
+  fextl::vector<uint8_t> Data;
   uint8_t* Buf = nullptr;
   size_t Len = 0;
   size_t Cap = 0;

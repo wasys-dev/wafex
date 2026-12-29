@@ -371,7 +371,12 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
   auto FilterRemoved = [&](std::vector<IR::Ref>& Vec) {
     if (ToRemove.empty() || Vec.empty()) return;
     size_t Out = 0;
-    if (ToRemove.size() > 8u) {
+    if (ToRemove.size() == 1u) {
+      const IR::Ref Single = ToRemove[0];
+      for (IR::Ref R : Vec) {
+        if (R != Single) Vec[Out++] = R;
+      }
+    } else if (ToRemove.size() > 8u) {
       for (IR::Ref R : Vec) {
         if (!std::binary_search(ToRemove.begin(), ToRemove.end(), R)) Vec[Out++] = R;
       }
@@ -399,9 +404,11 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
         } else if (Op == IR::OP_CONSTANT) {
           RegionMask |= RegHasConst | RegHasDeadConstCand;
           DeadConstCands.push_back(Node);
+          continue;
         } else if (Op == IR::OP_ENTRYPOINTOFFSET || Op == IR::OP_LOADNZCV) {
           RegionMask |= RegHasDeadConstCand;
           DeadConstCands.push_back(Node);
+          continue;
         }
       }
       if ((Flags & kAlgWalk3) != 0u) {

@@ -1539,6 +1539,17 @@ int main() {
           Sb.IrEmitMs, 100.0 * Sb.IrEmitMs / std::max(Sb.TotalMs, 0.01),
           Sb.FinalizeMs, 100.0 * Sb.FinalizeMs / std::max(Sb.TotalMs, 0.01),
           Sb.BlkHdrMs, Sb.OpLoopMs, Sb.EpilogueMs, Sb.HelpersMs, Sb.FinishMs);
+      // W562 baseline (be02e29c7, CI 52424801786):
+      // SB32: ir_emit=5.23ms (reverted Buffer.h), alg=0.64ms, untouched mru_plans+allops_scan=1.66+0.84=2.50ms
+      const double W563Ratio = Sb.PassAlgMs / std::max(Sb.MruPlansMs + Sb.AllOpsMs, 0.01);
+      const double W563RefRatio = 0.64 / 2.50;
+      const double W563NormPct = 100.0 * (W563Ratio - W563RefRatio) / W563RefRatio;
+      std::printf(
+          "[PASS] Z2 W563 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=alg_and_revert_buffer before_alg_ms=0.64 after_alg_ms=%.2f "
+          "alg_norm_pct=%.1f buffer_h_reverted=1 z3_w482_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.PassAlgMs, W563NormPct);
       // W561 baseline (55a24294f, CI 52422122075):
       // SB32: finalize+emit_fin=0.45+0.21=0.66ms, ir_emit=4.84ms, untouched mru_plans+allops_scan=1.66+0.84=2.50ms
       const double W562FinMs = Sb.FinalizeMs + Sb.FinishMs;

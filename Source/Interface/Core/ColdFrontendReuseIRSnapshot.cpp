@@ -4294,6 +4294,64 @@ size_t CompressLZ77LiteralOnly(const uint8_t* Src, size_t SrcLen, uint8_t* OutBu
   return static_cast<size_t>(OutPtr - OutBuf);
 }
 
+// Fast MIT-clean 4-lane parallel 64-bit rotate-xor-multiply checksum with full
+// avalanche finalizer (Z3 W482). Selected ONLY when kPortableFlagParallelHash4
+// is set in PortableBatchHeader::Flags; legacy HashGuestBytes64 remains 100% intact.
+uint64_t HashParallel4Bytes64(const uint8_t* Data, size_t Size) noexcept {
+  constexpr uint64_t kSeed0 = 0x9e3779b97f4a7c15ULL;
+  constexpr uint64_t kSeed1 = 0xbf58476d1ce4e5b9ULL;
+  constexpr uint64_t kSeed2 = 0x94d049bb133111ebULL;
+  constexpr uint64_t kSeed3 = 0x517cc1b727220a95ULL;
+  constexpr uint64_t kMul0  = 0x9e3779b97f4a7c55ULL;
+  constexpr uint64_t kMul1  = 0xff51afd7ed558ccdULL;
+  constexpr uint64_t kMul2  = 0xc4ceb9fe1a85ec53ULL;
+  constexpr uint64_t kMul3  = 0xd6e8feb86659fd93ULL;
+  auto RotL = [](uint64_t X, unsigned S) noexcept -> uint64_t {
+    return (X << S) | (X >> (64U - S));
+  };
+
+  uint64_t H0 = kSeed0 ^ static_cast<uint64_t>(Size);
+  uint64_t H1 = kSeed1 + static_cast<uint64_t>(Size);
+  uint64_t H2 = kSeed2 ^ (static_cast<uint64_t>(Size) * kMul0);
+  uint64_t H3 = kSeed3 - static_cast<uint64_t>(Size);
+  if (Data && Size > 0U) {
+    const uint8_t* P = Data;
+    size_t Rem = Size;
+    while (Rem >= 32U) {
+      uint64_t W0 = 0ULL, W1 = 0ULL, W2 = 0ULL, W3 = 0ULL;
+      std::memcpy(&W0, P, 8U);
+      std::memcpy(&W1, P + 8U, 8U);
+      std::memcpy(&W2, P + 16U, 8U);
+      std::memcpy(&W3, P + 24U, 8U);
+      H0 = (RotL(H0, 23U) ^ W0) * kMul0;
+      H1 = (RotL(H1, 29U) ^ W1) * kMul1;
+      H2 = (RotL(H2, 31U) ^ W2) * kMul2;
+      H3 = (RotL(H3, 37U) ^ W3) * kMul3;
+      P += 32U;
+      Rem -= 32U;
+    }
+    while (Rem >= 8U) {
+      uint64_t W = 0ULL;
+      std::memcpy(&W, P, 8U);
+      H0 = (RotL(H0, 23U) ^ W) * kMul0;
+      P += 8U;
+      Rem -= 8U;
+    }
+    if (Rem > 0U) {
+      uint64_t Tail = 0ULL;
+      std::memcpy(&Tail, P, Rem);
+      H1 = (RotL(H1, 29U) ^ (Tail + kSeed0)) * kMul1;
+    }
+  }
+  uint64_t H = H0 ^ RotL(H1, 17U) ^ RotL(H2, 31U) ^ RotL(H3, 43U);
+  H ^= H >> 33;
+  H *= kMul1;
+  H ^= H >> 33;
+  H *= kMul2;
+  H ^= H >> 33;
+  return H;
+}
+
 size_t CompressLZ77Raw(const uint8_t* Src, size_t SrcLen, uint8_t* OutBuf) noexcept {
   // Fast MIT-clean byte-oriented LZ77: 2-way 8K hash table with base-offset
   // generation stamping (eliminates 64 KiB memset per call — Z3 W458),
@@ -6537,10 +6595,10 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
     BH.Magic = kPortableBatchMagic;
     BH.Version = kPortableBatchVersion;
     BH.EntryCount = static_cast<uint32_t>(Entries.size());
-    BH.Flags = kPortableFlagBlobPoolLZ;
+    BH.Flags = kPortableFlagBlobPoolLZ | kPortableFlagParallelHash4;
     BH.TotalBytes = static_cast<uint64_t>(OutBlob.size() - sizeof(PortableBatchHeader));
     auto TEChk0 = std::chrono::steady_clock::now();
-    BH.Checksum64 = ColdFrontendReuseCache::HashGuestBytes64(BasePtr, static_cast<size_t>(BH.TotalBytes));
+    BH.Checksum64 = HashParallel4Bytes64(BasePtr, static_cast<size_t>(BH.TotalBytes));
     LastExportAudit_.ChecksumMs =
         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TEChk0).count() / 1e6;
     std::memcpy(OutBlob.data(), &BH, sizeof(BH));
@@ -6549,14 +6607,15 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
     return true;
   }
 
-  // Section 3: fused copy + L1-hot 4-way uint64_t source histogram (avoids
-  // store-to-load forwarding stalls against memcpy(W, ...) — Z3 W481) +
+  // Section 3: fused copy + L1-hot 8-way uint64_t source histogram (avoids
+  // intra-iteration store-to-load stalls on zero-heavy FEX IR words — Z3 W482) +
   // branchless 4-way MSB-aligned canonical Huffman (<=12-bit, contiguous quarters — Z3 W471).
   auto TEG0 = std::chrono::steady_clock::now();
   uint8_t* IRRawPtr = EnsureExpBuf(ExportIRRawScratch_, ExportIRRawCap_, IRRawBytes);
   uint32_t Freq[256] {};
   {
-    uint32_t F0[256] {}, F1[256] {}, F2[256] {}, F3[256] {};
+    alignas(64) uint32_t F0[256] {}, F1[256] {}, F2[256] {}, F3[256] {};
+    alignas(64) uint32_t F4[256] {}, F5[256] {}, F6[256] {}, F7[256] {};
     auto HistAdd64 = [&](const uint8_t* Src, size_t Len) noexcept {
       size_t I = 0U;
       for (; I + 8U <= Len; I += 8U) {
@@ -6564,8 +6623,8 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
         std::memcpy(&V, Src + I, 8U);
         ++F0[V & 0xFFU]; ++F1[(V >> 8) & 0xFFU];
         ++F2[(V >> 16) & 0xFFU]; ++F3[(V >> 24) & 0xFFU];
-        ++F0[(V >> 32) & 0xFFU]; ++F1[(V >> 40) & 0xFFU];
-        ++F2[(V >> 48) & 0xFFU]; ++F3[(V >> 56) & 0xFFU];
+        ++F4[(V >> 32) & 0xFFU]; ++F5[(V >> 40) & 0xFFU];
+        ++F6[(V >> 48) & 0xFFU]; ++F7[(V >> 56) & 0xFFU];
       }
       for (; I < Len; ++I) { ++F0[Src[I]]; }
     };
@@ -6588,7 +6647,9 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
         HistAdd64(LPtr, S.ListSize);
       }
     }
-    for (uint32_t S = 0U; S < 256U; ++S) { Freq[S] = F0[S] + F1[S] + F2[S] + F3[S]; }
+    for (uint32_t S = 0U; S < 256U; ++S) {
+      Freq[S] = F0[S] + F1[S] + F2[S] + F3[S] + F4[S] + F5[S] + F6[S] + F7[S];
+    }
   }
   LastExportAudit_.IRGatherMs =
       std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TEG0).count() / 1e6;
@@ -6773,17 +6834,21 @@ bool ColdProbeFallbackReuseSession::ExportBatchBlobPoolLZChunk(
   std::memcpy(BasePtr + 24U, &U32IRComp, 4U);
   BasePtr[28U] = IRMode; BasePtr[29U] = 0U; BasePtr[30U] = 0U; BasePtr[31U] = 0U;
 
+  const bool UseParallelHash4 = EnableParallelChecksum_ ||
+      (ExportWireMode_ == ExportWireMode::HuffmanOnly);
   PortableBatchHeader BH {};
   BH.Magic = kPortableBatchMagic;
   BH.Version = kPortableBatchVersion;
   BH.EntryCount = static_cast<uint32_t>(Entries.size());
-  BH.Flags = kPortableFlagBlobPoolLZ;
+  BH.Flags = kPortableFlagBlobPoolLZ | (UseParallelHash4 ? kPortableFlagParallelHash4 : 0U);
   BH.TotalBytes = static_cast<uint64_t>(TotalPayload);
   LastExportAudit_.HuffEncodeMs =
       std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TEHE0).count() / 1e6;
   auto TEChk0 = std::chrono::steady_clock::now();
-  BH.Checksum64 = ColdFrontendReuseCache::HashGuestBytes64(
-      OutBlob.data() + sizeof(PortableBatchHeader), TotalPayload);
+  BH.Checksum64 = UseParallelHash4
+      ? HashParallel4Bytes64(OutBlob.data() + sizeof(PortableBatchHeader), TotalPayload)
+      : ColdFrontendReuseCache::HashGuestBytes64(
+            OutBlob.data() + sizeof(PortableBatchHeader), TotalPayload);
   LastExportAudit_.ChecksumMs =
       std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TEChk0).count() / 1e6;
   std::memcpy(OutBlob.data(), &BH, sizeof(BH));
@@ -7651,28 +7716,32 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
   }
   PortableBatchHeader BH {};
   std::memcpy(&BH, Data, sizeof(BH));
+  const bool UseParallelHash4 = (BH.Flags & kPortableFlagParallelHash4) != 0U;
+  const uint32_t BaseFlags = BH.Flags & ~kPortableFlagParallelHash4;
   if (BH.Magic != kPortableBatchMagic || BH.Version != kPortableBatchVersion ||
-      (BH.Flags != 0U && BH.Flags != kPortableFlagZeroSkip &&
-       BH.Flags != kPortableFlagLZ && BH.Flags != kPortableFlagBlobPool &&
-       BH.Flags != kPortableFlagBlobPoolLZ) ||
+      (BaseFlags != 0U && BaseFlags != kPortableFlagZeroSkip &&
+       BaseFlags != kPortableFlagLZ && BaseFlags != kPortableFlagBlobPool &&
+       BaseFlags != kPortableFlagBlobPoolLZ) ||
       BH.EntryCount > kMaxPortableBatchEntries ||
       BH.TotalBytes != static_cast<uint64_t>(Size - sizeof(PortableBatchHeader))) {
     return false;
   }
   auto TIChk0 = std::chrono::steady_clock::now();
-  const uint64_t ActualChecksum = ColdFrontendReuseCache::HashGuestBytes64(
-      Data + sizeof(PortableBatchHeader), static_cast<size_t>(BH.TotalBytes));
+  const uint64_t ActualChecksum = UseParallelHash4
+      ? HashParallel4Bytes64(Data + sizeof(PortableBatchHeader), static_cast<size_t>(BH.TotalBytes))
+      : ColdFrontendReuseCache::HashGuestBytes64(
+            Data + sizeof(PortableBatchHeader), static_cast<size_t>(BH.TotalBytes));
   LastImportChecksumMs_ =
       std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TIChk0).count() / 1e6;
   if (ActualChecksum != BH.Checksum64) {
     return false;
   }
-  if (BH.Flags == kPortableFlagBlobPool) {
+  if (BaseFlags == kPortableFlagBlobPool) {
     return ImportBatchBlobPool(
         BH.EntryCount, Data + sizeof(PortableBatchHeader), static_cast<size_t>(BH.TotalBytes),
         OutImportedCount, OverrideSessionId);
   }
-  if (BH.Flags == kPortableFlagBlobPoolLZ) {
+  if (BaseFlags == kPortableFlagBlobPoolLZ) {
     return ImportBatchBlobPoolLZ(
         BH.EntryCount, Data + sizeof(PortableBatchHeader), static_cast<size_t>(BH.TotalBytes),
         OutImportedCount, OverrideSessionId);
@@ -7683,7 +7752,7 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
   std::unique_ptr<uint8_t[]> DecompBuf;
   const uint8_t* PayloadData = Data + sizeof(PortableBatchHeader);
   size_t PayloadSize = static_cast<size_t>(BH.TotalBytes);
-  if (BH.Flags == kPortableFlagZeroSkip || BH.Flags == kPortableFlagLZ) {
+  if (BaseFlags == kPortableFlagZeroSkip || BaseFlags == kPortableFlagLZ) {
     if (PayloadSize < sizeof(uint64_t)) {
       return false;
     }
@@ -7703,7 +7772,7 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
     if (RawLen > 0U) {
       DecompBuf.reset(new uint8_t[RawLen]);
     }
-    if (BH.Flags == kPortableFlagLZ) {
+    if (BaseFlags == kPortableFlagLZ) {
       if (!DecompressLZ77Raw(PayloadData, PayloadSize, RawLen, DecompBuf.get())) {
         return false;
       }
