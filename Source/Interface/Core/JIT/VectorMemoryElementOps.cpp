@@ -192,6 +192,13 @@ void EmitVectorMemoryElement(LoweringContext& Context, IR::Ref CodeNode, const I
     }
     const std::optional<uint32_t> DestinationLocal = VectorDestinationLocal(CodeNode, Operation);
     if (IsContextElementLoad) {
+      if (Context.PendingCarryInvert) {
+        Context.Function.LocalGet(WasmNZCVLocal);
+        Context.Function.I32Const(1 << 29);
+        Context.Function.I32Xor();
+        Context.Function.LocalSet(WasmNZCVLocal);
+        Context.PendingCarryInvert = false;
+      }
       EmitMaterializeGuestRegisters(Context.Function, Context.UsedRegisters);
     }
 

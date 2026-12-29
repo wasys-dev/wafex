@@ -47,6 +47,13 @@ namespace {
   void EmitUnaryCall(LoweringContext& Context, WasmSoftFloatUnaryOperation Operation, uint32_t InputLocal,
                      uint32_t ResultLocal = WasmSystemVectorLocal) {
     auto& Function = Context.Function;
+    if (Context.PendingCarryInvert) {
+      Function.LocalGet(WasmNZCVLocal);
+      Function.I32Const(1 << 29);
+      Function.I32Xor();
+      Function.LocalSet(WasmNZCVLocal);
+      Context.PendingCarryInvert = false;
+    }
     EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
     EmitPublishGuestRIP(Function);
     EmitBeginForeignCall(Function);
@@ -60,6 +67,13 @@ namespace {
 
   void EmitBinaryCall(LoweringContext& Context, WasmSoftFloatBinary Operation, bool SameOperand) {
     auto& Function = Context.Function;
+    if (Context.PendingCarryInvert) {
+      Function.LocalGet(WasmNZCVLocal);
+      Function.I32Const(1 << 29);
+      Function.I32Xor();
+      Function.LocalSet(WasmNZCVLocal);
+      Context.PendingCarryInvert = false;
+    }
     EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
     EmitPublishGuestRIP(Function);
     EmitBeginForeignCall(Function);
