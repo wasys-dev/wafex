@@ -208,6 +208,9 @@ struct WafexCirSidecarStats {
     uint64_t anti_churn_bypasses;
     /* H3 W535: same-page/same-epoch CIR->CIR direct chaining hits (appended). */
     uint64_t chain_hits;
+    /* H3 W536: 1-slot direct chain hint & cross-page chain hits (appended). */
+    uint64_t chain_hint_hits;
+    uint64_t chain_cross_page_hits;
 };
 
 /* Experimental per-guest-PC committed CIR3 measurement. Kept separate from
@@ -300,9 +303,11 @@ struct WafexCirSidecar {
     struct WafexCirExecRangeStats exec_range_stats;
     /* H3 W533: default-off per-(asid, pc) capacity-eviction anti-churn filter. */
     uint32_t anti_churn_enabled;
-    /* H3 W535: default-off same-page/same-epoch CIR->CIR direct chaining. */
+    /* H3 W535/W536: default-off CIR->CIR direct chaining mode (0=off, 1=same-page/32, 2=cross-page/auth8/hint/128). */
     uint32_t chain_enabled;
     uint64_t churn_seen[WAFEX_CIR_CHURN_CAP];
+    /* H3 W536: speculative 1-slot chain target hint (stored as slot + 1, 0 = empty). */
+    uint32_t chain_hint[WAFEX_CIR_SIDECAR_CAP];
 };
 
 static inline void wafex_cir_record_trace(struct WafexCirSidecar *sc,
@@ -502,6 +507,7 @@ static inline void wafex_cir_reset_indices(struct WafexCirSidecar *sc) {
         sc->records[i].pfn1_prev = WAFEX_CIR_SIDECAR_SLOT_NONE;
         sc->records[i].pfn1_next = WAFEX_CIR_SIDECAR_SLOT_NONE;
         sc->records[i].clock_ref = 0u;
+        sc->chain_hint[i] = 0u;
     }
     sc->hash_used = 0u;
     sc->free_top = WAFEX_CIR_SIDECAR_CAP;
@@ -663,6 +669,7 @@ static inline void wafex_cir_detach_slot(struct WafexCirSidecar *sc,
     r->has_guest_bytes = 0u;
     r->has_pfn1 = 0u;
     r->clock_ref = 0u;
+    sc->chain_hint[slot] = 0u;
     r->hits = 0u;
     r->guest_len = 0u;
     r->blob_len = 0u;
@@ -832,6 +839,13 @@ static inline int WafexCirSidecarSetChainEnabled(
     struct WafexCirSidecar *sc, uint32_t enabled) {
     if (!sc || enabled > 1u || sc->compile_window_open || sc->jit_busy) return 0;
     sc->chain_enabled = enabled;
+    return 1;
+}
+
+static inline int WafexCirSidecarSetChainMode(
+    struct WafexCirSidecar *sc, uint32_t mode) {
+    if (!sc || mode > 2u || sc->compile_window_open || sc->jit_busy) return 0;
+    sc->chain_enabled = mode;
     return 1;
 }
 
@@ -1015,6 +1029,7 @@ static inline int wafex_cir_register_cir3_internal(
                          : WAFEX_CIR_SRC_FIXTURE;
     r->has_pfn1 = cross ? 1u : 0u;
     r->clock_ref = 0u;
+    sc->chain_hint[slot] = 0u;
     r->hits = inherited_hits;
     r->guest_len = guest_len;
     r->blob_len = cir3_len;
@@ -1180,6 +1195,7 @@ static inline int WafexCirSidecarRegisterCir4Ex(
                          : WAFEX_CIR_SRC_FIXTURE;
     r->has_pfn1 = cross ? 1u : 0u;
     r->clock_ref = 0u;
+    sc->chain_hint[slot] = 0u;
     r->hits = 0u;
     r->guest_len = guest_len;
     r->blob_len = cir4_len;
@@ -1796,8 +1812,14 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
 
     const uint64_t chain_page0 = run->pc & ~0xfffULL;
     const uint64_t chain_pfn0 = rec->pfn0;
+    const uint32_t chain_mode = sc->chain_enabled;
+    const uint32_t chain_max = (chain_mode >= 2u) ? 128u : 32u;
+    uint64_t auth_pages_va[8];
+    uint64_t auth_pages_pfn[8];
+    auth_pages_va[0] = chain_page0;
+    auth_pages_pfn[0] = chain_pfn0;
+    uint32_t auth_pages_cnt = 1u;
     uint32_t chain_steps = 0u;
-    const uint32_t chain_max = 32u;
 
     for (;;) {
         const uint32_t step_budget = run->budget > WAFEX_CIR_SIDECAR_MAX_STEP
@@ -1875,30 +1897,86 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
                 *out_stop = WafexInterrupted;
                 return WAFEX_CIR_STEP_EXECUTED;
             }
-            /* H3 W535: opt-in same-page/same-epoch CIR->CIR direct chain (MIT).
-             * Only chains when epoch is strictly unchanged, same 4 KiB PFN0,
-             * non-cross-page, non-promoted, hits < promote_threshold, budget > 0,
-             * no TF/IRQ/force_jit_retry. Breaks to outer dispatch on any miss or change. */
-            if (sc->chain_enabled && !rec->has_pfn1 && chain_pfn0 != 0ULL &&
+            /* H3 W535/W536: opt-in CIR->CIR direct chain (MIT).
+             * mode 1: same-page/same-epoch, max 32 steps.
+             * mode 2: cross-page (stack-local 8-page auth cache) + 1-slot hint, max 128 steps.
+             * Breaks cleanly to outer dispatch on any miss, promotion, cross-page block,
+             * epoch change, IRQ/TF, or auth failure. */
+            if (chain_mode != 0u && !rec->has_pfn1 && chain_pfn0 != 0ULL &&
                 chain_steps < chain_max && run->budget > 0u &&
                 (run->flags & 0x100ULL) == 0ULL && frame[SnapshotFlags + 8u] == 0u &&
-                (run->pc & ~0xfffULL) == chain_page0 &&
                 !(sc->force_jit_retry_valid && sc->force_jit_retry_pc == run->pc &&
                   (sc->force_jit_retry_asid == 0ULL || sc->force_jit_retry_asid == live_asid))) {
-                const uint32_t next_slot = wafex_cir_pc_hash_find(sc, live_asid, run->pc);
-                if (next_slot != WAFEX_CIR_SIDECAR_SLOT_NONE) {
-                    struct WafexCirSidecarRecord *next_rec = &sc->records[next_slot];
-                    if (next_rec->valid && !next_rec->promoted && !next_rec->has_pfn1 &&
-                        next_rec->hits < sc->promote_threshold &&
-                        next_rec->asid == live_asid &&
-                        next_rec->code_gen == live_gen &&
-                        next_rec->link_epoch == live_epoch &&
-                        next_rec->pfn0 == chain_pfn0) {
-                        slot = next_slot;
-                        rec = next_rec;
-                        ++chain_steps;
-                        ++sc->stats.chain_hits;
-                        continue;
+                const uint64_t cur_page = tr_b_pc & ~0xfffULL;
+                const uint64_t next_page = run->pc & ~0xfffULL;
+                if (chain_mode >= 2u || next_page == chain_page0) {
+                    uint32_t next_slot = WAFEX_CIR_SIDECAR_SLOT_NONE;
+                    int used_hint = 0;
+                    if (chain_mode >= 2u) {
+                        const uint32_t hint = sc->chain_hint[slot];
+                        if (hint != 0u && hint <= WAFEX_CIR_SIDECAR_CAP) {
+                            const uint32_t hslot = hint - 1u;
+                            const struct WafexCirSidecarRecord *hr = &sc->records[hslot];
+                            if (hr->valid && hr->asid == live_asid && hr->pc == run->pc) {
+                                next_slot = hslot;
+                                used_hint = 1;
+                            }
+                        }
+                    }
+                    if (next_slot == WAFEX_CIR_SIDECAR_SLOT_NONE) {
+                        next_slot = wafex_cir_pc_hash_find(sc, live_asid, run->pc);
+                    }
+                    if (next_slot != WAFEX_CIR_SIDECAR_SLOT_NONE) {
+                        struct WafexCirSidecarRecord *next_rec = &sc->records[next_slot];
+                        if (next_rec->valid && !next_rec->promoted && !next_rec->has_pfn1 &&
+                            next_rec->hits < sc->promote_threshold &&
+                            next_rec->asid == live_asid &&
+                            next_rec->code_gen == live_gen &&
+                            next_rec->link_epoch == live_epoch &&
+                            next_rec->pfn0 != 0ULL) {
+                            int page_ok = 0;
+                            if (chain_mode < 2u) {
+                                page_ok = (next_rec->pfn0 == chain_pfn0);
+                            } else {
+                                for (uint32_t k = 0u; k < auth_pages_cnt; ++k) {
+                                    if (auth_pages_va[k] == next_page) {
+                                        page_ok = (auth_pages_pfn[k] == next_rec->pfn0);
+                                        break;
+                                    }
+                                }
+                                if (!page_ok && auth_pages_cnt < 8u &&
+                                    next_rec->has_guest_bytes &&
+                                    sc->auth.authorize_exec_block) {
+                                    uint64_t cp0 = 0ULL, cp1 = 0ULL;
+                                    if (sc->auth.authorize_exec_block(
+                                            sc->auth.ctx, run->pc, next_rec->guest_len,
+                                            next_rec->guest_bytes, next_rec->pfn0,
+                                            next_rec->pfn1, &cp0, &cp1) &&
+                                        cp0 == next_rec->pfn0) {
+                                        uint64_t a3 = 0ULL, g3 = 0ULL, e3 = 0ULL;
+                                        if (sc->auth.sync_and_get_epoch(sc->auth.ctx, &a3, &g3, &e3) &&
+                                            a3 == live_asid && g3 == live_gen && e3 == live_epoch) {
+                                            auth_pages_va[auth_pages_cnt] = next_page;
+                                            auth_pages_pfn[auth_pages_cnt] = cp0;
+                                            ++auth_pages_cnt;
+                                            page_ok = 1;
+                                        }
+                                    }
+                                }
+                            }
+                            if (page_ok) {
+                                if (chain_mode >= 2u) {
+                                    sc->chain_hint[slot] = next_slot + 1u;
+                                    if (used_hint) ++sc->stats.chain_hint_hits;
+                                    if (next_page != cur_page) ++sc->stats.chain_cross_page_hits;
+                                }
+                                slot = next_slot;
+                                rec = next_rec;
+                                ++chain_steps;
+                                ++sc->stats.chain_hits;
+                                continue;
+                            }
+                        }
                     }
                 }
             }
