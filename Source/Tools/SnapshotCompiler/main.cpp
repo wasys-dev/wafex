@@ -7,6 +7,12 @@
 #include <FEXCore/Core/X86Enums.h>
 #include <cstdio>
 #include <cstring>
+namespace Z2SubProf {
+extern uint64_t n_calls, n_bbs, n_ops, n_spans, n_mru_hdr;
+extern uint64_t p_blk, p_scan, p_cfg, p_pro, p_flg;
+extern uint64_t e_dct, e_mru, e_bbpre, e_df, e_live, e_ops;
+extern uint64_t t_hlp, t_fin;
+} // namespace Z2SubProf
 
 static uint64_t base;
 static const uint8_t* code;
@@ -593,6 +599,19 @@ extern "C" __attribute__((export_name("WafexCompileRegionBatch"))) int compile_r
 }
 
 extern "C" __attribute__((export_name("WafexCloseCompiler"))) void close_compiler() {
+  std::fprintf(stderr,
+    "Z2_SUBPROF calls=%llu bbs=%llu ops=%llu spans=%llu mru=%llu | "
+    "pre p_blk=%.1f p_scan=%.1f p_cfg=%.1f p_pro=%.1f p_flg=%.1f | "
+    "emit e_dct=%.1f e_mru=%.1f e_bbpre=%.1f e_df=%.1f e_live=%.1f e_ops=%.1f | "
+    "hlp=%.1f fin=%.1f\n",
+    (unsigned long long)Z2SubProf::n_calls, (unsigned long long)Z2SubProf::n_bbs,
+    (unsigned long long)Z2SubProf::n_ops, (unsigned long long)Z2SubProf::n_spans,
+    (unsigned long long)Z2SubProf::n_mru_hdr,
+    Z2SubProf::p_blk / 1e6, Z2SubProf::p_scan / 1e6, Z2SubProf::p_cfg / 1e6,
+    Z2SubProf::p_pro / 1e6, Z2SubProf::p_flg / 1e6,
+    Z2SubProf::e_dct / 1e6, Z2SubProf::e_mru / 1e6, Z2SubProf::e_bbpre / 1e6,
+    Z2SubProf::e_df / 1e6, Z2SubProf::e_live / 1e6, Z2SubProf::e_ops / 1e6,
+    Z2SubProf::t_hlp / 1e6, Z2SubProf::t_fin / 1e6);
   compiler.reset();
 }
 
