@@ -7012,7 +7012,7 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
   // Keeps every chunk <=64 KiB (below glibc's 128 KiB M_MMAP_THRESHOLD) so raw
   // imports avoid kernel mmap/zero-fill/page-fault storms while eliminating
   // StackData/StackList double-copy, ~8.5x fewer allocations, and zero Pass-2 memcpy.
-  constexpr size_t kSlabChunkBytes = 96U * 1024U; // <128 KiB glibc M_MMAP_THRESHOLD, 33% fewer chunks (Z3 W486).
+  constexpr size_t kSlabChunkBytes = 64U * 1024U;
   bool UseSlab = false;
   struct PendingSlabChunk {
     CapturedIRListSnapshot::AlignedBuffer Buf {};
