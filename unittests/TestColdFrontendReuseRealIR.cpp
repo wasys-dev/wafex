@@ -34,6 +34,8 @@
 #include <string_view>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
 
@@ -104,9 +106,318 @@ void TestSnapshotValidationRejectsMalformed() {
   CHECK(!CapturedIRListSnapshot::DeserializePayload(Oversized, Out));
 }
 
+// Z3 W496: REAL cross-process frontend reuse child. The parent re-executes
+// /proc/self/exe (fork + execv) once per guest process launch. Every child is a
+// brand-new OS process with kernel-randomised mmap/PIE bases, its own FEXCore
+// context/thread/frontend, and maps the real PIE text at its own ASLR address.
+// Children share ONLY the on-disk portable wire file: no host pointers, MM
+// grants, TLB state or mutable instance state cross the process boundary.
+// Modes: off (no reuse), cold (decode+record+export), on (import+reuse),
+// cap (bounded import), mut (changed code bytes), prov_epoch / prov_opt /
+// prov_sess (incompatible provenance), inval (session invalidation).
+int RunW496Child(int argc, char** argv) {
+  LogMan::Throw::InstallHandler([](const char* Msg) {
+    std::fprintf(stderr, "FEXCore THROW: %s\n", Msg ? Msg : "(null)");
+    std::abort();
+  });
+  LogMan::Msg::InstallHandler([](LogMan::DebugLevels, const char*) {});
+  using ClockW = std::chrono::steady_clock;
+  auto MsSince = [](ClockW::time_point T0) {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(ClockW::now() - T0).count() / 1e6;
+  };
+  const auto TChild0 = ClockW::now();
+  CHECK(argc >= 5);
+  const std::string Mode = argv[2];
+  const std::string Dir = argv[3];
+  const size_t Cap = static_cast<size_t>(std::strtoull(argv[4], nullptr, 10));
+  const bool UseReuse = (Mode != "off");
+  const bool WriteCache = (Mode == "cold");
+  const bool ReadCache = UseReuse && !WriteCache;
+  const uint64_t QueryEpoch = (Mode == "prov_epoch") ? 450ULL : 449ULL;
+  const bool QueryInlineTLB = (Mode != "prov_opt");
+  const uint64_t ImportSessionId = (Mode == "prov_sess") ? 9999ULL : 4731ULL;
+  const bool AllParity = (Mode == "mut" || Mode == "cap");
+
+  // Manifest: <path> <maplen> <rxoff> <rxsz> <seglead> <n> then n offsets.
+  std::string BinPath;
+  unsigned long long MapLen = 0ULL, RxOff = 0ULL, RxSz = 0ULL, SegLead = 0ULL, NOffs = 0ULL;
+  std::vector<uint64_t> Offs;
+  {
+    FILE* MF = std::fopen((Dir + "/manifest.txt").c_str(), "r");
+    CHECK(MF != nullptr);
+    char PathBuf[4096] {};
+    CHECK(std::fscanf(MF, "%4095s %llu %llu %llu %llu %llu", PathBuf, &MapLen, &RxOff, &RxSz, &SegLead, &NOffs) == 6);
+    BinPath = PathBuf;
+    Offs.resize(static_cast<size_t>(NOffs));
+    for (auto& O : Offs) {
+      unsigned long long V = 0ULL;
+      CHECK(std::fscanf(MF, "%llu", &V) == 1);
+      O = static_cast<uint64_t>(V);
+    }
+    std::fclose(MF);
+  }
+  CHECK(!Offs.empty() && MapLen > 0ULL);
+
+  FEXCore::Config::Initialize();
+  FEXCore::Config::Load();
+  FEXCore::Config::Set(FEXCore::Config::CONFIG_IS64BIT_MODE, "1");
+  FEXCore::Config::Set(FEXCore::Config::CONFIG_SMCCHECKS, "0");
+  FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+  LocalSigDel SigDel;
+  FEXCore::HostFeatures HF = FEX::FetchHostFeatures();
+  FEX::ApplyWasmHostFeatures(HF);
+  HF.SupportsCodeByteValidation = false;
+
+  // Map the real PIE text at a kernel-chosen (ASLR) address in THIS process.
+  void* PE = mmap(nullptr, static_cast<size_t>(MapLen), PROT_READ | PROT_WRITE | PROT_EXEC,
+                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  CHECK(PE != MAP_FAILED);
+  std::memset(PE, 0x90, static_cast<size_t>(MapLen));
+  {
+    const int Fd = ::open(BinPath.c_str(), O_RDONLY);
+    CHECK(Fd >= 0);
+    CHECK(::pread(Fd, static_cast<uint8_t*>(PE) + SegLead, static_cast<size_t>(RxSz),
+                  static_cast<off_t>(RxOff)) == static_cast<ssize_t>(RxSz));
+    ::close(Fd);
+  }
+  auto* PtrE = static_cast<uint8_t*>(PE);
+  const uint64_t BE = reinterpret_cast<uint64_t>(PE);
+
+  // Changed-bytes mode: flip the first instruction byte of the first 32 functions.
+  std::vector<uint8_t> Mutated(Offs.size(), 0U);
+  size_t MutatedCount = 0U;
+  if (Mode == "mut") {
+    for (size_t K = 0U; K < Offs.size() && MutatedCount < 32U; ++K) {
+      uint8_t& B = PtrE[Offs[K]];
+      B = (B == 0xCCU) ? static_cast<uint8_t>(0x90U) : static_cast<uint8_t>(0xCCU);
+      Mutated[K] = 1U;
+      ++MutatedCount;
+    }
+  }
+
+  struct SysW final : FEXCore::HLE::SyscallHandler {
+    uint64_t Base {0};
+    size_t Len {0};
+    void HandleSyscall(FEXCore::Core::CpuStateFrame*) override {}
+    FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+        FEXCore::Core::InternalThreadState*, uint64_t A) override {
+      if (A >= Base && A - Base < Len) { return {Base, Len, false}; }
+      return {0, 0, false};
+    }
+    std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
+        FEXCore::Core::InternalThreadState*, uint64_t) override { return std::nullopt; }
+  } SysH;
+  SysH.Base = BE;
+  SysH.Len = static_cast<size_t>(MapLen);
+  auto Ctx = FEXCore::Context::Context::CreateNewContext(HF);
+  Ctx->SetSignalDelegator(&SigDel);
+  Ctx->SetSyscallHandler(&SysH);
+  CHECK(Ctx->InitCore());
+  auto* Impl = static_cast<FEXCore::Context::ContextImpl*>(Ctx.get());
+  auto* Thr = Ctx->CreateThread();
+  CHECK(Thr && Thr->PassManager && Thr->CurrentFrame);
+  FEXCore::CPU::Wasm64::ConfigureWasmPasses(*Thr->PassManager);
+  static FEXCore::Core::CPUState::gdt_segment GdtW[32] {};
+  {
+    auto* TF = Thr->CurrentFrame;
+    TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = GdtW;
+    TF->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = GdtW;
+    TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+    auto* CS = FEXCore::Core::CPUState::GetSegmentFromIndex(TF->State, TF->State.cs_idx);
+    FEXCore::Core::CPUState::SetGDTBase(CS, 0);
+    FEXCore::Core::CPUState::SetGDTLimit(CS, 0xfffffu);
+    TF->State.cs_cached = FEXCore::Core::CPUState::CalculateGDTBase(*CS);
+    CS->L = 1;
+    CS->D = 0;
+  }
+  FEXCore::CPU::WasmSystemImports Imp {};
+  Imp.DirectFlatGuestMemory = true; Imp.IsX86Guest = true;
+  Imp.EnableMultiblock = true; Imp.InlineExternalTLB = true;
+  Imp.HoistFastMemHelpers = true; Imp.MemoryLoad = 1U; Imp.MemoryStore = 2U;
+  Imp.ResolveTailTarget = 100U; Imp.TailBlockType = 1U;
+  Imp.NativeFloatMath = true; Imp.SSEFloat32 = 10U; Imp.SSEFloat64 = 11U;
+  Imp.SoftFloatBinary = 12U; Imp.SoftFloatConvert = 13U;
+  Imp.SoftFloatFromInteger = 14U; Imp.SoftFloatToInteger = 15U;
+  Imp.SoftFloatUnary = 16U; Imp.SoftFloatCompare = 17U;
+  const FrontendPCRebindPolicy Pol {true, true, false};
+
+  ColdProbeFallbackReuseSession Sess(Cap > 0U ? Cap : 4096U, 64ULL * 1024ULL * 1024ULL);
+  Sess.SetExportWireMode(ColdProbeFallbackReuseSession::ExportWireMode::RawFast);
+  size_t Imported = 0U, InvalidatedN = 0U;
+  double ImportMs = 0.0;
+  const std::string CachePath = Dir + "/cache.bin";
+  if (ReadCache) {
+    std::vector<uint8_t> Wire;
+    FILE* CF = std::fopen(CachePath.c_str(), "rb");
+    CHECK(CF != nullptr);
+    CHECK(std::fseek(CF, 0, SEEK_END) == 0);
+    const long WLen = std::ftell(CF);
+    CHECK(WLen > 0);
+    CHECK(std::fseek(CF, 0, SEEK_SET) == 0);
+    Wire.resize(static_cast<size_t>(WLen));
+    CHECK(std::fread(Wire.data(), 1U, Wire.size(), CF) == Wire.size());
+    std::fclose(CF);
+    const auto TI0 = ClockW::now();
+    CHECK(Sess.ImportBatch(Wire.data(), Wire.size(), &Imported, ImportSessionId));
+    ImportMs = MsSince(TI0);
+  }
+  if (Mode == "inval") {
+    InvalidatedN = Sess.InvalidateSession(4731ULL);
+  }
+
+  auto FillKQ = [&](uint64_t EOff, ColdFrontendReuseKeyView& KQ, bool& HasP2, uint64_t& P1Rel) {
+    P1Rel = EOff & ~4095ULL;
+    HasP2 = (P1Rel + 4096ULL < MapLen);
+    KQ = ColdFrontendReuseKeyView {};
+    KQ.GuestArch = static_cast<uint8_t>(FEXCore::GuestArch::X86_64);
+    KQ.EntryPC = BE + EOff; KQ.BasePC = BE + P1Rel;
+    KQ.RegionCodeSize = 4096U; KQ.DecodedBytes = 4096U;
+    KQ.GuestBytesPtr = PtrE + P1Rel; KQ.GuestBytesSize = 4096U;
+    if (HasP2) {
+      KQ.HasPage2 = true; KQ.Page2Base = BE + P1Rel + 4096ULL; KQ.Page2Size = 4096U;
+      KQ.Page2BytesPtr = PtrE + P1Rel + 4096ULL; KQ.Page2BytesSize = 4096U;
+    }
+    KQ.MaxInstructions = 64U; KQ.BudgetContextSafe = true; KQ.BudgetMemoryPages = 16ULL;
+    KQ.EnableMultiblock = true; KQ.EnableTailChaining = true;
+    KQ.HoistFastMemHelpers = true; KQ.InlineExternalTLB = QueryInlineTLB;
+    KQ.RegionKind = FrontendRegionKind::MultiBlockJIT;
+    KQ.CodePageEpoch = QueryEpoch; KQ.PageAuthFlags = 0x5ULL; KQ.SessionId = 4731ULL;
+  };
+
+  CapturedIRListSnapshot Scr;
+  size_t Lookups = 0U, Hits = 0U, Misses = 0U, Decodes = 0U, Compiles = 0U, Recorded = 0U, MutatedHits = 0U;
+  double LookupMs = 0.0, FrontendMs = 0.0, CompileMs = 0.0, RecordMs = 0.0;
+  std::vector<size_t> HitIdx;
+  const auto TWork0 = ClockW::now();
+  for (size_t K = 0U; K < Offs.size(); ++K) {
+    const uint64_t EOff = Offs[K];
+    const uint64_t EE = BE + EOff;
+    ColdFrontendReuseKeyView KQ {};
+    bool HasP2 = false;
+    uint64_t P1Rel = 0ULL;
+    FillKQ(EOff, KQ, HasP2, P1Rel);
+    bool Hit = false;
+    if (UseReuse) {
+      ColdFrontendSnapshotMeta OM {};
+      ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+      ++Lookups;
+      const auto TL0 = ClockW::now();
+      Hit = Sess.TryReuseByContentBlindDifferentPCView(KQ, Scr, OM, RR, &Pol);
+      LookupMs += MsSince(TL0);
+    }
+    if (Hit) {
+      ++Hits;
+      HitIdx.push_back(K);
+      if (Mutated[K]) { ++MutatedHits; }
+      const auto TC0 = ClockW::now();
+      auto W = FEXCore::CPU::CompileWasm64IR(
+          Scr.RestoreIRListView(), EE, false, std::nullopt, Imp, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+      CompileMs += MsSince(TC0);
+      (void)W;
+      ++Compiles;
+      continue;
+    }
+    if (UseReuse) { ++Misses; }
+    const auto TG0 = ClockW::now();
+    Thr->CurrentFrame->State.rip = EE;
+    Thr->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr, EE, 64u);
+    auto GR = Impl->GenerateIR(Thr, EE, false, 64u);
+    FrontendMs += MsSince(TG0);
+    CHECK(GR.IRView && GR.IRView->PostRA());
+    ++Decodes;
+    if (WriteCache) {
+      const auto TS0 = ClockW::now();
+      const auto Sp = ComputeExactDecodedPageSpans(
+          Thr->FrontendDecoder.get(), BE + P1Rel, 4096U, HasP2,
+          HasP2 ? (BE + P1Rel + 4096ULL) : 0ULL, HasP2 ? 4096U : 0U, false);
+      if (Sp.Sound) {
+        KQ.ProvenPage1Offset = Sp.Page1Offset; KQ.ProvenPage1SpanBytes = Sp.Page1SpanBytes;
+        if (HasP2) { KQ.ProvenPage2Offset = Sp.Page2Offset; KQ.ProvenPage2SpanBytes = Sp.Page2SpanBytes; }
+        ColdFrontendSnapshotMeta MS {};
+        MS.DecodedInstructions = static_cast<uint32_t>(GR.TotalInstructions);
+        MS.DecodedBytes = 4096U; MS.ExactExceptionBoundaryPC = EE + Sp.Page1SpanBytes;
+        MS.PageAuthFlags = 0x5ULL; MS.CodePageEpoch = 449ULL; MS.SessionId = 4731ULL;
+        if (Sess.RecordExactFrontendView(KQ, *GR.IRView, MS)) { ++Recorded; }
+      }
+      RecordMs += MsSince(TS0);
+    }
+    const auto TC0 = ClockW::now();
+    auto W = FEXCore::CPU::CompileWasm64IR(
+        *GR.IRView, EE, false, std::nullopt, Imp, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+    CompileMs += MsSince(TC0);
+    (void)W;
+    ++Compiles;
+  }
+  const double WorkMs = MsSince(TWork0);
+
+  size_t WireBytes = 0U;
+  double ExportMs = 0.0;
+  if (WriteCache) {
+    std::vector<uint8_t> W;
+    uint64_t Seq = 0ULL;
+    const auto TE0 = ClockW::now();
+    CHECK(Sess.ExportDeltaBlobPoolLZ(0ULL, W, &Seq));
+    const std::string TmpPath = CachePath + ".tmp";
+    FILE* CF = std::fopen(TmpPath.c_str(), "wb");
+    CHECK(CF != nullptr);
+    CHECK(std::fwrite(W.data(), 1U, W.size(), CF) == W.size());
+    CHECK(std::fclose(CF) == 0);
+    CHECK(std::rename(TmpPath.c_str(), CachePath.c_str()) == 0);
+    ExportMs = MsSince(TE0);
+    WireBytes = W.size();
+  }
+
+  // Byte-exact parity of reused (rebound) IR vs a fresh decode at THIS process's
+  // ASLR base (outside all timers). Any mismatch is a stale/unsafe hit.
+  size_t ParityChecked = 0U, ParityExact = 0U, StaleHits = 0U;
+  for (size_t Ix = 0U; Ix < HitIdx.size(); ++Ix) {
+    if (!AllParity && Ix >= 64U) { break; }
+    const size_t K = HitIdx[Ix];
+    const uint64_t EE = BE + Offs[K];
+    ColdFrontendReuseKeyView KQ {};
+    bool HasP2 = false;
+    uint64_t P1Rel = 0ULL;
+    FillKQ(Offs[K], KQ, HasP2, P1Rel);
+    ColdFrontendSnapshotMeta OM {};
+    ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+    if (!Sess.TryReuseByContentBlindDifferentPCView(KQ, Scr, OM, RR, &Pol)) { continue; }
+    ++ParityChecked;
+    auto GotW = FEXCore::CPU::CompileWasm64IR(
+        Scr.RestoreIRListView(), EE, false, std::nullopt, Imp, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+    Thr->CurrentFrame->State.rip = EE;
+    Thr->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr, EE, 64u);
+    auto GR = Impl->GenerateIR(Thr, EE, false, 64u);
+    CHECK(GR.IRView);
+    auto RefW = FEXCore::CPU::CompileWasm64IR(
+        *GR.IRView, EE, false, std::nullopt, Imp, FEXCore::IR::OpSize::i64Bit).FunctionBody;
+    if (BytesEqual(GotW, RefW)) { ++ParityExact; } else { ++StaleHits; }
+  }
+  const bool InvOk = Sess.VerifyInternalInvariants();
+  const size_t SessSize = Sess.Size();
+  const unsigned long long Evictions = static_cast<unsigned long long>(Sess.CacheStats().Evictions);
+
+  Ctx->DestroyThread(Thr);
+  Ctx.reset();
+  munmap(PE, static_cast<size_t>(MapLen));
+  const double ChildMs = MsSince(TChild0);
+  std::printf("W496CHILD mode=%s pid=%d host_text=0x%llx guest_base=0x%llx funcs=%zu imported=%zu import_ms=%.3f lookups=%zu hits=%zu misses=%zu decodes=%zu compiles=%zu recorded=%zu lookup_ms=%.3f frontend_ms=%.3f compile_ms=%.3f record_ms=%.3f export_ms=%.3f wire_bytes=%zu work_ms=%.3f child_ms=%.3f size=%zu cap=%zu evictions=%llu mutated=%zu mutated_hits=%zu invalidated=%zu parity_checked=%zu parity_exact=%zu stale_hits=%zu inv_ok=%d\n",
+              Mode.c_str(), static_cast<int>(::getpid()),
+              static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(&RunW496Child)),
+              static_cast<unsigned long long>(BE), Offs.size(), Imported, ImportMs,
+              Lookups, Hits, Misses, Decodes, Compiles, Recorded,
+              LookupMs, FrontendMs, CompileMs, RecordMs, ExportMs, WireBytes, WorkMs, ChildMs,
+              SessSize, Cap, Evictions, MutatedCount, MutatedHits, InvalidatedN,
+              ParityChecked, ParityExact, StaleHits, InvOk ? 1 : 0);
+  std::fflush(stdout);
+  return InvOk ? 0 : 3;
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc >= 2 && std::strcmp(argv[1], "--z3-w496-child") == 0) {
+    return RunW496Child(argc, argv);
+  }
   LogMan::Throw::InstallHandler([](const char* Msg) {
     std::fprintf(stderr, "FEXCore THROW: %s\n", Msg ? Msg : "(null)");
     std::abort();
@@ -16406,6 +16717,205 @@ int main() {
                                             N2Saved, N3Saved, N10Saved, RFEx, RFChk, P4TamperOk ? 1 : 0, RFInv ? 1 : 0);
                                 std::fflush(stdout);
                                 CHECK(RFChk >= 1400U && RFEx == RFChk && RFInv && P4TamperOk && N2Saved > 0.0 && N10Saved >= 20.0);
+
+                                // Step 70b (Z3 W496): REAL cross-process frontend reuse across repeated
+                                // fork + execv of this binary (fresh OS process, fresh kernel ASLR, fresh
+                                // FEXCore context per launch) running the real python3 PIE text at a
+                                // different mmap base in every process. Only the portable wire file is
+                                // shared. Baseline OFF vs opt-in ON on the identical binary + bounded
+                                // retention + changed-bytes + incompatible provenance + invalidation.
+                                {
+                                  const BinSrc73* PieBin = nullptr;
+                                  for (const auto& B : BaseBins73) {
+                                    if (B.Path.find("python3") != std::string::npos) { PieBin = &B; break; }
+                                  }
+                                  if (PieBin == nullptr && !BaseBins73.empty()) { PieBin = &BaseBins73.front(); }
+                                  CHECK(PieBin != nullptr && !PieBin->Offs.empty());
+                                  const char* TmpRoot = std::getenv("RUNNER_TEMP");
+                                  std::string DirTpl = std::string((TmpRoot && *TmpRoot) ? TmpRoot : "/tmp") + "/z3w496.XXXXXX";
+                                  std::vector<char> DirBuf(DirTpl.begin(), DirTpl.end());
+                                  DirBuf.push_back('\0');
+                                  CHECK(::mkdtemp(DirBuf.data()) != nullptr);
+                                  const std::string W96Dir = DirBuf.data();
+                                  const std::string W96Manifest = W96Dir + "/manifest.txt";
+                                  const std::string W96Cache = W96Dir + "/cache.bin";
+                                  {
+                                    FILE* MF = std::fopen(W96Manifest.c_str(), "w");
+                                    CHECK(MF != nullptr);
+                                    std::fprintf(MF, "%s %llu %llu %llu %llu %zu\n", PieBin->Path.c_str(),
+                                                 static_cast<unsigned long long>(PieBin->MapLen),
+                                                 static_cast<unsigned long long>(PieBin->RxFileOff),
+                                                 static_cast<unsigned long long>(PieBin->RxFileSz),
+                                                 static_cast<unsigned long long>(PieBin->SegLead),
+                                                 PieBin->Offs.size());
+                                    for (uint64_t O : PieBin->Offs) {
+                                      std::fprintf(MF, "%llu\n", static_cast<unsigned long long>(O));
+                                    }
+                                    CHECK(std::fclose(MF) == 0);
+                                  }
+                                  struct W96Res { std::string Mode; std::string Line; double ProcMs {0.0}; bool Ok {false}; };
+                                  auto RunW96Child = [&](const char* Mode, size_t Cap) -> W96Res {
+                                    W96Res R {};
+                                    R.Mode = Mode;
+                                    const std::string CapS = std::to_string(Cap);
+                                    char ArgSelf[] = "TestColdFrontendReuseRealIR";
+                                    char ArgFlag[] = "--z3-w496-child";
+                                    std::string ModeS = Mode;
+                                    std::string DirS = W96Dir;
+                                    std::string CapCopy = CapS;
+                                    char* Args[] = {ArgSelf, ArgFlag, ModeS.data(), DirS.data(), CapCopy.data(), nullptr};
+                                    int Pipe[2] = {-1, -1};
+                                    CHECK(::pipe(Pipe) == 0);
+                                    std::fflush(stdout);
+                                    std::fflush(stderr);
+                                    const auto TP0 = Clock54::now();
+                                    const pid_t Pid = ::fork();
+                                    CHECK(Pid >= 0);
+                                    if (Pid == 0) {
+                                      ::dup2(Pipe[1], STDOUT_FILENO);
+                                      ::close(Pipe[0]);
+                                      ::close(Pipe[1]);
+                                      ::execv("/proc/self/exe", Args);
+                                      ::_exit(127);
+                                    }
+                                    ::close(Pipe[1]);
+                                    std::string Buf;
+                                    char Tmp[4096];
+                                    for (;;) {
+                                      const ssize_t N = ::read(Pipe[0], Tmp, sizeof(Tmp));
+                                      if (N <= 0) { break; }
+                                      Buf.append(Tmp, static_cast<size_t>(N));
+                                    }
+                                    ::close(Pipe[0]);
+                                    int St = 0;
+                                    CHECK(::waitpid(Pid, &St, 0) == Pid);
+                                    R.ProcMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TP0).count() / 1e6;
+                                    R.Ok = WIFEXITED(St) && WEXITSTATUS(St) == 0;
+                                    const size_t P = Buf.find("W496CHILD ");
+                                    if (P != std::string::npos) {
+                                      const size_t E = Buf.find('\n', P);
+                                      R.Line = Buf.substr(P + 10U, (E == std::string::npos) ? std::string::npos : (E - P - 10U));
+                                    }
+                                    std::printf("[AUDIT-W496-CHILD] proc_ms=%.2f exit_ok=%d %s\n", R.ProcMs, R.Ok ? 1 : 0, R.Line.c_str());
+                                    std::fflush(stdout);
+                                    return R;
+                                  };
+                                  auto KVD = [](const W96Res& R, const char* Key) -> double {
+                                    const std::string Pat = std::string(" ") + Key + "=";
+                                    const std::string L = " " + R.Line;
+                                    const size_t P = L.find(Pat);
+                                    if (P == std::string::npos) { return -1.0; }
+                                    return std::strtod(L.c_str() + P + Pat.size(), nullptr);
+                                  };
+                                  auto KVU = [](const W96Res& R, const char* Key) -> unsigned long long {
+                                    const std::string Pat = std::string(" ") + Key + "=";
+                                    const std::string L = " " + R.Line;
+                                    const size_t P = L.find(Pat);
+                                    if (P == std::string::npos) { return 0ULL; }
+                                    return std::strtoull(L.c_str() + P + Pat.size(), nullptr, 0);
+                                  };
+                                  auto KVZ = [&](const W96Res& R, const char* Key) -> size_t {
+                                    return static_cast<size_t>(KVU(R, Key));
+                                  };
+
+                                  std::vector<W96Res> Off96, On96;
+                                  for (int I = 0; I < 3; ++I) { Off96.push_back(RunW96Child("off", 0U)); }
+                                  const W96Res Cold96 = RunW96Child("cold", 0U);
+                                  for (int I = 0; I < 3; ++I) { On96.push_back(RunW96Child("on", 0U)); }
+                                  constexpr size_t kW96Cap = 128U;
+                                  const W96Res Cap96 = RunW96Child("cap", kW96Cap);
+                                  const W96Res Mut96 = RunW96Child("mut", 0U);
+                                  const W96Res PEp96 = RunW96Child("prov_epoch", 0U);
+                                  const W96Res POp96 = RunW96Child("prov_opt", 0U);
+                                  const W96Res PSe96 = RunW96Child("prov_sess", 0U);
+                                  const W96Res Inv96 = RunW96Child("inval", 0U);
+
+                                  std::vector<const W96Res*> All96;
+                                  for (const auto& R : Off96) { All96.push_back(&R); }
+                                  All96.push_back(&Cold96);
+                                  for (const auto& R : On96) { All96.push_back(&R); }
+                                  All96.push_back(&Cap96); All96.push_back(&Mut96);
+                                  All96.push_back(&PEp96); All96.push_back(&POp96); All96.push_back(&PSe96);
+                                  All96.push_back(&Inv96);
+                                  size_t ExitOk96 = 0U;
+                                  std::vector<unsigned long long> GBases, HBases;
+                                  for (const auto* R : All96) {
+                                    if (R->Ok && !R->Line.empty()) { ++ExitOk96; }
+                                    GBases.push_back(KVU(*R, "guest_base"));
+                                    HBases.push_back(KVU(*R, "host_text"));
+                                  }
+                                  std::sort(GBases.begin(), GBases.end());
+                                  std::sort(HBases.begin(), HBases.end());
+                                  const size_t DistinctG = static_cast<size_t>(std::unique(GBases.begin(), GBases.end()) - GBases.begin());
+                                  const size_t DistinctH = static_cast<size_t>(std::unique(HBases.begin(), HBases.end()) - HBases.begin());
+
+                                  auto AvgD = [&](const std::vector<W96Res>& V, const char* Key) {
+                                    double S = 0.0;
+                                    for (const auto& R : V) { S += KVD(R, Key); }
+                                    return V.empty() ? 0.0 : S / static_cast<double>(V.size());
+                                  };
+                                  auto AvgProc = [](const std::vector<W96Res>& V) {
+                                    double S = 0.0;
+                                    for (const auto& R : V) { S += R.ProcMs; }
+                                    return V.empty() ? 0.0 : S / static_cast<double>(V.size());
+                                  };
+                                  const size_t Funcs96 = KVZ(Off96[0], "funcs");
+                                  const double OffProc = AvgProc(Off96), OnProc = AvgProc(On96);
+                                  const double OffChild = AvgD(Off96, "child_ms"), OnChild = AvgD(On96, "child_ms");
+                                  const double OffFe = AvgD(Off96, "frontend_ms"), OnFe = AvgD(On96, "frontend_ms");
+                                  const double OnLk = AvgD(On96, "lookup_ms"), OnImp = AvgD(On96, "import_ms");
+                                  const double OffCg = AvgD(Off96, "compile_ms"), OnCg = AvgD(On96, "compile_ms");
+                                  const double OffWork = AvgD(Off96, "work_ms"), OnWork = AvgD(On96, "work_ms");
+                                  size_t OffDec = 0U, OnDec = 0U, OffComp = 0U, OnComp = 0U, OnHits = 0U, OnPar = 0U, OnParEx = 0U, OnStale = 0U;
+                                  bool OnHitsOk = true, OffClean = true, OnInv = true;
+                                  for (const auto& R : Off96) {
+                                    OffDec += KVZ(R, "decodes"); OffComp += KVZ(R, "compiles");
+                                    OffClean = OffClean && KVZ(R, "hits") == 0U && KVZ(R, "decodes") == Funcs96;
+                                  }
+                                  for (const auto& R : On96) {
+                                    OnDec += KVZ(R, "decodes"); OnComp += KVZ(R, "compiles"); OnHits += KVZ(R, "hits");
+                                    OnPar += KVZ(R, "parity_checked"); OnParEx += KVZ(R, "parity_exact"); OnStale += KVZ(R, "stale_hits");
+                                    OnHitsOk = OnHitsOk && KVZ(R, "hits") * 10U >= Funcs96 * 8U && KVZ(R, "decodes") == KVZ(R, "misses");
+                                    OnInv = OnInv && KVZ(R, "inv_ok") == 1U;
+                                  }
+                                  const double FeCallsSavedPct = (OffDec > 0U)
+                                      ? (100.0 * static_cast<double>(OffDec - std::min(OffDec, OnDec)) / static_cast<double>(OffDec)) : 0.0;
+                                  const double ProcSavedPct = (OffProc > 0.0) ? (100.0 * (OffProc - OnProc) / OffProc) : 0.0;
+                                  const double WorkSavedPct = (OffWork > 0.0) ? (100.0 * (OffWork - OnWork) / OffWork) : 0.0;
+                                  const size_t CapSize = KVZ(Cap96, "size"), CapEv = KVZ(Cap96, "evictions"), CapHits = KVZ(Cap96, "hits");
+                                  const size_t MutN = KVZ(Mut96, "mutated"), MutHits = KVZ(Mut96, "mutated_hits");
+                                  const size_t StaleAll = OnStale + KVZ(Cap96, "stale_hits") + KVZ(Mut96, "stale_hits");
+                                  std::printf("[PASS] Z3 W496 CrossProcessPieForkExecReuse: pie=%s funcs=%zu procs=%zu exit_ok=%zu/%zu distinct_guest_bases=%zu/%zu distinct_host_text=%zu/%zu "
+                                              "off_proc_ms=%.2f on_proc_ms=%.2f proc_saved_pct=%.1f off_child_ms=%.2f on_child_ms=%.2f off_work_ms=%.2f on_work_ms=%.2f work_saved_pct=%.1f "
+                                              "off_frontend_calls=%zu on_frontend_calls=%zu frontend_calls_saved_pct=%.1f off_frontend_ms=%.2f on_frontend_ms=%.2f on_lookup_ms=%.2f on_import_ms=%.2f "
+                                              "off_codegen_calls=%zu on_codegen_calls=%zu off_codegen_ms=%.2f on_codegen_ms=%.2f codegen_calls_saved=0 "
+                                              "cold_recorded=%zu cold_wire_bytes=%zu cold_export_ms=%.2f on_hits=%zu parity=%zu/%zu "
+                                              "cap=%zu cap_size=%zu cap_evictions=%zu cap_hits=%zu mut_mutated=%zu mut_hits_on_mutated=%zu mut_parity=%zu/%zu "
+                                              "prov_epoch_hits=%zu prov_opt_hits=%zu prov_sess_hits=%zu inval_removed=%zu inval_hits=%zu stale_hits=%zu\n",
+                                              PieBin->Path.c_str(), Funcs96, All96.size(), ExitOk96, All96.size(), DistinctG, All96.size(), DistinctH, All96.size(),
+                                              OffProc, OnProc, ProcSavedPct, OffChild, OnChild, OffWork, OnWork, WorkSavedPct,
+                                              OffDec, OnDec, FeCallsSavedPct, OffFe, OnFe, OnLk, OnImp,
+                                              OffComp, OnComp, OffCg, OnCg,
+                                              KVZ(Cold96, "recorded"), KVZ(Cold96, "wire_bytes"), KVD(Cold96, "export_ms"), OnHits, OnParEx, OnPar,
+                                              kW96Cap, CapSize, CapEv, CapHits, MutN, MutHits, KVZ(Mut96, "parity_exact"), KVZ(Mut96, "parity_checked"),
+                                              KVZ(PEp96, "hits"), KVZ(POp96, "hits"), KVZ(PSe96, "hits"), KVZ(Inv96, "invalidated"), KVZ(Inv96, "hits"), StaleAll);
+                                  std::fflush(stdout);
+                                  ::unlink(W96Manifest.c_str());
+                                  ::unlink(W96Cache.c_str());
+                                  ::rmdir(W96Dir.c_str());
+                                  CHECK(ExitOk96 == All96.size());
+                                  CHECK(DistinctG >= 2U);
+                                  CHECK(OffClean && OffComp == Funcs96 * Off96.size());
+                                  CHECK(KVZ(Cold96, "recorded") > 0U && KVZ(Cold96, "wire_bytes") > 0U);
+                                  CHECK(OnHitsOk && OnInv && OnComp == Funcs96 * On96.size());
+                                  CHECK(OnPar > 0U && OnParEx == OnPar);
+                                  CHECK(CapSize <= kW96Cap && CapEv > 0U);
+                                  CHECK(KVZ(Cap96, "parity_exact") == KVZ(Cap96, "parity_checked"));
+                                  CHECK(MutN > 0U && KVZ(Mut96, "parity_exact") == KVZ(Mut96, "parity_checked"));
+                                  CHECK(KVZ(PEp96, "hits") == 0U && KVZ(POp96, "hits") == 0U && KVZ(PSe96, "hits") == 0U);
+                                  CHECK(KVZ(Inv96, "hits") == 0U && KVZ(Inv96, "invalidated") > 0U);
+                                  CHECK(StaleAll == 0U);
+                                }
 
                                 // Step 71 (Z3 W483): Bounded-cache eviction & mixed-wire-mode churn stress
                                 // (Cap=512 raw-slab + HotTier(64), Cap=1024 InMemLZ + HotTier(64), 5 ASLR execs).
