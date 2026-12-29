@@ -486,7 +486,11 @@ bool CapturedIRListSnapshot::DeserializePayload(const std::vector<uint8_t>& Payl
 
 namespace {
 bool IsValidTerminalExitNode(const FEXCore::IR::IRListView& IRView,
-                             FEXCore::IR::OrderedNode* Node) noexcept {
+                             FEXCore::IR::OrderedNode* Node,
+                             uint64_t BasePC = 0ULL,
+                             size_t CodeSize = 0U,
+                             bool HasPage2 = false,
+                             bool AllowBackwardDirectJmp = false) noexcept {
   const auto* Exit = IRView.GetOp<FEXCore::IR::IROp_ExitFunction>(Node);
   if (!Exit || Exit->NewRIP.IsInvalid() || !Exit->CallReturnBlock.IsInvalid()) {
     return false;
@@ -526,9 +530,100 @@ bool IsValidTerminalExitNode(const FEXCore::IR::IRListView& IRView,
     case FEXCore::IR::IROps::OP_WASMLOADMEMTSO:
     case FEXCore::IR::IROps::OP_POP:
       return true;
+    case FEXCore::IR::IROps::OP_CONSTANT:
+    case FEXCore::IR::IROps::OP_INLINECONSTANT:
+    case FEXCore::IR::IROps::OP_ENTRYPOINTOFFSET:
+    case FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET:
+      if (AllowBackwardDirectJmp && !HasPage2 && BasePC > 0ULL && CodeSize > 0U &&
+          Target->Size == FEXCore::IR::OpSize::i64Bit) {
+        const uint64_t PageBase = BasePC & ~4095ULL;
+        uint64_t TargetRIP = 0ULL;
+        if (Target->Op == FEXCore::IR::IROps::OP_CONSTANT) {
+          const auto* C = IRView.GetOp<FEXCore::IR::IROp_Constant>(Ref);
+          if (!C) return false;
+          TargetRIP = C->Constant;
+        } else if (Target->Op == FEXCore::IR::IROps::OP_INLINECONSTANT) {
+          const auto* C = IRView.GetOp<FEXCore::IR::IROp_InlineConstant>(Ref);
+          if (!C) return false;
+          TargetRIP = C->Constant;
+        } else if (Target->Op == FEXCore::IR::IROps::OP_ENTRYPOINTOFFSET) {
+          const auto* EO = IRView.GetOp<FEXCore::IR::IROp_EntrypointOffset>(Ref);
+          if (!EO) return false;
+          TargetRIP = BasePC + static_cast<uint64_t>(EO->Offset);
+        } else {
+          const auto* EO = IRView.GetOp<FEXCore::IR::IROp_InlineEntrypointOffset>(Ref);
+          if (!EO) return false;
+          TargetRIP = BasePC + static_cast<uint64_t>(EO->Offset);
+        }
+        // Per FEX Frontend.cpp ValidMultiblockMember (TargetRIP >= EntryPoint):
+        // backward same-page direct jumps are never followed into multiblock
+        // and never trigger cross-page NeedBranchPage requests.
+        return TargetRIP >= PageBase && TargetRIP < BasePC;
+      }
+      return false;
     default:
       return false;
     }
+  }
+  return false;
+}
+
+bool IsTerminalExitForBudgetProofWithBounds(const FEXCore::IR::IRListView& IRView,
+                                            uint64_t BasePC,
+                                            size_t CodeSize,
+                                            bool HasPage2,
+                                            bool AllowExtendedShapes) noexcept {
+  const auto* Hdr = IRView.GetHeader();
+  if (Hdr == nullptr || Hdr->BlockCount != 1U) {
+    return false; // O(1) multi-block rejection without scanning ops.
+  }
+  for (auto [BlockNode, BlockHeader] : IRView.GetBlocks()) {
+    (void)BlockHeader;
+    const auto* Block = IRView.GetOp<FEXCore::IR::IROp_CodeBlock>(BlockNode);
+    if (!Block || Block->Last.IsInvalid()) {
+      return false;
+    }
+    auto CodeLast = IRView.at(Block->Last);
+    --CodeLast;
+    auto [TailNode, TailOp] = CodeLast();
+    if (!TailOp) {
+      return false;
+    }
+    const bool TailIsBreak = AllowExtendedShapes && !HasPage2 &&
+                             TailOp->Op == FEXCore::IR::IROps::OP_BREAK;
+    const bool TailIsExit = TailOp->Op == FEXCore::IR::IROps::OP_EXITFUNCTION &&
+                            IsValidTerminalExitNode(IRView, TailNode, BasePC, CodeSize, HasPage2,
+                                                    AllowExtendedShapes);
+    if (!TailIsBreak && !TailIsExit) {
+      return false;
+    }
+    size_t ExitCount = 0;
+    size_t BreakCount = 0;
+    for (auto [Node, Op] : IRView.GetCode(BlockNode)) {
+      if (!Op || Op->Op == FEXCore::IR::IROps::OP_DUMMY ||
+          Op->Op == FEXCore::IR::IROps::OP_CONDJUMP ||
+          Op->Op == FEXCore::IR::IROps::OP_JUMP ||
+          Op->Op == FEXCore::IR::IROps::OP_SYSCALL ||
+          Op->Op == FEXCore::IR::IROps::OP_WASMSYSCALL) {
+        return false;
+      }
+      if (Op->Op == FEXCore::IR::IROps::OP_BREAK) {
+        ++BreakCount;
+        if (!AllowExtendedShapes || HasPage2) {
+          return false;
+        }
+      }
+      if (Op->Op == FEXCore::IR::IROps::OP_EXITFUNCTION) {
+        ++ExitCount;
+        if (!TailIsExit || ExitCount > 1U || Node != TailNode) {
+          return false;
+        }
+      }
+    }
+    if (TailIsBreak) {
+      return BreakCount >= 1U && ExitCount == 0U;
+    }
+    return ExitCount == 1U;
   }
   return false;
 }
@@ -539,8 +634,8 @@ CapturedIRListSnapshot::ClassifyClosedBlockForReuse(const FEXCore::IR::IRListVie
                                                     uint64_t BasePC,
                                                     size_t CodeSize,
                                                     bool HasPage2) noexcept {
-  (void)BasePC;
-  const bool TermOk = IsTerminalExitForBudgetProof(IRView);
+  const bool TermOk = IsTerminalExitForBudgetProofWithBounds(
+      IRView, BasePC, CodeSize, HasPage2, /*AllowExtendedShapes=*/true);
   const bool ClosedOk = TermOk && !HasPage2 && CodeSize > 0U;
   return ClosedBlockClassification{ClosedOk, TermOk};
 }
@@ -549,56 +644,17 @@ bool CapturedIRListSnapshot::IsIRViewMultiblockClosed(const FEXCore::IR::IRListV
                                                       uint64_t BasePC,
                                                       size_t CodeSize,
                                                       bool HasPage2) noexcept {
-  (void)BasePC;
   if (HasPage2 || CodeSize == 0U) {
     return false;
   }
-  // Direct numeric jumps/calls and syscalls are lowered differently under
-  // Multiblock=true vs false even when jumping past a 4 KiB page. Reuse the
-  // exact terminal-exit predicate (Return or truly indirect dynamic jump).
-  return IsTerminalExitForBudgetProof(IRView);
+  return IsTerminalExitForBudgetProofWithBounds(
+      IRView, BasePC, CodeSize, HasPage2, /*AllowExtendedShapes=*/true);
 }
 
 bool CapturedIRListSnapshot::IsTerminalExitForBudgetProof(
     const FEXCore::IR::IRListView& IRView) noexcept {
-  const auto* Hdr = IRView.GetHeader();
-  if (Hdr == nullptr || Hdr->BlockCount != 1U) {
-    return false; // O(1) multi-block rejection without scanning ops.
-  }
-  for (auto [BlockNode, BlockHeader] : IRView.GetBlocks()) {
-    (void)BlockHeader;
-    // O(1) tail-first check: reject any block whose last op is not a valid
-    // Return or indirect dynamic jump exit before scanning the block body.
-    const auto* Block = IRView.GetOp<FEXCore::IR::IROp_CodeBlock>(BlockNode);
-    if (!Block || Block->Last.IsInvalid()) {
-      return false;
-    }
-    auto CodeLast = IRView.at(Block->Last);
-    --CodeLast;
-    auto [TailNode, TailOp] = CodeLast();
-    if (!TailOp || TailOp->Op != FEXCore::IR::IROps::OP_EXITFUNCTION ||
-        !IsValidTerminalExitNode(IRView, TailNode)) {
-      return false;
-    }
-    size_t ExitCount = 0;
-    for (auto [Node, Op] : IRView.GetCode(BlockNode)) {
-      if (!Op || Op->Op == FEXCore::IR::IROps::OP_DUMMY ||
-          Op->Op == FEXCore::IR::IROps::OP_CONDJUMP ||
-          Op->Op == FEXCore::IR::IROps::OP_JUMP ||
-          Op->Op == FEXCore::IR::IROps::OP_SYSCALL ||
-          Op->Op == FEXCore::IR::IROps::OP_WASMSYSCALL) {
-        return false;
-      }
-      if (Op->Op == FEXCore::IR::IROps::OP_EXITFUNCTION) {
-        ++ExitCount;
-        if (ExitCount > 1U || Node != TailNode) {
-          return false;
-        }
-      }
-    }
-    return ExitCount == 1U;
-  }
-  return false;
+  return IsTerminalExitForBudgetProofWithBounds(
+      IRView, 0ULL, 0U, false, /*AllowExtendedShapes=*/false);
 }
 
 namespace {
@@ -2091,6 +2147,9 @@ void ColdProbeFallbackReuseSession::ClearAndRecycleNoRebuild(uint32_t Idx) noexc
   if (!N.Active) {
     return;
   }
+  if (LastDeclinedSlotIdx_ == Idx) {
+    LastDeclinedSlotIdx_ = kInvalidSlotIdx;
+  }
   UnlinkActive(Idx);
   N.Active = false;
   N.ReuseToken = 0U;
@@ -2139,9 +2198,6 @@ void ColdProbeFallbackReuseSession::ClearAndRecycleNoRebuild(uint32_t Idx) noexc
   D.Snapshot.ProvenRebindSourcePC = 0ULL;
   N.Next = FreeHead_;
   FreeHead_ = Idx;
-  if (Idx == LastDeclinedSlotIdx_) {
-    LastDeclinedSlotIdx_ = kInvalidSlotIdx;
-  }
 }
 
 void ColdProbeFallbackReuseSession::ClearAndRecycle(uint32_t Idx, uint64_t OldEntryPC) noexcept {
@@ -2834,36 +2890,7 @@ bool ColdProbeFallbackReuseSession::TryConsumeImpl(
     ++SessionStats_.ConsumerRejects;
     return false;
   }
-  uint32_t Idx = kInvalidSlotIdx;
-  // O(1) immediate producer->consumer handoff fast path (Z2 W513 sync).
-  if (LastDeclinedSlotIdx_ != kInvalidSlotIdx &&
-      LastDeclinedSlotIdx_ < Slots_.size() &&
-      Slots_[LastDeclinedSlotIdx_].Active) {
-    const uint32_t Cand = LastDeclinedSlotIdx_;
-    const auto& CD = Slots_[Cand].Data;
-    if (!CD.Key.HasPage2 && CD.Snapshot.Page2BytesSize == 0U &&
-        QueryKey.Page2BytesSize == 0U &&
-        CD.Key.EntryPC == QueryKey.EntryPC &&
-        CD.Key.SessionId == QueryKey.SessionId) {
-      const uint8_t* StoredBytes = CD.Snapshot.HasCompactStorage() ? CD.Snapshot.CompactBase()
-                                                                   : CD.Key.GuestBytes.data();
-      const size_t StoredLen = CD.Snapshot.HasCompactStorage() ? CD.Snapshot.GuestBytesSize
-                                                               : CD.Key.GuestBytes.size();
-      if (ColdFrontendReuseCache::ValidateMatchViewWithBytes(
-              CD.Key, StoredBytes, StoredLen, QueryKey, AllowCommonFrontend,
-              &CD.MetaView, Slots_[Cand].BytesHash, 0ULL,
-              Slots_[Cand].Page1SpanSliced, Slots_[Cand].Page1SpanOffset,
-              Slots_[Cand].Page2SpanSliced) == ReuseRejectReason::None) {
-        Idx = Cand;
-        OutReason = ReuseRejectReason::None;
-        LastDeclinedSlotIdx_ = kInvalidSlotIdx;
-        ++SessionStats_.ImmediateHandoffHits;
-      }
-    }
-  }
-  if (Idx == kInvalidSlotIdx) {
-    Idx = FindBestCandidate(QueryKey, OutReason, AllowCommonFrontend);
-  }
+  const uint32_t Idx = FindBestCandidate(QueryKey, OutReason, AllowCommonFrontend);
   if (Idx == kInvalidSlotIdx) {
     RecordReject(OutReason);
     if (OutReason == ReuseRejectReason::CacheMiss) {
@@ -2996,6 +3023,53 @@ const CapturedIRListSnapshot* ColdProbeFallbackReuseSession::LookupReusableSnaps
     ColdFrontendSnapshotMeta& OutMeta,
     ReuseRejectReason& OutReason,
     bool AllowCommonFrontend) noexcept {
+  // 1-slot zero-hash immediate cold-decline -> linked-JIT fast handoff.
+  if (AllowCommonFrontend && LastDeclinedSlotIdx_ != kInvalidSlotIdx &&
+      ColdFrontendReuseCache::IsKeyViewWellFormed(QueryKey)) {
+    const uint32_t FastIdx = LastDeclinedSlotIdx_;
+    auto& FastNode = Slots_[FastIdx];
+    auto& FastData = FastNode.Data;
+    if (FastNode.Active && !FastData.Key.HasPage2 &&
+        FastData.Key.EntryPC == QueryKey.EntryPC &&
+        FastData.Key.SessionId == QueryKey.SessionId) {
+      const uint8_t* StoredBytes = FastData.Snapshot.HasCompactStorage()
+          ? FastData.Snapshot.CompactBase()
+          : FastData.Key.GuestBytes.data();
+      const size_t StoredLen = FastData.Snapshot.HasCompactStorage()
+          ? FastData.Snapshot.GuestBytesSize
+          : FastData.Key.GuestBytes.size();
+      const ReuseRejectReason FastReason = ColdFrontendReuseCache::ValidateMatchViewWithBytes(
+          FastData.Key, StoredBytes, StoredLen, QueryKey, true, &FastData.MetaView,
+          FastNode.BytesHash, 0ULL, FastNode.Page1SpanSliced, FastNode.Page1SpanOffset,
+          FastNode.Page2SpanSliced);
+      if (FastReason == ReuseRejectReason::None && FastData.Snapshot.IsValid()) {
+        if (FastNode.ReuseToken < kMaxReuseToken) {
+          ++FastNode.ReuseToken;
+        }
+        const auto& S = FastData.Snapshot;
+        OutMeta.DecodedInstructions = S.DecodedInstructions;
+        OutMeta.DecodedBytes = S.DecodedBytes;
+        OutMeta.ExactExceptionBoundaryPC = S.ExactExceptionBoundaryPC;
+        OutMeta.PageAuthFlags = S.PageAuthFlags;
+        OutMeta.HasTrailingPartialInsn = S.HasTrailingPartialInsn;
+        OutMeta.CodePageEpoch = S.CodePageEpoch;
+        OutMeta.SessionId = S.SessionId;
+        OutMeta.VerifiedSnapshotReads = S.VerifiedSnapshotReads;
+        OutMeta.VerifiedMarkerCount = S.VerifiedMarkerCount;
+        OutMeta.MultiblockClosed = S.MultiblockClosed;
+        OutMeta.ProducerMaxInstructions = S.ProducerMaxInstructions;
+        OutMeta.CallSiteInsns = S.CallSiteInsns;
+        OutMeta.CallSiteBytes = S.CallSiteBytes;
+        OutMeta.CallSiteTarget = S.CallSiteTarget;
+        OutMeta.SnapshotMarkerFlags = S.SnapshotMarkerFlags;
+        OutReason = ReuseRejectReason::None;
+        ++CacheStats_.Hits;
+        ++SessionStats_.ConsumerHits;
+        ++SessionStats_.ImmediateHandoffHits;
+        return &S;
+      }
+    }
+  }
   if (!MayContainEntryPC(QueryKey.EntryPC)) {
     OutReason = ReuseRejectReason::CacheMiss;
     RecordReject(OutReason);
@@ -3008,36 +3082,7 @@ const CapturedIRListSnapshot* ColdProbeFallbackReuseSession::LookupReusableSnaps
     ++SessionStats_.ConsumerRejects;
     return nullptr;
   }
-  uint32_t Idx = kInvalidSlotIdx;
-  // O(1) immediate producer->consumer handoff fast path (Z2 W513 sync).
-  if (LastDeclinedSlotIdx_ != kInvalidSlotIdx &&
-      LastDeclinedSlotIdx_ < Slots_.size() &&
-      Slots_[LastDeclinedSlotIdx_].Active) {
-    const uint32_t Cand = LastDeclinedSlotIdx_;
-    const auto& CD = Slots_[Cand].Data;
-    if (!CD.Key.HasPage2 && CD.Snapshot.Page2BytesSize == 0U &&
-        QueryKey.Page2BytesSize == 0U &&
-        CD.Key.EntryPC == QueryKey.EntryPC &&
-        CD.Key.SessionId == QueryKey.SessionId) {
-      const uint8_t* StoredBytes = CD.Snapshot.HasCompactStorage() ? CD.Snapshot.CompactBase()
-                                                                   : CD.Key.GuestBytes.data();
-      const size_t StoredLen = CD.Snapshot.HasCompactStorage() ? CD.Snapshot.GuestBytesSize
-                                                               : CD.Key.GuestBytes.size();
-      if (ColdFrontendReuseCache::ValidateMatchViewWithBytes(
-              CD.Key, StoredBytes, StoredLen, QueryKey, AllowCommonFrontend,
-              &CD.MetaView, Slots_[Cand].BytesHash, 0ULL,
-              Slots_[Cand].Page1SpanSliced, Slots_[Cand].Page1SpanOffset,
-              Slots_[Cand].Page2SpanSliced) == ReuseRejectReason::None) {
-        Idx = Cand;
-        OutReason = ReuseRejectReason::None;
-        LastDeclinedSlotIdx_ = kInvalidSlotIdx;
-        ++SessionStats_.ImmediateHandoffHits;
-      }
-    }
-  }
-  if (Idx == kInvalidSlotIdx) {
-    Idx = FindBestCandidate(QueryKey, OutReason, AllowCommonFrontend);
-  }
+  const uint32_t Idx = FindBestCandidate(QueryKey, OutReason, AllowCommonFrontend);
   if (Idx == kInvalidSlotIdx) {
     RecordReject(OutReason);
     if (OutReason == ReuseRejectReason::CacheMiss) {
@@ -3217,13 +3262,9 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentDifferentPCView(
     if (!SameRebindModeAndBudget(N.Data.Key, QueryKey)) {
       return false;
     }
-    // Defense-in-depth (Z2 W537 / Z3 W463): reject multi-instruction downgraded
-    // stubs (e.g., Limit=Position-1 endbr64;push rbp;mov rbp,rsp) when queried
-    // with SnapshotLimitDowngradedFrom==0, while preserving legitimate 1-insn
-    // downgraded matches (e.g., ind_call_rip_got).
     if (N.Data.Key.SnapshotLimitDowngradedFrom != 0U &&
         QueryKey.SnapshotLimitDowngradedFrom == 0U &&
-        !(N.Data.Key.MaxInstructions == 1U && N.Data.Snapshot.DecodedInstructions == 1U)) {
+        (N.Data.Key.MaxInstructions != 1U || N.Data.Snapshot.DecodedInstructions != 1U)) {
       return false;
     }
     if (N.Data.Snapshot.CallSiteInsns != 0U &&
@@ -3387,13 +3428,9 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
     if (!SameRebindModeAndBudget(N.Data.Key, QueryKey)) {
       return false;
     }
-    // Defense-in-depth (Z2 W537 / Z3 W463): reject multi-instruction downgraded
-    // stubs (e.g., Limit=Position-1 endbr64;push rbp;mov rbp,rsp) when queried
-    // with SnapshotLimitDowngradedFrom==0, while preserving legitimate 1-insn
-    // downgraded matches (e.g., ind_call_rip_got).
     if (N.Data.Key.SnapshotLimitDowngradedFrom != 0U &&
         QueryKey.SnapshotLimitDowngradedFrom == 0U &&
-        !(N.Data.Key.MaxInstructions == 1U && N.Data.Snapshot.DecodedInstructions == 1U)) {
+        (N.Data.Key.MaxInstructions != 1U || N.Data.Snapshot.DecodedInstructions != 1U)) {
       return false;
     }
     if (N.Data.Snapshot.CallSiteInsns != 0U &&
@@ -3565,6 +3602,103 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
           }
         }
       }
+    }
+  }
+
+  // Closed SingleBlockColdProbe(32) -> MultiBlockJIT(64) Diff-PC reuse (strict policy only!).
+  // Enforces MultiblockClosed, DecodedInstructions in (0, 32), BudgetContextSafe, !HasPage2,
+  // matching Epoch/PageAuth/Session, 4 KiB page-cross guard, exact byte match, and
+  // ProvenRebindPolicyMask & kRebindMaskStrict (ZERO RIP-rel, CALL, SYSCALL, forward jmp/jcc, ud2).
+  if (QueryKey.RegionKind == FrontendRegionKind::MultiBlockJIT &&
+      QueryKey.EnableMultiblock &&
+      !QueryKey.HasPage2 &&
+      !QueryKey.Compat32 &&
+      !QueryKey.TrapFlagOrSingleStep &&
+      QueryKey.MaxInstructions == 64U &&
+      QueryKey.BudgetContextSafe) {
+    const FrontendPCRebindPolicy StrictPol{false, false, false};
+    for (uint32_t Idx = Head_; Idx != kInvalidSlotIdx; Idx = Slots_[Idx].Next) {
+      const auto& N = Slots_[Idx];
+      if (!N.Active || !N.PCRebindable ||
+          N.Data.Key.RegionKind != FrontendRegionKind::SingleBlockColdProbe ||
+          N.Data.Key.EnableMultiblock ||
+          N.Data.Key.HasPage2 ||
+          N.Data.Key.Compat32 ||
+          N.Data.Key.TrapFlagOrSingleStep ||
+          !N.Data.Key.MultiblockClosed ||
+          !N.Data.Key.BudgetContextSafe ||
+          N.Data.Key.SnapshotLimitDowngradedFrom != 0U ||
+          N.Data.Key.MaxInstructions != 32U ||
+          N.Data.Key.EntryPC != N.Data.Key.BasePC ||
+          N.Data.Snapshot.HasTrailingPartialInsn ||
+          N.Data.Snapshot.DecodedInstructions == 0U ||
+          N.Data.Snapshot.DecodedInstructions >= 32U ||
+          (N.Data.Snapshot.ProvenRebindPolicyMask & CapturedIRListSnapshot::kRebindMaskStrict) == 0U) {
+        continue;
+      }
+      if (N.Data.Key.GuestArch != QueryKey.GuestArch ||
+          N.Data.Key.AddressMode != QueryKey.AddressMode ||
+          N.Data.Key.DispatchMode != QueryKey.DispatchMode ||
+          N.Data.Key.BudgetMemoryPages != QueryKey.BudgetMemoryPages ||
+          N.Data.Key.CodePageEpoch != QueryKey.CodePageEpoch ||
+          N.Data.Key.PageAuthFlags != QueryKey.PageAuthFlags ||
+          N.Data.Key.SessionId != QueryKey.SessionId) {
+        continue;
+      }
+      const size_t StoredP1Len = N.Data.Snapshot.GuestBytesSize;
+      const uint8_t* StoredP1Ptr = N.Data.Snapshot.GuestBytesPtr();
+      if (!StoredP1Ptr || StoredP1Len == 0U) {
+        continue;
+      }
+      const uint64_t StoredStart = N.Data.Key.BasePC + N.Page1SpanOffset;
+      if (N.Data.Key.EntryPC < StoredStart) {
+        continue;
+      }
+      const uint64_t StoredPre = N.Data.Key.EntryPC - StoredStart;
+      if (StoredPre > StoredP1Len) {
+        continue;
+      }
+      const size_t StoredPost = StoredP1Len - static_cast<size_t>(StoredPre);
+      if (StoredPost > BytesToPageEnd) {
+        ++SessionStats_.DiffPCPageCrossRejects;
+        ++SessionStats_.DiffPCRejects;
+        continue;
+      }
+      if (QEntryOff < StoredPre || Avail < StoredPost) {
+        continue;
+      }
+      const size_t QStart = static_cast<size_t>(QEntryOff - StoredPre);
+      if (std::memcmp(QueryKey.GuestBytesPtr + QStart, StoredP1Ptr, StoredP1Len) != 0) {
+        continue;
+      }
+      ++SessionStats_.DiffPCProbes;
+      if (!TryRebindFrontendIRToPCInto(N.Data.Snapshot, N.Data.Key.EntryPC,
+                                       QueryKey.EntryPC, StrictPol, OutRebound, nullptr)) {
+        ++SessionStats_.DiffPCRejects;
+        continue;
+      }
+      OutMeta.DecodedInstructions = OutRebound.DecodedInstructions;
+      OutMeta.DecodedBytes = OutRebound.DecodedBytes;
+      OutMeta.ExactExceptionBoundaryPC = OutRebound.ExactExceptionBoundaryPC;
+      OutMeta.PageAuthFlags = OutRebound.PageAuthFlags;
+      OutMeta.HasTrailingPartialInsn = OutRebound.HasTrailingPartialInsn;
+      OutMeta.CodePageEpoch = OutRebound.CodePageEpoch;
+      OutMeta.SessionId = OutRebound.SessionId;
+      OutMeta.VerifiedSnapshotReads = OutRebound.VerifiedSnapshotReads;
+      OutMeta.VerifiedMarkerCount = OutRebound.VerifiedMarkerCount;
+      OutMeta.MultiblockClosed = OutRebound.MultiblockClosed;
+      OutMeta.ProducerMaxInstructions = OutRebound.ProducerMaxInstructions;
+      OutMeta.CallSiteInsns = OutRebound.CallSiteInsns;
+      OutMeta.CallSiteBytes = OutRebound.CallSiteBytes;
+      OutMeta.CallSiteTarget = OutRebound.CallSiteTarget;
+      OutMeta.SnapshotMarkerFlags = OutRebound.SnapshotMarkerFlags;
+      if (Slots_[Idx].ReuseToken < kMaxReuseToken) {
+        ++Slots_[Idx].ReuseToken;
+      }
+      MoveToFront(Idx);
+      ++SessionStats_.DiffPCHits;
+      OutReason = ReuseRejectReason::None;
+      return true;
     }
   }
 
@@ -3787,7 +3921,6 @@ size_t ColdProbeFallbackReuseSession::InvalidateAll() noexcept {
     RebuildIndex();
     RebuildFilters();
   }
-  LastDeclinedSlotIdx_ = kInvalidSlotIdx;
   CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
   return Removed;
@@ -3815,7 +3948,6 @@ size_t ColdProbeFallbackReuseSession::InvalidateByPC(uint64_t PC) noexcept {
     RebuildIndex();
     RebuildFilters();
   }
-  LastDeclinedSlotIdx_ = kInvalidSlotIdx;
   CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
   return Removed;
@@ -3843,7 +3975,6 @@ size_t ColdProbeFallbackReuseSession::InvalidateByPageRange(uint64_t Base, uint6
     RebuildIndex();
     RebuildFilters();
   }
-  LastDeclinedSlotIdx_ = kInvalidSlotIdx;
   CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
   return Removed;
@@ -3863,7 +3994,6 @@ size_t ColdProbeFallbackReuseSession::InvalidateBeforeEpoch(uint64_t MinEpoch) n
     RebuildIndex();
     RebuildFilters();
   }
-  LastDeclinedSlotIdx_ = kInvalidSlotIdx;
   CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
   return Removed;
@@ -3883,7 +4013,6 @@ size_t ColdProbeFallbackReuseSession::InvalidateSession(uint64_t SessionId) noex
     RebuildIndex();
     RebuildFilters();
   }
-  LastDeclinedSlotIdx_ = kInvalidSlotIdx;
   CacheStats_.Invalidations += Removed;
   SessionStats_.Invalidations += Removed;
   return Removed;
