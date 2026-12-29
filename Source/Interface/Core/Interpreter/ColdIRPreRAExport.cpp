@@ -8721,7 +8721,7 @@ template<bool AllowMultiBlock>
       }
       // 2) Invalidate written Dst and record new full-width/32-bit Copy/VecMov temp aliases.
       if (__builtin_expect(O >= 1u && O <= 14u, 1)) {
-        if (O != 13u && (R.FlagsMode & kCir3FlagDiscardDst) == 0u) {
+        if (O != 13u) {
           InvalGpr(R.Dst);
           if (O == static_cast<uint8_t>(Cir3Op::Copy) && R.FlagsMode == 0u && R.Imm == 0u && R.Dst != R.Src) {
             if (R.Width == 8u) {
