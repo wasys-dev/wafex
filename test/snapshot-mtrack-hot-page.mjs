@@ -630,9 +630,12 @@ function runXaddWidthCase(compilerModule, width, mode) {
   assert.equal(loadLE(target, byteWidth), expectedTarget,
     `XADD${width} ${mode}: writable run must update memory at the selected width`);
   assert.equal(view.getBigUint64(Number(frameWarm) + OFF_RIP, true),
-    xaddPC + BigInt(byteWidth === 1 ? 4 : byteWidth === 2 ? 5 : byteWidth === 4 ? 4 : 5) +
-      (stage2 ? 2n : 0n),
+    xaddPC + BigInt(byteWidth === 1 ? 4 : byteWidth === 2 ? 5 : byteWidth === 4 ? 4 : 5),
     `XADD${width} ${mode}: writable run must publish the next RIP`);
+  if (stage2) {
+    assert.equal(view.getBigUint64(Number(frameWarm) + OFF_GPR, true), 0x1234n,
+      `XADD${width} ${mode}: later instruction must not run after the write boundary`);
+  }
 
   if (mode === 'off') {
     const warmNextRip = xaddPC +
