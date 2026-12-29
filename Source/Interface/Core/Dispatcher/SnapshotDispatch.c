@@ -347,6 +347,43 @@ static uint64_t tail_resolve_miss(
     return 0;
 }
 
+// Only the opt-in CIR sidecar records these events. The normal dispatcher
+// never performs an extra cache lookup. Pending state belongs to this vCPU.
+static inline void tail_path_event(struct WafexSnapshotDispatchInstance *inst,
+                                   enum WafexTailPathIndex event) {
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+    if (inst->active_tail_sidecar) ++inst->active_tail_sidecar->tail_path_stats[event];
+#else
+    (void)inst; (void)event;
+#endif
+}
+
+static inline uint64_t tail_path_fail(
+    struct WafexSnapshotDispatchInstance *inst,
+    const struct WafexPersistentDispatchHooks *hooks,
+    enum WafexTailPathIndex reason) {
+    tail_path_event(inst, reason);
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+    if (inst->active_tail_sidecar) {
+        if (inst->tail_path_pending) tail_path_event(inst, WafexTailPathFollowAbandoned);
+        inst->tail_path_pc = load64_u(inst, SnapshotRip);
+        inst->tail_path_pending = 1;
+    }
+#endif
+    return tail_resolve_miss(hooks);
+}
+
+static inline void tail_path_follow(struct WafexSnapshotDispatchInstance *inst,
+                                    uint64_t pc, enum WafexTailPathIndex outcome) {
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+    if (!inst->tail_path_pending) return;
+    tail_path_event(inst, inst->tail_path_pc == pc ? outcome : WafexTailPathFollowPCChanged);
+    inst->tail_path_pending = 0;
+#else
+    (void)inst; (void)pc; (void)outcome;
+#endif
+}
+
 static int consume_zero_progress_retry(unsigned *retries) {
     if (*retries >= WAFEX_PERSISTENT_ZERO_PROGRESS_RETRY_LIMIT - 1u) return 0;
     ++*retries;
@@ -525,14 +562,14 @@ __attribute__((noinline))
 static uint64_t resolve_external_tail_fail(
     struct WafexSnapshotDispatchInstance *inst,
     const struct WafexPersistentDispatchHooks *hooks,
-    int clear_cache_and_source) {
+    int clear_cache_and_source, enum WafexTailPathIndex reason) {
     if (clear_cache_and_source) {
         clear_resolved_tail_cache(inst);
         wipe_inline_wasm_tail_cache(inst);
         hooks->clear_tail_source(hooks->opaque);
         inst->active_tail_source_bound = 0;
     }
-    return tail_resolve_miss(hooks);
+    return tail_path_fail(inst, hooks, reason);
 }
 
 __attribute__((noinline))
@@ -548,12 +585,13 @@ static uint64_t resolve_external_tail_slow(
     const int direct_multiblock = chaining_mode == 3u;
     unsigned need_flush = 0;
     if (!inline_clean) {
-        if (!synchronize(hooks, &inst->active_epoch, &need_flush) ||
-            (run->irq && *run->irq))
-            return tail_resolve_miss(hooks);
+        if (!synchronize(hooks, &inst->active_epoch, &need_flush))
+            return tail_path_fail(inst, hooks, WafexTailPathSyncFailed);
+        if (run->irq && *run->irq)
+            return tail_path_fail(inst, hooks, WafexTailPathIRQ);
         if (need_flush) {
             inst->active_force_bypass = 1;
-            return tail_resolve_miss(hooks);
+            return tail_path_fail(inst, hooks, WafexTailPathFlush);
         }
     }
     const uint64_t epoch_before = inst->active_epoch;
@@ -596,12 +634,12 @@ static uint64_t resolve_external_tail_slow(
                 clear_resolved_tail_cache(inst);
                 hooks->clear_tail_source(hooks->opaque);
                 inst->active_tail_source_bound = 0;
-                return tail_resolve_miss(hooks);
+                return tail_path_fail(inst, hooks, WafexTailPathBindFailed);
             }
             inst->active_tail_source_bound = 1;
             if (run->irq && *run->irq) {
                 clear_active_tail_source(inst, hooks);
-                return tail_resolve_miss(hooks);
+                return tail_path_fail(inst, hooks, WafexTailPathIRQ);
             }
             if (hooks->stats) ++hooks->stats->cache_hits;
             inline_wasm_tail_cache_insert(inst, pc, hit_slot, epoch_before);
@@ -617,7 +655,8 @@ static uint64_t resolve_external_tail_slow(
     uint64_t handle = 0, table_slot = 0;
     WafexSnapshotBlock fn = 0;
     unsigned count = 0, writable = 0;
-    if (!prepare_block(hooks, pc, 1, 0, 0)) return tail_resolve_miss(hooks);
+    if (!prepare_block(hooks, pc, 1, 0, 0))
+        return tail_path_fail(inst, hooks, WafexTailPathPrepareFailed);
     int lookup = hooks->lookup_block(hooks->opaque, pc, lookup_limit, &handle,
                                      &table_slot, &fn, &count, &writable);
     if (lookup != WafexPersistentBlockReady ||
@@ -628,20 +667,30 @@ static uint64_t resolve_external_tail_slow(
             lookup == WafexPersistentBlockReady) {
             if (hooks->stats) ++hooks->stats->cache_misses;
         }
-        return tail_resolve_miss(hooks);
+        enum WafexTailPathIndex why =
+            writable ? WafexTailPathWritable :
+            lookup == WafexPersistentBlockMiss ? WafexTailPathLookupMiss :
+            lookup != WafexPersistentBlockReady ? WafexTailPathLookupError :
+            (fn && count > lookup_limit) ? WafexTailPathLimitMismatch :
+            !valid_block(fn, count, lookup_limit) ? WafexTailPathInvalidBlock :
+            (!direct_multiblock && count != 1) ? WafexTailPathCountMode :
+            WafexTailPathInvalidSlot;
+        return tail_path_fail(inst, hooks, why);
     }
     if (hooks->stats) ++hooks->stats->cache_hits;
 
     uint64_t epoch_after = epoch_before;
     if (!inline_epoch_is_clean(inst, run, epoch_before)) {
         if (!synchronize(hooks, &epoch_after, &need_flush))
-            return tail_resolve_miss(hooks);
+            return tail_path_fail(inst, hooks, WafexTailPathSyncFailed);
         if (need_flush) {
             inst->active_force_bypass = 1;
-            return tail_resolve_miss(hooks);
+            return tail_path_fail(inst, hooks, WafexTailPathFlush);
         }
-        if (epoch_after != epoch_before || (run->irq && *run->irq))
-            return tail_resolve_miss(hooks);
+        if (epoch_after != epoch_before)
+            return tail_path_fail(inst, hooks, WafexTailPathEpochChanged);
+        if (run->irq && *run->irq)
+            return tail_path_fail(inst, hooks, WafexTailPathIRQ);
     }
     inst->active_epoch = epoch_after;
     if (!hooks->bind_tail_source(hooks->opaque, handle, table_slot,
@@ -649,19 +698,25 @@ static uint64_t resolve_external_tail_slow(
         clear_resolved_tail_cache(inst);
         hooks->clear_tail_source(hooks->opaque);
         inst->active_tail_source_bound = 0;
-        return tail_resolve_miss(hooks);
+        return tail_path_fail(inst, hooks, WafexTailPathBindFailed);
     }
     inst->active_tail_source_bound = 1;
     hooks->cache_direct_target(hooks->opaque, pc, handle, table_slot,
                                epoch_before, epoch_after);
     uint64_t epoch_after_cache = epoch_after;
     if (!inline_epoch_is_clean(inst, run, epoch_after)) {
-        if (!synchronize(hooks, &epoch_after_cache, &need_flush) || need_flush ||
-            epoch_after_cache != epoch_after || (run->irq && *run->irq)) {
+        const int synced = synchronize(hooks, &epoch_after_cache, &need_flush);
+        if (!synced || need_flush || epoch_after_cache != epoch_after ||
+            (run->irq && *run->irq)) {
+            const enum WafexTailPathIndex why =
+                !synced ? WafexTailPathPostBindSyncFailed :
+                need_flush ? WafexTailPathPostBindFlush :
+                epoch_after_cache != epoch_after ? WafexTailPathPostBindEpochChanged :
+                WafexTailPathPostBindIRQ;
             if (need_flush) inst->active_force_bypass = 1;
             clear_resolved_tail_cache(inst);
             clear_active_tail_source(inst, hooks);
-            return tail_resolve_miss(hooks);
+            return tail_path_fail(inst, hooks, why);
         }
     }
     if (tail_cache && epoch_after != 0 && epoch_after != UINT64_MAX) {
@@ -696,7 +751,7 @@ uint64_t WafexResolveExternalTailTarget(uint64_t frame_address) {
         if (!(raw_mode & 1u)) return 0;
         struct WafexPersistentDispatchStats *st = extended_stats(hooks);
         if (st) ++st->tail_resolve_calls;
-        return resolve_external_tail_fail(inst, hooks, 0);
+        return resolve_external_tail_fail(inst, hooks, 0, WafexTailPathModeDisabled);
     }
     struct WafexPersistentDispatchStats *stats =
         (struct WafexPersistentDispatchStats *)inst->active_tail_stats;
@@ -705,7 +760,9 @@ uint64_t WafexResolveExternalTailTarget(uint64_t frame_address) {
     const volatile uint32_t *irq = inst->active_irq;
     if (!inst->active_tail_source_bound || !budget || (irq && *irq)) {
         if (reasons) ++reasons[WafexTailMissBudgetZeroOrGate];
-        return resolve_external_tail_fail(inst, hooks, 0);
+        return resolve_external_tail_fail(inst, hooks, 0,
+            !inst->active_tail_source_bound ? WafexTailPathSourceUnbound :
+            !budget ? WafexTailPathBudgetZero : WafexTailPathIRQ);
     }
 
     const unsigned target_limit = inst->active_target_limit;
@@ -729,6 +786,7 @@ uint64_t WafexResolveExternalTailTarget(uint64_t frame_address) {
             hit->count && hit->table_slot && hit->table_slot <= 0xffffffffULL) {
             if (hit->count > lookup_limit) {
                 if (reasons) ++reasons[WafexTailMissLookupLimitExceeded];
+                tail_path_event(inst, WafexTailPathHistoryLimit);
                 return resolve_external_tail_slow(inst, hooks, run, stats,
                                                   chaining_mode, lookup_limit,
                                                   inline_clean, pc);
@@ -738,11 +796,11 @@ uint64_t WafexResolveExternalTailTarget(uint64_t frame_address) {
                 (WafexPersistentBindTailSourceFn)inst->active_bind_tail_fn;
             if (!bind_tail(inst->active_opaque, hit->handle, hit->table_slot,
                            WAFEX_PERSISTENT_DIRECT_CHAIN_EXIT_SLOT))
-                return resolve_external_tail_fail(inst, hooks, 1);
+                return resolve_external_tail_fail(inst, hooks, 1, WafexTailPathBindFailed);
             inst->active_tail_source_bound = 1;
             if (irq && *irq) {
                 clear_active_tail_source(inst, hooks);
-                return resolve_external_tail_fail(inst, hooks, 0);
+                return resolve_external_tail_fail(inst, hooks, 0, WafexTailPathIRQ);
             }
             if (hooks->stats) ++hooks->stats->cache_hits;
             inline_wasm_tail_cache_insert(inst, pc, hit->table_slot, epoch);
@@ -753,6 +811,13 @@ uint64_t WafexResolveExternalTailTarget(uint64_t frame_address) {
             ++inst->active_tail_transitions;
             return hit->table_slot;
         }
+        // Reuse the direct-map candidate already inspected above; no new lookup.
+        if (hit->pc == pc && hit->mode == chaining_mode && hit->count && hit->epoch != epoch)
+            tail_path_event(inst, WafexTailPathHistoryEpoch);
+        else
+            tail_path_event(inst, WafexTailPathHistoryMiss);
+    } else {
+        tail_path_event(inst, inline_clean ? WafexTailPathHistoryAbsent : WafexTailPathHistorySlow);
     }
 
     if (reasons) ++reasons[WafexTailMissSlowLookup];
@@ -849,6 +914,14 @@ static enum WafexStop dispatch(
              WAFEX_SNAPSHOT_DISPATCH_TAIL_MISS_REASONS_SIZE)
             ? snapshot_hooks->tail_miss_reasons
             : 0;
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+    struct WafexCirSidecar *tail_sc =
+        snapshot_hooks && snapshot_hooks->hooks_size >= WAFEX_SNAPSHOT_DISPATCH_CIR_SIDECAR_SIZE
+            ? snapshot_hooks->cir_sidecar : 0;
+    inst->active_tail_sidecar =
+        tail_sc && tail_sc->enabled && tail_sc->tail_path_enabled ? tail_sc : 0;
+    inst->tail_path_pending = 0;
+#endif
     unsigned tail_cache_validated = 0;
     for (;;) {
         if (run->irq && *run->irq) { stop = WafexInterrupted; break; }
@@ -984,9 +1057,12 @@ static enum WafexStop dispatch(
                 __builtin_memcpy(inst->snapshot, code_src, n);
                 ++sc->stats.early_probes;
                 cir_attempted = 1;
+                const uint64_t tail_retired_before = inst->tail_path_pending ? run->retired : 0;
                 const enum WafexCirStepResult rc = WafexCirSidecarTryExec(
                     sc, inst->state, sizeof inst->state, run, inst->snapshot, n, &cir_stop);
                 if (rc == WAFEX_CIR_STEP_EXECUTED) {
+                    tail_path_follow(inst, pc, run->retired != tail_retired_before
+                        ? WafexTailPathFollowCIREarly : WafexTailPathFollowCIRNoProgress);
                     ++sc->stats.early_hits;
                     if (cir_stop != WafexSlice || !run->budget) { stop = cir_stop; break; }
                     continue;
@@ -1014,6 +1090,7 @@ static enum WafexStop dispatch(
                 count = 0;
             }
             if (lookup == WafexPersistentBlockReady) {
+                tail_path_follow(inst, pc, WafexTailPathFollowPrimary);
                 persistent_hit = 1;
                 if (hooks->stats) ++hooks->stats->cache_hits;
             } else if (lookup_attempted && lookup == WafexPersistentBlockMiss) {
@@ -1058,6 +1135,7 @@ static enum WafexStop dispatch(
                         count = 0;
                     }
                     if (snapshot_result == WafexPersistentBlockReady) {
+                        tail_path_follow(inst, pc, WafexTailPathFollowSnapshot);
                         lookup = WafexPersistentBlockReady;
                         persistent_hit = 1;
                         block_persistent = 1;
@@ -1095,12 +1173,15 @@ static enum WafexStop dispatch(
                         inst->state[SnapshotFlags + 8u] == 0u &&
                         run->budget > 0u) {
                         enum WafexStop cir_stop = WafexSlice;
+                        const uint64_t tail_retired_before = inst->tail_path_pending ? run->retired : 0;
                         const enum WafexCirStepResult cir_rc = WafexCirSidecarTryExec(
                             snapshot_hooks->cir_sidecar,
                             inst->state, sizeof inst->state,
                             run, inst->snapshot, n,
                             &cir_stop);
                         if (cir_rc == WAFEX_CIR_STEP_EXECUTED) {
+                            tail_path_follow(inst, pc, run->retired != tail_retired_before
+                                ? WafexTailPathFollowCIRLate : WafexTailPathFollowCIRNoProgress);
                             if (cir_stop != WafexSlice) { stop = cir_stop; break; }
                             if (run->budget == 0u) { stop = WafexSlice; break; }
                             continue;
@@ -1113,6 +1194,8 @@ static enum WafexStop dispatch(
 #endif
                     unsigned bypass = writable || need_flush || force_bypass_next ||
                                       budget_tail_single_steps;
+                    tail_path_follow(inst, pc, bypass ? WafexTailPathFollowBypass :
+                                                         WafexTailPathFollowCompile);
                     if (bypass) limit = 1;
                     unsigned decoded_count = 0;
                     int compiled = 0;
@@ -1743,6 +1826,11 @@ static enum WafexStop dispatch(
     inst->active_inline_wasm_tail_cache = 0;
     inst->active_inline_tail_epoch_ptr = 0;
     inst->active_tail_miss_reasons = 0;
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+    if (inst->tail_path_pending) tail_path_event(inst, WafexTailPathFollowAbandoned);
+    inst->tail_path_pending = 0;
+    inst->active_tail_sidecar = 0;
+#endif
     leave_x87(inst, &run->x87);
     __builtin_memcpy(run->gpr, inst->state + SnapshotGpr, 16 * 8);
     if (avx_high)

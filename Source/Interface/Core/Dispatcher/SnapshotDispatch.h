@@ -249,6 +249,47 @@ enum WafexTailMissReason {
     WafexTailMissReasonCount = 4u,
 };
 
+// Experimental CIR telemetry. Failure buckets are mutually exclusive per
+// resolver miss; history buckets are observations, not additional misses.
+// Follow buckets describe the first subsequent dispatch at the same RIP.
+enum WafexTailPathIndex {
+    WafexTailPathModeDisabled = 0,
+    WafexTailPathSourceUnbound,
+    WafexTailPathBudgetZero,
+    WafexTailPathIRQ,
+    WafexTailPathSyncFailed,
+    WafexTailPathFlush,
+    WafexTailPathPrepareFailed,
+    WafexTailPathLookupMiss,
+    WafexTailPathLookupError,
+    WafexTailPathInvalidBlock,
+    WafexTailPathLimitMismatch,
+    WafexTailPathCountMode,
+    WafexTailPathWritable,
+    WafexTailPathInvalidSlot,
+    WafexTailPathEpochChanged,
+    WafexTailPathBindFailed,
+    WafexTailPathPostBindSyncFailed,
+    WafexTailPathPostBindFlush,
+    WafexTailPathPostBindEpochChanged,
+    WafexTailPathPostBindIRQ,
+    WafexTailPathHistoryMiss,
+    WafexTailPathHistoryEpoch,
+    WafexTailPathHistoryLimit,
+    WafexTailPathHistorySlow,
+    WafexTailPathHistoryAbsent,
+    WafexTailPathFollowPrimary,
+    WafexTailPathFollowSnapshot,
+    WafexTailPathFollowCIREarly,
+    WafexTailPathFollowCIRLate,
+    WafexTailPathFollowCIRNoProgress,
+    WafexTailPathFollowCompile,
+    WafexTailPathFollowBypass,
+    WafexTailPathFollowPCChanged,
+    WafexTailPathFollowAbandoned,
+    WafexTailPathCount
+};
+
 struct WafexPersistentDispatchHooks;
 struct WafexSnapshotDispatchInstance {
     // MUST remain at offset 0 so WafexResolveExternalTailTarget(frame_address)
@@ -283,6 +324,11 @@ struct WafexSnapshotDispatchInstance {
     void *active_opaque;
     void *active_bind_tail_fn;
     uint64_t *active_tail_miss_reasons;
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+    struct WafexCirSidecar *active_tail_sidecar;
+    uint64_t tail_path_pc;
+    uint8_t tail_path_pending;
+#endif
 };
 
 #ifdef __cplusplus

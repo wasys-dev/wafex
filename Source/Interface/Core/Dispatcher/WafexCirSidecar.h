@@ -315,6 +315,11 @@ struct WafexCirSidecar {
     uint64_t churn_seen[WAFEX_CIR_CHURN_CAP];
     /* H3 W536: speculative 1-slot chain target hint (stored as slot + 1, 0 = empty). */
     uint32_t chain_hint[WAFEX_CIR_SIDECAR_CAP];
+    /* Appended: explicit opt-in, quiescent setter only. */
+    uint32_t tail_path_enabled;
+    uint32_t tail_path_pad;
+    /* WafexTailPathIndex counters. No PC or code bytes are exported. */
+    uint64_t tail_path_stats[WafexTailPathCount];
 };
 
 static inline void wafex_cir_record_trace(struct WafexCirSidecar *sc,
@@ -783,6 +788,14 @@ static inline void WafexCirSidecarInit(struct WafexCirSidecar *sc,
     sc->promote_threshold = promote_threshold > 0u ? promote_threshold : 32u;
     sc->enabled = (enabled && auth && auth->sync_and_get_epoch &&
                    auth->authorize_exec_block) ? 1u : 0u;
+}
+
+/* Caller must be quiescent. Counters survive disabling/re-enabling. */
+static inline int WafexCirSidecarSetTailPathEnabled(
+    struct WafexCirSidecar *sc, uint32_t enabled) {
+    if (!sc || enabled > 1u) return 0;
+    sc->tail_path_enabled = enabled;
+    return 1;
 }
 
 /* Experimental only: enable before any record is published, so every eligible
