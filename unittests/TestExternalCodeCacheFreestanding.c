@@ -255,6 +255,65 @@ int main(void) {
                             &cnt, &wr) == WafexPersistentBlockMiss);
   assert(cache->active == 0u && st.live_count == 0u);
   fprintf(stderr, "MTrack cache test: two-page generation miss\n");
+
+  // WRITE_PENDING, transient writable pages, and data-cache flush requests
+  // must never become reusable entries.
+  mtrack.page_count = 1u;
+  mtrack.effective_writable = 1u;
+  mtrack.need_data_cache_flush = 0u;
+  mtrack.pages[0].va_page = 0x600000ull;
+  mtrack.pages[0].phys_pfn = 7000u;
+  mtrack.pages[0].mapping_gen = 9u;
+  mtrack.pages[0].content_gen = 4u;
+  mtrack.pages[0].flags = WAFEX_MTRACK_PAGE_CODE_GUARD |
+                          WAFEX_MTRACK_PAGE_WRITE_PENDING;
+  assert(WafexExtCachePrepareBlockMTrackV1(cache, &mtrack, 0x600000ull,
+                                           1u) == 0);
+  mtrack.pages[0].flags = WAFEX_MTRACK_PAGE_TRANSIENT;
+  assert(WafexExtCachePrepareBlockMTrackV1(cache, &mtrack, 0x600000ull,
+                                           1u) == 0);
+  mtrack.pages[0].flags = WAFEX_MTRACK_PAGE_CODE_GUARD;
+  mtrack.need_data_cache_flush = 1u;
+  assert(WafexExtCachePrepareBlockMTrackV1(cache, &mtrack, 0x600000ull,
+                                           1u) == 0);
+  assert(cache->active == 0u && st.live_count == 0u);
+
+  // Mapping-generation changes retire the old slot even with content_gen
+  // unchanged (remap/COW/mprotect identity changes).
+  mtrack.need_data_cache_flush = 0u;
+  assert(WafexExtCachePrepareBlockMTrackV1(cache, &mtrack, 0x600000ull,
+                                           1u) == 1);
+  assert(hooks.install_block(hooks.opaque, 0x600000ull, bytes, sizeof(bytes),
+                             1u, 0u, &h, &slot, &fn, &cnt, &pers) ==
+         WafexPersistentBlockReady);
+  mtrack.pages[0].mapping_gen += 1u;
+  assert(WafexExtCachePrepareBlockMTrackV1(cache, &mtrack, 0x600000ull,
+                                           1u) == 1);
+  assert(hooks.lookup_block(hooks.opaque, 0x600000ull, 1u, &h, &slot, &fn,
+                            &cnt, &wr) == WafexPersistentBlockMiss);
+  assert(cache->active == 0u && st.live_count == 0u);
+
+  // PFN invalidation must retire two virtual aliases of the same guarded
+  // backing page and leave no installed handles active.
+  mtrack.pages[0].mapping_gen = 20u;
+  mtrack.pages[0].va_page = 0x610000ull;
+  mtrack.pages[0].phys_pfn = 7100u;
+  assert(WafexExtCachePrepareBlockMTrackV1(cache, &mtrack, 0x610000ull,
+                                           1u) == 1);
+  assert(hooks.install_block(hooks.opaque, 0x610000ull, bytes, sizeof(bytes),
+                             1u, 0u, &h, &slot, &fn, &cnt, &pers) ==
+         WafexPersistentBlockReady);
+  mtrack.pages[0].va_page = 0x620000ull;
+  mtrack.pages[0].mapping_gen = 21u;
+  assert(WafexExtCachePrepareBlockMTrackV1(cache, &mtrack, 0x620000ull,
+                                           1u) == 1);
+  assert(hooks.install_block(hooks.opaque, 0x620000ull, bytes, sizeof(bytes),
+                             1u, 0u, &h, &slot, &fn, &cnt, &pers) ==
+         WafexPersistentBlockReady);
+  assert(cache->active == 2u && st.live_count == 2u);
+  assert(WafexExtCacheInvalidatePhysRange(cache, 7100u, 7101u) == 2u);
+  assert(cache->active == 0u && st.live_count == 0u);
+  fprintf(stderr, "MTrack cache test: aliases retired by PFN\n");
   WafexExtCacheSetMTrackEnabled(cache, 0u);
 
   // 3. Duplicate (as_id, pc) stale-retire.
@@ -346,6 +405,18 @@ int main(void) {
   st.queued_count = 1;
   assert(hooks.sync_invalidation(hooks.opaque, &epoch, &flags) == 1);
   assert(cache->active == 0u && st.live_count == 0u);
+
+  // Ring overflow is fail-closed and synchronously releases every live slot.
+  prepare_one(cache, 1, 0x4100000ull, 4100u, 1, 0);
+  assert(hooks.install_block(hooks.opaque, 0x4100000ull, bytes, 4, 16, 0, &h,
+                             &slot, &fn, &cnt, &pers) ==
+         WafexPersistentBlockReady);
+  assert(cache->active == 1u && st.live_count == 1u);
+  st.queued_count = 0u;
+  st.queued_overflow = 1u;
+  assert(hooks.sync_invalidation(hooks.opaque, &epoch, &flags) == 1);
+  assert(cache->active == 0u && st.live_count == 0u);
+  fprintf(stderr, "MTrack cache test: overflow flush balanced\n");
 
   // 7. AS switch invalidation.
   prepare_one(cache, 1, 0x4000000ull, 4000u, 1, 0);
