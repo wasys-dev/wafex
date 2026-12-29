@@ -74,6 +74,9 @@ struct ColdFrontendSnapshotMeta {
   uint64_t CallSiteTarget {0};
   // Optional SnapshotLimit isolation markers (kSnapshotMarker* bitfield).
   uint32_t SnapshotMarkerFlags {kSnapshotMarkerNone};
+  // Verified Page2 span metadata preserved across HasPage2 hits (zero wire change — Z3 W501).
+  uint32_t VerifiedPage2Offset {0};
+  uint32_t VerifiedPage2SpanBytes {0};
 };
 
 // Deep-copy, arena-independent snapshot of a FEXCore::IR::IRListView.

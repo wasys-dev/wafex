@@ -129,6 +129,7 @@ struct SnapshotReuseState {
   uint64_t VerifyExact {0}, VerifyMismatch {0};
   uint64_t Imported {0}, ImportFailed {0};
   uint64_t VerifyP2Aborts {0}, Status5Aborts {0};
+  uint64_t P1Hits {0}, P2Hits {0}, P2Recorded {0}, P2PeekHits {0};
   uint64_t DiagRejCounts[32] {};
 };
 static SnapshotReuseState g_snap_reuse;
@@ -249,6 +250,10 @@ uint64_t snapshot_reuse_stat(uint32_t Idx) {
   case 15U: return g_snap_reuse.P2Skips;
   case 16U: return g_snap_reuse.VerifyP2Aborts;
   case 17U: return g_snap_reuse.Status5Aborts;
+  case 18U: return g_snap_reuse.P1Hits;
+  case 19U: return g_snap_reuse.P2Hits;
+  case 20U: return g_snap_reuse.P2Recorded;
+  case 21U: return g_snap_reuse.P2PeekHits;
   default: return 0ULL;
   }
 }
@@ -1116,6 +1121,9 @@ struct GuestIRCompiler::Impl {
 #if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
       ColdFrontendReuseKeyView SnapReuseKQ {};
       bool SnapReuseEligible = false;
+      bool SnapHasP2 = false;
+      uint64_t SnapP2Base = 0ULL;
+      size_t SnapP2Size = 0U;
       bool SnapReuseVerifyPending = false;
       decltype(OutCompilation.FunctionBody) SnapReuseVerifyBody {};
       if (g_snap_reuse.ActiveForRequest && g_snap_reuse.Session &&
@@ -1123,7 +1131,9 @@ struct GuestIRCompiler::Impl {
           !Region.IsThumb && Region.LiveSpecGPRs.empty() &&
           Region.AllowedIndirectTargets.empty() && Region.AllowedReturnTargets.empty() &&
           Region.Code && Region.CodeSize > 0U && Region.EntryPC == Region.BasePC) {
-        if (snapshot_has_page2()) {
+        SnapHasP2 = snapshot_has_page2() && snapshot_get_page2(&SnapP2Base, &SnapP2Size);
+        const uint8_t* SnapP2Ptr = SnapHasP2 ? snapshot_get_page2_ptr() : nullptr;
+        if (SnapHasP2 && (!SnapP2Ptr || SnapP2Size == 0U)) {
           ++g_snap_reuse.P2Skips;
           ++g_snap_reuse.Skipped;
         } else {
@@ -1135,6 +1145,13 @@ struct GuestIRCompiler::Impl {
           SnapReuseKQ.DecodedBytes = static_cast<uint32_t>(Region.CodeSize);
           SnapReuseKQ.GuestBytesPtr = Region.Code;
           SnapReuseKQ.GuestBytesSize = Region.CodeSize;
+          if (SnapHasP2) {
+            SnapReuseKQ.HasPage2 = true;
+            SnapReuseKQ.Page2Base = SnapP2Base;
+            SnapReuseKQ.Page2Size = static_cast<uint32_t>(SnapP2Size);
+            SnapReuseKQ.Page2BytesPtr = SnapP2Ptr;
+            SnapReuseKQ.Page2BytesSize = SnapP2Size;
+          }
           SnapReuseKQ.MaxInstructions = Region.MaxInstructions;
           SnapReuseKQ.BudgetContextSafe = true;
           SnapReuseKQ.BudgetMemoryPages = g_snap_reuse.MemoryPages;
@@ -1161,6 +1178,15 @@ struct GuestIRCompiler::Impl {
         if (g_snap_reuse.Session->TryReuseByContentBlindDifferentPCView(
                 SnapReuseKQ, g_snap_reuse.Scratch, SnapMeta, SnapReason, &SnapPol)) {
           ++g_snap_reuse.Hits;
+          if (SnapHasP2) {
+            ++g_snap_reuse.P2Hits;
+            if (SnapMeta.VerifiedPage2SpanBytes > 0U) {
+              snapshot_record_used_page2(
+                  SnapP2Base, SnapMeta.VerifiedPage2Offset, SnapMeta.VerifiedPage2SpanBytes);
+            }
+          } else {
+            ++g_snap_reuse.P1Hits;
+          }
           const auto ReusedView = g_snap_reuse.Scratch.RestoreIRListView();
           OutDecodedInsns = SnapMeta.DecodedInstructions;
           uint32_t ReusedSpan = 0U;
@@ -1192,6 +1218,17 @@ struct GuestIRCompiler::Impl {
           reset_snapshot_markers();
         } else {
           ++g_snap_reuse.Misses;
+          // Z3 W501: speculative Page2 prefetch hint ONLY (never returns IR;
+          // the Page2-staged retry still enforces exact memcmp on BOTH P1 & P2).
+          if (!SnapHasP2 && snapshot_branch_page_allowed()) {
+            uint64_t PeekP2 = 0ULL;
+            if (g_snap_reuse.Session->PeekRequiredBranchPagePC(SnapReuseKQ, PeekP2, &SnapPol) &&
+                snapshot_try_request_branch_page(PeekP2)) {
+              ++g_snap_reuse.P2PeekHits;
+              ++g_snap_reuse.Status5Aborts;
+              return false;
+            }
+          }
         }
       }
 #endif
@@ -1448,7 +1485,7 @@ struct GuestIRCompiler::Impl {
 #if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
       if (SnapReuseEligible && !SnapReuseVerifyPending) {
         ++g_snap_reuse.Decodes;
-        if (g_snap_reuse.Write && Thread->FrontendDecoder && !snapshot_has_page2()) {
+        if (g_snap_reuse.Write && Thread->FrontendDecoder) {
           const FrontendPCRebindPolicy DPol {true, true, g_snap_reuse.AllowSyscall};
           const auto DRep = AnalyzeFrontendPCRebindabilityWithPolicy(*Generated.IRView, Region.EntryPC, DPol);
           const uint32_t RCode = static_cast<uint32_t>(DRep.RejectReason);
@@ -1457,11 +1494,16 @@ struct GuestIRCompiler::Impl {
             ++g_snap_reuse.RecordRejects;
           } else {
             const auto Sp = ComputeExactDecodedPageSpans(
-                Thread->FrontendDecoder.get(), Region.BasePC, Region.CodeSize, false, 0ULL, 0U, false);
+                Thread->FrontendDecoder.get(), Region.BasePC, Region.CodeSize,
+                SnapHasP2, SnapP2Base, static_cast<uint32_t>(SnapP2Size), false);
             bool Stored = false;
             if (Sp.Sound) {
               SnapReuseKQ.ProvenPage1Offset = Sp.Page1Offset;
               SnapReuseKQ.ProvenPage1SpanBytes = Sp.Page1SpanBytes;
+              if (SnapHasP2 && Sp.Page2SpanBytes > 0U) {
+                SnapReuseKQ.ProvenPage2Offset = Sp.Page2Offset;
+                SnapReuseKQ.ProvenPage2SpanBytes = Sp.Page2SpanBytes;
+              }
               ColdFrontendSnapshotMeta MS {};
               MS.DecodedInstructions = OutDecodedInsns;
               MS.DecodedBytes = SnapReuseKQ.DecodedBytes;
@@ -1471,8 +1513,12 @@ struct GuestIRCompiler::Impl {
               MS.SessionId = SnapReuseKQ.SessionId;
               Stored = g_snap_reuse.Session->RecordExactFrontendView(SnapReuseKQ, *Generated.IRView, MS);
             }
-            if (Stored) ++g_snap_reuse.Recorded;
-            else ++g_snap_reuse.RecordRejects;
+            if (Stored) {
+              ++g_snap_reuse.Recorded;
+              if (SnapHasP2) ++g_snap_reuse.P2Recorded;
+            } else {
+              ++g_snap_reuse.RecordRejects;
+            }
           }
         }
       }

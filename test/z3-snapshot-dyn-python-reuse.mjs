@@ -118,7 +118,7 @@ function makeCompiler(mod) {
   const bp = (op, arg0 = 0n, arg1 = 0) => e.WafexBranchPageControl(op, BigInt(arg0), arg1 >>> 0);
   const stat = idx => Number(ctrl(1, 0n, idx));
 
-  function compileSlice(pc, bytes, flags, getPage2) {
+  function compileSlice(pc, bytes, flags, getPage2, mutP2Map = null, idx = -1, p2SpanOut = null) {
     curPc = BigInt(pc);
     curBytes = bytes;
     curFlags = flags >>> 0;
@@ -128,8 +128,13 @@ function makeCompiler(mod) {
     let p2Staged = false;
     if (status === 5 && getPage2) {
       const reqP2 = bp(0, 0n, 0);
-      const p2Bytes = getPage2(reqP2);
+      let p2Bytes = getPage2(reqP2);
       if (p2Bytes && p2Bytes.length > 0) {
+        if (mutP2Map && mutP2Map.has(idx)) {
+          p2Bytes = Uint8Array.from(p2Bytes);
+          const off = mutP2Map.get(idx);
+          if (off >= 0 && off < p2Bytes.length) p2Bytes[off] ^= 0x01;
+        }
         const ptr = bp(1, reqP2, p2Bytes.length);
         if (ptr !== 0n) {
           u8(ptr, p2Bytes.length).set(p2Bytes);
@@ -137,6 +142,12 @@ function makeCompiler(mod) {
           received = false;
           status = e.WafexCompileSnapshot(0x4d430001);
           p2Staged = true;
+          if (p2SpanOut && status === 0) {
+            const packed = bp(3, 0n, 0);
+            const minOff = Number((packed >> 32n) & 0xffffffffn);
+            const spanLen = Number(packed & 0xffffffffn);
+            if (spanLen > 0) p2SpanOut.set(idx, minOff);
+          }
         }
       }
     }
@@ -160,7 +171,8 @@ function makeCompiler(mod) {
   function getStats() {
     const names = ['lookups', 'hits', 'misses', 'skipped', 'decodes', 'recorded', 'record_rejects',
       'size', 'evictions', 'verify_exact', 'verify_mismatch', 'imported', 'import_failed',
-      'wire_bytes', 'inv_ok', 'p2_skips', 'verify_p2_aborts', 'status5_aborts'];
+      'wire_bytes', 'inv_ok', 'p2_skips', 'verify_p2_aborts', 'status5_aborts',
+      'p1_hits', 'p2_hits', 'p2_recorded', 'p2_peek_hits'];
     const o = {};
     names.forEach((k, i) => { o[k] = stat(i); });
     const rej = {};
@@ -262,7 +274,7 @@ for (const ms of modSpecs) {
 assert(allFuncs.length >= 200, `expected >= 200 dynamic-ELF Python funcs, got ${allFuncs.length}`);
 
 function runLaunch(label, { useReuse, flags = BASE_FLAGS, epoch = 1n, cap = 4096, write = false, verify = false,
-  allowSyscall = true, wire = null, mutateCount = 0, invalLabel = null }) {
+  allowSyscall = true, wire = null, mutateCount = 0, mutP2Map = null, recordP2Spans = false, invalLabel = null }) {
   const c = makeCompiler(reuseMod);
   let importedOk = true;
   let importMs = 0;
@@ -284,6 +296,7 @@ function runLaunch(label, { useReuse, flags = BASE_FLAGS, epoch = 1n, cap = 4096
     invalRemoved = Number(c.ctrl(3, base, 0));
   }
   let compiled = 0, failed = 0, p2Staged = 0, status5 = 0;
+  const p2Spans = recordP2Spans ? new Map() : null;
   const t0 = performance.now();
   const reqFlags = useReuse ? (flags | REUSE_FLAG) : flags;
   for (let i = 0; i < allFuncs.length; ++i) {
@@ -304,7 +317,7 @@ function runLaunch(label, { useReuse, flags = BASE_FLAGS, epoch = 1n, cap = 4096
         return f.buf.subarray(off, off + len);
       }
       return null;
-    });
+    }, mutP2Map, i, p2Spans);
     if (r.p2Staged) ++p2Staged;
     if (r.status === 0 && r.result) ++compiled;
     else { ++failed; if (r.status === 5) ++status5; }
@@ -312,15 +325,16 @@ function runLaunch(label, { useReuse, flags = BASE_FLAGS, epoch = 1n, cap = 4096
   const wallMs = performance.now() - t0;
   const outWire = (useReuse && write) ? c.exportWire() : new Uint8Array(0);
   const st = c.getStats();
-  console.log(`[Z3-W500-RUN] label=${label} compiled=${compiled} failed=${failed} status5=${status5} p2_staged=${p2Staged} ` +
+  console.log(`[Z3-W501-RUN] label=${label} compiled=${compiled} failed=${failed} status5=${status5} p2_staged=${p2Staged} ` +
     `wall_ms=${wallMs.toFixed(2)} import_ms=${importMs.toFixed(3)} imported_ok=${importedOk ? 1 : 0} ` +
-    `lookups=${st.lookups} hits=${st.hits} misses=${st.misses} skipped=${st.skipped} p2_skips=${st.p2_skips} ` +
-    `decodes=${st.decodes} recorded=${st.recorded} record_rejects=${st.record_rejects} ` +
+    `lookups=${st.lookups} hits=${st.hits} p1_hits=${st.p1_hits} p2_hits=${st.p2_hits} p2_peek=${st.p2_peek_hits} ` +
+    `misses=${st.misses} skipped=${st.skipped} p2_skips=${st.p2_skips} ` +
+    `decodes=${st.decodes} recorded=${st.recorded} p2_rec=${st.p2_recorded} record_rejects=${st.record_rejects} ` +
     `status5_aborts=${st.status5_aborts} verify_p2_aborts=${st.verify_p2_aborts} ` +
     `imported=${st.imported} import_failed=${st.import_failed} wire_bytes=${outWire.length} ` +
     `size=${st.size} evictions=${st.evictions} verify_exact=${st.verify_exact} verify_mismatch=${st.verify_mismatch} ` +
     `inv_ok=${st.inv_ok} inval_removed=${invalRemoved} rej=${JSON.stringify(st.rej)}`);
-  return { compiled, failed, p2Staged, wallMs, importMs, importedOk, wire: outWire, st };
+  return { compiled, failed, p2Staged, wallMs, importMs, importedOk, wire: outWire, st, biases, p2Spans };
 }
 
 runLaunch('warmup', { useReuse: false });
@@ -334,13 +348,14 @@ const off = {
   st: off1.st,
 };
 const coldNoSys = runLaunch('cold_no_syscall', { useReuse: true, write: true, allowSyscall: false });
-const cold = runLaunch('cold', { useReuse: true, write: true, allowSyscall: true });
+const cold = runLaunch('cold', { useReuse: true, write: true, allowSyscall: true, recordP2Spans: true });
 const on1 = runLaunch('on1', { useReuse: true, wire: cold.wire, allowSyscall: true });
 const on2 = runLaunch('on2', { useReuse: true, wire: cold.wire, allowSyscall: true });
 const on3 = runLaunch('on3', { useReuse: true, wire: cold.wire, allowSyscall: true });
 const verify = runLaunch('verify', { useReuse: true, wire: cold.wire, verify: true, allowSyscall: true });
 const cap = runLaunch('cap64', { useReuse: true, wire: cold.wire, cap: 64, allowSyscall: true });
 const mut = runLaunch('mut16', { useReuse: true, wire: cold.wire, verify: true, mutateCount: 16, allowSyscall: true });
+const mutP2 = runLaunch('mut_p2', { useReuse: true, wire: cold.wire, verify: true, mutP2Map: cold.p2Spans, allowSyscall: true });
 const provEpoch = runLaunch('prov_epoch', { useReuse: true, wire: cold.wire, epoch: 2n, allowSyscall: true });
 const provOpt = runLaunch('prov_opt_tlb', { useReuse: true, wire: cold.wire, flags: BASE_FLAGS | INLINE_TLB_FLAG, allowSyscall: true });
 const inval = runLaunch('inval_all', { useReuse: true, wire: cold.wire, invalLabel: 'python3', allowSyscall: true });
@@ -348,12 +363,23 @@ const tampered = Uint8Array.from(cold.wire);
 if (tampered.length > 0) tampered[tampered.length >> 1] ^= 0x01;
 const tamper = runLaunch('tamper', { useReuse: true, wire: tampered, allowSyscall: true });
 
+for (const onRun of [on1, on2, on3]) {
+  for (const ms of modSpecs) {
+    const bc = cold.biases.get(ms.label);
+    const bo = onRun.biases.get(ms.label);
+    assert(bo !== bc && ((bo - bc) & 4095n) === 0n,
+      `module ${ms.label} must use displaced 4KiB-aligned ASLR base preserving page offset`);
+  }
+}
+
 assert.equal(off.st.lookups, 0, 'default OFF must do zero lookups');
 assert.equal(off.st.hits, 0, 'default OFF must have zero hits');
 assert(cold.wire.length > 0 && cold.st.recorded > 0, 'cold must export non-empty wire');
+assert(cold.st.p2_recorded > 0, `expected p2_recorded > 0, got ${cold.st.p2_recorded}`);
 for (const r of [on1, on2, on3]) {
   assert(r.importedOk && r.st.hits > 0 && r.st.inv_ok === 1, 'on run must reuse entries cleanly');
-  assert(r.st.hits === cold.st.recorded, 'on run must hit every recorded 1-page block');
+  assert(r.st.hits === cold.st.recorded, `on hits (${r.st.hits}) must equal cold recorded (${cold.st.recorded})`);
+  assert(r.st.p2_hits === cold.st.p2_recorded, `on p2_hits (${r.st.p2_hits}) must equal cold p2_recorded (${cold.st.p2_recorded})`);
   assert(r.st.decodes + r.st.status5_aborts <= r.st.misses, 'decodes + status5_aborts must not exceed misses');
   assert.equal(r.p2Staged, off.p2Staged, 'p2_staged must match off baseline exactly');
 }
@@ -361,7 +387,10 @@ assert(verify.st.hits > 0 && verify.st.verify_exact === verify.st.hits && verify
   verify.st.verify_p2_aborts === 0,
   `verify mismatch: exact=${verify.st.verify_exact} vp2=${verify.st.verify_p2_aborts} hits=${verify.st.hits} mis=${verify.st.verify_mismatch}`);
 assert(cap.st.size <= 64 && cap.st.evictions > 0 && cap.st.inv_ok === 1, 'cap must stay bounded with evictions');
-assert(mut.st.misses >= 16 && mut.st.verify_mismatch === 0, 'mut must reject changed bytes cleanly');
+assert(mut.st.misses >= 16 && mut.st.verify_mismatch === 0, 'mut must reject changed P1 bytes cleanly');
+const p2MutMisses = Math.max(0, cold.st.p2_recorded - mutP2.st.p2_hits);
+assert(p2MutMisses > 0 && p2MutMisses >= Math.min(cold.st.p2_recorded, cold.p2Spans.size) && mutP2.st.verify_mismatch === 0,
+  `mut_p2 must reject mutated P2 bytes: p2_hits=${mutP2.st.p2_hits} p2_mut_misses=${p2MutMisses} p2_spans=${cold.p2Spans.size} mis=${mutP2.st.verify_mismatch}`);
 assert.equal(provEpoch.st.hits, 0, 'prov_epoch must get zero hits');
 assert.equal(provOpt.st.hits, 0, 'prov_opt must get zero hits');
 assert.equal(inval.st.hits, 0, 'inval_all must get zero stale hits');
@@ -369,21 +398,24 @@ assert(!tamper.importedOk && tamper.st.import_failed === 1 && tamper.st.hits ===
 
 const avg = (arr, f) => arr.reduce((s, x) => s + f(x), 0) / arr.length;
 const onHits = avg([on1, on2, on3], r => r.st.hits);
+const onP1Hits = avg([on1, on2, on3], r => r.st.p1_hits);
+const onP2Hits = avg([on1, on2, on3], r => r.st.p2_hits);
+const onP2Peek = avg([on1, on2, on3], r => r.st.p2_peek_hits);
 const onDecodes = avg([on1, on2, on3], r => r.st.decodes);
-const onLookups = avg([on1, on2, on3], r => r.st.lookups);
 const onWall = avg([on1, on2, on3], r => r.wallMs);
 const onImp = avg([on1, on2, on3], r => r.importMs);
-const savedPct = onLookups > 0 ? (100 * onHits) / onLookups : 0;
+const savedPct = allFuncs.length > 0 ? (100 * onHits) / allFuncs.length : 0;
 const wallSavedPct = off.wallMs > 0 ? (100 * (off.wallMs - onWall)) / off.wallMs : 0;
 
-console.log(`[PASS] Z3 W500 SnapshotDynPythonMultiblockReuse: modules=${JSON.stringify(perModCount)} funcs=${allFuncs.length} ` +
+console.log(`[PASS] Z3 W501 SnapshotDynPythonHasPage2Reuse: modules=${JSON.stringify(perModCount)} funcs=${allFuncs.length} ` +
   `compiled=${off.compiled} default_off_zero_work=1 linked_mb_flags=0x${BASE_FLAGS.toString(16)} ` +
   `cold_no_sys_rec=${coldNoSys.st.recorded} cold_no_sys_rej=${coldNoSys.st.record_rejects} ` +
-  `cold_recorded=${cold.st.recorded} cold_record_rejects=${cold.st.record_rejects} cold_p2_skips=${cold.st.p2_skips} ` +
-  `cold_wire_bytes=${cold.wire.length} on_lookups=${onLookups.toFixed(1)} on_hits=${onHits.toFixed(1)} on_decodes=${onDecodes.toFixed(1)} ` +
-  `frontend_saved_pct=${savedPct.toFixed(1)} off_wall_ms=${off.wallMs.toFixed(2)} on_wall_ms=${onWall.toFixed(2)} ` +
-  `wall_saved_pct=${wallSavedPct.toFixed(1)} on_import_ms=${onImp.toFixed(3)} ` +
-  `verify=${verify.st.verify_exact}/${verify.st.hits} cap_size=${cap.st.size} cap_evictions=${cap.st.evictions} ` +
-  `mut_misses=${mut.st.misses} prov_epoch_hits=${provEpoch.st.hits} prov_opt_hits=${provOpt.st.hits} ` +
-  `inval_hits=${inval.st.hits} tamper_import_failed=${tamper.st.import_failed} tamper_hits=${tamper.st.hits} ` +
-  `cold_rej=${JSON.stringify(cold.st.rej)}`);
+  `cold_recorded=${cold.st.recorded} cold_p2_recorded=${cold.st.p2_recorded} cold_record_rejects=${cold.st.record_rejects} ` +
+  `cold_wire_bytes=${cold.wire.length} different_pc_same_page_off_hits=${onHits.toFixed(1)} ` +
+  `p1_hits=${onP1Hits.toFixed(1)} p2_hits=${onP2Hits.toFixed(1)} p2_peek_hits=${onP2Peek.toFixed(1)} ` +
+  `on_decodes=${onDecodes.toFixed(1)} frontend_saved_pct=${savedPct.toFixed(1)} ` +
+  `off_wall_ms=${off.wallMs.toFixed(2)} on_wall_ms=${onWall.toFixed(2)} wall_saved_pct=${wallSavedPct.toFixed(1)} ` +
+  `on_import_ms=${onImp.toFixed(3)} verify=${verify.st.verify_exact}/${verify.st.hits} ` +
+  `cap_size=${cap.st.size} cap_evictions=${cap.st.evictions} mut_misses=${mut.st.misses} p2_mut_misses=${p2MutMisses} ` +
+  `prov_epoch_hits=${provEpoch.st.hits} prov_opt_hits=${provOpt.st.hits} inval_hits=${inval.st.hits} ` +
+  `tamper_import_failed=${tamper.st.import_failed} tamper_hits=${tamper.st.hits} cold_rej=${JSON.stringify(cold.st.rej)}`);

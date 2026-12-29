@@ -547,6 +547,17 @@ jobs:
           node test/z3-snapshot-dyn-python-reuse.mjs \
             "$RUNNER_TEMP/snapshot/compiler.wasm" "$RUNNER_TEMP/reuse-compiler.wasm" \
             | tee "$RUNNER_TEMP/checks/z3-w500-dyn-python.log"
+          sha256sum "$RUNNER_TEMP/reuse-compiler.wasm" | tee -a "$RUNNER_TEMP/checks/z3-w500-dyn-python.log"
+      - name: Save experimental frontend-reuse compiler separately
+        if: always() && needs.plan.outputs.snapshot == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: experimental-frontend-reuse-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/reuse-compiler.wasm
+            ${{ runner.temp }}/checks/z3-w500-dyn-python.log
+          retention-days: 7
+          if-no-files-found: warn
       - name: Save experimental compiler separately from runtime snapshots
         if: always() && needs.plan.outputs.snapshot == 'true'
         uses: actions/upload-artifact@v4

@@ -3518,6 +3518,9 @@ bool ColdProbeFallbackReuseSession::TryReuseByContentBlindDifferentPCView(
     OutMeta.CallSiteBytes = OutRebound.CallSiteBytes;
     OutMeta.CallSiteTarget = OutRebound.CallSiteTarget;
     OutMeta.SnapshotMarkerFlags = OutRebound.SnapshotMarkerFlags;
+    OutMeta.VerifiedPage2Offset = N.Data.Key.HasPage2 ? N.Page2SpanOffset : 0U;
+    OutMeta.VerifiedPage2SpanBytes =
+        N.Data.Key.HasPage2 ? static_cast<uint32_t>(N.Data.Snapshot.Page2BytesSize) : 0U;
     if (Slots_[Idx].ReuseToken < kMaxReuseToken) {
       ++Slots_[Idx].ReuseToken;
     }
