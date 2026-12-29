@@ -38,6 +38,19 @@ function makeCompiler(mod) {
   const u8 = (p, n) => new Uint8Array(memory.buffer, Number(p), Number(n));
   const put64 = (p, v) => dv().setBigUint64(Number(p), BigInt(v), true);
   let thread = 0n;
+  let e = null;
+  function reserveCompilerMap(length) {
+    const begin = memory.buffer.byteLength;
+    const end = begin + Math.ceil(length / 65536) * 65536;
+    assert(Number.isSafeInteger(end));
+    if (e && typeof e.__wasm_brk_update === 'function') {
+      assert.equal(e.__wasm_brk_update(BigInt(end)), BigInt(end), 'cannot reserve compiler mapping');
+    } else {
+      memory.grow(BigInt(Math.ceil(length / 65536)));
+    }
+    assert(memory.buffer.byteLength >= end);
+    return BigInt(begin);
+  }
   const mappings = new Map();
   let curPc = 0n, curBytes = null, curFlags = 0, curResult = null, received = false;
 
@@ -74,8 +87,7 @@ function makeCompiler(mod) {
       case 278: randomFillSync(u8(a, b)); return BigInt(b);
       case 172: case 96: case 178: return 1n;
       case 222: {
-        const pages = BigInt(Math.ceil(b / 65536));
-        const p = memory.grow(pages) * 65536n;
+        const p = reserveCompilerMap(b);
         mappings.set(p, b);
         return p;
       }
@@ -107,7 +119,7 @@ function makeCompiler(mod) {
   for (const { module: ns, name, kind } of WebAssembly.Module.imports(mod)) {
     if (kind === 'function') (imports[ns] ??= {})[name] ??= () => { throw new Error(`unexpected import ${ns}.${name}`); };
   }
-  const e = new WebAssembly.Instance(mod, imports).exports;
+  e = new WebAssembly.Instance(mod, imports).exports;
   const args = dv().getBigUint64(Number(e.__wasm_process_args.value), true);
   syscall(245, args, 262144n);
   e.__init_libc(dv().getBigUint64(Number(args) + 24, true), dv().getBigUint64(Number(args) + 32, true));

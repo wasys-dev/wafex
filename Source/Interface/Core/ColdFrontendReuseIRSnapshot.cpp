@@ -8,7 +8,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -282,44 +281,9 @@ bool CapturedIRListSnapshot::CaptureIRListViewCompactWithPage2Into(
   const size_t DataOff = AlignUp16(TotalGuest);
   const size_t ListOff = DataOff + AlignUp16(SrcDataSize);
   const size_t TotalNeeded = ListOff + SrcListSize;
-  auto ChkCap__ = [&](const char* St, const void* OldCS, size_t OldCap, const void* NewCS, size_t NewCap) noexcept {
-    const auto* H = IRView.GetHeader();
-    if (!H || !H->PostRA) {
-      std::fprintf(
-          stderr,
-          "wafex-cap-bisect: %s data=%p ds=%zu list=%p ls=%zu hdr=%p op=%u postra=%u blk=%u rip=0x%llx old_cs=%p old_cap=%zu new_cs=%p new_cap=%zu p1=%p+%zu p2=%p+%zu doff=%zu loff=%zu need=%zu\n",
-          St, reinterpret_cast<const void*>(IRView.GetData()), IRView.GetDataSize(),
-          reinterpret_cast<const void*>(IRView.GetListData()), IRView.GetListSize(),
-          static_cast<const void*>(H), H ? static_cast<unsigned>(H->Header.Op) : 0U,
-          H ? static_cast<unsigned>(H->PostRA) : 0U, H ? H->BlockCount : 0U,
-          static_cast<unsigned long long>(H ? H->OriginalRIP : 0ULL),
-          OldCS, OldCap, NewCS, NewCap,
-          static_cast<const void*>(Page1BytesPtr), Page1BytesLen,
-          static_cast<const void*>(Page2BytesPtr), Page2BytesLen,
-          DataOff, ListOff, TotalNeeded);
-      std::fflush(stderr);
-    }
-  };
-  const void* OldCS__ = OutSnapshot.CompactStorage.get();
-  const size_t OldCap__ = OutSnapshot.CompactCapacity;
-  ChkCap__("s0_entry", OldCS__, OldCap__, nullptr, 0U);
-  if (TotalNeeded < ListOff) {
+  if (TotalNeeded < ListOff ||
+      !EnsureAlignedCapacity(OutSnapshot.CompactStorage, OutSnapshot.CompactCapacity, TotalNeeded)) {
     return false;
-  }
-  if (!(OutSnapshot.CompactStorage && OutSnapshot.CompactCapacity >= TotalNeeded)) {
-#if defined(__STDCPP_DEFAULT_NEW_ALIGNMENT__) && __STDCPP_DEFAULT_NEW_ALIGNMENT__ >= 16
-    uint8_t* Raw__ = static_cast<uint8_t*>(::operator new[](TotalNeeded, std::nothrow));
-#else
-    uint8_t* Raw__ = static_cast<uint8_t*>(
-        ::operator new[](TotalNeeded, std::align_val_t{CapturedIRListSnapshot::kBufferAlignment}, std::nothrow));
-#endif
-    ChkCap__("s1_after_new", OldCS__, OldCap__, Raw__, TotalNeeded);
-    if (!Raw__) {
-      return false;
-    }
-    OutSnapshot.CompactStorage.reset(Raw__);
-    OutSnapshot.CompactCapacity = TotalNeeded;
-    ChkCap__("s2_after_reset", OldCS__, OldCap__, Raw__, TotalNeeded);
   }
   uint8_t* Base = OutSnapshot.CompactStorage.get();
   if (Page1BytesLen > 0U) {
@@ -328,16 +292,12 @@ bool CapturedIRListSnapshot::CaptureIRListViewCompactWithPage2Into(
   if (Page2BytesLen > 0U) {
     std::memcpy(Base + Page1BytesLen, Page2BytesPtr, Page2BytesLen);
   }
-  ChkCap__("s3_after_guest_cp", OldCS__, OldCap__, Base, OutSnapshot.CompactCapacity);
   std::memcpy(Base + DataOff, reinterpret_cast<const void*>(SrcData), SrcDataSize);
-  ChkCap__("s4_after_data_cp", OldCS__, OldCap__, Base, OutSnapshot.CompactCapacity);
   std::memcpy(Base + ListOff, reinterpret_cast<const void*>(SrcList), SrcListSize);
-  ChkCap__("s5_after_list_cp", OldCS__, OldCap__, Base, OutSnapshot.CompactCapacity);
   OutSnapshot.Data.reset();
   OutSnapshot.DataCapacity = 0;
   OutSnapshot.ListData.reset();
   OutSnapshot.ListCapacity = 0;
-  ChkCap__("s6_after_dl_reset", OldCS__, OldCap__, Base, OutSnapshot.CompactCapacity);
   OutSnapshot.GuestBytesSize = Page1BytesLen;
   OutSnapshot.Page2BytesSize = Page2BytesLen;
   OutSnapshot.CompactUsedBytes = TotalNeeded;
@@ -2457,32 +2417,6 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
     return false;
   }
 
-  const uintptr_t EntryData__ = IRView.GetData();
-  const uintptr_t EntryList__ = IRView.GetListData();
-  auto ChkIR__ = [&](const char* Stage, uint32_t Tgt, bool Rep, bool Ev) noexcept {
-    const auto* H = IRView.GetHeader();
-    if (!H || !H->PostRA) {
-      std::fprintf(
-          stderr,
-          "wafex-rec-bisect: %s tgt=%u rep=%u ev=%u act=%zu max=%zu tbytes=%zu need=%zu pc=0x%llx data=%p list=%p hdr=%p op=%u postra=%u blk=%u rip=0x%llx p1=%zu+%zu p2=%zu+%zu slots=%p pcidx=%p cidx=%p p4idx=%p cs=%p ccap=%zu\n",
-          Stage, Tgt, Rep ? 1U : 0U, Ev ? 1U : 0U, ActiveCount_, MaxEntries_,
-          TotalStorageBytes_, NeedBytes, static_cast<unsigned long long>(Key.EntryPC),
-          reinterpret_cast<const void*>(EntryData__), reinterpret_cast<const void*>(EntryList__),
-          static_cast<const void*>(H), H ? static_cast<unsigned>(H->Header.Op) : 0U,
-          H ? static_cast<unsigned>(H->PostRA) : 0U, H ? H->BlockCount : 0U,
-          static_cast<unsigned long long>(H ? H->OriginalRIP : 0ULL),
-          StorePage1Off, StorePage1Len, StorePage2Off, StorePage2Len,
-          static_cast<const void*>(Slots_.data()),
-          static_cast<const void*>(PcIndex_.data()),
-          static_cast<const void*>(ContentIndex_.data()),
-          static_cast<const void*>(Prefix4Index_.data()),
-          (Tgt < Slots_.size()) ? static_cast<const void*>(Slots_[Tgt].Data.Snapshot.CompactStorage.get()) : nullptr,
-          (Tgt < Slots_.size()) ? Slots_[Tgt].Data.Snapshot.CompactCapacity : 0U);
-      std::fflush(stderr);
-    }
-  };
-  ChkIR__("entry", 0xFFFFFFFFU, false, false);
-
   uint32_t Target = kInvalidSlotIdx;
   bool ReplacingExisting = false;
   uint64_t OldEntryPC = Key.EntryPC;
@@ -2529,7 +2463,8 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
   size_t OldTargetBytes = 0U;
   if (Target == kInvalidSlotIdx) {
     if (ActiveCount_ >= MaxEntries_ ||
-        (ActiveCount_ > 0U && NeedBytes > MaxTotalBytes_ - TotalStorageBytes_)) {
+        (ActiveCount_ > 0U &&
+         (TotalStorageBytes_ >= MaxTotalBytes_ || NeedBytes > MaxTotalBytes_ - TotalStorageBytes_))) {
       Target = SelectEvictionVictim();
       const bool ByteEvict = (ActiveCount_ < MaxEntries_);
       OldEntryPC = Slots_[Target].Data.Key.EntryPC;
@@ -2539,6 +2474,17 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
       Slots_[Target].Data.Snapshot.CompactUsedBytes = 0U;
       Slots_[Target].ReuseToken = 0U;
       IndexErase(Target, OldEntryPC);
+      // Clear erased slot's rebind metadata so ReplacingExisting==false never
+      // re-inserts stale ContentHash/Prefix4Hash/PCRebindable flags (Z3 W502).
+      Slots_[Target].PCRebindable = false;
+      Slots_[Target].PCRebindablePIE = false;
+      Slots_[Target].ContentHash = 0ULL;
+      Slots_[Target].Prefix4Hash = 0ULL;
+      Slots_[Target].RawPrefixHash = 0ULL;
+      Slots_[Target].Prefix4Bytes = 0U;
+      Slots_[Target].EntryByteLen = 0U;
+      Slots_[Target].PrefixTier = 0U;
+      Slots_[Target].FirstByte = 0U;
       ++CacheStats_.Evictions;
       ++EvictsSinceBloomRefresh_;
       if (ByteEvict) {
@@ -2546,7 +2492,8 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
       }
       Evicted = true;
       MoveToFront(Target);
-      while (ActiveCount_ > 1U && NeedBytes > MaxTotalBytes_ - TotalStorageBytes_) {
+      while (ActiveCount_ > 1U &&
+             (TotalStorageBytes_ >= MaxTotalBytes_ || NeedBytes > MaxTotalBytes_ - TotalStorageBytes_)) {
         const uint32_t ExtraIdx = SelectEvictionVictim(Target);
         if (ExtraIdx == kInvalidSlotIdx || ExtraIdx == Target) {
           break;
@@ -2582,7 +2529,8 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
     Slots_[Target].Data.Snapshot.CompactUsedBytes = 0U;
     Slots_[Target].ReuseToken = 0U;
     MoveToFront(Target);
-    while (ActiveCount_ > 1U && NeedBytes > MaxTotalBytes_ - TotalStorageBytes_) {
+    while (ActiveCount_ > 1U &&
+           (TotalStorageBytes_ >= MaxTotalBytes_ || NeedBytes > MaxTotalBytes_ - TotalStorageBytes_)) {
       const uint32_t ExtraIdx = SelectEvictionVictim(Target);
       if (ExtraIdx == kInvalidSlotIdx || ExtraIdx == Target) {
         break;
@@ -2596,7 +2544,6 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
     }
   }
 
-  ChkIR__("after_evict", Target, ReplacingExisting, Evicted);
   auto& Dst = Slots_[Target].Data;
   Slots_[Target].InMemLZBytes = 0U;
   EvictHotForSlot(Target);
@@ -2670,7 +2617,6 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
     return false;
   }
   TotalStorageBytes_ += Dst.Snapshot.CompactUsedBytes;
-  ChkIR__("after_capture", Target, ReplacingExisting, Evicted);
   Slots_[Target].Page1SpanSliced = Page1SpanSliced;
   Slots_[Target].Page2SpanSliced = Page2SpanSliced;
   Slots_[Target].Page1SpanOffset = static_cast<uint32_t>(StorePage1Off);
@@ -2755,7 +2701,6 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
       IsCallSiteFullyInVerifiedSpan(Dst.Key, Dst.Snapshot,
                                     Slots_[Target].Page1SpanOffset,
                                     Slots_[Target].Page2SpanOffset);
-  ChkIR__("before_mask", Target, ReplacingExisting, Evicted);
   if (EnableDiffPCIndex_ && !Key.Compat32 && !Dst.Snapshot.HasTrailingPartialInsn &&
       (Dst.Snapshot.CallSiteInsns == 0U || InSpanInlinedOk)) {
     // Use live IRView directly (skips RestoreIRListView() on cold Store!).
@@ -2842,7 +2787,6 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
       }
     }
   }
-  ChkIR__("after_insert", Target, ReplacingExisting, Evicted);
   if (Evicted) {
     SetPcBloomBit(Key.EntryPC);
     SetPageBloomForKey(Dst.Key);
@@ -2859,7 +2803,6 @@ bool ColdProbeFallbackReuseSession::RecordExactFrontendViewImpl(
     SetPcBloomBit(Key.EntryPC);
     SetPageBloomForKey(Dst.Key);
   }
-  ChkIR__("after_bloom", Target, ReplacingExisting, Evicted);
   ++SessionStats_.ProducerStores;
   if (IsExactStore) {
     ++SessionStats_.ExactRepeatableStores;
@@ -8073,6 +8016,15 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
         ReleaseImportSlab(Slots_[Target].SlabIdx);
         Slots_[Target].Data.Snapshot.SlabBase = nullptr;
         IndexErase(Target, OldEntryPC);
+        Slots_[Target].PCRebindable = false;
+        Slots_[Target].PCRebindablePIE = false;
+        Slots_[Target].ContentHash = 0ULL;
+        Slots_[Target].Prefix4Hash = 0ULL;
+        Slots_[Target].RawPrefixHash = 0ULL;
+        Slots_[Target].Prefix4Bytes = 0U;
+        Slots_[Target].EntryByteLen = 0U;
+        Slots_[Target].PrefixTier = 0U;
+        Slots_[Target].FirstByte = 0U;
         ++CacheStats_.Evictions; ++EvictsSinceBloomRefresh_;
         if (ByteEvict) { ++CacheStats_.ByteBudgetEvictions; }
         Evicted = true;
@@ -8707,7 +8659,8 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
     size_t OldTargetBytes = 0U;
     if (Target == kInvalidSlotIdx) {
       if (ActiveCount_ >= MaxEntries_ ||
-          (ActiveCount_ > 0U && PE.NeedBytes > MaxTotalBytes_ - TotalStorageBytes_)) {
+          (ActiveCount_ > 0U &&
+           (TotalStorageBytes_ >= MaxTotalBytes_ || PE.NeedBytes > MaxTotalBytes_ - TotalStorageBytes_))) {
         Target = SelectEvictionVictim();
         const bool ByteEvict = (ActiveCount_ < MaxEntries_);
         OldEntryPC = Slots_[Target].Data.Key.EntryPC;
@@ -8717,6 +8670,15 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
         Slots_[Target].Data.Snapshot.CompactUsedBytes = 0U;
         Slots_[Target].ReuseToken = 0U;
         IndexErase(Target, OldEntryPC);
+        Slots_[Target].PCRebindable = false;
+        Slots_[Target].PCRebindablePIE = false;
+        Slots_[Target].ContentHash = 0ULL;
+        Slots_[Target].Prefix4Hash = 0ULL;
+        Slots_[Target].RawPrefixHash = 0ULL;
+        Slots_[Target].Prefix4Bytes = 0U;
+        Slots_[Target].EntryByteLen = 0U;
+        Slots_[Target].PrefixTier = 0U;
+        Slots_[Target].FirstByte = 0U;
         ++CacheStats_.Evictions;
         ++EvictsSinceBloomRefresh_;
         if (ByteEvict) {
@@ -8724,7 +8686,8 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
         }
         Evicted = true;
         MoveToFront(Target);
-        while (ActiveCount_ > 1U && PE.NeedBytes > MaxTotalBytes_ - TotalStorageBytes_) {
+        while (ActiveCount_ > 1U &&
+               (TotalStorageBytes_ >= MaxTotalBytes_ || PE.NeedBytes > MaxTotalBytes_ - TotalStorageBytes_)) {
           const uint32_t ExtraIdx = SelectEvictionVictim(Target);
           if (ExtraIdx == kInvalidSlotIdx || ExtraIdx == Target) {
             break;
@@ -8759,7 +8722,8 @@ bool ColdProbeFallbackReuseSession::ImportBatch(const uint8_t* Data,
       Slots_[Target].Data.Snapshot.CompactUsedBytes = 0U;
       Slots_[Target].ReuseToken = 0U;
       MoveToFront(Target);
-      while (ActiveCount_ > 1U && PE.NeedBytes > MaxTotalBytes_ - TotalStorageBytes_) {
+      while (ActiveCount_ > 1U &&
+             (TotalStorageBytes_ >= MaxTotalBytes_ || PE.NeedBytes > MaxTotalBytes_ - TotalStorageBytes_)) {
         const uint32_t ExtraIdx = SelectEvictionVictim(Target);
         if (ExtraIdx == kInvalidSlotIdx || ExtraIdx == Target) {
           break;

@@ -111,6 +111,7 @@ namespace Wafex::GuestIR {
 struct SnapshotReuseState {
   bool Enabled {false};
   bool ActiveForRequest {false};
+  bool Read {true};
   bool Write {false};
   bool Verify {false};
   bool AllowSyscall {false};
@@ -161,7 +162,8 @@ void snapshot_reuse_configure(uint64_t Epoch, uint32_t Cap) {
       Wafex::GuestIR::ColdProbeFallbackReuseSession::ExportWireMode::RawFast);
 }
 
-void snapshot_reuse_set_flags(bool Write, bool Verify, bool AllowSyscall) {
+void snapshot_reuse_set_flags(bool Write, bool Verify, bool AllowSyscall, bool Read = true) {
+  g_snap_reuse.Read = Read;
   g_snap_reuse.Write = Write;
   g_snap_reuse.Verify = Verify;
   g_snap_reuse.AllowSyscall = AllowSyscall;
@@ -1173,13 +1175,23 @@ struct GuestIRCompiler::Impl {
       } else if (g_snap_reuse.ActiveForRequest) {
         ++g_snap_reuse.Skipped;
       }
-      if (SnapReuseEligible) {
+      if (SnapReuseEligible && g_snap_reuse.Read) {
         ++g_snap_reuse.Lookups;
         ColdFrontendSnapshotMeta SnapMeta {};
         ReuseRejectReason SnapReason = ReuseRejectReason::CacheMiss;
         const FrontendPCRebindPolicy SnapPol {true, true, g_snap_reuse.AllowSyscall};
         if (g_snap_reuse.Session->TryReuseByContentBlindDifferentPCView(
                 SnapReuseKQ, g_snap_reuse.Scratch, SnapMeta, SnapReason, &SnapPol)) {
+          // Restore DirectCallSite metadata and defer to caller's branch-page
+          // request if an unstaged cross-page target is needed (matches Desktop 518c0e6c).
+          if (CallSite && SnapMeta.CallSiteInsns != 0U) {
+            *CallSite = {SnapMeta.CallSiteInsns, SnapMeta.CallSiteBytes, SnapMeta.CallSiteTarget};
+            if (!g_snap_reuse.Verify && snapshot_branch_page_allowed() &&
+                snapshot_try_request_branch_page(CallSite->Target)) {
+              ++g_snap_reuse.Status5Aborts;
+              return false;
+            }
+          }
           ++g_snap_reuse.Hits;
           if (SnapHasP2) {
             ++g_snap_reuse.P2Hits;
@@ -1223,27 +1235,6 @@ struct GuestIRCompiler::Impl {
           auto HitImports = Imports;
           if (memory_snapshot() && Thread && Thread->CurrentFrame) {
             HitImports.NamedVectorConstants = Thread->CurrentFrame->Pointers.NamedVectorConstants;
-          }
-          if (!ReusedView.PostRA()) {
-            const auto* H = ReusedView.GetHeader();
-            std::fprintf(
-                stderr,
-                "wafex-postra-diag: HIT pc=0x%llx p2=%u hits=%llu evict=%llu was_post_ra=%u ds=%zu ls=%zu dcap=%zu lcap=%zu csz=%zu doff=%zu loff=%zu hdr=%p hdr_op=%u hdr_postra=%u blk=%u orig_rip=0x%llx dec=%u cs_insns=%u\n",
-                static_cast<unsigned long long>(Region.EntryPC), SnapHasP2 ? 1U : 0U,
-                static_cast<unsigned long long>(g_snap_reuse.Hits),
-                static_cast<unsigned long long>(g_snap_reuse.Session->CacheStats().Evictions),
-                g_snap_reuse.Scratch.WasPostRA ? 1U : 0U,
-                g_snap_reuse.Scratch.DataSize, g_snap_reuse.Scratch.ListSize,
-                g_snap_reuse.Scratch.DataCapacity, g_snap_reuse.Scratch.ListCapacity,
-                g_snap_reuse.Scratch.CompactUsedBytes,
-                g_snap_reuse.Scratch.DataOffset, g_snap_reuse.Scratch.ListOffset,
-                static_cast<const void*>(H),
-                H ? static_cast<unsigned>(H->Header.Op) : 0U,
-                H ? static_cast<unsigned>(H->PostRA) : 0U,
-                H ? H->BlockCount : 0U,
-                static_cast<unsigned long long>(H ? H->OriginalRIP : 0ULL),
-                SnapMeta.DecodedInstructions, SnapMeta.CallSiteInsns);
-            std::fflush(stderr);
           }
           OutCompilation = FEXCore::CPU::CompileWasm64IR(
               ReusedView, Region.EntryPC, false, std::nullopt, HitImports, FEXCore::IR::OpSize::i64Bit);
@@ -1452,30 +1443,6 @@ struct GuestIRCompiler::Impl {
                            Arch == FEXCore::GuestArch::X86_64);
       }
 #if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
-      auto LogPostRAStage = [&](const char* Stage) {
-        const auto* H = Generated.IRView ? Generated.IRView->GetHeader() : nullptr;
-        if (!H || !H->PostRA) {
-          std::fprintf(
-              stderr,
-              "wafex-postra-stage: %s pc=0x%llx p2=%u hits=%llu evict=%llu data=%p ds=%zu list=%p ls=%zu hdr=%p op=%u postra=%u blk=%u rip=0x%llx\n",
-              Stage, static_cast<unsigned long long>(Region.EntryPC), SnapHasP2 ? 1U : 0U,
-              static_cast<unsigned long long>(g_snap_reuse.Hits),
-              static_cast<unsigned long long>(g_snap_reuse.Session ? g_snap_reuse.Session->CacheStats().Evictions : 0ULL),
-              Generated.IRView ? reinterpret_cast<const void*>(Generated.IRView->GetData()) : nullptr,
-              Generated.IRView ? Generated.IRView->GetDataSize() : 0U,
-              Generated.IRView ? reinterpret_cast<const void*>(Generated.IRView->GetListData()) : nullptr,
-              Generated.IRView ? Generated.IRView->GetListSize() : 0U,
-              static_cast<const void*>(H),
-              H ? static_cast<unsigned>(H->Header.Op) : 0U,
-              H ? static_cast<unsigned>(H->PostRA) : 0U,
-              H ? H->BlockCount : 0U,
-              static_cast<unsigned long long>(H ? H->OriginalRIP : 0ULL));
-          std::fflush(stderr);
-        }
-      };
-      LogPostRAStage("after_telemetry");
-#endif
-#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
       // Record ONLY after FindDirectCall has verified no unstaged cross-page
       // branch target triggers status 5 (need_branch_page) — Z3 W500 soundness fix.
 #endif
@@ -1545,13 +1512,11 @@ struct GuestIRCompiler::Impl {
       }
 #endif
 #if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
-      LogPostRAStage("before_reuse_record");
       if (SnapReuseEligible && !SnapReuseVerifyPending) {
         ++g_snap_reuse.Decodes;
         if (g_snap_reuse.Write && Thread->FrontendDecoder) {
           const FrontendPCRebindPolicy DPol {true, true, g_snap_reuse.AllowSyscall};
           const auto DRep = AnalyzeFrontendPCRebindabilityWithPolicy(*Generated.IRView, Region.EntryPC, DPol);
-          LogPostRAStage("after_analyze");
           const uint32_t RCode = static_cast<uint32_t>(DRep.RejectReason);
           if (RCode < 32U) ++g_snap_reuse.DiagRejCounts[RCode];
           if (!DRep.Rebindable) {
@@ -1578,8 +1543,12 @@ struct GuestIRCompiler::Impl {
               MS.SnapshotMarkerFlags =
                   (isolated_rmw() ? kSnapshotMarkerIsolatedRmw : kSnapshotMarkerNone) |
                   (isolated_split_store() ? kSnapshotMarkerIsolatedSplitStore : kSnapshotMarkerNone);
+              if (CallSite && CallSite->Instructions != 0U) {
+                MS.CallSiteInsns = CallSite->Instructions;
+                MS.CallSiteBytes = CallSite->Bytes;
+                MS.CallSiteTarget = CallSite->Target;
+              }
               Stored = g_snap_reuse.Session->RecordExactFrontendView(SnapReuseKQ, *Generated.IRView, MS);
-              LogPostRAStage("after_record");
             }
             if (Stored) {
               ++g_snap_reuse.Recorded;
@@ -1589,25 +1558,6 @@ struct GuestIRCompiler::Impl {
             }
           }
         }
-      }
-#endif
-#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
-      if (!Generated.IRView || !Generated.IRView->PostRA()) {
-        const auto* H = Generated.IRView ? Generated.IRView->GetHeader() : nullptr;
-        std::fprintf(
-            stderr,
-            "wafex-postra-diag: MISS pc=0x%llx p2=%u hits=%llu evict=%llu verify_pend=%u has_view=%u hdr=%p hdr_op=%u hdr_postra=%u blk=%u orig_rip=0x%llx\n",
-            static_cast<unsigned long long>(Region.EntryPC), SnapHasP2 ? 1U : 0U,
-            static_cast<unsigned long long>(g_snap_reuse.Hits),
-            static_cast<unsigned long long>(g_snap_reuse.Session ? g_snap_reuse.Session->CacheStats().Evictions : 0ULL),
-            SnapReuseVerifyPending ? 1U : 0U,
-            Generated.IRView ? 1U : 0U,
-            static_cast<const void*>(H),
-            H ? static_cast<unsigned>(H->Header.Op) : 0U,
-            H ? static_cast<unsigned>(H->PostRA) : 0U,
-            H ? H->BlockCount : 0U,
-            static_cast<unsigned long long>(H ? H->OriginalRIP : 0ULL));
-        std::fflush(stderr);
       }
 #endif
       OutCompilation = FEXCore::CPU::CompileWasm64IR(

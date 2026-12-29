@@ -34,6 +34,19 @@ function makeCompiler(mod) {
   const u8 = (p, n) => new Uint8Array(memory.buffer, Number(p), Number(n));
   const put64 = (p, v) => dv().setBigUint64(Number(p), BigInt(v), true);
   let thread = 0n;
+  let e = null;
+  let reservedMaps = 0, reservedBytes = 0;
+  function reserveCompilerMap(length) {
+    const begin = memory.buffer.byteLength;
+    const end = begin + Math.ceil(length / 65536) * 65536;
+    assert(Number.isSafeInteger(end));
+    assert.equal(typeof e?.__wasm_brk_update, 'function', 'missing SDK __wasm_brk_update export');
+    assert.equal(e.__wasm_brk_update(BigInt(end)), BigInt(end), 'cannot reserve compiler mapping');
+    assert(memory.buffer.byteLength >= end);
+    ++reservedMaps;
+    reservedBytes += end - begin;
+    return BigInt(begin);
+  }
   let curPc = 0n, curBytes = null, curFlags = 0, curResult = null, markerCount = 0;
 
   function syscall(number, ...args) {
@@ -68,7 +81,7 @@ function makeCompiler(mod) {
       case 244: thread = args[0]; return 0n;
       case 278: randomFillSync(u8(a, b)); return BigInt(b);
       case 172: case 96: case 178: return 1n;
-      case 222: return memory.grow(BigInt(Math.ceil(b / 65536))) * 65536n;
+      case 222: return reserveCompilerMap(b);
       case 215: return 0n;
       case 64: process.stderr.write(Buffer.from(u8(b, c))); return BigInt(c);
       case 48: case 123: case 167: case 226: case 233: return -38n;
@@ -96,7 +109,7 @@ function makeCompiler(mod) {
   for (const { module: ns, name, kind } of WebAssembly.Module.imports(mod)) {
     if (kind === 'function') (imports[ns] ??= {})[name] ??= () => { throw new Error(`unexpected import ${ns}.${name}`); };
   }
-  const e = new WebAssembly.Instance(mod, imports).exports;
+  e = new WebAssembly.Instance(mod, imports).exports;
   const args = dv().getBigUint64(Number(e.__wasm_process_args.value), true);
   syscall(245, args, 262144n);
   e.__init_libc(dv().getBigUint64(Number(args) + 24, true), dv().getBigUint64(Number(args) + 32, true));
@@ -143,7 +156,7 @@ function makeCompiler(mod) {
     return o;
   }
 
-  return { ctrl, compileSlice, getStats };
+  return { ctrl, compileSlice, getStats, heapStats: () => ({ reservedMaps, reservedBytes }) };
 }
 
 function parseExecSegments(elfPath) {
@@ -231,11 +244,12 @@ const synthFuncs = chromeHexes.map((hex, idx) => {
 
 console.log(`[Z3-W502-DIAG] corpus_funcs=${allFuncs.length} synth=${synthFuncs.length} elfs=${elfSet.size}`);
 
-function runPass(label, { useReuse, baseFlags, verify, cap, maxPerPass }) {
+function runPass(label, { useReuse, baseFlags, verify, read = true, write = true, cap, maxPerPass, refMarkers = null }) {
   const c = makeCompiler(reuseMod);
   if (useReuse) {
     c.ctrl(0, 1n, cap);
-    c.ctrl(2, 0n, verify ? 1 : 0);
+    const modeBits = (verify ? 1 : 0) | (write ? 0 : 2) | (read ? 0 : 4);
+    c.ctrl(2, 0n, modeBits);
     c.ctrl(10, 0n, 1);
   }
   const biases = new Map();
@@ -244,7 +258,9 @@ function runPass(label, { useReuse, baseFlags, verify, cap, maxPerPass }) {
   for (const sf of synthFuncs) { biases.set(sf.label, nextBias); nextBias += 0x01000000n; }
   const reqFlags = useReuse ? (baseFlags | REUSE_FLAG) : baseFlags;
   const work = [...synthFuncs, ...allFuncs.slice(0, maxPerPass)];
-  let traps = 0, markerMismatches = 0, compiled = 0, firstTrap = null, firstMarker = null;
+  let traps = 0, markerMismatches = 0, dupMarkerLeaks = 0, verifyVsRefDiffs = 0, compiled = 0, firstTrap = null, firstMarker = null;
+  const markerMap = refMarkers ? null : new Map();
+  const t0 = performance.now();
   for (let pass = 0; pass < 2; ++pass) {
     const passShift = BigInt(pass) * 0x10000000n;
     for (let i = 0; i < work.length; ++i) {
@@ -263,8 +279,14 @@ function runPass(label, { useReuse, baseFlags, verify, cap, maxPerPass }) {
         }));
         if (r.status === 0 && r.result) {
           ++compiled;
+          const key = `${pass}:${i}`;
+          if (markerMap) markerMap.set(key, r.markers);
+          if (refMarkers && refMarkers.has(key) && r.markers !== refMarkers.get(key)) {
+            ++verifyVsRefDiffs;
+          }
           if (r.markers !== r.result.decoded) {
             ++markerMismatches;
+            if (verify && r.markers === r.result.decoded * 2) ++dupMarkerLeaks;
             if (!firstMarker) {
               firstMarker = { pass, i, pc: `0x${pc.toString(16)}`, size: f.slice.length, p2: r.p2Staged, markers: r.markers, decoded: r.result.decoded };
             }
@@ -272,7 +294,7 @@ function runPass(label, { useReuse, baseFlags, verify, cap, maxPerPass }) {
         }
       } catch (err) {
         ++traps;
-        console.log(`[Z3-W502-TRAP] label=${label} pass=${pass} i=${i} pc=0x${pc.toString(16)} size=${f.slice.length} elf=${f.label} vaddr=0x${f.vaddr.toString(16)} hex=${Buffer.from(f.slice.subarray(0, 32)).toString('hex')} top=${String(err?.stack || err).split('\n').slice(0, 3).join(' | ')}`);
+        console.log(`[Z3-W502-TRAP] label=${label} pass=${pass} i=${i} pc=0x${pc.toString(16)} size=${f.slice.length} elf=${f.label} vaddr=0x${f.vaddr.toString(16)} hex=${Buffer.from(f.slice.subarray(0, 32)).toString('hex')}`);
         if (!firstTrap) {
           firstTrap = { pass, i, pc: `0x${pc.toString(16)}`, size: f.slice.length, msg: String(err), stack: err?.stack };
         }
@@ -281,21 +303,33 @@ function runPass(label, { useReuse, baseFlags, verify, cap, maxPerPass }) {
     }
     if (traps >= 3) break;
   }
+  const wallMs = Number((performance.now() - t0).toFixed(2));
   const st = c.getStats();
-  console.log(`[Z3-W502-DIAG] label=${label} compiled=${compiled} traps=${traps} marker_mismatches=${markerMismatches} stats=${JSON.stringify(st)}`);
+  const hs = c.heapStats();
+  console.log(`[Z3-W502-DIAG] label=${label} wall_ms=${wallMs} compiled=${compiled} traps=${traps} marker_mismatches=${markerMismatches} dup_marker_leaks=${dupMarkerLeaks} verify_vs_ref_diffs=${verifyVsRefDiffs} maps=${hs.reservedMaps} map_bytes=${hs.reservedBytes} stats=${JSON.stringify(st)}`);
   if (firstTrap) console.log(`[Z3-W502-FIRST-TRAP] ${JSON.stringify(firstTrap)}`);
   if (firstMarker) console.log(`[Z3-W502-FIRST-MARKER] ${JSON.stringify(firstMarker)}`);
-  return { traps, markerMismatches, st };
+  return { wallMs, traps, markerMismatches, dupMarkerLeaks, verifyVsRefDiffs, markerMap, st };
 }
 
 const offChurn32 = runPass('off_churn_mem32', { useReuse: false, baseFlags: BASE_FLAGS_MEM32, verify: false, cap: 4096, maxPerPass: allFuncs.length });
-const onNoEvict32 = runPass('on_churn_mem32_cap16384', { useReuse: true, baseFlags: BASE_FLAGS_MEM32, verify: false, cap: 16384, maxPerPass: allFuncs.length });
+const recOnly32 = runPass('on_record_only_mem32_cap16384', { useReuse: true, baseFlags: BASE_FLAGS_MEM32, verify: false, read: false, write: true, cap: 16384, maxPerPass: allFuncs.length });
 const onChurn32 = runPass('on_churn_mem32_cap4096', { useReuse: true, baseFlags: BASE_FLAGS_MEM32, verify: false, cap: 4096, maxPerPass: allFuncs.length });
-const ver32 = runPass('verify_markers_mem32', { useReuse: true, baseFlags: BASE_FLAGS_MEM32, verify: true, cap: 4096, maxPerPass: 600 });
+const ver32 = runPass('verify_markers_mem32', { useReuse: true, baseFlags: BASE_FLAGS_MEM32, verify: true, cap: 4096, maxPerPass: 600, refMarkers: offChurn32.markerMap });
 const ver64 = runPass('verify_markers_mem64', { useReuse: true, baseFlags: BASE_FLAGS_MEM64, verify: true, cap: 4096, maxPerPass: 600 });
 
-console.log(`[Z3-W502-SUMMARY] off_traps=${offChurn32.traps} on_traps=${onChurn32.traps} ver32_traps=${ver32.traps} ver64_traps=${ver64.traps}`);
+console.log(`[Z3-W502-SUMMARY] off_traps=${offChurn32.traps} rec_only_traps=${recOnly32.traps} on_traps=${onChurn32.traps} ver32_traps=${ver32.traps} ver64_traps=${ver64.traps} off_ms=${offChurn32.wallMs} rec_only_ms=${recOnly32.wallMs} on_ms=${onChurn32.wallMs}`);
+assert.equal(offChurn32.traps, 0, `off_churn_mem32 trapped ${offChurn32.traps} times!`);
+assert.equal(recOnly32.traps, 0, `on_record_only_mem32_cap16384 trapped ${recOnly32.traps} times!`);
+assert.equal(recOnly32.st.lookups, 0, 'record-only must perform 0 lookups');
+assert.equal(recOnly32.st.hits, 0, 'record-only must have 0 hits');
 assert.equal(onChurn32.traps, 0, `on_churn_mem32_cap4096 trapped ${onChurn32.traps} times!`);
+assert.equal(onChurn32.st.inv_ok, 1, 'on_churn_mem32_cap4096 internal invariants failed');
+assert.equal(ver32.traps, 0, 'verify_markers_mem32 trapped');
 assert.equal(ver32.st.verify_mismatch, 0, 'verify_markers_mem32 byte mismatch');
+assert.equal(ver32.dupMarkerLeaks, 0, 'verify_markers_mem32 duplicate marker leak (128 vs 64)');
+assert.equal(ver32.verifyVsRefDiffs, 0, 'verify_markers_mem32 markers differ from OFF reference');
+assert.equal(ver64.traps, 0, 'verify_markers_mem64 trapped');
 assert.equal(ver64.st.verify_mismatch, 0, 'verify_markers_mem64 byte mismatch');
-console.log(`[PASS] Z3 W502 EvictionChurnAndVerifyMarkers: mem32_churn_hits=${onChurn32.st.hits} mem32_churn_evictions=${onChurn32.st.evictions} ver32_exact=${ver32.st.verify_exact}/${ver32.st.hits} ver32_p2_hits=${ver32.st.p2_hits} ver64_exact=${ver64.st.verify_exact}/${ver64.st.hits} ver64_p2_hits=${ver64.st.p2_hits} traps=0`);
+assert.equal(ver64.dupMarkerLeaks, 0, 'verify_markers_mem64 duplicate marker leak (128 vs 64)');
+console.log(`[PASS] Z3 W502 EvictionChurnAndVerifyMarkers: off_ms=${offChurn32.wallMs} rec_only_ms=${recOnly32.wallMs} on_ms=${onChurn32.wallMs} rec_only_recorded=${recOnly32.st.recorded} mem32_churn_hits=${onChurn32.st.hits} mem32_churn_evictions=${onChurn32.st.evictions} ver32_exact=${ver32.st.verify_exact}/${ver32.st.hits} ver32_p2_hits=${ver32.st.p2_hits} ver32_vs_off_diffs=${ver32.verifyVsRefDiffs} ver64_exact=${ver64.st.verify_exact}/${ver64.st.hits} ver64_p2_hits=${ver64.st.p2_hits} dup_marker_leaks=0 traps=0`);

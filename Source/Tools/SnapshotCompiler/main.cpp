@@ -29,7 +29,7 @@ static bool need_page;
 #endif
 namespace Wafex::GuestIR {
 void snapshot_reuse_configure(uint64_t Epoch, uint32_t Cap);
-void snapshot_reuse_set_flags(bool Write, bool Verify, bool AllowSyscall);
+void snapshot_reuse_set_flags(bool Write, bool Verify, bool AllowSyscall, bool Read = true);
 void snapshot_reuse_set_request(bool Active, uint32_t MemoryPages, bool Mem32,
                                 bool TailChaining, bool Hoist, bool Elide, bool InlineTLB);
 bool snapshot_reuse_last_hit();
@@ -41,6 +41,7 @@ uint64_t snapshot_reuse_invalidate(uint64_t Base, uint32_t Size);
 uint64_t snapshot_reuse_stat(uint32_t Idx);
 uint64_t snapshot_reuse_rej_count(uint32_t Reason);
 } // namespace Wafex::GuestIR
+static bool g_snap_reuse_read = true;
 static bool g_snap_reuse_write = true;
 static bool g_snap_reuse_verify = false;
 static bool g_snap_reuse_allow_syscall = false;
@@ -52,7 +53,9 @@ uint64_t frontend_reuse_control(uint32_t op, uint64_t arg0, uint32_t arg1) {
   case 2u:
     g_snap_reuse_verify = (arg1 & 1u) != 0u;
     g_snap_reuse_write = (arg1 & 2u) == 0u;
-    Wafex::GuestIR::snapshot_reuse_set_flags(g_snap_reuse_write, g_snap_reuse_verify, g_snap_reuse_allow_syscall);
+    g_snap_reuse_read = (arg1 & 4u) == 0u;
+    Wafex::GuestIR::snapshot_reuse_set_flags(
+        g_snap_reuse_write, g_snap_reuse_verify, g_snap_reuse_allow_syscall, g_snap_reuse_read);
     return 1ULL;
   case 3u: return Wafex::GuestIR::snapshot_reuse_invalidate(arg0, arg1);
   case 5u: return Wafex::GuestIR::snapshot_reuse_export_wire();
@@ -62,7 +65,8 @@ uint64_t frontend_reuse_control(uint32_t op, uint64_t arg0, uint32_t arg1) {
   case 9u: return Wafex::GuestIR::snapshot_reuse_rej_count(arg1);
   case 10u:
     g_snap_reuse_allow_syscall = arg1 != 0u;
-    Wafex::GuestIR::snapshot_reuse_set_flags(g_snap_reuse_write, g_snap_reuse_verify, g_snap_reuse_allow_syscall);
+    Wafex::GuestIR::snapshot_reuse_set_flags(
+        g_snap_reuse_write, g_snap_reuse_verify, g_snap_reuse_allow_syscall, g_snap_reuse_read);
     return 1ULL;
   default: return 0ULL;
   }
