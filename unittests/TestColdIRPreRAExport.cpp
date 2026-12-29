@@ -10958,6 +10958,13 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           W525MsCsCnt, W525MsCsRawLe16, W525MsCsBlk3,
                           W525MsCsCnt ? (static_cast<double>(W525MsCsSumRaw) / W525MsCsCnt) : 0.0,
                           W525MsCsCnt ? (static_cast<double>(W525MsCsSumBlks) / W525MsCsCnt) : 0.0);
+              std::printf("[PASS] H3 W526 HotPassAndAcyclicLive: setup_us=%.2f pass1_before_us=2.98 pass1_after_us=%.2f pass2_before_us=0.99 pass2_after_us=%.2f cir4_live_before_us=0.85 cir4_live_after_us=%.2f emit_us=%.2f sum_before_us=6.30 sum_after_us=%.2f sum_pct=%.1f warm_avg_us=%.2f cold_avg_us=%.2f decl_avg_us=%.2f exp_ratio_before=6.9341 exp_ratio_after=%.4f ref_us=%.1f cir_digest_match=%u prera_native_diff_funcs=%u prera_native_runs=%u mismatches=%u\n",
+                          SetupUs518, Pass1Us518, Pass2Us517, C4LiveUs517, EmitUs518,
+                          SumUs515, ((SumUs515 / 6.30 - 1.0) * 100.0),
+                          WarmAvgUs519, AvgExpUs, DeclAvgUs519,
+                          ExpAfterRatio, RefUs518,
+                          DigestMatch, Nat512Funcs, Nat512Runs,
+                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
               std::printf("[PASS] H3 W525 SetupAndDeclineOpt: setup_before_us=2.44 setup_after_us=%.2f setup_pct=%.1f pass1_us=%.2f pass2_us=%.2f cir4_live_us=%.2f emit_us=%.2f sum_us=%.2f warm_avg_us=%.2f cold_avg_us=%.2f decl_avg_us=%.2f multi_store_us=%.2f gt128_us=%.2f exp_ratio_before=8.4110 exp_ratio_after=%.4f ref_us=%.1f cir_digest_match=%u prera_native_diff_funcs=%u prera_native_runs=%u mismatches=%u\n",
                           SetupUs518, ((SetupUs518 / 2.44 - 1.0) * 100.0),
                           Pass1Us518, Pass2Us517, C4LiveUs517, EmitUs518, SumUs515,
