@@ -9,7 +9,7 @@ std::vector<uint8_t>* snapshot_cold_destination();
 bool snapshot_cold_probe_active();
 bool snapshot_cold_read_only();
 bool snapshot_use_entry_binding(bool Multiblock);
-bool snapshot_use_frame_entry_binding();
+bool snapshot_use_frame_entry_binding(bool Multiblock);
 void snapshot_certify_entry_binding();
 void snapshot_mark_cold_declined(const char* RejectReason, const char* RejectOpName);
 #endif
@@ -1471,7 +1471,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
                  memory_snapshot() && Impl_->PreRAProbe == nullptr && LiveSpecGPRs.empty() &&
                  EntryPC == BasePC && EntryPC != 0 && EntryPC < (1ULL << 47) &&
                  Code && CodeSize && CodeSize <= 4096ULL - (EntryPC & 4095ULL) &&
-                 snapshot_use_frame_entry_binding();
+                 snapshot_use_frame_entry_binding(EnableMultiblock);
 #endif
   const bool CacheActive = !EntryBinding && !FrameBinding && BlockCache.Enabled() && Code != nullptr && CodeSize > 0 && Impl_->PreRAProbe == nullptr;
   uint64_t CacheKeyHi = 0;
@@ -2213,9 +2213,13 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       snapshot_certify_entry_binding();
     }
   }
-  if (FrameBinding && !CallSite.Instructions &&
+  // CIR exports and Pre-RA short circuits return before Wasm emission. Require
+  // a completed PostRA JIT result before issuing the frame-binding trailer.
+  if (FrameBinding && Result.Telemetry.PostRA && Result.Telemetry.PostTotalOps > 0u &&
+      !Result.Telemetry.ShortCircuitedBeforeRA && !Result.WasmModuleBytes.empty() && !CallSite.Instructions &&
       Compilation.PcRelocDecline == FEXCore::CPU::WasmPcRelocDecline::None &&
-      Compilation.PrivateGlobalCount == 0u && Compilation.PcRelocs.empty() && Result.DecodedBytes && Result.DecodedBytes <= CodeSize) {
+      Compilation.PrivateGlobalCount == 0u && Compilation.PcRelocs.empty() &&
+      Result.DecodedBytes && Result.DecodedBytes <= CodeSize) {
     // Distinct from wafex.pc: no imported global. The trailing PC is
     // installation metadata, stripped only by a frame-aware host.
     auto& Bytes = Result.WasmModuleBytes;

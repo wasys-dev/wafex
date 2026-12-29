@@ -339,10 +339,12 @@ bool snapshot_use_entry_binding(bool Multiblock) {
   return !frame_entry_pc && portable_jit && admitted && !page2_staged && !branch_page_allowed &&
          !in_batch_compile && !report_operations;
 }
-bool snapshot_use_frame_entry_binding() {
-  // Never change the ABI of cold probes, two-page requests, batches or
-  // operation-reporting requests.
-  return frame_entry_pc && !cold_destination && !cold_probe_active && !cold_read_only &&
+bool snapshot_use_frame_entry_binding(bool Multiblock) {
+  // A cold trial can emit a JIT block after CIR rejection. Admit only its
+  // single-block fallback, with the separate cold-JIT opt-in. Probes, two-page
+  // requests, batches and operation-reporting requests keep their old ABI.
+  const bool admitted = !cold_destination || (portable_cold_jit && !Multiblock);
+  return frame_entry_pc && admitted && !cold_probe_active && !cold_read_only &&
          !page2_staged && !branch_page_allowed && !in_batch_compile && !report_operations;
 }
 void snapshot_certify_entry_binding() { portable_candidate = true; }
