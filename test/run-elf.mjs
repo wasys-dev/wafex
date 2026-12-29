@@ -526,7 +526,10 @@ try {
         for (let index = 0; index < 4; ++index) {
           expectedNZCV |= BigInt(expectedFlags[frame.rflag_nzcv_index + index] ?? 0) << BigInt(index * 8);
         }
-        expectedNZCV = expectedFaultCarry === 1 ? expectedNZCV | (1n << 29n) : expectedNZCV & ~(1n << 29n);
+        // CpuStateFrame stores NZCV bit 29 as inverted carry (!CF), while
+        // this option describes architectural CF. Keep the comparison in the
+        // frame's representation instead of setting the raw bit directly.
+        expectedNZCV = expectedFaultCarry === 1 ? expectedNZCV & ~(1n << 29n) : expectedNZCV | (1n << 29n);
         for (let index = 0; index < 4; ++index) {
           expectedFlags[frame.rflag_nzcv_index + index] = Number((expectedNZCV >> BigInt(index * 8)) & 0xffn);
         }
