@@ -903,20 +903,46 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
     };
     RegConstEntry RegConsts[32];
     size_t RegConstCount = 0U;
+    uint32_t ConstCount = 0U;
+    uint32_t EntryRelCount = 0U;
     bool HasAnyConst = false;
     bool HasAnyEntryRel = false;
+    const bool IsPostRA = IRView.PostRA();
+    // Swap-with-last keeps RegConsts holding ONLY live IsConst/IsEntryRel entries
+    // (0-2 typical instead of saturating 32 dead slots — Z3 W484).
+    (void)IsPostRA;
     auto SetRegState = [&](uint32_t Off, bool IsConst, bool IsEntryRel) noexcept {
-      if (IsConst) { HasAnyConst = true; }
-      if (IsEntryRel) { HasAnyEntryRel = true; }
+      if (!IsConst && !IsEntryRel) {
+        if (RegConstCount == 0U) { return; }
+        for (size_t I = 0U; I < RegConstCount; ++I) {
+          if (RegConsts[I].Offset == Off) {
+            if (RegConsts[I].IsConst) { HasAnyConst = (--ConstCount > 0U); }
+            if (RegConsts[I].IsEntryRel) { HasAnyEntryRel = (--EntryRelCount > 0U); }
+            RegConsts[I] = RegConsts[--RegConstCount];
+            return;
+          }
+        }
+        return;
+      }
       for (size_t I = 0U; I < RegConstCount; ++I) {
         if (RegConsts[I].Offset == Off) {
-          RegConsts[I].IsConst = IsConst;
-          RegConsts[I].IsEntryRel = IsEntryRel;
+          if (RegConsts[I].IsConst != IsConst) {
+            ConstCount += IsConst ? 1U : static_cast<uint32_t>(-1);
+            HasAnyConst = (ConstCount > 0U);
+            RegConsts[I].IsConst = IsConst;
+          }
+          if (RegConsts[I].IsEntryRel != IsEntryRel) {
+            EntryRelCount += IsEntryRel ? 1U : static_cast<uint32_t>(-1);
+            HasAnyEntryRel = (EntryRelCount > 0U);
+            RegConsts[I].IsEntryRel = IsEntryRel;
+          }
           return;
         }
       }
       if (RegConstCount < 32U) {
         RegConsts[RegConstCount++] = RegConstEntry{Off, IsConst, IsEntryRel};
+        if (IsConst) { ++ConstCount; HasAnyConst = true; }
+        if (IsEntryRel) { ++EntryRelCount; HasAnyEntryRel = true; }
       }
     };
     auto SetRegConst = [&](uint32_t Off, bool IsConst) noexcept {
@@ -2078,22 +2104,36 @@ uint32_t ColdProbeFallbackReuseSession::SelectEvictionVictim(uint32_t ExcludeIdx
   uint32_t Cand = (Tail_ == ExcludeIdx && Tail_ != kInvalidSlotIdx)
                       ? Slots_[Tail_].Prev
                       : Tail_;
-  for (uint32_t Step = 0U; Step < kMaxEvictScan && Cand != kInvalidSlotIdx; ++Step) {
+  if (!ScanResistantEviction_) {
+    return Cand;
+  }
+  const uint32_t MaxScan = static_cast<uint32_t>(
+      std::min<size_t>(ActiveCount_, kMaxScanResistantSteps));
+  uint32_t BestIdx = kInvalidSlotIdx;
+  uint8_t BestTok = 0xFFU;
+  for (uint32_t Step = 0U; Step < MaxScan && Cand != kInvalidSlotIdx; ++Step) {
     if (Cand == ExcludeIdx) {
       Cand = Slots_[Cand].Prev;
       continue;
     }
-    if (Slots_[Cand].ReuseToken > 0U) {
-      --Slots_[Cand].ReuseToken;
-      const uint32_t NextCand = Slots_[Cand].Prev;
-      MoveToFront(Cand);
-      ++CacheStats_.SecondChancePromotions;
-      Cand = (NextCand == ExcludeIdx && NextCand != kInvalidSlotIdx)
-                 ? Slots_[NextCand].Prev
-                 : NextCand;
-      continue;
+    const uint8_t Tok = Slots_[Cand].ReuseToken;
+    if (Tok == 0U) {
+      return Cand;
     }
-    return Cand;
+    if (Tok < BestTok) {
+      BestTok = Tok;
+      BestIdx = Cand;
+    }
+    --Slots_[Cand].ReuseToken;
+    const uint32_t NextCand = Slots_[Cand].Prev;
+    MoveToFront(Cand);
+    ++CacheStats_.SecondChancePromotions;
+    Cand = (NextCand == ExcludeIdx && NextCand != kInvalidSlotIdx)
+               ? Slots_[NextCand].Prev
+               : NextCand;
+  }
+  if (BestIdx != kInvalidSlotIdx) {
+    return BestIdx;
   }
   if (Cand != kInvalidSlotIdx && Cand != ExcludeIdx) {
     return Cand;
@@ -7209,6 +7249,7 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
     }
     uint8_t* AlignD = nullptr;
     uint8_t* AlignL = nullptr;
+    auto TP1C0 = std::chrono::steady_clock::now();
     if (UseSlab) {
       const size_t TotalGuest = static_cast<size_t>(EH.Page1SpanBytes) + static_cast<size_t>(EH.Page2SpanBytes);
       const size_t DataOff = AlignUp16(TotalGuest);
@@ -7258,6 +7299,9 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
         return false;
       }
     }
+    auto TP1C1 = std::chrono::steady_clock::now();
+    LastImportAudit_.Pass1CopyMs +=
+        std::chrono::duration_cast<std::chrono::nanoseconds>(TP1C1 - TP1C0).count() / 1e6;
     if (!ValidateBufferGeometry(reinterpret_cast<uintptr_t>(AlignD), EH.DataSize,
                                 reinterpret_cast<uintptr_t>(AlignL), EH.ListSize)) {
       return false;
@@ -7282,6 +7326,8 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolCore(
       Pass1Masks[I] = CapturedIRListSnapshot::ComputeRebindPolicyMaskFromView(
           View, EH.EntryPC, Kind == FrontendRegionKind::MultiBlockJIT, HasPage2);
     }
+    LastImportAudit_.Pass1AnalyzeMs +=
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TP1C1).count() / 1e6;
   }
   if (Off != EntHdrSize || (!InlineIR && IROff != IRSize)) {
     return false;

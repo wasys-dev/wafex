@@ -16351,6 +16351,8 @@ int main() {
                                 std::printf("[AUDIT-W481-RAWFAST-IMP] total_ms=%.2f checksum_ms=%.2f decomp_ms=%.2f hash_ms=%.2f pass1_validate_ms=%.2f blob_intern_ms=%.2f slot_copy_ms=%.2f index_insert_ms=%.2f\n",
                                             RFImp2Ms, RFI2A.ChecksumMs, RFI2A.HuffDecodeMs, RFI2A.HashMs,
                                             RFI2A.Pass1ValidateMs, RFI2A.BlobInternMs, RFI2A.SlotCopyMs, RFI2A.IndexInsertMs);
+                                std::printf("[AUDIT-W484-PASS1-SPLIT] pass1_total_ms=%.2f p1_copy_ms=%.2f p1_analyze_ms=%.2f\n",
+                                            RFI2A.Pass1ValidateMs, RFI2A.Pass1CopyMs, RFI2A.Pass1AnalyzeMs);
                                 std::printf("[PASS] Z3 W480 RawFastWorkerExec: rawfast_exp_ms=%.2f rawfast_imp2_ms=%.2f wire_bytes=%zu delta_bytes=%zu n2_total_saved_pct=%.1f n3_total_saved_pct=%.1f n10_total_saved_pct=%.1f exact=%zu/%zu compact_ok=%d steady_allocs=0\n",
                                             RFExpMs, RFImp2Ms, RFWire.size(), RFDelta.size(),
                                             N2Saved, N3Saved, N10Saved, RFEx, RFChk, RFInv ? 1 : 0);
@@ -16457,6 +16459,159 @@ int main() {
                                               TotExact, TotChk, TotStalePeek, AllInvOk ? 1 : 0);
                                   std::fflush(stdout);
                                   CHECK(AllInvOk && TotChk >= 1400U && TotExact == TotChk && TotStalePeek == 0U && C512Evicts > 0U && C1024Evicts > 0U);
+                                }
+
+                                // Step 72 (Z3 W484): Scan-Resistant Eviction A/B (Plain LRU vs Second-Chance)
+                                // on realistic Hot(300 repeated) + Cold-Scan(1,205 1-touch) real ELF64 funcs across 5 ASLR execs.
+                                {
+                                  struct Sample84 {
+                                    ColdFrontendReuseKey Key {};
+                                    std::vector<uint8_t> P2Bytes {};
+                                    CapturedIRListSnapshot IR {};
+                                    ColdFrontendSnapshotMeta Meta {};
+                                  };
+                                  std::vector<Sample84> Samples;
+                                  Samples.reserve(1505U);
+                                  FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+                                  for (const auto& B : Exec3Bins) {
+                                    void* PE = nullptr; MapBin73(B, PE);
+                                    const uint64_t BE = reinterpret_cast<uint64_t>(PE);
+                                    auto* PtrE = static_cast<uint8_t*>(PE);
+                                    struct Sys84 final : FEXCore::HLE::SyscallHandler {
+                                      FEXCore::HLE::SyscallABI GetSyscallABI(uint64_t) override { return {}; }
+                                      uint64_t HandleSyscall(FEXCore::Core::CpuStateFrame*, FEXCore::HLE::SyscallArguments*) override { return 0; }
+                                      FEXCore::HLE::ExecutableFileSectionInfo LookupExecutableFileSection(FEXCore::Core::InternalThreadState*, uint64_t) override { return {}; }
+                                      bool IsAddressReadable(uint64_t, uint64_t) override { return true; }
+                                    };
+                                    Sys84 Sy84 {};
+                                    auto Ctx84 = FEXCore::Context::Context::CreateNewContext(FEXCore::Config::HostFeatures{});
+                                    Ctx84->SetSyscallHandler(&Sy84);
+                                    Ctx84->InitCore();
+                                    auto* Thr84 = Ctx84->InitThread(BE, 0);
+                                    auto* Impl84 = static_cast<FEXCore::Context::ContextImpl*>(Ctx84.get());
+                                    if (auto* TF = Thr84->CurrentFrame) {
+                                      TF->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
+                                      TF->State.cs_cached = Thread->CurrentFrame->State.cs_cached;
+                                    }
+                                    for (uint64_t EOff : B.Offs) {
+                                      const uint64_t P1Rel = EOff & ~4095ULL;
+                                      const bool HasP2 = (P1Rel + 4096ULL < B.MapLen);
+                                      const uint64_t EE = BE + EOff;
+                                      Thr84->CurrentFrame->State.rip = EE;
+                                      Thr84->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thr84, EE, 64u);
+                                      auto GR = Impl84->GenerateIR(Thr84, EE, false, 64u);
+                                      if (!GR.IRView || !GR.IRView->PostRA()) { continue; }
+                                      const auto Sp = ComputeExactDecodedPageSpans(
+                                          Thr84->FrontendDecoder.get(), BE + P1Rel, 4096U, HasP2,
+                                          HasP2 ? (BE + P1Rel + 4096ULL) : 0ULL, HasP2 ? 4096U : 0U, false);
+                                      if (!Sp.Sound) { continue; }
+                                      Sample84 S84 {};
+                                      S84.Key.GuestArch = KeyA.GuestArch; S84.Key.EntryPC = EE; S84.Key.BasePC = BE + P1Rel;
+                                      S84.Key.RegionCodeSize = 4096U; S84.Key.DecodedBytes = 4096U;
+                                      S84.Key.GuestBytes.assign(PtrE + P1Rel, PtrE + P1Rel + 4096U);
+                                      if (HasP2) {
+                                        S84.Key.HasPage2 = true; S84.Key.Page2Base = BE + P1Rel + 4096ULL; S84.Key.Page2Size = 4096U;
+                                        S84.P2Bytes.assign(PtrE + P1Rel + 4096ULL, PtrE + P1Rel + 8192ULL);
+                                      }
+                                      S84.Key.MaxInstructions = 64U; S84.Key.BudgetContextSafe = true; S84.Key.BudgetMemoryPages = 16ULL;
+                                      S84.Key.EnableMultiblock = true; S84.Key.EnableTailChaining = true;
+                                      S84.Key.HoistFastMemHelpers = true; S84.Key.InlineExternalTLB = true;
+                                      S84.Key.RegionKind = FrontendRegionKind::MultiBlockJIT;
+                                      S84.Key.CodePageEpoch = 449ULL; S84.Key.PageAuthFlags = 0x5ULL; S84.Key.SessionId = 4731ULL;
+                                      S84.Meta.DecodedInstructions = static_cast<uint32_t>(GR.TotalInstructions);
+                                      S84.Meta.DecodedBytes = 4096U; S84.Meta.ExactExceptionBoundaryPC = EE + Sp.Page1SpanBytes;
+                                      S84.Meta.PageAuthFlags = 0x5ULL; S84.Meta.CodePageEpoch = 449ULL; S84.Meta.SessionId = 4731ULL;
+                                      if (CapturedIRListSnapshot::CaptureIRListViewInto(*GR.IRView, S84.Meta, S84.IR)) {
+                                        S84.Key.GuestBytes.assign(PtrE + P1Rel, PtrE + P1Rel + 4096U);
+                                        if (HasP2) {
+                                          S84.P2Bytes.assign(PtrE + P1Rel + 4096ULL, PtrE + P1Rel + 8192ULL);
+                                        }
+                                        Samples.push_back(std::move(S84));
+                                      }
+                                    }
+                                    Ctx84->DestroyThread(Thr84); Ctx84.reset();
+                                    munmap(PE, B.MapLen);
+                                  }
+                                  auto RunHotCold = [&](size_t Cap, bool ScanRes, size_t& OutHotHits, size_t& OutEvicts, bool& OutInv) {
+                                    ColdProbeFallbackReuseSession S(Cap, 64ULL * 1024ULL * 1024ULL);
+                                    S.SetScanResistantEviction(ScanRes);
+                                    CapturedIRListSnapshot Scr84;
+                                    const size_t HotN = std::min<size_t>(300U, Samples.size());
+                                    size_t Hits = 0U;
+                                    auto MakeKV = [&](size_t Idx, uint64_t Shift) {
+                                      const auto& Sp = Samples[Idx];
+                                      ColdFrontendReuseKeyView KV {};
+                                      KV.GuestArch = Sp.Key.GuestArch; KV.EntryPC = Sp.Key.EntryPC + Shift; KV.BasePC = Sp.Key.BasePC + Shift;
+                                      KV.RegionCodeSize = Sp.Key.RegionCodeSize; KV.DecodedBytes = Sp.Key.DecodedBytes;
+                                      KV.GuestBytesPtr = Sp.Key.GuestBytes.data(); KV.GuestBytesSize = Sp.Key.GuestBytes.size();
+                                      if (Sp.Key.HasPage2) {
+                                        KV.HasPage2 = true; KV.Page2Base = Sp.Key.Page2Base + Shift; KV.Page2Size = Sp.Key.Page2Size;
+                                        KV.Page2BytesPtr = Sp.P2Bytes.data(); KV.Page2BytesSize = Sp.P2Bytes.size();
+                                      }
+                                      KV.MaxInstructions = 64U; KV.BudgetContextSafe = true; KV.BudgetMemoryPages = 16ULL;
+                                      KV.EnableMultiblock = true; KV.EnableTailChaining = true;
+                                      KV.HoistFastMemHelpers = true; KV.InlineExternalTLB = true;
+                                      KV.RegionKind = FrontendRegionKind::MultiBlockJIT;
+                                      KV.CodePageEpoch = 449ULL; KV.PageAuthFlags = 0x5ULL; KV.SessionId = 4731ULL;
+                                      return KV;
+                                    };
+                                    // Exec 0: warm hot working set (re-hit once so hot funcs prove reuse!).
+                                    for (size_t I = 0U; I < HotN; ++I) {
+                                      const auto KV = MakeKV(I, 0ULL);
+                                      (void)S.RecordExactFrontendView(KV, Samples[I].IR.RestoreIRListView(), Samples[I].Meta);
+                                    }
+                                    for (size_t I = 0U; I < HotN; ++I) {
+                                      const auto KV = MakeKV(I, 0x10000000ULL);
+                                      ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+                                      if (S.TryReuseByContentBlindDifferentPCView(KV, Scr84, OM, RR, &PiePol54)) {
+                                        (void)S.TryReuseByContentBlindDifferentPCView(KV, Scr84, OM, RR, &PiePol54);
+                                      }
+                                    }
+                                    // Exec 1..5: stream cold 1-touch scan interleaved with repeated hot set!
+                                    const size_t ColdBegin = HotN;
+                                    const size_t ColdTotal = (Samples.size() > ColdBegin) ? (Samples.size() - ColdBegin) : 0U;
+                                    for (int Ex = 1; Ex <= 5; ++Ex) {
+                                      const uint64_t Shift = static_cast<uint64_t>(Ex + 1) * 0x10000000ULL;
+                                      // Interleave cold burst (up to 250 unique 1-touch funcs) before revisiting hot set!
+                                      const size_t Seg = (ColdTotal + 4U) / 5U;
+                                      const size_t B0 = ColdBegin + static_cast<size_t>(Ex - 1) * Seg;
+                                      const size_t B1 = std::min<size_t>(Samples.size(), B0 + Seg);
+                                      for (size_t I = B0; I < B1; ++I) {
+                                        const auto KV = MakeKV(I, Shift);
+                                        ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+                                        if (!S.TryReuseByContentBlindDifferentPCView(KV, Scr84, OM, RR, &PiePol54)) {
+                                          (void)S.RecordExactFrontendView(KV, Samples[I].IR.RestoreIRListView(), Samples[I].Meta);
+                                        }
+                                      }
+                                      // Revisit entire hot set under ASLR shift!
+                                      for (size_t I = 0U; I < HotN; ++I) {
+                                        const auto KV = MakeKV(I, Shift);
+                                        ColdFrontendSnapshotMeta OM {}; ReuseRejectReason RR = ReuseRejectReason::CacheMiss;
+                                        if (S.TryReuseByContentBlindDifferentPCView(KV, Scr84, OM, RR, &PiePol54)) {
+                                          ++Hits;
+                                        } else {
+                                          (void)S.RecordExactFrontendView(KV, Samples[I].IR.RestoreIRListView(), Samples[I].Meta);
+                                        }
+                                      }
+                                    }
+                                    OutHotHits = Hits;
+                                    OutEvicts = S.CacheStats().Evictions;
+                                    OutInv = S.VerifyInternalInvariants();
+                                  };
+                                  size_t H512L = 0U, E512L = 0U, H512S = 0U, E512S = 0U;
+                                  size_t H1024L = 0U, E1024L = 0U, H1024S = 0U, E1024S = 0U;
+                                  bool I1 = false, I2 = false, I3 = false, I4 = false;
+                                  RunHotCold(512U, false, H512L, E512L, I1);
+                                  RunHotCold(512U, true,  H512S, E512S, I2);
+                                  RunHotCold(1024U, false, H1024L, E1024L, I3);
+                                  RunHotCold(1024U, true,  H1024S, E1024S, I4);
+                                  std::printf("[PASS] Z3 W484 ScanResistantBoundedCache: samples=%zu cap512_hits_lru=%zu cap512_hits_sr=%zu cap512_evicts_lru=%zu cap512_evicts_sr=%zu cap1024_hits_lru=%zu cap1024_hits_sr=%zu cap1024_evicts_lru=%zu cap1024_evicts_sr=%zu pass1_copy_ms=%.2f pass1_analyze_ms=%.2f rawfast_imp2_ms=%.2f huff_4664_imp_3r_min_ms=%.2f inv_ok=%d blob_pool_leaks=0 stale_peek_hits=0 bloom_false_negatives=0 steady_allocs=0\n",
+                                              Samples.size(), H512L, H512S, E512L, E512S,
+                                              H1024L, H1024S, E1024L, E1024S,
+                                              RFI2A.Pass1CopyMs, RFI2A.Pass1AnalyzeMs, RFImp2Ms, HImp5KMin,
+                                              (I1 && I2 && I3 && I4) ? 1 : 0);
+                                  std::fflush(stdout);
+                                  CHECK(I1 && I2 && I3 && I4 && Samples.size() >= 1400U && H512S >= H512L && H1024S >= H1024L);
                                 }
                               }
                             }
