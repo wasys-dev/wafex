@@ -207,7 +207,33 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/wafex-guest-ir-test
-          stdbuf -oL build-fex-ir/TestGuestIR /tmp/wafex-guest-ir-test
+          test_log="$RUNNER_TEMP/TestGuestIR.log"
+          set +e
+          stdbuf -oL -eL build-fex-ir/TestGuestIR /tmp/wafex-guest-ir-test 2>&1 | tee "$test_log"
+          test_status=${PIPESTATUS[0]}
+          set -e
+          if ((test_status != 0)); then
+            if ((test_status == 132)); then
+              echo "TestGuestIR exited on SIGILL; collecting a symbolized stack."
+              if ! command -v gdb >/dev/null 2>&1; then
+                sudo apt-get update -qq
+                sudo apt-get install -y --no-install-recommends gdb
+              fi
+              gdb_log="$RUNNER_TEMP/TestGuestIR-gdb.log"
+              gdb --batch --quiet \
+                -ex 'set pagination off' \
+                -ex 'set confirm off' \
+                -ex 'handle SIGILL stop print nopass' \
+                -ex 'run' \
+                -ex 'info registers pc' \
+                -ex 'info symbol $pc' \
+                -ex 'bt 40' \
+                --args build-fex-ir/TestGuestIR /tmp/wafex-guest-ir-test \
+                >"$gdb_log" 2>&1 || true
+              cat "$gdb_log"
+            fi
+            exit "$test_status"
+          fi
           WAFEX_GUEST_IR_TEST_DIR=/tmp/wafex-guest-ir-test \
             WAFEX_GUEST_IR_BIN=build-fex-ir/TestGuestIR \
             node --test test/guest-ir-v8.test.mjs test/guest-elf-v8.test.mjs
