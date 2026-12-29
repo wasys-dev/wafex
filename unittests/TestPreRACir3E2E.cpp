@@ -649,7 +649,15 @@ int main() {
       for (uint64_t Shift : std::array<uint64_t, 2>{0u, Delta}) {
         auto Bytes = R.Cir3Bytes;
         const uint64_t NewPC = PC + Shift;
-        std::memcpy(Bytes.data() + 8u, &NewPC, 8u);
+        // Header bits 0..2 describe the entry, fallthrough and taken RIP.
+        // The direct branch target is not one of the body fixups.
+        for (unsigned I = 0; I != 3u; ++I) {
+          if (!(R.ExpandedHeaderRelocations & (1u << I))) continue;
+          uint64_t Value = 0;
+          std::memcpy(&Value, Bytes.data() + 8u * (I + 1u), 8u);
+          Value += Shift;
+          std::memcpy(Bytes.data() + 8u * (I + 1u), &Value, 8u);
+        }
         for (uint8_t I = 0; I < R.BodyRelocations.Count; ++I) {
           const auto F = R.BodyRelocations.Entries[I];
           CHECK(F.Width == 8u && static_cast<size_t>(F.Offset) + 8u <= Bytes.size());
