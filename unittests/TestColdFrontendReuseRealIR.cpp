@@ -16860,41 +16860,62 @@ int main() {
                                       double RLookMs = 0.0, RCopyMs = 0.0, RRelMs = 0.0, RFinMs = 0.0;
                                       double LLookMs = 0.0, LCopyMs = 0.0, LRelMs = 0.0, LFinMs = 0.0;
                                       size_t DirOk87 = 0U, RawOk87 = 0U, LZOk87 = 0U, ExactCopy87 = 0U, Allocs87 = 0U;
+                                      const size_t RProbes0 = RawS87.GetDiffPCCollisionAudit().DiffPCProbes;
+                                      const size_t LProbes0 = LZS87.GetDiffPCCollisionAudit().DiffPCProbes;
+                                      // Run isolated symmetric passes (direct, raw, lz) + exact byte check (Z3 W488).
                                       for (size_t I = 0U; I < Samples.size(); ++I) {
                                         const auto KQ = MakeKV87(I, kShiftDelta87);
                                         RebindSplitAudit DA {};
-                                        const bool DOk = TryRebindFrontendIRToPCInto(
-                                            DirSnaps87[I], DirSrcPCs87[I], KQ.EntryPC, PiePol54, OutDir87, nullptr, &DA);
-                                        if (DOk) {
+                                        if (TryRebindFrontendIRToPCInto(
+                                                DirSnaps87[I], DirSrcPCs87[I], KQ.EntryPC, PiePol54, OutDir87, nullptr, &DA)) {
                                           ++DirOk87;
                                           DCopyMs += DA.CopyMs; DRelMs += DA.RelocMs; DFinMs += DA.FinalizeMs;
                                         }
+                                        if (OutDir87.Data.get() != DirSD || OutDir87.ListData.get() != DirSL) {
+                                          ++Allocs87;
+                                        }
+                                      }
+                                      for (size_t I = 0U; I < Samples.size(); ++I) {
+                                        const auto KQ = MakeKV87(I, kShiftDelta87);
+                                        ColdFrontendSnapshotMeta OML {};
+                                        ReuseRejectReason RRL = ReuseRejectReason::CacheMiss;
+                                        if (LZS87.TryReuseByContentBlindDifferentPCView(KQ, OutLZ87, OML, RRL, &PiePol54)) {
+                                          ++LZOk87;
+                                          const auto LA = LZS87.GetLastRebindSplitAudit();
+                                          LLookMs += LA.LookupMs; LCopyMs += LA.CopyMs; LRelMs += LA.RelocMs; LFinMs += LA.FinalizeMs;
+                                        }
+                                        if (OutLZ87.Data.get() != LZSD || OutLZ87.ListData.get() != LZSL) {
+                                          ++Allocs87;
+                                        }
+                                      }
+                                      for (size_t I = 0U; I < Samples.size(); ++I) {
+                                        const auto KQ = MakeKV87(I, kShiftDelta87);
+                                        ColdFrontendSnapshotMeta OMR {};
+                                        ReuseRejectReason RRR = ReuseRejectReason::CacheMiss;
+                                        if (RawS87.TryReuseByContentBlindDifferentPCView(KQ, OutRaw87, OMR, RRR, &PiePol54)) {
+                                          ++RawOk87;
+                                          const auto RA = RawS87.GetLastRebindSplitAudit();
+                                          RLookMs += RA.LookupMs; RCopyMs += RA.CopyMs; RRelMs += RA.RelocMs; RFinMs += RA.FinalizeMs;
+                                        }
+                                        if (OutRaw87.Data.get() != RawSD || OutRaw87.ListData.get() != RawSL) {
+                                          ++Allocs87;
+                                        }
+                                      }
+                                      const size_t RProbes = RawS87.GetDiffPCCollisionAudit().DiffPCProbes - RProbes0;
+                                      const size_t LProbes = LZS87.GetDiffPCCollisionAudit().DiffPCProbes - LProbes0;
+                                      for (size_t I = 0U; I < Samples.size(); ++I) {
+                                        const auto KQ = MakeKV87(I, kShiftDelta87);
                                         ColdFrontendSnapshotMeta OMR {}, OML {};
                                         ReuseRejectReason RRR = ReuseRejectReason::CacheMiss;
                                         ReuseRejectReason RRL = ReuseRejectReason::CacheMiss;
                                         const bool ROk = RawS87.TryReuseByContentBlindDifferentPCView(KQ, OutRaw87, OMR, RRR, &PiePol54);
                                         const bool LOk = LZS87.TryReuseByContentBlindDifferentPCView(KQ, OutLZ87, OML, RRL, &PiePol54);
-                                        if (ROk) {
-                                          ++RawOk87;
-                                          const auto RA = RawS87.GetLastRebindSplitAudit();
-                                          RLookMs += RA.LookupMs; RCopyMs += RA.CopyMs; RRelMs += RA.RelocMs; RFinMs += RA.FinalizeMs;
-                                        }
-                                        if (LOk) {
-                                          ++LZOk87;
-                                          const auto LA = LZS87.GetLastRebindSplitAudit();
-                                          LLookMs += LA.LookupMs; LCopyMs += LA.CopyMs; LRelMs += LA.RelocMs; LFinMs += LA.FinalizeMs;
-                                        }
                                         if (ROk && LOk &&
                                             OutRaw87.DataSize == OutLZ87.DataSize &&
                                             OutRaw87.ListSize == OutLZ87.ListSize &&
                                             std::memcmp(OutRaw87.DataPtr(), OutLZ87.DataPtr(), OutRaw87.DataSize) == 0 &&
                                             std::memcmp(OutRaw87.ListPtr(), OutLZ87.ListPtr(), OutRaw87.ListSize) == 0) {
                                           ++ExactCopy87;
-                                        }
-                                        if (OutDir87.Data.get() != DirSD || OutDir87.ListData.get() != DirSL ||
-                                            OutRaw87.Data.get() != RawSD || OutRaw87.ListData.get() != RawSL ||
-                                            OutLZ87.Data.get()  != LZSD  || OutLZ87.ListData.get()  != LZSL) {
-                                          ++Allocs87;
                                         }
                                       }
                                       const double DivD = (DirOk87 > 0U) ? static_cast<double>(DirOk87) : 1.0;
@@ -16906,14 +16927,19 @@ int main() {
                                       const bool Inv87 = RawS87.VerifyInternalInvariants() && LZS87.VerifyInternalInvariants();
                                       std::printf("[AUDIT-W487-REBIND-SPLIT] mode=direct_raw n=%zu lookup_us=%.3f copy_us=%.3f reloc_us=%.3f fin_us=%.3f total_us=%.3f\n",
                                                   DirOk87, 0.0, DCopyMs * 1000.0 / DivD, DRelMs * 1000.0 / DivD, DFinMs * 1000.0 / DivD, DUs);
-                                      std::printf("[AUDIT-W487-REBIND-SPLIT] mode=session_raw n=%zu lookup_us=%.3f copy_us=%.3f reloc_us=%.3f fin_us=%.3f total_us=%.3f\n",
-                                                  RawOk87, RLookMs * 1000.0 / DivR, RCopyMs * 1000.0 / DivR, RRelMs * 1000.0 / DivR, RFinMs * 1000.0 / DivR, RUs);
-                                      std::printf("[AUDIT-W487-REBIND-SPLIT] mode=session_lz n=%zu lz_slots=%zu lookup_us=%.3f copy_us=%.3f reloc_us=%.3f fin_us=%.3f total_us=%.3f\n",
-                                                  LZOk87, LZCnt87, LLookMs * 1000.0 / DivL, LCopyMs * 1000.0 / DivL, LRelMs * 1000.0 / DivL, LFinMs * 1000.0 / DivL, LUs);
+                                      std::printf("[AUDIT-W487-REBIND-SPLIT] mode=session_raw n=%zu probes=%.2f lookup_us=%.3f copy_us=%.3f reloc_us=%.3f fin_us=%.3f total_us=%.3f\n",
+                                                  RawOk87, static_cast<double>(RProbes) / DivR, RLookMs * 1000.0 / DivR, RCopyMs * 1000.0 / DivR, RRelMs * 1000.0 / DivR, RFinMs * 1000.0 / DivR, RUs);
+                                      std::printf("[AUDIT-W487-REBIND-SPLIT] mode=session_lz n=%zu lz_slots=%zu probes=%.2f lookup_us=%.3f copy_us=%.3f reloc_us=%.3f fin_us=%.3f total_us=%.3f\n",
+                                                  LZOk87, LZCnt87, static_cast<double>(LProbes) / DivL, LLookMs * 1000.0 / DivL, LCopyMs * 1000.0 / DivL, LRelMs * 1000.0 / DivL, LFinMs * 1000.0 / DivL, LUs);
                                       std::printf("[PASS] Z3 W487 RebindAndGatherOpt: funcs=%zu lz_slots=%zu direct_total_us=%.3f raw_total_us=%.3f lz_total_us=%.3f lz_copy_us=%.3f rawfast_exp_ms=%.2f rawfast_ir_gather_ms=%.2f huff_only_exp_ms=%.2f huff_ir_gather_ms=%.2f rawfast_imp2_ms=%.2f audit_default_off=%d exact_copy=%zu/%zu inv_ok=%d steady_allocs=%zu\n",
                                                   LZOk87, LZCnt87, DUs, RUs, LUs, LCopyMs * 1000.0 / DivL,
                                                   RFExpMs, RFEA.IRGatherMs, HExp80, HEA.IRGatherMs, RFImp2Ms,
                                                   AuditDefaultOff ? 1 : 0, ExactCopy87, LZOk87, Inv87 ? 1 : 0, Allocs87);
+                                      std::printf("[PASS] Z3 W488 LookupAndLZSplitOpt: funcs=%zu raw_lookup_us=%.3f raw_probes=%.2f lz_lookup_us=%.3f lz_probes=%.2f lz_copy_us=%.3f lz_total_us=%.3f raw_total_us=%.3f exact_copy=%zu/%zu audit_default_off=%d inv_ok=%d steady_allocs=%zu\n",
+                                                  LZOk87, RLookMs * 1000.0 / DivR, static_cast<double>(RProbes) / DivR,
+                                                  LLookMs * 1000.0 / DivL, static_cast<double>(LProbes) / DivL,
+                                                  LCopyMs * 1000.0 / DivL, LUs, RUs,
+                                                  ExactCopy87, LZOk87, AuditDefaultOff ? 1 : 0, Inv87 ? 1 : 0, Allocs87);
                                       std::fflush(stdout);
                                       CHECK(AuditDefaultOff && Inv87 && Allocs87 == 0U && LZCnt87 > 0U &&
                                             RawOk87 == LZOk87 && RawOk87 == DirOk87 && ExactCopy87 == LZOk87 && LZOk87 > 1000U);
