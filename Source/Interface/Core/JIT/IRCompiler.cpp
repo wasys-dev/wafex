@@ -10812,8 +10812,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         RevSuccs[U].clear();
       }
       for (uint32_t U = 0; U < N; ++U) {
-        for (uint32_t V : ForwardSuccs[U]) {
-          RevSuccs[V].push_back(U);
+        for (uint32_t SI = ForwardSuccOff[U], SE = ForwardSuccOff[U + 1u]; SI < SE; ++SI) {
+          RevSuccs[ForwardSuccData[SI]].push_back(U);
         }
       }
       auto& Visited = Scratch.Visited;
@@ -10833,8 +10833,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         Stack.emplace_back(Start, 0u);
         while (!Stack.empty()) {
           auto& [U, NextIdx] = Stack.back();
-          if (NextIdx < ForwardSuccs[U].size()) {
-            const uint32_t V = ForwardSuccs[U][NextIdx++];
+          const uint32_t S0 = ForwardSuccOff[U];
+          const uint32_t Deg = ForwardSuccOff[U + 1u] - S0;
+          if (NextIdx < Deg) {
+            const uint32_t V = ForwardSuccData[S0 + NextIdx++];
             if (!Visited[V]) {
               Visited[V] = 1;
               Stack.emplace_back(V, 0u);
@@ -10876,9 +10878,15 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       uint32_t LoopBlockCount = 0;
       uint32_t LoopMemOpCount = 0;
       for (uint32_t Bi = 0; Bi < N; ++Bi) {
-        const bool SelfEdge =
-          Blocks[Bi].SelfLoopBranch != nullptr ||
-          std::find(ForwardSuccs[Bi].begin(), ForwardSuccs[Bi].end(), Bi) != ForwardSuccs[Bi].end();
+        bool SelfEdge = (Blocks[Bi].SelfLoopBranch != nullptr);
+        if (!SelfEdge) {
+          for (uint32_t SI = ForwardSuccOff[Bi], SE = ForwardSuccOff[Bi + 1u]; SI < SE; ++SI) {
+            if (ForwardSuccData[SI] == Bi) {
+              SelfEdge = true;
+              break;
+            }
+          }
+        }
         const bool InLoop = (CompSize[Comp[Bi]] > 1) || SelfEdge;
         BlockInLoop[Bi] = InLoop;
         if (InLoop) {
