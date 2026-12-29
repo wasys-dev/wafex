@@ -10687,7 +10687,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                                          DirectBase + MaxHelpers};
   fextl::vector<CodeEmitter::FunctionEmitter::WasmPcReloc> PcRelocs;
   if (SystemImports.EnablePcRelocCapture) {
-    Function.EnablePcRelocCapture(&PcRelocs);
+    Function.EnablePcRelocCapture(&PcRelocs, SystemImports.EnablePcGlobal);
     if (CheckTF) {
       Function.NotePcRelDecline(static_cast<uint32_t>(WasmPcRelocDecline::CheckTF));
     } else if (ReadOnlyMemory.Read != nullptr || ReadOnlyMemory.TranslatePage != nullptr) {

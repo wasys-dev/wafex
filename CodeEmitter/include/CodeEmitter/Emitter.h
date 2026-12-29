@@ -560,9 +560,10 @@ public:
     uint32_t ImmOffset = 0;
     int64_t DeltaFromEntry = 0;
   };
-  void EnablePcRelocCapture(fextl::vector<WasmPcReloc>* Out) noexcept {
+  void EnablePcRelocCapture(fextl::vector<WasmPcReloc>* Out, bool EnablePcGlobal = false) noexcept {
     PcRelocs = Out;
     PcRelocDecline = 0;
+    PcGlobal = Out != nullptr && EnablePcGlobal;
   }
   bool IsPcRelActive() const noexcept {
     return PcRelocs != nullptr;
@@ -593,6 +594,16 @@ public:
     LastZeroConstOffset = SIZE_MAX;
     ResetZExt32Peephole();
     ResetDeadTeeTracker();
+    if (PcGlobal) {
+      // Only compiler-proven entry-relative values reach this method.
+      // The imported immutable i64 global is global index 0.
+      GlobalGet(0);
+      if (TargetPC != BaseEntry) {
+        I64Const(std::bit_cast<int64_t>(TargetPC - BaseEntry));
+        I64Add();
+      }
+      return;
+    }
     Body.Emit8(Wasm::I64Const);
     const size_t ImmOff = Body.Size();
     Body.EmitSLEB128Fixed10(std::bit_cast<int64_t>(TargetPC));
@@ -2975,6 +2986,7 @@ private:
   size_t ConstI64CacheCount = 0;
   fextl::vector<WasmPcReloc>* PcRelocs = nullptr;
   uint32_t PcRelocDecline = 0;
+  bool PcGlobal = false;
 };
 
 /**
@@ -3058,6 +3070,23 @@ public:
     FunctionImports.push_back(FunctionImport {ModuleName, FieldName, TypeIndex});
     ++NumImportedFunctions;
     return FunctionIndex;
+  }
+
+  /**
+   * @brief Import the immutable i64 entry PC as global index 0.
+   * Defined globals passed to FinalizeWithGlobals start at GlobalImportCount().
+   * Failure leaves the builder unchanged.
+   */
+  bool TryImportEntryPC() {
+    if (EntryPCImported) {
+      return false;
+    }
+    EntryPCImported = true;
+    return true;
+  }
+
+  uint32_t GlobalImportCount() const {
+    return static_cast<uint32_t>(EntryPCImported);
   }
 
   void DefineMemory(uint64_t MinPages, uint64_t MaxPages = 0) {
@@ -3393,10 +3422,10 @@ public:
     }
 
     // Import section (2).
-    if (!FunctionImports.empty() || TableImported || MemoryImported || SecondMemoryImported) {
+    if (!FunctionImports.empty() || TableImported || MemoryImported || SecondMemoryImported || EntryPCImported) {
       Sec.Clear();
       Sec.EmitULEB128(FunctionImports.size() + static_cast<uint32_t>(TableImported) + static_cast<uint32_t>(MemoryImported) +
-                      static_cast<uint32_t>(SecondMemoryImported));
+                      static_cast<uint32_t>(SecondMemoryImported) + GlobalImportCount());
       for (const auto& Import : FunctionImports) {
         EmitName(Sec, Import.Module);
         EmitName(Sec, Import.Field);
@@ -3409,6 +3438,14 @@ public:
         Sec.Emit8(0x01); // kind: table
         Sec.Emit8(static_cast<uint8_t>(ValType::FuncRef));
         EmitTableLimits(Sec);
+      }
+      // Snapshot adapters expect memory last.
+      if (EntryPCImported) {
+        EmitName(Sec, WasmName {"env"});
+        EmitName(Sec, WasmName {"wafex_entry_pc"});
+        Sec.Emit8(0x03); // kind: global
+        Sec.Emit8(static_cast<uint8_t>(ValType::I64));
+        Sec.Emit8(0x00); // immutable
       }
       if (MemoryImported) {
         EmitSharedMemoryImport(Sec, MemoryImportModule, MemoryImportField, MemoryMin, MemoryMax, MemoryIs32Bit);
@@ -3593,6 +3630,7 @@ private:
   uint32_t NonEmptyBranchHintCount = 0;
   ModuleConfig Config;
   uint32_t NumImportedFunctions = 0;
+  bool EntryPCImported = false;
   bool TableDefined = false;
   bool TableImported = false;
   WasmName TableImportModule;

@@ -144,6 +144,7 @@ struct SnapshotReuseState {
   bool TemplateMode {false};
   bool TemplateVerify {false};
   bool TemplateOnly {false};
+  bool TemplatePcGlobal {false};
   bool TemplateVerifyActive {false};
   struct WasmTemplateReloc {
     uint32_t ModuleOffset {0};
@@ -234,10 +235,21 @@ void snapshot_reuse_configure(uint64_t Epoch, uint32_t Cap) {
   g_snap_reuse.TemplateCap = UseCap;
 }
 
-void snapshot_reuse_set_template_mode(bool Enable, bool Verify, bool OnlyTemplate = false) {
+void snapshot_reuse_set_template_mode(bool Enable, bool Verify, bool OnlyTemplate, bool PcGlobal) {
   g_snap_reuse.TemplateMode = Enable;
   g_snap_reuse.TemplateVerify = Enable && Verify;
   g_snap_reuse.TemplateOnly = Enable && OnlyTemplate;
+  g_snap_reuse.TemplatePcGlobal = Enable && PcGlobal;
+}
+
+// Kept outside the immutable module cache. Each installation binds its own
+// base, even on a cross-address-space template hit. The host strips this
+// trailing custom section before comparing complete Wasm module bytes.
+static void AppendEntryBinding(std::vector<uint8_t>& Bytes, uint64_t Entry) {
+  Bytes.insert(Bytes.end(), {0, 17, 8, 'w','a','f','e','x','.','p','c'});
+  for (unsigned I = 0; I < 8; ++I) {
+    Bytes.push_back(static_cast<uint8_t>(Entry >> (I * 8)));
+  }
 }
 
 static uint64_t SnapshotTemplateModeHash(uint32_t MaxInsns, bool HasPage2,
@@ -263,7 +275,8 @@ static uint64_t SnapshotTemplateModeHash(uint32_t MaxInsns, bool HasPage2,
       (g_snap_reuse.AllowSyscall ? 32ULL : 0ULL) |
       (HasPage2 ? 64ULL : 0ULL) |
       (snapshot_branch_page_allowed() ? 128ULL : 0ULL) |
-      (SinglePageShortTail ? 256ULL : 0ULL);
+      (SinglePageShortTail ? 256ULL : 0ULL) |
+      (g_snap_reuse.TemplatePcGlobal ? 512ULL : 0ULL);
   Mix(Flags);
   if (HasPage2 || SinglePageShortTail) {
     Mix(EntryPC & 4095ULL);
@@ -2280,7 +2293,11 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   // Optional cross-execve persistent block cache (enabled via WAFEX_PERSISTENT_BLOCK_CACHE_DIR).
   // Key covers every input determining the emitted self-contained Wasm64 bytes.
   auto& BlockCache = FEXCore::CPU::PersistentBlockCache::Default();
-  const bool CacheActive = BlockCache.Enabled() && Code != nullptr && CodeSize > 0;
+  const bool CacheActive = BlockCache.Enabled() && Code != nullptr && CodeSize > 0
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+      && !g_snap_reuse.TemplatePcGlobal
+#endif
+      ;
   uint64_t CacheKeyHi = 0;
   uint64_t CacheKeyLo = 0;
   if (CacheActive) {
@@ -2530,6 +2547,14 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       EnableMultiblock && !IsThumb && LiveSpecGPRs.empty() &&
       Code && CodeSize > 0U && EntryPC == BasePC) {
     Imports.EnablePcRelocCapture = true;
+    if (g_snap_reuse.TemplatePcGlobal) {
+      if (!Builder.TryImportEntryPC()) {
+        Result.Error = "Could not bind immutable snapshot entry PC";
+        return Result;
+      }
+      Imports.EnablePcGlobal = true;
+      Imports.PrivateGlobalBase = Builder.GlobalImportCount();
+    }
     uint64_t TplP2Base = 0ULL;
     size_t TplP2Size = 0U;
     const bool TplHasP2 = snapshot_has_page2() && snapshot_get_page2(&TplP2Base, &TplP2Size);
@@ -2556,6 +2581,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
         Result.Telemetry.PostBlockCount = TplMeta.PostBlockCount;
         Result.Telemetry.PostTotalOps = TplMeta.PostTotalOps;
         Result.WasmModuleBytes = std::move(TplVerifyBytes);
+        if (Imports.EnablePcGlobal) AppendEntryBinding(Result.WasmModuleBytes, EntryPC);
         Result.Success = true;
         g_snap_reuse.LastHit = true;
         return Result;
@@ -2903,6 +2929,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     }
     g_snap_reuse.PendingTpl.Active = false;
   }
+  if (Imports.EnablePcGlobal) AppendEntryBinding(Result.WasmModuleBytes, EntryPC);
 #else
   const auto ModuleVec = PrivateGlobals.empty()
       ? Builder.Finalize()

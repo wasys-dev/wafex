@@ -268,6 +268,10 @@ struct WasmSystemImports {
   // Opt-in Z3 W502: capture explicit compiler-proven PC-relative i64.const relocations
   // encoded as canonical fixed-width 10-byte SLEB128 slots. Default false (0B diff).
   bool EnablePcRelocCapture = false;
+  // Opt-in: materialize proven entry-relative values from the immutable
+  // env.wafex_entry_pc i64 global instead of emitting relocation slots.
+  // Requires EnablePcRelocCapture and a matching ModuleBuilder import.
+  bool EnablePcGlobal = false;
   // When set, CompileWasm64IR keeps global function indices unremapped and
   // places the block function at *DirectFunctionBaseIndex (with InternalHelpers
   // at *DirectFunctionBaseIndex + 1 + i).

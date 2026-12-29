@@ -30,7 +30,7 @@ static bool need_page;
 namespace Wafex::GuestIR {
 void snapshot_reuse_configure(uint64_t Epoch, uint32_t Cap);
 void snapshot_reuse_set_flags(bool Write, bool Verify, bool AllowSyscall, bool Read = true);
-void snapshot_reuse_set_template_mode(bool Enable, bool Verify, bool OnlyTemplate = false);
+void snapshot_reuse_set_template_mode(bool Enable, bool Verify, bool OnlyTemplate, bool PcGlobal);
 void snapshot_reuse_set_request(bool Active, uint32_t MemoryPages, bool Mem32,
                                 bool TailChaining, bool Hoist, bool Elide, bool InlineTLB);
 bool snapshot_reuse_last_hit();
@@ -71,7 +71,7 @@ uint64_t frontend_reuse_control(uint32_t op, uint64_t arg0, uint32_t arg1) {
     return 1ULL;
   case 11u:
     Wafex::GuestIR::snapshot_reuse_set_template_mode(
-        (arg1 & 1u) != 0u, (arg1 & 2u) != 0u, (arg1 & 4u) != 0u);
+        (arg1 & 1u) != 0u, (arg1 & 2u) != 0u, (arg1 & 4u) != 0u, (arg1 & 8u) != 0u);
     return 1ULL;
   default: return 0ULL;
   }
