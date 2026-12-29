@@ -2584,6 +2584,38 @@ template<bool AllowMultiBlock>
   SweepPendingPop = &PendingPop;
   SweepTermKind = &TermKind;
   SweepCondKind = &CondKind;
+  // Recycle dead SSA-owned GPR/Vec temp slots whose last use was CurOpIdx (or unused defs).
+  auto TryRecycleId = [&](uint32_t Id) noexcept {
+    if (Id >= kMaxFastSSA) return;
+    if (HasVecSlot(Id)) {
+      const uint8_t Slot = VecToSlot[Id];
+      if (Slot >= kCir3VecTempBase && Slot < kCir3VecSlots) {
+        VecSlotValid[Id >> 6] &= ~(1ULL << (Id & 63u));
+        FreeVecTempMask |= static_cast<uint8_t>(1u << (Slot - kCir3VecTempBase));
+      }
+      ClearLastUse(Id);
+      return;
+    }
+    if (HasSlot(Id)) {
+      const uint8_t Slot = SsaToSlot[Id];
+      const bool IsPinned = !IsTempSlot(Slot) || GprSlotPinned[Slot] != 0u ||
+          GprSlotRefCount[Slot] != 1u ||
+          ((RspDerivedSlotMask & (1ULL << Slot)) != 0ULL) ||
+          ((RspCopySlotMask & (1ULL << Slot)) != 0ULL) ||
+          (LastFlagDstSlot && *LastFlagDstSlot == Slot) ||
+          (LastPush && (LastPush->PushDstSlot == Slot || LastPush->AddrSlot == Slot)) ||
+          (PendingPush && PendingPush->OldRspSlot == Slot) ||
+          (LastPop && (LastPop->OutSlot == Slot || LastPop->NewRspSlot == Slot)) ||
+          (PendingPop && (PendingPop->OldRspSlot == Slot || PendingPop->OutSlot == Slot));
+      if (!IsPinned) {
+        SsaSlotValid[Id >> 6] &= ~(1ULL << (Id & 63u));
+        GprSlotRefCount[Slot] = 0u;
+        FreeGprTempMask |= (1ULL << Slot);
+      }
+      ClearLastUse(Id);
+    }
+  };
+  const bool CanRecycle = (!AllowMultiBlock || (Shared && Shared->HasCrossBlkUseBits));
   for (auto [CN, IROp] : IR.GetCode(Blocks[BlockIdx].Node)) {
     if (__builtin_expect(CurOpScratchMask != 0ULL, 0)) ReclaimCurOpScratch();
     ++CurOpIdx;
@@ -2630,6 +2662,7 @@ template<bool AllowMultiBlock>
           }
           (void)NodeBaseGpr.Set(Id, Reg);
           if (Reg == kGuestRspSlot && *W == 8u) MarkRspDerived(CN, *Dst);
+          if (CanRecycle && Id < kMaxFastSSA && GetLastUse(Id) == 0u) TryRecycleId(Id);
           continue;
         }
         if (__builtin_expect(Load->Class != FEXCore::IR::RegClass::FPR ||
@@ -2651,6 +2684,7 @@ template<bool AllowMultiBlock>
         if (const char* E = Emit(Cir3Op::VecMov, 16u, *Dst, Xmm, 0u, 0u, 0u); E) {
           return Reject(Input.EntryRIP, E, "LoadRegister");
         }
+        if (CanRecycle && Id < kMaxFastSSA && GetLastUse(Id) == 0u) TryRecycleId(Id);
         continue;
       }
       // P1C == 5u: OP_STOREREGISTER (14.0% of all Pass 1 ops; never allocates/sweeps)
@@ -2682,9 +2716,15 @@ template<bool AllowMultiBlock>
           if (ArchDst == kGuestRspSlot) InvalidateStackTracking();
           continue;
         }
-        if (TryFuseGprStoreSlot(ArchDst, *W, *StValId, *Src)) continue;
-        if (const char* E = Emit(Cir3Op::Copy, *W, ArchDst, *Src, 0u, 0u, 0u); E) {
-          return Reject(Input.EntryRIP, E, "StoreRegister");
+        const bool FusedG = TryFuseGprStoreSlot(ArchDst, *W, *StValId, *Src);
+        if (!FusedG) {
+          if (const char* E = Emit(Cir3Op::Copy, *W, ArchDst, *Src, 0u, 0u, 0u); E) {
+            return Reject(Input.EntryRIP, E, "StoreRegister");
+          }
+        }
+        if (FusedG || ArchDst != kGuestRspSlot) {
+          if (CanRecycle && *StValId < kMaxFastSSA && GetLastUse(*StValId) == CurOpIdx) TryRecycleId(*StValId);
+          continue;
         }
         if (__builtin_expect(ArchDst == kGuestRspSlot, 0)) {
           const bool MatchesPush = LastPush && *W == 8u && *Src == LastPush->PushDstSlot;
@@ -2700,6 +2740,7 @@ template<bool AllowMultiBlock>
               LastPush->RspCopyRecIdx = std::nullopt;
               LastPop.reset();
               PendingPop.reset();
+              if (CanRecycle && *StValId < kMaxFastSSA && GetLastUse(*StValId) == CurOpIdx) TryRecycleId(*StValId);
               continue;
             }
           }
@@ -2712,6 +2753,7 @@ template<bool AllowMultiBlock>
               LastPop->NewRspSlot = kGuestRspSlot;
               LastPush.reset();
               PendingPush.reset();
+              if (CanRecycle && *StValId < kMaxFastSSA && GetLastUse(*StValId) == CurOpIdx) TryRecycleId(*StValId);
               continue;
             }
           }
@@ -2723,6 +2765,7 @@ template<bool AllowMultiBlock>
           if (!MatchesPush) { LastPush.reset(); PendingPush.reset(); }
           if (!MatchesPop) { LastPop.reset(); PendingPop.reset(); }
         }
+        if (CanRecycle && *StValId < kMaxFastSSA && GetLastUse(*StValId) == CurOpIdx) TryRecycleId(*StValId);
         continue;
       }
       if (__builtin_expect(DPR.AsRegClass() != FEXCore::IR::RegClass::FPRFixed ||
@@ -2740,6 +2783,7 @@ template<bool AllowMultiBlock>
           return Reject(Input.EntryRIP, E, "StoreRegister");
         }
       }
+      if (CanRecycle && *SrcId < kMaxFastSSA && GetLastUse(*SrcId) == CurOpIdx) TryRecycleId(*SrcId);
       continue;
     }
     if (__builtin_expect(SawTerm, 0)) {
@@ -8221,38 +8265,7 @@ template<bool AllowMultiBlock>
       return Reject(Input.EntryRIP, "unsupported_ir_op", FEXCore::IR::GetName(IROp->Op));
     }
 
-    // Recycle dead SSA-owned GPR/Vec temp slots whose last use was CurOpIdx (or unused defs).
-    auto TryRecycleId = [&](uint32_t Id) noexcept {
-      if (Id >= kMaxFastSSA) return;
-      if (HasVecSlot(Id)) {
-        const uint8_t Slot = VecToSlot[Id];
-        if (Slot >= kCir3VecTempBase && Slot < kCir3VecSlots) {
-          VecSlotValid[Id >> 6] &= ~(1ULL << (Id & 63u));
-          FreeVecTempMask |= static_cast<uint8_t>(1u << (Slot - kCir3VecTempBase));
-        }
-        ClearLastUse(Id);
-        return;
-      }
-      if (HasSlot(Id)) {
-        const uint8_t Slot = SsaToSlot[Id];
-        const bool IsPinned = !IsTempSlot(Slot) || GprSlotPinned[Slot] != 0u ||
-            GprSlotRefCount[Slot] != 1u ||
-            ((RspDerivedSlotMask & (1ULL << Slot)) != 0ULL) ||
-            ((RspCopySlotMask & (1ULL << Slot)) != 0ULL) ||
-            (LastFlagDstSlot && *LastFlagDstSlot == Slot) ||
-            (LastPush && (LastPush->PushDstSlot == Slot || LastPush->AddrSlot == Slot)) ||
-            (PendingPush && PendingPush->OldRspSlot == Slot) ||
-            (LastPop && (LastPop->OutSlot == Slot || LastPop->NewRspSlot == Slot)) ||
-            (PendingPop && (PendingPop->OldRspSlot == Slot || PendingPop->OutSlot == Slot));
-        if (!IsPinned) {
-          SsaSlotValid[Id >> 6] &= ~(1ULL << (Id & 63u));
-          GprSlotRefCount[Slot] = 0u;
-          FreeGprTempMask |= (1ULL << Slot);
-        }
-        ClearLastUse(Id);
-      }
-    };
-    if (!AllowMultiBlock || (Shared && Shared->HasCrossBlkUseBits)) {
+    if (CanRecycle) {
       if (FreeGprTempMask != ~0x0000'0000'0000'ffffULL || FreeVecTempMask != 0xffu) {
         const uint8_t NArg = FEXCore::IR::GetArgs(IROp->Op);
         for (uint8_t A = 0u; A < NArg; ++A) {
