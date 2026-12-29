@@ -49,10 +49,7 @@ void RegisterSemaphore(FEX::HLE::SyscallHandler* Handler) {
       FaultSafeUserMemAccess::VerifyIsReadable(semun.buf, sizeof(*semun.buf));
       buf = *semun.buf;
       Result = ::syscall(SYSCALL_DEF(semctl), semid, semnum, cmd, PointerToSyscallWord(&buf));
-      if (Result != -1) {
-        FaultSafeUserMemAccess::VerifyIsWritable(semun.buf, sizeof(*semun.buf));
-        *semun.buf = buf;
-      }
+      // IPC_SET only reads the caller's semid64_ds buffer; do not write back.
       break;
     }
     case SEM_STAT:

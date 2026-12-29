@@ -19,6 +19,7 @@ $end_info$
 #include <FEXCore/Debug/InternalThreadState.h>
 #include <FEXCore/fextl/vector.h>
 
+#include <algorithm>
 #include <sched.h>
 #include <signal.h>
 #include <stddef.h>
@@ -45,11 +46,15 @@ uint64_t SyscallHandler::read_ldt(FEXCore::Core::CpuStateFrame* Frame, void* ptr
   // This means the guest can't ever know the actual size of the LDT.
   size_t RemainingSize = bytecount - EntriesToCopySize;
   if (RemainingSize) {
-    auto* Remaining = alloca(RemainingSize);
+    uint8_t Zeros[256] {};
     auto* RemainDst = reinterpret_cast<uint8_t*>(ptr) + EntriesToCopySize;
-    memset(Remaining, 0, RemainingSize);
-    if (FaultSafeUserMemAccess::CopyToUser(RemainDst, Remaining, RemainingSize) != 0) {
-      return -EFAULT;
+    size_t Offset = 0;
+    while (Offset < RemainingSize) {
+      const size_t Chunk = std::min(RemainingSize - Offset, sizeof(Zeros));
+      if (FaultSafeUserMemAccess::CopyToUser(RemainDst + Offset, Zeros, Chunk) != 0) {
+        return -EFAULT;
+      }
+      Offset += Chunk;
     }
   }
 
@@ -98,12 +103,12 @@ uint64_t SyscallHandler::write_ldt(FEXCore::Core::CpuStateFrame* Frame, void* pt
   user_desc_x64 ldt_info {};
   FEXCore::Core::CPUState::gdt_segment ldt {};
 
-  if (FaultSafeUserMemAccess::CopyFromUser(&ldt_info, ptr, sizeof(ldt_info)) == EFAULT) {
+  if (FaultSafeUserMemAccess::CopyFromUser(&ldt_info, ptr, sizeof(ldt_info)) != 0) {
     // Reject if we can't read it.
     return -EFAULT;
   }
 
-  if (ldt_info.entry_number > MAX_LDT_ENTRIES) {
+  if (ldt_info.entry_number >= MAX_LDT_ENTRIES) {
     return -EINVAL;
   }
 
@@ -194,6 +199,9 @@ uint64_t SyscallHandler::write_ldt(FEXCore::Core::CpuStateFrame* Frame, void* pt
 
   const auto new_ldt_entries = reinterpret_cast<FEXCore::Core::CPUState::gdt_segment*>(
     FEXCore::Allocator::mmap(nullptr, new_ldt_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  if (new_ldt_entries == MAP_FAILED) {
+    return -ENOMEM;
+  }
 
   FEXCore::Allocator::VirtualName("FEXMem_Misc", reinterpret_cast<void*>(new_ldt_entries), new_ldt_size);
 

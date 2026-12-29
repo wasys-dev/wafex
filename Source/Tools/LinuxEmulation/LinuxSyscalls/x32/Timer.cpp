@@ -43,6 +43,9 @@ void RegisterTimer(FEX::HLE::SyscallHandler* Handler) {
                               itimerspec old_value_host {};
                               itimerspec* old_value_host_p {};
 
+                              if (!new_value) {
+                                return -EFAULT;
+                              }
                               FaultSafeUserMemAccess::VerifyIsReadable(new_value, sizeof(*new_value));
                               new_value_host = *new_value;
                               if (old_value) {
@@ -63,10 +66,15 @@ void RegisterTimer(FEX::HLE::SyscallHandler* Handler) {
       return WafexGuestTimerGettime32(
         Frame, timerid, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(curr_value)));
 #else
+      if (!curr_value) {
+        return -EFAULT;
+      }
       itimerspec curr_value_host {};
       uint64_t Result = ::syscall(SYSCALL_DEF(timer_gettime), timerid, &curr_value_host);
-      FaultSafeUserMemAccess::VerifyIsWritable(curr_value, sizeof(*curr_value));
-      *curr_value = curr_value_host;
+      if (Result != -1) {
+        FaultSafeUserMemAccess::VerifyIsWritable(curr_value, sizeof(*curr_value));
+        *curr_value = curr_value_host;
+      }
       SYSCALL_ERRNO();
 #endif
     });
@@ -82,7 +90,7 @@ void RegisterTimer(FEX::HLE::SyscallHandler* Handler) {
       val_p = &val;
     }
     uint64_t Result = ::getitimer(which, val_p);
-    if (curr_value) {
+    if (Result != -1 && curr_value) {
       FaultSafeUserMemAccess::VerifyIsWritable(curr_value, sizeof(*curr_value));
       *curr_value = val;
     }
@@ -115,7 +123,7 @@ void RegisterTimer(FEX::HLE::SyscallHandler* Handler) {
 
                               uint64_t Result = ::setitimer(which, val_p, old_p);
 
-                              if (old_value) {
+                              if (Result != -1 && old_value) {
                                 FaultSafeUserMemAccess::VerifyIsWritable(old_value, sizeof(*old_value));
                                 *old_value = old;
                               }
@@ -131,9 +139,14 @@ void RegisterTimer(FEX::HLE::SyscallHandler* Handler) {
         Frame, clockid, static_cast<std::uint32_t>(static_cast<std::uintptr_t>(sevp)),
         static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(timerid)));
 #else
-      FaultSafeUserMemAccess::VerifyIsReadable(sevp, sizeof(*sevp));
-      sigevent Host = *sevp;
-      uint64_t Result = ::syscall(SYSCALL_DEF(timer_create), clockid, &Host, timerid);
+      sigevent Host {};
+      sigevent* Host_p {};
+      if (sevp) {
+        FaultSafeUserMemAccess::VerifyIsReadable(sevp, sizeof(*sevp));
+        Host = *sevp;
+        Host_p = &Host;
+      }
+      uint64_t Result = ::syscall(SYSCALL_DEF(timer_create), clockid, Host_p, timerid);
       SYSCALL_ERRNO();
 #endif
     });

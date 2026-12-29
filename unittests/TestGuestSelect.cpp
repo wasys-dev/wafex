@@ -12,7 +12,11 @@
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
+#include <string>
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -204,6 +208,33 @@ int main() {
     TEST_REQUIRE(WafexGuestSelect32(&Frame, 0, UINTPTR_MAX - 3, UINTPTR_MAX - 3, UINTPTR_MAX - 3,
                                       reinterpret_cast<std::uintptr_t>(&ZeroTv32)) == 0);
     TEST_REQUIRE(ZeroTv32.Seconds == 0 && ZeroTv32.Microseconds == 0);
+  }
+
+  {
+    const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    auto ReadText = [&RepoRoot](const char* RelPath) {
+      std::ifstream In(RepoRoot / RelPath);
+      return In.is_open() ? std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>())
+                          : std::string {};
+    };
+
+    const std::string SeccompSrc = ReadText("Source/Tools/LinuxEmulation/LinuxSyscalls/Seccomp/SeccompEmulator.cpp");
+    TEST_REQUIRE(!SeccompSrc.empty());
+    TEST_REQUIRE(SeccompSrc.find("FaultSafeUserMemAccess::CopyFromUser(&Action, action, sizeof(Action))") != std::string::npos);
+    TEST_REQUIRE(SeccompSrc.find("FaultSafeUserMemAccess::CopyToUser(sizes, &Sizes, sizeof(Sizes))") != std::string::npos);
+    TEST_REQUIRE(SeccompSrc.find("if (Ptr == MAP_FAILED)") != std::string::npos);
+    TEST_REQUIRE(SeccompSrc.find("if (::mprotect(Ptr, SFilter.CodeSize, PROT_READ | PROT_EXEC) != 0)") != std::string::npos);
+    TEST_REQUIRE(SeccompSrc.find("std::atomic_ref<uint64_t>(OldFilter->RefCount).fetch_sub(1);") != std::string::npos);
+
+    const std::string X32SigSrc = ReadText("Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Signals.cpp");
+    TEST_REQUIRE(!X32SigSrc.empty());
+    TEST_REQUIRE(X32SigSrc.find("if (static_cast<int64_t>(Result) >= 0 && info)") != std::string::npos);
+    TEST_REQUIRE(X32SigSrc.find("if (Result != -1) {\n                                FaultSafeUserMemAccess::VerifyIsWritable(info") ==
+                 std::string::npos);
+
+    const std::string X64SemSrc = ReadText("Source/Tools/LinuxEmulation/LinuxSyscalls/x64/Semaphore.cpp");
+    TEST_REQUIRE(!X64SemSrc.empty());
+    TEST_REQUIRE(X64SemSrc.find("IPC_SET only reads the caller's semid64_ds buffer") != std::string::npos);
   }
 
   (void)::close(PipeFds[0]);

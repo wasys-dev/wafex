@@ -204,6 +204,45 @@ int main() {
     const std::string ThreadTIDSrc = ReadText("Source/Tools/LinuxEmulation/GuestThreadTID.cpp");
     assert(ThreadTIDSrc.find("ThreadObject->Thread != Frame->Thread") != std::string::npos);
     assert(ThreadTIDSrc.find("sizeof(TID) > MaxAddress - GuestAddress") != std::string::npos);
+
+    // Verify x32/x64 Sched, Timer, Time, Info, Thread, and IoctlEmulation soundness guards.
+    const std::string X32SchedSrc = ReadText("Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Sched.cpp");
+    assert(X32SchedSrc.find("if (Result != -1 && tp)") != std::string::npos);
+
+    const std::string X32TimerSrc = ReadText("Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Timer.cpp");
+    assert(X32TimerSrc.find("if (sevp) {\n        FaultSafeUserMemAccess::VerifyIsReadable(sevp, sizeof(*sevp));") !=
+           std::string::npos);
+    assert(X32TimerSrc.find("if (Result != -1 && curr_value)") != std::string::npos);
+    assert(X32TimerSrc.find("if (Result != -1 && old_value)") != std::string::npos);
+
+    const std::string X32TimeSrc = ReadText("Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Time.cpp");
+    assert(X32TimeSrc.find("if (rem && Result == -1 && SavedErrno == EINTR)") != std::string::npos);
+    assert(X32TimeSrc.find("if (Result != -1 && tv)") != std::string::npos);
+    assert(X32TimeSrc.find("if (Result != -1 && tp)") != std::string::npos);
+
+    const std::string X32InfoSrc = ReadText("Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Info.cpp");
+    assert(X32InfoSrc.find("if (Host.mem_unit == 0)") != std::string::npos);
+    assert(X32InfoSrc.find("std::min<uint64_t>(Host.x >> ShiftAmount") != std::string::npos);
+
+    const std::string X32ThreadSrc = ReadText("Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Thread.cpp");
+    assert(X32ThreadSrc.find("Entry < static_cast<int32_t>(TLS_NextEntry) || Entry >= static_cast<int32_t>(TLS_MaxEntry)") !=
+           std::string::npos);
+    assert(X32ThreadSrc.find("FaultSafeUserMemAccess::VerifyIsReadable(u_info, sizeof(*u_info));\n    uint32_t Entry = u_info->entry_number;") !=
+           std::string::npos);
+    assert(X32ThreadSrc.find("if (Result != -1 && Result != 0 && rusage)") != std::string::npos);
+
+    const std::string X64ThreadSrc = ReadText("Source/Tools/LinuxEmulation/LinuxSyscalls/x64/Thread.cpp");
+    assert(X64ThreadSrc.find("alloca(") == std::string::npos);
+    assert(X64ThreadSrc.find("if (ldt_info.entry_number >= MAX_LDT_ENTRIES)") != std::string::npos);
+    assert(X64ThreadSrc.find("if (new_ldt_entries == MAP_FAILED)") != std::string::npos);
+
+    const std::string IoctlSrc = ReadText("Source/Tools/LinuxEmulation/LinuxSyscalls/x32/IoctlEmulation.cpp");
+    assert(IoctlSrc.find("alloca(") == std::string::npos);
+    assert(IoctlSrc.find("strnlen(Version.name, ClampedLen)") != std::string::npos);
+    assert(IoctlSrc.find("char NameBuf[128] {};") != std::string::npos);
+
+    const std::string SysInfoSrc = ReadText("Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Info.cpp");
+    assert(SysInfoSrc.find("FaultSafeUserMemAccess::VerifyIsWritable(buf, sizeof(*buf));") != std::string::npos);
   }
 
   return 0;

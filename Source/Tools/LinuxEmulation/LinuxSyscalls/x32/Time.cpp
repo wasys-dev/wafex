@@ -47,7 +47,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
     time_t Host {};
     uint64_t Result = ::time(&Host);
 
-    if (tloc) {
+    if (Result != -1 && tloc) {
       FaultSafeUserMemAccess::VerifyIsWritable(tloc, sizeof(*tloc));
       // On 32-bit this truncates
       *tloc = (FEX::HLE::x32::old_time32_t)Host;
@@ -63,7 +63,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
 #else
     struct tms Host {};
     uint64_t Result = ::times(&Host);
-    if (buf) {
+    if (Result != -1 && buf) {
       FaultSafeUserMemAccess::VerifyIsWritable(buf, sizeof(*buf));
       *buf = Host;
     }
@@ -101,7 +101,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
 
     uint64_t Result = ::gettimeofday(tv_ptr, tz);
 
-    if (tv) {
+    if (Result != -1 && tv) {
       FaultSafeUserMemAccess::VerifyIsWritable(tv, sizeof(*tv));
       *tv = tv64;
     }
@@ -133,13 +133,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
                                    static_cast<uint64_t>(reinterpret_cast<uintptr_t>(rem)));
 #else
     struct timespec rem64 {};
-    struct timespec* rem64_ptr {};
-
-    if (rem) {
-      FaultSafeUserMemAccess::VerifyIsReadable(rem, sizeof(*rem));
-      rem64 = *rem;
-      rem64_ptr = &rem64;
-    }
+    struct timespec* rem64_ptr = rem ? &rem64 : nullptr;
 
     uint64_t Result = 0;
     if (req) {
@@ -150,9 +144,13 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
       Result = ::nanosleep(nullptr, rem64_ptr);
     }
 
-    if (rem) {
+    const int SavedErrno = Result == -1 ? errno : 0;
+    if (rem && Result == -1 && SavedErrno == EINTR) {
       FaultSafeUserMemAccess::VerifyIsWritable(rem, sizeof(*rem));
       *rem = rem64;
+    }
+    if (Result == -1) {
+      errno = SavedErrno;
     }
     SYSCALL_ERRNO();
 #endif
@@ -164,7 +162,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
 #else
     struct timespec tp64 {};
     uint64_t Result = ::clock_gettime(clk_id, &tp64);
-    if (tp) {
+    if (Result != -1 && tp) {
       FaultSafeUserMemAccess::VerifyIsWritable(tp, sizeof(*tp));
       *tp = tp64;
     }
@@ -178,7 +176,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
 #else
     struct timespec tp64 {};
     uint64_t Result = ::clock_getres(clk_id, &tp64);
-    if (tp) {
+    if (Result != -1 && tp) {
       FaultSafeUserMemAccess::VerifyIsWritable(tp, sizeof(*tp));
       *tp = tp64;
     }
@@ -197,7 +195,7 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
       struct timespec* req64_ptr {};
 
       struct timespec rem64 {};
-      struct timespec* rem64_ptr {};
+      struct timespec* rem64_ptr = remain ? &rem64 : nullptr;
 
       if (request) {
         FaultSafeUserMemAccess::VerifyIsReadable(request, sizeof(*request));
@@ -205,19 +203,17 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
         req64_ptr = &req64;
       }
 
-      if (remain) {
-        FaultSafeUserMemAccess::VerifyIsReadable(remain, sizeof(*remain));
-        rem64 = *remain;
-        rem64_ptr = &rem64;
-      }
-
       // Can't use glibc helper here since it does additional validation and data munging that breaks games.
       uint64_t Result = ::syscall(SYSCALL_DEF(clock_nanosleep), clockid, flags, req64_ptr, rem64_ptr);
 
-      if (remain && (flags & TIMER_ABSTIME) == 0) {
+      const int SavedErrno = Result == -1 ? errno : 0;
+      if (remain && (flags & TIMER_ABSTIME) == 0 && Result == -1 && SavedErrno == EINTR) {
         FaultSafeUserMemAccess::VerifyIsWritable(remain, sizeof(*remain));
         // Remain is completely ignored if TIMER_ABSTIME is set.
         *remain = rem64;
+      }
+      if (Result == -1) {
+        errno = SavedErrno;
       }
       SYSCALL_ERRNO();
 #endif
@@ -293,6 +289,9 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
 #if defined(ARCHITECTURE_wasm64)
     return WafexGuestAdjtimex32(Frame, static_cast<uint64_t>(static_cast<uintptr_t>(buf)));
 #else
+    if (!buf) {
+      return -EFAULT;
+    }
     FaultSafeUserMemAccess::VerifyIsReadable(buf, sizeof(*buf));
     struct timex Host {};
     Host = *buf;
@@ -311,6 +310,9 @@ void RegisterTime(FEX::HLE::SyscallHandler* Handler) {
                               return WafexGuestClockAdjtime32(Frame, static_cast<int32_t>(clk_id),
                                                                 static_cast<uint64_t>(static_cast<uintptr_t>(buf)));
 #else
+                              if (!buf) {
+                                return -EFAULT;
+                              }
                               FaultSafeUserMemAccess::VerifyIsReadable(buf, sizeof(*buf));
                               struct timex Host {};
                               Host = *buf;
