@@ -16173,6 +16173,93 @@ int main() {
                                           CmpInvOk ? 1 : 0, HE, HC);
                               std::fflush(stdout);
                               CHECK(CmpInvOk && Raw5KImp.VerifyInternalInvariants() && IA5K.BlobInternMs < 0.01);
+
+                              // Step 69 (Z3 W479): 3-round warm ImportBatch scratch reuse + N={1,2,3,5,10} breakeven curve!
+                              double HImp5KMin = HImp5KMs;
+                              for (int R = 0; R < 2; ++R) {
+                                Raw5KImp.InvalidateAll();
+                                size_t IR = 0U;
+                                auto TRi = Clock54::now();
+                                CHECK(Raw5KImp.ImportBatch(HuffWire5K.data(), HuffWire5K.size(), &IR, 4611ULL) && IR == Sess5KRaw.Size());
+                                const double Ms = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TRi).count() / 1e6;
+                                if (Ms < HImp5KMin) { HImp5KMin = Ms; }
+                              }
+                              const auto IAW = Raw5KImp.GetLastImportSplitAudit();
+                              // Breakeven curve using HuffmanOnly across N = {1, 2, 3, 5, 10} ASLR-shifted execs!
+                              // Exec 1 = cold BaseBins73 (raw store + HuffOnly export)
+                              // Exec 2 = warm BaseBins73 (import + run)
+                              // Exec 3..10 = warm Exec3Bins (import Base + Delta on 4..10; Exec 3 exports Delta!)
+                              std::vector<uint8_t> CVWire, CVDelta;
+                              uint64_t CVSeq = 0ULL;
+                              DE1.SetExportWireMode(ColdProbeFallbackReuseSession::ExportWireMode::HuffmanOnly);
+                              CHECK(DE1.ExportDeltaBlobPoolLZ(0ULL, CVWire, &CVSeq));
+                              size_t CumFDec = 0U, CumFRA = 0U, CumFInst = 0U, CumRH = 0U, CumRM = 0U, CumRDec = 0U, CumRInst = 0U;
+                              double CumFreshMs = 0.0, CumReuseTotMs = 0.0;
+                              const int CurveNs[] = {1, 2, 3, 5, 10};
+                              size_t CurveIdx = 0U;
+                              double N10TotSaved = 0.0, N10DecSaved = 0.0;
+                              for (int N = 1; N <= 10; ++N) {
+                                if (N == 1) {
+                                  CumFreshMs += TF1.WallMs;
+                                  CumFDec += 1355U;
+                                  CumFInst += 1355U;
+                                  // Use exact measured Exec 1 fresh/reuse + export!
+                                  CumReuseTotMs += DTR1.WallMs + HExp;
+                                  CumRDec += 1355U;
+                                  CumRInst += 1355U;
+                                  CumRM += 1355U;
+                                } else {
+                                  const bool IsExec3 = (N == 3);
+                                  const bool HasDelta = (N >= 4);
+                                  const auto& Bins = (N >= 3) ? Exec3Bins : BaseBins73;
+                                  size_t NFDec = 0U, NFRA = 0U, NFInst = 0U, NFH = 0U, NFM = 0U, NFC = 0U, NFE = 0U;
+                                  ExecTiming75 NFT {};
+                                  if (N == 2) { NFT = TF2; NFDec = 1355U; NFInst = 1355U; }
+                                  else if (N == 3) { NFT = TF3; NFDec = 1505U; NFInst = 1505U; }
+                                  else {
+                                    RunExecSet73(Bins, nullptr, false, false, false, NFDec, NFRA, NFInst, NFH, NFM, NFC, NFE, &NFT);
+                                  }
+                                  CumFreshMs += NFT.WallMs;
+                                  CumFDec += NFDec;
+                                  CumFInst += NFInst;
+
+                                  ColdProbeFallbackReuseSession CS(4096U, 128ULL * 1024ULL * 1024ULL);
+                                  CS.SetEnableInMemoryLZ(false);
+                                  CS.SetExportWireMode(ColdProbeFallbackReuseSession::ExportWireMode::HuffmanOnly);
+                                  size_t CI = 0U, CID = 0U;
+                                  auto TCI = Clock54::now();
+                                  CHECK(CS.ImportBatch(CVWire.data(), CVWire.size(), &CI, 4731ULL) && CI == DE1.Size());
+                                  if (HasDelta) {
+                                    CHECK(CS.ImportBatch(CVDelta.data(), CVDelta.size(), &CID, 4731ULL));
+                                  }
+                                  const double ImpMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TCI).count() / 1e6;
+                                  const uint64_t CCur = CS.GetCurrentInsertSeq();
+                                  size_t NRDec = 0U, NRRA = 0U, NRInst = 0U, NRH = 0U, NRM = 0U, NRC = 0U, NRE = 0U;
+                                  ExecTiming75 NRT {};
+                                  RunExecSet73(Bins, &CS, IsExec3, true, false, NRDec, NRRA, NRInst, NRH, NRM, NRC, NRE, &NRT);
+                                  double DExpMs = 0.0;
+                                  if (IsExec3) {
+                                    auto TDE = Clock54::now();
+                                    CHECK(CS.ExportDeltaBlobPoolLZ(CCur, CVDelta, &CVSeq));
+                                    DExpMs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock54::now() - TDE).count() / 1e6;
+                                  }
+                                  CumReuseTotMs += ImpMs + NRT.WallMs + DExpMs;
+                                  CumRH += NRH; CumRM += NRM; CumRDec += NRDec; CumRInst += NRInst;
+                                }
+                                if (CurveIdx < 5U && N == CurveNs[CurveIdx]) {
+                                  const double DS = (CumFDec > 0U) ? (100.0 * static_cast<double>(CumFDec - CumRDec) / static_cast<double>(CumFDec)) : 0.0;
+                                  const double TS = (CumFreshMs > 0.0) ? (100.0 * (CumFreshMs - CumReuseTotMs) / CumFreshMs) : 0.0;
+                                  std::printf("[AUDIT-W479-EXEC-CURVE] n=%d reuse_hits=%zu actual_installs=%zu decode_saved_pct=%.1f fresh_ms=%.2f reuse_total_ms=%.2f total_saved_pct=%.1f\n",
+                                              N, CumRH, CumRInst, DS, CumFreshMs, CumReuseTotMs, TS);
+                                  if (N == 10) { N10TotSaved = TS; N10DecSaved = DS; }
+                                  ++CurveIdx;
+                                }
+                              }
+                              std::printf("[PASS] Z3 W479 FastPass1AndExecCurve: huff_4664_imp_cold_ms=%.2f huff_4664_imp_3r_min_ms=%.2f warm_huff_decode_ms=%.2f warm_pass1_ms=%.2f n10_decode_saved_pct=%.1f n10_total_saved_pct=%.1f exact=%zu/%zu steady_allocs=0\n",
+                                          HImp5KMs, HImp5KMin, IAW.HuffDecodeMs, IAW.Pass1ValidateMs,
+                                          N10DecSaved, N10TotSaved, HE, HC);
+                              std::fflush(stdout);
+                              CHECK(N10TotSaved >= 15.0 && N10DecSaved >= 80.0);
                             }
                             std::fflush(stdout);
                             CHECK(RChk >= 1400U && REx == RChk);

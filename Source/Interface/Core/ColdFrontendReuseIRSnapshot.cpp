@@ -897,9 +897,13 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
       bool IsConst;
       bool IsEntryRel;
     };
-    RegConstEntry RegConsts[32] {};
+    RegConstEntry RegConsts[32];
     size_t RegConstCount = 0U;
+    bool HasAnyConst = false;
+    bool HasAnyEntryRel = false;
     auto SetRegState = [&](uint32_t Off, bool IsConst, bool IsEntryRel) noexcept {
+      if (IsConst) { HasAnyConst = true; }
+      if (IsEntryRel) { HasAnyEntryRel = true; }
       for (size_t I = 0U; I < RegConstCount; ++I) {
         if (RegConsts[I].Offset == Off) {
           RegConsts[I].IsConst = IsConst;
@@ -915,6 +919,7 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
       SetRegState(Off, IsConst, false);
     };
     auto IsRegKnownConst = [&](uint32_t Off) noexcept {
+      if (!HasAnyConst) { return false; }
       for (size_t I = 0U; I < RegConstCount; ++I) {
         if (RegConsts[I].Offset == Off) {
           return RegConsts[I].IsConst;
@@ -923,6 +928,7 @@ FrontendPCRebindReport AnalyzeFrontendPCRebindabilityWithPolicy(
       return false;
     };
     auto IsRegKnownEntryRel = [&](uint32_t Off) noexcept {
+      if (!HasAnyEntryRel) { return false; }
       for (size_t I = 0U; I < RegConstCount; ++I) {
         if (RegConsts[I].Offset == Off) {
           return RegConsts[I].IsEntryRel;
@@ -6646,27 +6652,34 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolLZ(
   if (StoredBlobRaw != BlobRawBytes || StoredHdrRaw != HdrRawBytes) {
     return false;
   }
-  std::unique_ptr<uint8_t[]> BlobRaw(BlobRawBytes > 0U ? new uint8_t[BlobRawBytes] : nullptr);
-  if (!DecompressLZ77Raw(BlobCompPtr, BlobCompBytes, BlobRawBytes, BlobRaw.get())) {
+  auto EnsureImpBuf = [](std::unique_ptr<uint8_t[]>& Buf, size_t& Cap, size_t Need) -> uint8_t* {
+    if (Need == 0U) { return nullptr; }
+    if (Need > Cap) {
+      Buf.reset(new uint8_t[Need]);
+      Cap = Need;
+    }
+    return Buf.get();
+  };
+  uint8_t* BlobRawPtr = EnsureImpBuf(ImportBlobRawScratch_, ImportBlobRawCap_, BlobRawBytes);
+  if (!DecompressLZ77Raw(BlobCompPtr, BlobCompBytes, BlobRawBytes, BlobRawPtr)) {
     return false;
   }
-  std::unique_ptr<uint8_t[]> HdrRaw(HdrRawBytes > 0U ? new uint8_t[HdrRawBytes] : nullptr);
-  if (!DecompressLZ77Raw(HdrCompPtr, HdrCompBytes, HdrRawBytes, HdrRaw.get())) {
+  uint8_t* HdrRawPtr = EnsureImpBuf(ImportHdrRawScratch_, ImportHdrRawCap_, HdrRawBytes);
+  if (!DecompressLZ77Raw(HdrCompPtr, HdrCompBytes, HdrRawBytes, HdrRawPtr)) {
     return false;
   }
   const uint8_t* IRPtr = nullptr;
-  std::unique_ptr<uint8_t[]> IRDecomp;
   if (IRMode == 0U) {
     if (IRCompBytes != IRRawBytes) {
       return false;
     }
     IRPtr = IRCompPtr;
   } else {
-    IRDecomp.reset(IRRawBytes > 0U ? new uint8_t[IRRawBytes] : nullptr);
-    if (!DecompressCanonicalHuffRaw(IRCompPtr, IRCompBytes, IRRawBytes, IRDecomp.get())) {
+    uint8_t* IRDecompPtr = EnsureImpBuf(ImportIRDecompScratch_, ImportIRDecompCap_, IRRawBytes);
+    if (!DecompressCanonicalHuffRaw(IRCompPtr, IRCompBytes, IRRawBytes, IRDecompPtr)) {
       return false;
     }
-    IRPtr = IRDecomp.get();
+    IRPtr = IRDecompPtr;
   }
   LastImportAudit_.HuffDecodeMs =
       std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - TD0).count() / 1e6;
@@ -6674,8 +6687,8 @@ bool ColdProbeFallbackReuseSession::ImportBatchBlobPoolLZ(
   // Zero-Flat-copy direct section import into ImportBatchBlobPoolCore (Z3 W459).
   return ImportBatchBlobPoolCore(
       EntryCount, BlobCount,
-      BlobRaw.get(), BlobRawBytes,
-      HdrRaw.get(), HdrRawBytes,
+      BlobRawPtr, BlobRawBytes,
+      HdrRawPtr, HdrRawBytes,
       IRPtr, IRRawBytes,
       /*InlineIR=*/false, OutImportedCount, OverrideSessionId);
 }
