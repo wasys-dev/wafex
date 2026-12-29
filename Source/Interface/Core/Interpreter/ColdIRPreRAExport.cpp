@@ -756,6 +756,26 @@ ColdIR2BExportResult ExportPreRAToCIR3(
     RelocatableRecords[Records.size() - 1u] = true;
   };
 
+  // Materialize an explicitly tracked full-width entry literal instead of
+  // embedding it in a memory displacement, which has no relocation slot.
+  // The same temporary holds the sum; the memory operation remains at its
+  // original position and performs the normal checked access.
+  auto CanMaterializeEntryOffset = [&](const std::optional<ResolvedConst>& C, uint16_t Scale) noexcept {
+    return C && C->IsEntrypointOffset && C->FullWidthEntry &&
+           C->Value && C->Value < (1ULL << 47) && Scale == 0u &&
+           NextTempSlot <= kCir3MaxTempSlot && Records.size() + 3u <= kCir3MaxRecords;
+  };
+  auto EmitEntryAddress = [&](uint8_t Base, const ResolvedConst& Offset, uint8_t& Address) noexcept -> const char* {
+    const auto Tmp = AllocRawTemp();
+    if (!Tmp) return "temp_slot_overflow";
+    BodyUsesEntry = true;
+    if (const char* E = Emit(Cir3Op::Const, 8u, *Tmp, 0u, 0u, kCir3FlagImmMode, Offset.Value); E) return E;
+    MarkLastEntry(Offset, 8u);
+    if (const char* E = Emit(Cir3Op::Add, 8u, *Tmp, Base, *Tmp, 0u, 0u); E) return E;
+    Address = *Tmp;
+    return nullptr;
+  };
+
   std::optional<size_t> LastFlagRecIdx;
   std::optional<uint8_t> LastFlagDstSlot;
   std::optional<PendingPushInfo> LastPush;
@@ -783,8 +803,8 @@ ColdIR2BExportResult ExportPreRAToCIR3(
     if (!Dst) return "temp_slot_overflow";
     const uint8_t BaseFlags = static_cast<uint8_t>((SetsFlag ? kCir3FlagWriteNZCV : uint8_t{0u}) | ExtraFlags);
     const bool Commutative = (Op == Cir3Op::Add || Op == Cir3Op::And || Op == Cir3Op::Or || Op == Cir3Op::Xor);
-    const auto C1 = TryResolveConst(IR, S1, Input.EntryRIP);
-    const auto C2 = TryResolveConst(IR, S2, Input.EntryRIP);
+    const auto C1 = TryResolveTrackedConst(IR, S1, Input.EntryRIP);
+    const auto C2 = TryResolveTrackedConst(IR, S2, Input.EntryRIP);
     const char* Err = nullptr;
     if (C1 && C2 && !SetsFlag && Op != Cir3Op::AdcSbb) {
       const uint64_t A = C1->Value & WidthMask(*W);
@@ -798,8 +818,29 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       case Cir3Op::Xor: Folded = A ^ B; break;
       default: return "unsupported_alu_op";
       }
+      // Only an affine, full-width expression with exactly one entry
+      // literal has coefficient one under a PC change. Preserve that proof
+      // on the emitted constant. In particular, plain - entry and
+      // entry + entry cannot be rebased by adding the entry delta.
+      if (*W == 8u && (Op == Cir3Op::Add || Op == Cir3Op::Sub) &&
+          C1->IsEntrypointOffset != C2->IsEntrypointOffset &&
+          (Op == Cir3Op::Add || C1->IsEntrypointOffset)) {
+        const auto& Entry = C1->IsEntrypointOffset ? *C1 : *C2;
+        const uint64_t Disp = C1->IsEntrypointOffset ? B : A;
+        const bool SignedDisp32 = Disp <= 0x7fffffffULL || Disp >= 0xffffffff80000000ULL;
+        if (Entry.FullWidthEntry && Entry.Value && Entry.Value < (1ULL << 47) &&
+            SignedDisp32 && Folded && Folded < (1ULL << 47)) {
+          if (const char* E = Emit(Cir3Op::Const, 8u, *Dst, 0u, 0u, kCir3FlagImmMode, Folded); E) return E;
+          MarkLastEntry(ResolvedConst{Folded, true, true}, 8u);
+          return nullptr;
+        }
+      }
+      if (C1->IsEntrypointOffset || C2->IsEntrypointOffset) BodyUsesUntrackedEntry = true;
       return Emit(Cir3Op::Const, *W, *Dst, 0u, 0u, kCir3FlagImmMode, Folded & WidthMask(*W));
     }
+    // Other ALU forms still embed or transform the literal without an
+    // independent fixup. Keep their expanded relocation proof disabled.
+    if ((C1 && C1->IsEntrypointOffset) || (C2 && C2->IsEntrypointOffset)) BodyUsesUntrackedEntry = true;
     if (C2) {
       if (C1) {
         const auto Scratch = AllocRawTemp();
@@ -1579,11 +1620,22 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       }
       const auto Dst = AllocSsaTemp(CN);
       if (!Dst) return Reject(Input.EntryRIP, "temp_slot_overflow", OpName);
-      const size_t LoadRecIdx = Records.size();
-      std::optional<ResolvedConst> OffC;
+      size_t LoadRecIdx = Records.size();
+      std::optional<ResolvedConst> OffC = LoadOffset.IsInvalid() ? std::optional<ResolvedConst>{} :
+          TryResolveTrackedConst(IR, LoadOffset, Input.EntryRIP);
       bool IsScaledDynamic = false;
-      if (!LoadOffset.IsInvalid()) {
-        OffC = TryResolveConst(IR, LoadOffset, Input.EntryRIP);
+      const bool CanRelocateOffset = CanMaterializeEntryOffset(OffC, ScaleLog2);
+      const auto TlsAddrId = CanRelocateOffset ? NodeIdOf(LoadAddr) : std::optional<uint32_t>{};
+      const bool IsTlsBase = TlsAddrId && NodeTlsInfo.Find(*TlsAddrId);
+      if (CanRelocateOffset && !IsTlsBase) {
+        uint8_t Address = 0u;
+        if (const char* E = EmitEntryAddress(*Base, *OffC, Address); E) return Reject(Input.EntryRIP, E, OpName);
+        LoadRecIdx = Records.size();
+        if (const char* E = Emit(Cir3Op::Load, *W, *Dst, Address, 0u, 0u, 0u); E) {
+          return Reject(Input.EntryRIP, E, OpName);
+        }
+      } else if (!LoadOffset.IsInvalid()) {
+        if (OffC && OffC->IsEntrypointOffset) BodyUsesUntrackedEntry = true;
         if (OffC) {
           const uint64_t Disp = OffC->Value << ScaleLog2;
           bool EmittedTls = false;
@@ -2289,11 +2341,19 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (TotalStores >= kCir3MaxStores) {
         return Reject(Input.EntryRIP, "store_count_overflow", OpName);
       }
-      std::optional<ResolvedConst> OffC;
+      std::optional<ResolvedConst> OffC = SOffset.IsInvalid() ? std::optional<ResolvedConst>{} :
+          TryResolveTrackedConst(IR, SOffset, Input.EntryRIP);
       bool IsScaledDynamic = false;
-      const size_t StoreIdx = Records.size();
-      if (!SOffset.IsInvalid()) {
-        OffC = TryResolveConst(IR, SOffset, Input.EntryRIP);
+      size_t StoreIdx = Records.size();
+      if (CanMaterializeEntryOffset(OffC, ScaleLog2)) {
+        uint8_t Address = 0u;
+        if (const char* E = EmitEntryAddress(*Base, *OffC, Address); E) return Reject(Input.EntryRIP, E, OpName);
+        StoreIdx = Records.size();
+        if (const char* E = Emit(Cir3Op::Store, *W, 0u, Address, *Val, 0u, 0u); E) {
+          return Reject(Input.EntryRIP, E, OpName);
+        }
+      } else if (!SOffset.IsInvalid()) {
+        if (OffC && OffC->IsEntrypointOffset) BodyUsesUntrackedEntry = true;
         if (OffC) {
           if (const char* E = Emit(Cir3Op::Store, *W, 0u, *Base, *Val, kCir3FlagImmMode, OffC->Value << ScaleLog2); E) {
             return Reject(Input.EntryRIP, E, OpName);

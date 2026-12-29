@@ -4,6 +4,7 @@
 #include "Interface/Core/GuestIRCompiler.h"
 #include "Interface/Core/Interpreter/ColdIR2BExecute.h"
 #include "Interface/Core/Interpreter/ColdIR2BExport.h"
+#include "Interface/Core/Interpreter/ColdIRPreRAExport.h"
 #include "Interface/IR/IntrusiveIRList.h"
 #include "Interface/IR/PassManager.h"
 #include "Interface/IR/WasmPasses.h"
@@ -84,6 +85,125 @@ int MemWrite(void* Ctx, uint64_t Addr, uint8_t Width, uint64_t Value) {
   if (Off > M->Data.size() || Width > M->Data.size() - Off) return -1;
   std::memcpy(M->Data.data() + Off, &Value, Width);
   return 0;
+}
+
+// Construct a pre-RA block with explicit entry literals. Guest decoding may
+// already fold these expressions, so it cannot reliably exercise this case.
+struct OperandIR {
+  std::vector<uint8_t> Data, List;
+  OperandIR() {
+    Data.reserve(4096u);
+    List.reserve(4096u);
+    List.resize(sizeof(FEXCore::IR::OrderedNode), 0u); // invalid node
+  }
+  template<typename T>
+  FEXCore::IR::OrderedNodeWrapper Append(FEXCore::IR::IROps Op, FEXCore::IR::OpSize Size, T** Out) {
+    const size_t DataAt = Data.size();
+    Data.resize(DataAt + ((sizeof(T) + 7u) & ~size_t{7u}), 0u);
+    auto* H = reinterpret_cast<FEXCore::IR::IROp_Header*>(Data.data() + DataAt);
+    H->Op = Op;
+    H->Size = H->ElementSize = Size;
+    const size_t NodeAt = List.size();
+    List.resize(NodeAt + sizeof(FEXCore::IR::OrderedNode), 0u);
+    auto* Node = reinterpret_cast<FEXCore::IR::OrderedNode*>(List.data() + NodeAt);
+    Node->Header.Value.SetOffset(0u, static_cast<uint32_t>(DataAt));
+    *Out = reinterpret_cast<T*>(Data.data() + DataAt);
+    FEXCore::IR::OrderedNodeWrapper W;
+    W.SetOffset(0u, static_cast<uint32_t>(NodeAt));
+    return W;
+  }
+  void Link(FEXCore::IR::OrderedNodeWrapper A, FEXCore::IR::OrderedNodeWrapper B) {
+    reinterpret_cast<FEXCore::IR::OrderedNode*>(List.data() + A.NodeOffset)->Header.Next = B;
+  }
+};
+
+Wafex::ColdIR::ColdIR2BExportResult ExportAddressOperands(uint64_t PC, unsigned Form, uint8_t Scale = 1u) {
+  using namespace FEXCore::IR;
+  OperandIR B;
+  IROp_IRHeader* Header = nullptr;
+  const auto HW = B.Append(IROps::OP_IRHEADER, OpSize::iInvalid, &Header);
+  IROp_CodeBlock* Block = nullptr;
+  const auto BW = B.Append(IROps::OP_CODEBLOCK, OpSize::iInvalid, &Block);
+  Block->EntryPoint = true;
+  Block->GuestBlockBoundary = true;
+  Block->GuestEntryOffset = 0u;
+  IROp_BeginBlock* Begin = nullptr;
+  const auto BeginW = B.Append(IROps::OP_BEGINBLOCK, OpSize::iInvalid, &Begin);
+  Block->Begin = BeginW;
+  auto Entry = [&](uint64_t Offset) {
+    IROp_InlineEntrypointOffset* P = nullptr;
+    const auto W = B.Append(IROps::OP_INLINEENTRYPOINTOFFSET, OpSize::i64Bit, &P);
+    P->Offset = Offset;
+    return W;
+  };
+  auto Imm = [&](uint64_t Value) {
+    IROp_InlineConstant* P = nullptr;
+    const auto W = B.Append(IROps::OP_INLINECONSTANT, OpSize::i64Bit, &P);
+    P->Constant = Value;
+    return W;
+  };
+  // 0: entry + disp, 1: disp + entry, 2: entry - disp,
+  // 3: plain - entry, 4: entry + entry (neither is relocatable by one delta).
+  const auto E = Entry(Form == 2u ? 0x40u : 0u);
+  const auto D = Imm(Form == 3u ? 2u * PC + 0x20u : 0x20u);
+  const auto Base = Imm(0x10u);
+  const auto LoadOff = Entry(0x10u);
+  const auto StoreOff = Entry(0x30u);
+  const auto Next = Entry(0x60u);
+  IROp_Add* Add = nullptr;
+  IROp_Sub* Sub = nullptr;
+  FEXCore::IR::OrderedNodeWrapper MathW;
+  if (Form == 2u || Form == 3u) {
+    MathW = B.Append(IROps::OP_SUB, OpSize::i64Bit, &Sub);
+    Sub->Src1 = Form == 2u ? E : D;
+    Sub->Src2 = Form == 2u ? D : E;
+  } else {
+    MathW = B.Append(IROps::OP_ADD, OpSize::i64Bit, &Add);
+    Add->Src1 = Form == 1u ? D : E;
+    Add->Src2 = Form == 4u ? E : (Form == 1u ? E : D);
+  }
+  IROp_LoadMem* L1 = nullptr;
+  const auto L1W = B.Append(IROps::OP_LOADMEM, OpSize::i64Bit, &L1);
+  L1->Class = RegClass::GPR;
+  L1->Addr = MathW;
+  IROp_LoadMem* L2 = nullptr;
+  const auto L2W = B.Append(IROps::OP_LOADMEM, OpSize::i64Bit, &L2);
+  L2->Class = RegClass::GPR;
+  L2->Addr = Base;
+  L2->Offset = LoadOff;
+  L2->OffsetType = MemOffsetType::SXTX;
+  L2->OffsetScale = Scale;
+  IROp_StoreMem* St = nullptr;
+  const auto StW = B.Append(IROps::OP_STOREMEM, OpSize::i64Bit, &St);
+  St->Class = RegClass::GPR;
+  St->Addr = Base;
+  St->Offset = StoreOff;
+  St->OffsetType = MemOffsetType::SXTX;
+  St->OffsetScale = Scale;
+  St->Value = L2W;
+  IROp_ExitFunction* Exit = nullptr;
+  const auto ExitW = B.Append(IROps::OP_EXITFUNCTION, OpSize::i64Bit, &Exit);
+  Exit->NewRIP = Next;
+  Exit->Hint = BranchHint::None;
+  IROp_EndBlock* End = nullptr;
+  const auto EndW = B.Append(IROps::OP_ENDBLOCK, OpSize::iInvalid, &End);
+  End->BlockHeader = BW;
+  Block->Last = EndW;
+  Header->BlockCount = 1u;
+  Header->PostRA = false;
+  Header->Blocks = BW;
+  B.Link(BeginW, MathW);
+  B.Link(MathW, L1W);
+  B.Link(L1W, L2W);
+  B.Link(L2W, StW);
+  B.Link(StW, ExitW);
+  B.Link(ExitW, EndW);
+  FEXCore::IR::IRListView View(B.Data.data(), B.List.data(), B.Data.size(), B.List.size());
+  Wafex::ColdIR::ColdIR2BExportInput In{};
+  In.EntryRIP = PC;
+  In.GuestCodeBytes = 1u;
+  In.ExpectedGuestInsns = 1u;
+  return Wafex::ColdIR::ExportPreRAToCIR3(View, In);
 }
 
 using XmmFrame = std::array<uint8_t, 16u * 16u>;
@@ -516,6 +636,64 @@ int main() {
   RunCall(kIndCallRsp, sizeof(kIndCallRsp), 0x6f12c0020000ULL, CallTarget::Rsp);
   RunCall(kIndCallMem, sizeof(kIndCallMem), 0x6f12c0030000ULL, CallTarget::Memory);
   RunCall(kIndCallAlias, sizeof(kIndCallAlias), 0x6f12c0040000ULL, CallTarget::StackAlias);
+
+  // Force entry-derived address arithmetic and entry-relative memory offsets
+  // into real CIR records. Rebase the compiler's exact fixups and check the
+  // loads, store and exit against the new address space, including faults.
+  {
+    constexpr uint64_t PC = 0x51000000ULL, Delta = 0x100000ULL;
+    constexpr uint64_t Magic = 0x123456789abcdef0ULL;
+    for (unsigned Form = 0; Form < 3u; ++Form) {
+      const auto R = ExportAddressOperands(PC, Form);
+      CHECK(R.Success && R.ExpandedHeaderRelocations == 5u && R.BodyRelocations.Count == 3u);
+      for (uint64_t Shift : std::array<uint64_t, 2>{0u, Delta}) {
+        auto Bytes = R.Cir3Bytes;
+        const uint64_t NewPC = PC + Shift;
+        std::memcpy(Bytes.data() + 8u, &NewPC, 8u);
+        for (uint8_t I = 0; I < R.BodyRelocations.Count; ++I) {
+          const auto F = R.BodyRelocations.Entries[I];
+          CHECK(F.Width == 8u && static_cast<size_t>(F.Offset) + 8u <= Bytes.size());
+          uint64_t V = 0u;
+          std::memcpy(&V, Bytes.data() + F.Offset, 8u);
+          V += Shift;
+          std::memcpy(Bytes.data() + F.Offset, &V, 8u);
+        }
+        std::array<uint64_t, 16> In{}, Out{};
+        In[0] = 0xfeedfacecafebeefULL;
+        for (unsigned Case = 0; Case < 3u; ++Case) {
+          MemState Mem {NewPC + 0x10u, std::vector<uint8_t>(0x50u, 0u), Case != 1u};
+          Mem.AllowWrite = Case != 2u;
+          std::memcpy(Mem.Data.data() + 0x10u, &Magic, 8u);
+          const auto Before = Mem.Data;
+          int Rc = -1;
+          bool Unchanged = false;
+          const auto Exec = ExecCir3(Bytes, NewPC, In, &Mem, &Rc, Out, nullptr, nullptr, &Unchanged);
+          CHECK(Out == In);
+          if (Case == 0u) {
+            uint64_t Saved = 0u;
+            std::memcpy(&Saved, Mem.Data.data() + 0x30u, 8u);
+            CHECK(Rc == 1 && Exec.status == WAFEX_CIR3_OK && Exec.next_rip == NewPC + 0x60u);
+            CHECK(Exec.completed_insns == 1u && Saved == Magic);
+            CHECK(Mem.ReadCalls == 2u && Mem.LastReadAddr == NewPC + 0x20u);
+            CHECK(Mem.ProbeCalls && Mem.WriteCalls);
+          } else {
+            CHECK(Rc == 0 && Unchanged && Mem.Data == Before && !Mem.WriteCalls);
+            CHECK(Exec.status == (Case == 1u ? WAFEX_CIR3_ERR_MEM_READ_FAULT : WAFEX_CIR3_ERR_MEM_PROBE_FAULT));
+            CHECK(Mem.ReadCalls == (Case == 1u ? 1u : 2u));
+            CHECK((Case == 1u) ? !Mem.ProbeCalls : !!Mem.ProbeCalls);
+          }
+        }
+      }
+    }
+    // A coefficient other than one, or a scaled entry offset, must not
+    // acquire the same delta-only relocation proof.
+    for (unsigned Form : {3u, 4u}) {
+      const auto R = ExportAddressOperands(PC, Form);
+      CHECK(R.Success && R.ExpandedHeaderRelocations == 0u);
+    }
+    const auto Scaled = ExportAddressOperands(PC, 0u, 2u);
+    CHECK(Scaled.Success && Scaled.ExpandedHeaderRelocations == 0u);
+  }
 
   // Alignment checks must run before data access, even for an unmapped
   // address. Compare the entire vector state and the faulted frame with Post-RA.
