@@ -160,7 +160,10 @@ struct SnapshotReuseState {
     size_t LruPrev {kTplNull};
     size_t LruNext {kTplNull};
     bool Alive {false};
+    bool Ref {false};
     bool HasPage2 {false};
+    bool HasCallSite {false};
+    int64_t CallSiteTargetDelta {0};
     uint32_t P1Offset {0};
     uint32_t P2Offset {0};
     std::vector<uint8_t> P1Bytes {};
@@ -197,6 +200,7 @@ struct SnapshotReuseState {
   std::unordered_map<uint64_t, std::vector<size_t>> TemplatePrefixIdx {};
   size_t TemplateLruHead {kTplNull};
   size_t TemplateLruTail {kTplNull};
+  size_t TemplateSieveHand {kTplNull};
   size_t TemplateFreeHead {kTplNull};
   size_t TemplateLiveCount {0U};
   uint16_t TemplatePrefixLenMask {0U};
@@ -204,6 +208,7 @@ struct SnapshotReuseState {
   size_t TemplateBytes {0U};
   size_t TemplateMaxBytes {64ULL * 1024ULL * 1024ULL};
   uint64_t TemplateHits {0}, TemplateMisses {0}, TemplateRecorded {0}, TemplateDeclines {0};
+  uint64_t TemplateDeclineReasons[8] {};
   uint64_t CodegenCallsSaved {0}, TemplateVerifyExact {0}, TemplateVerifyMismatch {0};
   uint64_t TemplateEvictions {0};
 };
@@ -342,11 +347,17 @@ static void SnapshotTemplateBucketErase(size_t Idx) {
   E.BucketPos = SnapshotReuseState::kTplNull;
 }
 
+static void SnapshotTemplateNoteDecline(uint32_t Reason) {
+  ++g_snap_reuse.TemplateDeclines;
+  if (Reason < 8U) ++g_snap_reuse.TemplateDeclineReasons[Reason];
+}
+
 static void SnapshotTemplateClear() {
   g_snap_reuse.Templates.clear();
   g_snap_reuse.TemplatePrefixIdx.clear();
   g_snap_reuse.TemplateLruHead = SnapshotReuseState::kTplNull;
   g_snap_reuse.TemplateLruTail = SnapshotReuseState::kTplNull;
+  g_snap_reuse.TemplateSieveHand = SnapshotReuseState::kTplNull;
   g_snap_reuse.TemplateFreeHead = SnapshotReuseState::kTplNull;
   g_snap_reuse.TemplateLiveCount = 0U;
   g_snap_reuse.TemplatePrefixLenMask = 0U;
@@ -398,11 +409,12 @@ static bool SnapshotTemplateTryPatch(
       OutMeta.SnapshotMarkerFlags = E.SnapshotMarkerFlags;
       OutMeta.VerP2Offset = E.VerP2Offset;
       OutMeta.VerP2Span = E.VerP2Span;
+      OutMeta.HasCallSite = E.HasCallSite;
+      OutMeta.CallSiteTargetDelta = E.CallSiteTargetDelta;
       OutMeta.MarkerCount = E.MarkerCount;
       OutMeta.MarkerOffsets = E.MarkerOffsets;
       std::memcpy(OutMeta.MarkerNormBits, E.MarkerNormBits, sizeof(OutMeta.MarkerNormBits));
-      SnapshotTemplateLruUnlink(Idx);
-      SnapshotTemplateLruPushFront(Idx);
+      E.Ref = true; // SIEVE: O(1) hit mark without list mutation
       return true;
     }
   }
@@ -410,8 +422,33 @@ static bool SnapshotTemplateTryPatch(
 }
 
 static void SnapshotTemplateEvictOne() {
-  const size_t Victim = g_snap_reuse.TemplateLruTail;
+  // Scan-resistant SIEVE eviction on the existing intrusive doubly-linked list.
+  size_t Hand = (g_snap_reuse.TemplateSieveHand != SnapshotReuseState::kTplNull)
+      ? g_snap_reuse.TemplateSieveHand
+      : g_snap_reuse.TemplateLruTail;
+  if (Hand == SnapshotReuseState::kTplNull) return;
+  size_t Victim = SnapshotReuseState::kTplNull;
+  for (int Pass = 0; Pass < 2 && Victim == SnapshotReuseState::kTplNull; ++Pass) {
+    while (Hand != SnapshotReuseState::kTplNull) {
+      auto& C = g_snap_reuse.Templates[Hand];
+      if (!C.Alive) { Hand = C.LruPrev; continue; }
+      if (C.Ref) {
+        C.Ref = false;
+        Hand = C.LruPrev;
+        continue;
+      }
+      Victim = Hand;
+      break;
+    }
+    if (Victim == SnapshotReuseState::kTplNull) {
+      Hand = g_snap_reuse.TemplateLruTail;
+    }
+  }
+  if (Victim == SnapshotReuseState::kTplNull) {
+    Victim = g_snap_reuse.TemplateLruTail;
+  }
   if (Victim == SnapshotReuseState::kTplNull) return;
+  g_snap_reuse.TemplateSieveHand = g_snap_reuse.Templates[Victim].LruPrev;
   SnapshotTemplateLruUnlink(Victim);
   SnapshotTemplateBucketErase(Victim);
   auto& V = g_snap_reuse.Templates[Victim];
@@ -423,6 +460,7 @@ static void SnapshotTemplateEvictOne() {
   V.Relocs.clear();
   V.MarkerOffsets.clear();
   V.Alive = false;
+  V.Ref = false;
   V.LruNext = g_snap_reuse.TemplateFreeHead;
   g_snap_reuse.TemplateFreeHead = Victim;
   if (g_snap_reuse.TemplateLiveCount > 0U) --g_snap_reuse.TemplateLiveCount;
@@ -435,12 +473,16 @@ static void SnapshotTemplateStore(
     size_t Func0BodyOffset,
     const fextl::vector<CodeEmitter::FunctionEmitter::WasmPcReloc>& PcRelocs,
     uint32_t DecodedInsns, uint32_t DecodedBytes,
-    uint32_t PostBlockCount, uint32_t PostTotalOps) {
+    uint32_t PostBlockCount, uint32_t PostTotalOps,
+    bool HasCallSite = false, int64_t CallSiteTargetDelta = 0) {
   if (!g_snap_reuse.TemplateMode || !g_snap_reuse.Write || !Cap.Active ||
-      g_snap_reuse.TemplateCap == 0U ||
-      Cap.P1Len == 0U || !Cap.P1Ptr || Func0BodyOffset == 0U ||
+      g_snap_reuse.TemplateCap == 0U) {
+    SnapshotTemplateNoteDecline(7U);
+    return;
+  }
+  if (Cap.P1Len == 0U || !Cap.P1Ptr || Func0BodyOffset == 0U ||
       WasmBytes.empty() || WasmBytes.size() > 256U * 1024U) {
-    ++g_snap_reuse.TemplateDeclines;
+    SnapshotTemplateNoteDecline(2U);
     return;
   }
   // Verify every compiler-recorded relocation points to a canonical i64.const (0x42)
@@ -451,26 +493,26 @@ static void SnapshotTemplateStore(
     const size_t ModOff = Func0BodyOffset + static_cast<size_t>(R.ImmOffset);
     if (ModOff == 0U || ModOff < Func0BodyOffset || ModOff + 10U > WasmBytes.size() ||
         WasmBytes[ModOff - 1U] != 0x42U) {
-      ++g_snap_reuse.TemplateDeclines;
+      SnapshotTemplateNoteDecline(3U);
       return;
     }
     uint8_t ExpectedSlot[10];
     const uint64_t ExpectedTarget = Cap.BasePC + static_cast<uint64_t>(R.DeltaFromEntry);
     CodeEmitter::CodeBuffer::EncodeSLEB128Fixed10(ExpectedSlot, std::bit_cast<int64_t>(ExpectedTarget));
     if (std::memcmp(WasmBytes.data() + ModOff, ExpectedSlot, 10U) != 0) {
-      ++g_snap_reuse.TemplateDeclines;
+      SnapshotTemplateNoteDecline(4U);
       return;
     }
     ModRelocs.push_back({static_cast<uint32_t>(ModOff), R.DeltaFromEntry});
   }
   // Require P1Prefix of entryPC for indexing (matches SnapshotTemplateBucketKey).
   if (Cap.P1Offset > 0U) {
-    ++g_snap_reuse.TemplateDeclines;
+    SnapshotTemplateNoteDecline(5U);
     return;
   }
   const size_t NeedBytes = static_cast<size_t>(Cap.P1Len) + static_cast<size_t>(Cap.P2Len) + WasmBytes.size();
   if (NeedBytes > g_snap_reuse.TemplateMaxBytes) {
-    ++g_snap_reuse.TemplateDeclines;
+    SnapshotTemplateNoteDecline(6U);
     return;
   }
   while (g_snap_reuse.TemplateLiveCount > 0U &&
@@ -496,7 +538,10 @@ static void SnapshotTemplateStore(
   E.LruPrev = SnapshotReuseState::kTplNull;
   E.LruNext = SnapshotReuseState::kTplNull;
   E.Alive = true;
+  E.Ref = false;
   E.HasPage2 = Cap.HasPage2;
+  E.HasCallSite = HasCallSite;
+  E.CallSiteTargetDelta = CallSiteTargetDelta;
   E.P1Offset = Cap.P1Offset;
   E.P2Offset = Cap.P2Offset;
   E.P1Bytes.assign(Cap.P1Ptr, Cap.P1Ptr + Cap.P1Len);
@@ -646,6 +691,9 @@ uint64_t snapshot_reuse_stat(uint32_t Idx) {
 
 uint64_t snapshot_reuse_rej_count(uint32_t Reason) {
   return Reason < 32U ? g_snap_reuse.DiagRejCounts[Reason] : 0ULL;
+}
+uint64_t snapshot_reuse_tpl_decline_count(uint32_t Reason) {
+  return Reason < 8U ? g_snap_reuse.TemplateDeclineReasons[Reason] : 0ULL;
 }
 } // namespace Wafex::GuestIR
 #endif
@@ -1920,7 +1968,7 @@ struct GuestIRCompiler::Impl {
                   (isolated_rmw() ? kSnapshotMarkerIsolatedRmw : kSnapshotMarkerNone) |
                   (isolated_split_store() ? kSnapshotMarkerIsolatedSplitStore : kSnapshotMarkerNone);
             } else {
-              ++g_snap_reuse.TemplateDeclines;
+              SnapshotTemplateNoteDecline(0U);
             }
           }
         } else if (g_snap_reuse.Write && Thread->FrontendDecoder) {
@@ -2537,6 +2585,13 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     if (SnapshotTemplateTryPatch(
             EntryPC, Code, CodeSize, TplHasP2, TplP2Base, TplP2Ptr, TplP2Size,
             MaxInstructions, TplVerifyBytes, TplMeta)) {
+      if (TplMeta.HasCallSite && !TplHasP2 && snapshot_branch_page_allowed() &&
+          snapshot_try_request_branch_page(
+              EntryPC + static_cast<uint64_t>(TplMeta.CallSiteTargetDelta))) {
+        ++g_snap_reuse.Status5Aborts;
+        Result.Success = false;
+        return Result;
+      }
       ++g_snap_reuse.TemplateHits;
       if (!g_snap_reuse.TemplateVerify) {
         ++g_snap_reuse.CodegenCallsSaved;
@@ -2891,14 +2946,16 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
           (TplMeta.SnapshotMarkerFlags & kSnapshotMarkerIsolatedRmw) != 0U);
       g_snap_reuse.LastHit = true;
     } else if (g_snap_reuse.PendingTpl.Active && !g_snap_reuse.TemplateVerifyActive) {
-      if (CallSite.Instructions == 0U &&
-          Compilation.PcRelocDecline == FEXCore::CPU::WasmPcRelocDecline::None) {
+      if (Compilation.PcRelocDecline == FEXCore::CPU::WasmPcRelocDecline::None) {
+        const bool HasCS = (CallSite.Instructions != 0U);
+        const int64_t CSDelta = HasCS ? static_cast<int64_t>(CallSite.Target - EntryPC) : 0;
         SnapshotTemplateStore(
             g_snap_reuse.PendingTpl, Result.WasmModuleBytes, Func0BodyOffset,
             Compilation.PcRelocs, Result.DecodedInstructions, Result.DecodedBytes,
-            Result.Telemetry.PostBlockCount, Result.Telemetry.PostTotalOps);
+            Result.Telemetry.PostBlockCount, Result.Telemetry.PostTotalOps,
+            HasCS, CSDelta);
       } else {
-        ++g_snap_reuse.TemplateDeclines;
+        SnapshotTemplateNoteDecline(1U);
       }
     }
     g_snap_reuse.PendingTpl.Active = false;

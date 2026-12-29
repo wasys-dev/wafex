@@ -41,6 +41,7 @@ uint64_t snapshot_reuse_import_commit();
 uint64_t snapshot_reuse_invalidate(uint64_t Base, uint32_t Size);
 uint64_t snapshot_reuse_stat(uint32_t Idx);
 uint64_t snapshot_reuse_rej_count(uint32_t Reason);
+uint64_t snapshot_reuse_tpl_decline_count(uint32_t Reason);
 } // namespace Wafex::GuestIR
 static bool g_snap_reuse_read = true;
 static bool g_snap_reuse_write = true;
@@ -63,7 +64,9 @@ uint64_t frontend_reuse_control(uint32_t op, uint64_t arg0, uint32_t arg1) {
   case 6u: return Wafex::GuestIR::snapshot_reuse_export_ptr();
   case 7u: return Wafex::GuestIR::snapshot_reuse_import_stage(arg1);
   case 8u: return Wafex::GuestIR::snapshot_reuse_import_commit();
-  case 9u: return Wafex::GuestIR::snapshot_reuse_rej_count(arg1);
+  case 9u:
+    return arg0 == 1ULL ? Wafex::GuestIR::snapshot_reuse_tpl_decline_count(arg1)
+                        : Wafex::GuestIR::snapshot_reuse_rej_count(arg1);
   case 10u:
     g_snap_reuse_allow_syscall = arg1 != 0u;
     Wafex::GuestIR::snapshot_reuse_set_flags(

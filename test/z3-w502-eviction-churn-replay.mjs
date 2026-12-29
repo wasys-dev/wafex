@@ -155,6 +155,12 @@ function makeCompiler(mod) {
       'codegen_saved', 'tpl_verify_exact', 'tpl_verify_mismatch', 'tpl_evictions'];
     const o = {};
     names.forEach((k, i) => { o[k] = stat(i); });
+    const td = {};
+    for (let i = 0; i < 8; ++i) {
+      const v = Number(ctrl(9, 1n, i));
+      if (v > 0) td[`d${i}`] = v;
+    }
+    o.tpl_decl_hist = td;
     return o;
   }
 
