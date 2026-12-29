@@ -236,7 +236,7 @@ const SEQ_SUB_JNE_NT_RIP_A = '4883e9017501c3660f382a05f00f0000c3';  // 401007: m
 // Diamond with two predecessor paths that merge immediately before the
 // faultable memory operation. The active snapshot RIP must be the merged
 // instruction's PC on either path, independent of IR block-list ownership.
-const SEQ_DIAMOND_MOVNTDQA = '85f6740583c001eb0383e801660f382a07c3'; // 40100c: movntdqa xmm0,[rdi]
+const SEQ_DIAMOND_MOVNTDQA = '85f6740583c001750383e801660f382a07c3'; // 40100c: movntdqa xmm0,[rdi]
 
 const MOVNT_GP_CASES = [
   // Multi-block sub -> jne/je -> movntdqa (BlockColdEdgeFlagReplays + OP_VLOADNONTEMPORAL)
