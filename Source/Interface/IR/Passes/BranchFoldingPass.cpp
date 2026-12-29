@@ -12,6 +12,7 @@
 
 namespace FEXCore::CPU::Wasm64 {
 namespace {
+thread_local bool PreserveGuestBoundaryFlags = false;
 static_assert(sizeof(IR::IROp_Add) == sizeof(IR::IROp_AddWithFlags));
 static_assert(offsetof(IR::IROp_Add, Src1) == offsetof(IR::IROp_AddWithFlags, Src1));
 static_assert(offsetof(IR::IROp_Add, Src2) == offsetof(IR::IROp_AddWithFlags, Src2));
@@ -966,6 +967,10 @@ bool IsUnconditionalNZCVWriterOp(IR::IROps Op) {
 }
 } // namespace
 
+void SetPreserveGuestBoundaryFlags(bool Enabled) noexcept {
+  PreserveGuestBoundaryFlags = Enabled;
+}
+
 void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
   auto CurrentIR = IREmit->ViewIR();
   thread_local std::vector<IR::Ref> Nodes;
@@ -984,6 +989,9 @@ void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
       IR::Ref Node = Nodes[I];
       auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
       if (Header->Op == IR::OP_GUESTOPCODE) {
+        if (PreserveGuestBoundaryFlags) {
+          NZCVDeadAfter = false;
+        }
         if (SawStoreMemTSOInInsn) {
           // H2-w356: Standalone OP_STOREMEMTSO (not paired with an
           // OP_WASMLOADMEMTSO in the same guest instruction) can fault and
@@ -1095,6 +1103,9 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
       bool DeadAfter = false;
       for (size_t J = I + 1; J < Nodes.size(); ++J) {
         const auto* H = CurrentIR.GetOp<IR::IROp_Header>(Nodes[J]);
+        if (PreserveGuestBoundaryFlags && H->Op == IR::OP_GUESTOPCODE) {
+          break;
+        }
         if (H->Op == IR::OP_CARRYINVERT) {
           if (CarryInvertNode == nullptr && Nodes[J]->GetUses() == 0) {
             CarryInvertNode = Nodes[J];

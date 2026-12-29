@@ -894,8 +894,14 @@ struct GuestIRCompiler::Impl {
       CollectIRTelemetry(Emitter.ViewIR(), *OutTelemetry, false);
     }
 
+    // Stage 2 can exit at every guest-opcode boundary after a committed code
+    // write, so flag normalization must preserve the preceding instruction's
+    // complete architectural flags at those boundaries.
+    FEXCore::CPU::Wasm64::SetPreserveGuestBoundaryFlags(
+        ExternalMMMTrackCodegenMode == 2u);
     // Run FEXCore PassManager (ConfigureWasmPasses + RA) with non-x86 pruning.
     Thread->PassManager->Run(&Emitter, /*IsX86Guest=*/false);
+    FEXCore::CPU::Wasm64::SetPreserveGuestBoundaryFlags(false);
 
     const FEXCore::IR::IRListView PostIR = Emitter.ViewIR();
     if (OutTelemetry) {
