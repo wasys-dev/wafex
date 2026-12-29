@@ -304,6 +304,7 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
         with tempfile.TemporaryDirectory(dir=rdest.parent) as rscratch:
             r_objects = list(objects)
             for src in (core / "GuestIRCompiler.cpp", tool / "main.cpp",
+                        core / "JIT/IRCompiler.cpp",
                         core / "ColdFrontendReuseCache.cpp",
                         core / "ColdFrontendReuseIRSnapshot.cpp"):
                 obj = str(Path(rscratch) / src.with_suffix(".o").name)

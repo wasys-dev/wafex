@@ -17,6 +17,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -274,6 +275,9 @@ namespace Wasm64 {
   template<typename... Args>
   void Require(bool Condition, const char* Format, const Args&... Values) {
     if (!Condition) {
+#if defined(WAFEX_SNAPSHOT_COMPILER_FRONTEND_REUSE)
+      std::fprintf(stderr, "wafex-require: %s\n", Format ? Format : "(null)");
+#endif
       ERROR_AND_DIE_FMT(Format, Values...);
     }
   }
