@@ -61,7 +61,8 @@ int BeginMTrackWrite(Frame* F, uint64_t Address, uint32_t Width,
     uint32_t HasGuard = 0u;
     uint32_t HasUnknownPage = 0u;
     bool RetryDescribe = false;
-    for (uint64_t PageAddress = Address;;) {
+    const bool SpanVisited = WafexVisitExternalMTrackSpanPages(
+        Address, Width, [&](uint64_t PageAddress) noexcept {
       WafexExternalMMPageDescV1 Page {};
       const int Described = kwfex_code_describe_page_v1(F, PageAddress, &Page);
       if (Described < 0) {
@@ -74,7 +75,7 @@ int BeginMTrackWrite(Frame* F, uint64_t Address, uint32_t Width,
             Page.reserved != 0 ||
             (Page.flags & ~(WAFEX_MTRACK_PAGE_CODE_GUARD |
                             WAFEX_MTRACK_PAGE_WRITE_PENDING)) != 0) {
-          return -1;
+          return false;
         }
         if (HasFirstDescriptor == 0u) {
           FirstDescriptor = Page;
@@ -86,9 +87,9 @@ int BeginMTrackWrite(Frame* F, uint64_t Address, uint32_t Width,
                           WAFEX_MTRACK_PAGE_WRITE_PENDING))
           HasGuard = 1u;
       }
-      if (PageAddress == LastPage) break;
-      PageAddress = (PageAddress & ~WasmMemoryPageMask) + WasmMemoryPageSize;
-    }
+      return true;
+    });
+    if (!SpanVisited) return -1;
     if (RetryDescribe) {
       WafexFlushExternalMemoryCache(F);
       continue;
@@ -184,14 +185,14 @@ int PrepareMTrackBulkWrite(Frame* F, uint64_t Address,
     return -1;
   }
   if (Address > UINT64_MAX - (TotalBytes - 1u)) return -1;
-  const uint64_t LastAddress = Address + TotalBytes - 1u;
   for (uint32_t Attempt = 0u; Attempt < 4u; ++Attempt) {
     WafexExternalMMPageDescV1 FirstDescriptor {};
     uint32_t HasFirstDescriptor = 0u;
     uint32_t HasGuard = 0u;
     uint32_t HasUnknownPage = 0u;
     bool RetryDescribe = false;
-    for (uint64_t PageAddress = Address;;) {
+    const bool SpanVisited = WafexVisitExternalMTrackSpanPages(
+        Address, TotalBytes, [&](uint64_t PageAddress) noexcept {
       WafexExternalMMPageDescV1 Page {};
       const int Described = kwfex_code_describe_page_v1(F, PageAddress, &Page);
       if (Described < 0) {
@@ -204,7 +205,7 @@ int PrepareMTrackBulkWrite(Frame* F, uint64_t Address,
             Page.reserved != 0 ||
             (Page.flags & ~(WAFEX_MTRACK_PAGE_CODE_GUARD |
                             WAFEX_MTRACK_PAGE_WRITE_PENDING)) != 0) {
-          return -1;
+          return false;
         }
         if (HasFirstDescriptor == 0u) {
           FirstDescriptor = Page;
@@ -216,12 +217,9 @@ int PrepareMTrackBulkWrite(Frame* F, uint64_t Address,
                           WAFEX_MTRACK_PAGE_WRITE_PENDING))
           HasGuard = 1u;
       }
-      if ((PageAddress & ~WasmMemoryPageMask) ==
-          (LastAddress & ~WasmMemoryPageMask)) {
-        break;
-      }
-      PageAddress = (PageAddress & ~WasmMemoryPageMask) + WasmMemoryPageSize;
-    }
+      return true;
+    });
+    if (!SpanVisited) return -1;
     if (RetryDescribe) {
       WafexFlushExternalMemoryCache(F);
       continue;

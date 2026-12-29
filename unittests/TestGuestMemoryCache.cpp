@@ -4,6 +4,7 @@
 #endif
 
 #include "Interface/Core/Runtime/GuestMemoryCache.h"
+#include "Interface/Core/Runtime/ExternalGuestMemory.h"
 #include "Interface/Core/FrameProfile.h"
 
 #include <atomic>
@@ -18,6 +19,23 @@
 
 int main() {
   using namespace FEXCore::CPU;
+
+  // The same page walker used by MTrack preflight must include each page once
+  // for unaligned spans and reject arithmetic overflow before any callback.
+  {
+    std::vector<uint64_t> Pages;
+    assert(WafexVisitExternalMTrackSpanPages(0x1003, 16,
+        [&](uint64_t Address) { Pages.push_back(Address); return true; }));
+    assert(Pages.size() == 1 && Pages[0] == 0x1003);
+    Pages.clear();
+    assert(WafexVisitExternalMTrackSpanPages(0x1FFD, 8,
+        [&](uint64_t Address) { Pages.push_back(Address); return true; }));
+    assert(Pages.size() == 2 && Pages[0] == 0x1FFD && Pages[1] == 0x2000);
+    Pages.clear();
+    assert(!WafexVisitExternalMTrackSpanPages(UINT64_MAX - 1u, 4,
+        [&](uint64_t Address) { Pages.push_back(Address); return true; }));
+    assert(Pages.empty());
+  }
 
   // Memory-helper path counts partition entries and retain real sample denominators.
   {
