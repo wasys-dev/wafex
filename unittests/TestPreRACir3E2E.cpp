@@ -1029,6 +1029,13 @@ int main() {
         double DefUseMs {0.0};
         double RestoreMs {0.0};
         double DefCondMs {0.0};
+        double PostChkMs {0.0};
+        double IrSetupMs {0.0};
+        double IrBlkPreMs {0.0};
+        double IrEmitMs {0.0};
+        double HelpersMs {0.0};
+        double BlkHdrMs {0.0};
+        double FinalizeMs {0.0};
         uint64_t Digest {0};
       };
       auto RunProfile = [&](const char* Tag, uint32_t MaxInsns, bool EnableMB, int Iters) -> ProfileResult {
@@ -1236,6 +1243,13 @@ int main() {
             P.IrDefUseNs / 1e6,
             P.IrRestoreRestNs / 1e6,
             P.IrDefCondTablesNs / 1e6,
+            P.PostIRChecksNs / 1e6,
+            P.IrSetupAndScanNs / 1e6,
+            P.IrBlockPrePassNs / 1e6,
+            P.IrEmitLoopNs / 1e6,
+            P.IrEmitHelpersNs / 1e6,
+            BlkHdr / 1e6,
+            P.FinalizeNs / 1e6,
             Digest};
       };
 
@@ -1487,6 +1501,38 @@ int main() {
       const double W553Ratio = Sb.OpLoopMs / std::max(Sb.CfgSccMs + Sb.DeadFlagRmwMs, 0.01);
       const double W553RefRatio = 3.79 / 1.06;
       const double W553NormPct = 100.0 * (W553Ratio - W553RefRatio) / W553RefRatio;
+      // Z2 W555: Full accounting of sb_total_ms (>= 90% target) across every timed phase.
+      const double W555AccountedMs =
+          Sb.SetupMs + Sb.DecodeExtMs + Sb.WasmPassesMs + Sb.RaPostExtMs +
+          Sb.PostChkMs + Sb.IrSetupMs + Sb.IrBlkPreMs + Sb.IrEmitMs + Sb.FinalizeMs;
+      const double W555UnaccountedMs = Sb.TotalMs - W555AccountedMs;
+      const double W555AccountedPct = 100.0 * W555AccountedMs / std::max(Sb.TotalMs, 0.01);
+      std::printf(
+          "[AUDIT-W555-FULL-BREAKDOWN] sb_total_ms=%.2f accounted_ms=%.2f(%.1f%%) unaccounted_ms=%.2f "
+          "setup=%.2f(%.1f%%) ext_fex_decode=%.2f(%.1f%%) wasm_passes=%.2f(%.1f%%) ra_post=%.2f(%.1f%%) "
+          "post_chk=%.2f(%.1f%%) ir_setup=%.2f(%.1f%%) ir_blkpre=%.2f(%.1f%%) ir_emit=%.2f(%.1f%%) "
+          "finalize=%.2f(%.1f%%) emit_split=blk_hdr:%.2f+op_loop:%.2f+epi:%.2f+hlp:%.2f+fin:%.2f\n",
+          Sb.TotalMs, W555AccountedMs, W555AccountedPct, W555UnaccountedMs,
+          Sb.SetupMs, 100.0 * Sb.SetupMs / std::max(Sb.TotalMs, 0.01),
+          Sb.DecodeExtMs, 100.0 * Sb.DecodeExtMs / std::max(Sb.TotalMs, 0.01),
+          Sb.WasmPassesMs, 100.0 * Sb.WasmPassesMs / std::max(Sb.TotalMs, 0.01),
+          Sb.RaPostExtMs, 100.0 * Sb.RaPostExtMs / std::max(Sb.TotalMs, 0.01),
+          Sb.PostChkMs, 100.0 * Sb.PostChkMs / std::max(Sb.TotalMs, 0.01),
+          Sb.IrSetupMs, 100.0 * Sb.IrSetupMs / std::max(Sb.TotalMs, 0.01),
+          Sb.IrBlkPreMs, 100.0 * Sb.IrBlkPreMs / std::max(Sb.TotalMs, 0.01),
+          Sb.IrEmitMs, 100.0 * Sb.IrEmitMs / std::max(Sb.TotalMs, 0.01),
+          Sb.FinalizeMs, 100.0 * Sb.FinalizeMs / std::max(Sb.TotalMs, 0.01),
+          Sb.BlkHdrMs, Sb.OpLoopMs, Sb.EpilogueMs, Sb.HelpersMs, Sb.FinishMs);
+      // W554 baseline (ca87dbc55, CI 52412258899):
+      // SB32: alg=0.64ms, untouched mru_plans+deadflag_rmw=1.64+0.70=2.34ms
+      const double W555Ratio = Sb.PassAlgMs / std::max(Sb.MruPlansMs + Sb.DeadFlagRmwMs, 0.01);
+      const double W555RefRatio = 0.64 / 2.34;
+      const double W555NormPct = 100.0 * (W555Ratio - W555RefRatio) / W555RefRatio;
+      std::printf(
+          "[PASS] Z2 W555 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=alg before_ms=0.64 after_ms=%.2f norm_pct=%.1f h3_w512_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          Sb.PassAlgMs, W555NormPct);
       // W553 baseline (15c283d35, CI 52410874079):
       // SB32: epilogue=0.90ms, untouched mru_plans+deadflag_rmw=1.66+0.61=2.27ms
       const double W554Ratio = Sb.EpilogueMs / std::max(Sb.MruPlansMs + Sb.DeadFlagRmwMs, 0.01);

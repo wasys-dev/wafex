@@ -758,8 +758,11 @@ static constexpr uint8_t kCir3RecInfo[83u] = {
   0x04u, 0x20u, 0x40u, 0x05u, 0x45u, 0x04u, 0x04u, 0x1au, 0x02u, 0x38u, 0x38u, 0x38u,
   0x38u, 0x18u, 0x25u, 0x38u, 0x38u, 0x25u, 0x18u, 0x38u, 0x25u, 0x38u, 0x38u, 0x07u,
   0x02u, 0x07u, 0x24u, 0x24u, 0x04u, 0x00u, 0x00u, 0x00u, 0x06u, 0x06u, 0x18u, 0x38u,
-  0x38u, 0x38u, 0x38u, 0x05u, 0x02u, 0x02u, 0x20u, 0x38u, 0x20u, 0x00u, 0x0cu,
+  0x38u, 0x38u, 0x38u, 0x05u, 0x02u, 0x02u, 0x20u, 0x38u, 0x20u, 0x00u, 0x28u,
 };
+static_assert((kCir3RecInfo[static_cast<uint8_t>(Cir3Op::PackedFAluCmp)] & (kRI_WrGprSimple | kRI_WrVecSimple | kRI_NoGprRead)) ==
+                  (kRI_WrVecSimple | kRI_NoGprRead),
+              "PackedFAluCmp writes vec only and reads no GPRs");
 
 static inline bool IsFusableGprProducerCir3(Cir3Op Op) noexcept {
   const uint8_t O = static_cast<uint8_t>(Op);
@@ -1581,6 +1584,61 @@ template<bool AllowMultiBlock>
     LastPop.reset();
     PendingPop.reset();
     RspCopySlotMask = 0ULL;
+  };
+
+  // H3 W512: Sound same-block dead-store coalescing strictly preserving fault,
+  // rollback, load-after-store forwarding, and base-register invariance.
+  auto TryCoalesceDeadStore = [&](Cir3Op Op, uint8_t W, uint8_t Base, uint64_t RawOff) noexcept -> bool {
+    if (Op != Cir3Op::Store && Op != Cir3Op::VecStore) return false;
+    const int64_t CurOff = static_cast<int64_t>(RawOff);
+    if (CurOff < -1048576 || CurOff > 1048576) return false;
+    const int64_t CurEnd = CurOff + static_cast<int64_t>(W);
+    for (size_t j = Records.Count; j > 0u; --j) {
+      const size_t Idx = j - 1u;
+      Cir3Record& Prev = Records.Data[Idx];
+      const Cir3Op POp = static_cast<Cir3Op>(Prev.Op);
+      if (POp == Cir3Op::Copy && Prev.Width == 8u && Prev.Dst == 0u &&
+          Prev.Src == 0u && Prev.FlagsMode == 0u && Prev.Imm == 0u) {
+        continue;
+      }
+      if (POp == Cir3Op::StoreNzcv || POp == Cir3Op::StorePf ||
+          POp == Cir3Op::StoreAf || POp == Cir3Op::StoreDf) {
+        continue;
+      }
+      if (POp == Cir3Op::Store || POp == Cir3Op::VecStore) {
+        if (Prev.Src != Base || (Prev.FlagsMode & ~kCir3FlagImmMode) != 0u) return false;
+        const int64_t POff = (Prev.FlagsMode & kCir3FlagImmMode) ? static_cast<int64_t>(Prev.Imm) : 0;
+        if (POff < -1048576 || POff > 1048576) return false;
+        const int64_t PEnd = POff + static_cast<int64_t>(Prev.Width);
+        if (POp == Op && POff == CurOff && Prev.Width == W) {
+          if ((LastPush && Idx == LastPush->StoreRecIdx) ||
+              (PendingPush && Idx == PendingPush->StoreRecIdx)) {
+            return false;
+          }
+          const uint32_t DropParts = (W == 16u) ? 2u : 1u;
+          if (TotalStores >= DropParts) {
+            Prev = Cir3Record{static_cast<uint8_t>(Cir3Op::Copy), 8u, 0u, 0u, 0u, 0u, 0u, 0u};
+            TotalStores -= DropParts;
+            return true;
+          }
+          return false;
+        }
+        if (POff < CurEnd && CurOff < PEnd) return false;
+        continue;
+      }
+      if (POp == Cir3Op::Load || POp == Cir3Op::LoadScaled || POp == Cir3Op::VecLoad ||
+          POp == Cir3Op::StoreScaled || POp == Cir3Op::AtomicRmw || POp == Cir3Op::Cas ||
+          POp == Cir3Op::CasPair || Prev.Op == 36u || POp == Cir3Op::CheckAlign) {
+        return false;
+      }
+      const bool PureVecDst =
+          (POp == Cir3Op::VecMov || POp == Cir3Op::VecXor || POp == Cir3Op::VecAnd ||
+           POp == Cir3Op::VecOr || POp == Cir3Op::VecCmpEqB || POp == Cir3Op::VecAluExt ||
+           POp == Cir3Op::VecBsl || POp == Cir3Op::VecFromGpr ||
+           POp == Cir3Op::ScalarFAluInsert || POp == Cir3Op::PackedFAluCmp);
+      if (!PureVecDst && Prev.Dst == Base) return false;
+    }
+    return false;
   };
 
   auto EmitBinaryAlu = [&](FEXCore::IR::Ref CN, const FEXCore::IR::IROp_Header* IROp, Cir3Op Op,
@@ -3259,9 +3317,6 @@ template<bool AllowMultiBlock>
         const auto VW = VecMemSizeToWidth(IROp->Size);
         if (!VW) return Reject(Input.EntryRIP, "unsupported_vec_store_width", OpName);
         const uint32_t NParts = (*VW == 16u) ? 2u : 1u;
-        if (TotalStores + NParts > kCir3MaxStores) {
-          return Reject(Input.EntryRIP, "multiple_stores_unsupported", OpName);
-        }
         uint16_t ScaleLog2 = 0u;
         if (!SOffset.IsInvalid()) {
           if (SOffsetType != FEXCore::IR::MemOffsetType::SXTX) {
@@ -3288,10 +3343,17 @@ template<bool AllowMultiBlock>
         if (!SOffset.IsInvalid()) {
           if (const auto OffC = TryResolveConst(IR, SOffset, Input.EntryRIP)) {
             const uint64_t Disp = OffC->Value << ScaleLog2;
+            (void)TryCoalesceDeadStore(Cir3Op::VecStore, *VW, *Base, Disp);
+            if (TotalStores + NParts > kCir3MaxStores) {
+              return Reject(Input.EntryRIP, "multiple_stores_unsupported", OpName);
+            }
             if (const char* E = Emit(Cir3Op::VecStore, *VW, 0u, *Base, *XmmSrc, kCir3FlagImmMode, Disp); E) {
               return Reject(Input.EntryRIP, E, OpName);
             }
           } else {
+            if (TotalStores + NParts > kCir3MaxStores) {
+              return Reject(Input.EntryRIP, "multiple_stores_unsupported", OpName);
+            }
             const auto Idx = ResolveSsaSlot(SOffset);
             if (!Idx) return Reject(Input.EntryRIP, "dynamic_mem_offset_unsupported", OpName);
             uint8_t OffSlot = *Idx;
@@ -3313,6 +3375,10 @@ template<bool AllowMultiBlock>
             }
           }
         } else {
+          (void)TryCoalesceDeadStore(Cir3Op::VecStore, *VW, *Base, 0u);
+          if (TotalStores + NParts > kCir3MaxStores) {
+            return Reject(Input.EntryRIP, "multiple_stores_unsupported", OpName);
+          }
           if (const char* E = Emit(Cir3Op::VecStore, *VW, 0u, *Base, *XmmSrc, 0u, 0u); E) {
             return Reject(Input.EntryRIP, E, OpName);
           }
@@ -3366,19 +3432,24 @@ template<bool AllowMultiBlock>
         }
         if (CVal->IsEntrypointOffset) ValEp = CVal->Value;
       }
-      if (TotalStores >= kCir3MaxStores) {
-        return Reject(Input.EntryRIP, "store_count_overflow", OpName);
-      }
       std::optional<ResolvedConst> OffC;
       bool IsScaledDynamic = false;
       const size_t StoreIdx = Records.size();
       if (!SOffset.IsInvalid()) {
         OffC = TryResolveConst(IR, SOffset, Input.EntryRIP);
         if (OffC) {
-          if (const char* E = Emit(Cir3Op::Store, *W, 0u, *Base, *Val, kCir3FlagImmMode, OffC->Value << ScaleLog2); E) {
+          const uint64_t Disp = OffC->Value << ScaleLog2;
+          (void)TryCoalesceDeadStore(Cir3Op::Store, *W, *Base, Disp);
+          if (TotalStores >= kCir3MaxStores) {
+            return Reject(Input.EntryRIP, "store_count_overflow", OpName);
+          }
+          if (const char* E = Emit(Cir3Op::Store, *W, 0u, *Base, *Val, kCir3FlagImmMode, Disp); E) {
             return Reject(Input.EntryRIP, E, OpName);
           }
         } else {
+          if (TotalStores >= kCir3MaxStores) {
+            return Reject(Input.EntryRIP, "store_count_overflow", OpName);
+          }
           const auto Idx = ResolveSsaSlot(SOffset);
           if (!Idx) return Reject(Input.EntryRIP, "dynamic_mem_offset_unsupported", OpName);
           if (const char* E = Emit(Cir3Op::StoreScaled, *W, *Val, *Base, *Idx, 0u, 0u, ScaleLog2); E) {
@@ -3387,6 +3458,10 @@ template<bool AllowMultiBlock>
           IsScaledDynamic = true;
         }
       } else {
+        (void)TryCoalesceDeadStore(Cir3Op::Store, *W, *Base, 0u);
+        if (TotalStores >= kCir3MaxStores) {
+          return Reject(Input.EntryRIP, "store_count_overflow", OpName);
+        }
         if (const char* E = Emit(Cir3Op::Store, *W, 0u, *Base, *Val, 0u, 0u); E) {
           return Reject(Input.EntryRIP, E, OpName);
         }
