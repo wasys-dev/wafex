@@ -11,6 +11,9 @@ void NormalizeWasmIR(IR::IREmitter* IREmit) {
   NormalizeWasmX87ControlWords(IREmit);
   NormalizeWasmVectors(IREmit);
   NormalizeWasmMemoryEffects(IREmit);
+  // X86 GenerateIR runs the shared normalizer before FEX's dead-flag pass.
+  // Stage 2 must keep writer flags live there as well as in the non-x86 path.
+  PrepareWasmStage2FlagLiveness(IREmit);
 }
 
 void NormalizeWasmNonX86IR(IR::IREmitter* IREmit) {

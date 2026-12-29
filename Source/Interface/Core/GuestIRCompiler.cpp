@@ -610,7 +610,21 @@ struct GuestIRCompiler::Impl {
       } C32Guard(CtxImpl, Compat32);
       Thread->CurrentFrame->State.rip = Region.EntryPC;
       Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, Region.EntryPC, Region.MaxInstructions);
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+      auto Generated = [&]() {
+        struct Stage2FlagGuard {
+          explicit Stage2FlagGuard(bool Enabled) {
+            FEXCore::CPU::Wasm64::SetPreserveGuestBoundaryFlags(Enabled);
+          }
+          ~Stage2FlagGuard() {
+            FEXCore::CPU::Wasm64::SetPreserveGuestBoundaryFlags(false);
+          }
+        } Guard(ExternalMMMTrackCodegenMode == 2u);
+        return CtxImpl->GenerateIR(Thread, Region.EntryPC, false, Region.MaxInstructions);
+      }();
+#else
       auto Generated = CtxImpl->GenerateIR(Thread, Region.EntryPC, false, Region.MaxInstructions);
+#endif
 #if defined(WAFEX_SNAPSHOT_COMPILER)
       if (snapshot_has_branch_page_request()) {
         return false;
