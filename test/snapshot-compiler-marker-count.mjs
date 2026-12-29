@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
-import {createSnapshotCompiler} from '../runtime/snapshot-compiler.mjs';
+import {createSnapshotCompiler, createSnapshotCompilerAsync} from '../runtime/snapshot-compiler.mjs';
 
 const args=process.argv.slice(2);
 const requireCompact=args.includes('--require-compact');
@@ -27,6 +27,8 @@ if (!wasmPath) {
   let compactProtocolAvailable=false;
   const countOnly=createSnapshotCompiler(module,{dispatch:true,memoryProvider:'external',externalProfile:'general',collectMarkers:false,
     onReady(exports) {
+      assert.equal(typeof exports.__wasm_brk_update,'function',
+        'standalone compiler needs the SDK heap reservation callback after export stripping');
       compileExportArity=exports.WafexCompileSnapshot.length;
       compactProtocolAvailable=compileExportArity===1;
     }});
@@ -35,7 +37,7 @@ if (!wasmPath) {
   const countOnlyHash=createHash('sha256');
   const collectedHash=createHash('sha256');
   const count=120;
-  let decoded=0,reads=0,outputBytes=0,markerCount=0;
+  let decoded=0,reads=0,outputBytes=0,markerCount=0,firstBlock;
   assert(compileExportArity===0 || compileExportArity===1,'unexpected WafexCompileSnapshot arity');
   if (requireCompact) assert(compactProtocolAvailable,'compiler lacks the compact marker mode parameter');
 
@@ -46,6 +48,7 @@ if (!wasmPath) {
       const plainResult=plain.compile(pc,item.bytes,item.count,16);
       const countOnlyResult=countOnly.compile(pc,item.bytes,item.count,16);
       const collectedResult=collected.compile(pc,item.bytes,item.count,16);
+      if (i===0) firstBlock=Buffer.from(plainResult.block);
       const plainTelemetry=plainResult.telemetry;
       const countOnlyTelemetry=countOnlyResult.telemetry;
       const collectedTelemetry=collectedResult.telemetry;
@@ -114,6 +117,23 @@ if (!wasmPath) {
     plain.close();
     countOnly.close();
     collected.close();
+  }
+
+  // Exercise the browser-style asynchronous start path as well as the
+  // synchronous instances above. A fresh compile must emit the same block.
+  const asyncCompiler=await createSnapshotCompilerAsync(module,{
+    dispatch:true,memoryProvider:'external',externalProfile:'general',
+    onReady(exports) {
+      assert.equal(typeof exports.__wasm_brk_update,'function',
+        'async compiler needs the SDK heap reservation callback');
+    },
+  });
+  try {
+    const result=asyncCompiler.compile(0x400000n,corpus[0].bytes,corpus[0].count,16);
+    assert(result.block instanceof Uint8Array,'async compiler did not emit a block');
+    assert.deepEqual(Buffer.from(result.block),firstBlock,'async and sync blocks differ');
+  } finally {
+    asyncCompiler.close();
   }
 
   const plainDigest=plainHash.digest('hex');
