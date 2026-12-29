@@ -74,6 +74,7 @@ export function createLinkedMemo(imports, getMemory, {
   twoPage = false,
   branchHints = false,
   expanded = false,
+  largeWorkingSet = false,
   shortBlocks = false,
   singleStepExactBytes = false,
   trackMissBreakdown = false,
@@ -87,6 +88,7 @@ export function createLinkedMemo(imports, getMemory, {
   if (typeof branchHints !== 'boolean') throw new TypeError('branchHints must be a boolean');
   if (branchHints && !twoPage) throw new TypeError('branchHints requires twoPage:true');
   if (typeof expanded !== 'boolean') throw new TypeError('expanded must be a boolean');
+  if (typeof largeWorkingSet !== 'boolean') throw new TypeError('largeWorkingSet must be a boolean');
   if (typeof shortBlocks !== 'boolean') throw new TypeError('shortBlocks must be a boolean');
   if (typeof singleStepExactBytes !== 'boolean')
     throw new TypeError('singleStepExactBytes must be a boolean');
@@ -98,8 +100,10 @@ export function createLinkedMemo(imports, getMemory, {
   // bytes are explicitly opted into the normal memo validation path.
   const minDecoded = shortBlocks || singleStepExactBytes ? 1 : 2;
   let shortHits = 0;
-  const maxEntries = expanded ? 16384 : MAX_ENTRIES;
-  const maxPayloadBytes = expanded ? 32 * 1024 * 1024 : MAX_PAYLOAD_BYTES;
+  const useLargeWorkingSet = expanded && largeWorkingSet;
+  const maxEntries = useLargeWorkingSet ? 32768 : expanded ? 16384 : MAX_ENTRIES;
+  const maxPayloadBytes = useLargeWorkingSet ? 64 * 1024 * 1024 :
+    expanded ? 32 * 1024 * 1024 : MAX_PAYLOAD_BYTES;
 
   const compileSinglePage = imports.compile_snapshot;
   const compileTwoPageOriginal = imports.compile_snapshot_2page;
@@ -113,7 +117,7 @@ export function createLinkedMemo(imports, getMemory, {
   }
   const entries = new Map();
   // Counts, rather than bits, keep colliding hints valid across eviction and
-  // replacement. The entry limit is at most 16384, so uint16 cannot overflow.
+  // replacement. The entry limit is at most 32768, so uint16 cannot overflow.
   let branchHintBuckets = null;
   // The dispatcher stages many requests at the same offsets. Reuse only
   // the views, never their contents. A new memory buffer needs new views
@@ -166,12 +170,17 @@ export function createLinkedMemo(imports, getMemory, {
   let jitMissTwoPageContentChanged = 0;
   let jitMissOutputCapacity = 0;
   let jitMissOutputUnavailable = 0;
+  let jitMissAfterEviction = 0;
+  let evictedKeysSaturated = false;
   let moduleOutputs = 0;
   let branchRequests = 0;
   let capacityEvictions = 0;
   let pendingConsumedBytes = 0;
   let pendingBranchPage = 0n;
   const trackedPcs = trackMissBreakdown ? new Set() : null;
+  // Track the actual single/two-page cache key, not just its PC. This is
+  // diagnostic history only and has the same independent bound as trackedPcs.
+  const evictedKeys = trackMissBreakdown ? new Set() : null;
   const missBreakdown = {
     uniquePcs: 0,
     uniquePcsSaturated: false,
@@ -234,6 +243,9 @@ export function createLinkedMemo(imports, getMemory, {
   function resetMissBreakdown() {
     if (!trackedPcs) return;
     trackedPcs.clear();
+    evictedKeys.clear();
+    evictedKeysSaturated = false;
+    jitMissAfterEviction = 0;
     Object.assign(missBreakdown, {
       uniquePcs:0, uniquePcsSaturated:false, uniquePcMisses:0, knownPcKeyMisses:0,
       unclassifiedKeyMisses:0,
@@ -406,7 +418,16 @@ export function createLinkedMemo(imports, getMemory, {
 
   function evictOldest() {
     if (!lruHead) return false;
-    removeEntry(lruHead.key);
+    const entry = lruHead;
+    if (evictedKeys && entry.kind !== 'branch-hint') {
+      evictedKeys.delete(entry.key);
+      if (evictedKeys.size >= maxTrackedPcs) {
+        evictedKeys.delete(evictedKeys.values().next().value);
+        evictedKeysSaturated = true;
+      }
+      evictedKeys.add(entry.key);
+    }
+    removeEntry(entry.key);
     ++capacityEvictions;
     return true;
   }
@@ -454,13 +475,17 @@ export function createLinkedMemo(imports, getMemory, {
     return entry.wasm.byteLength;
   }
 
-  function recordJitMiss(reason) {
+  function recordJitMiss(reason, key, status) {
     if (reason === 'key') ++jitMissKeyAbsent;
     else if (reason === 'input') ++jitMissInputChanged;
     else if (reason === 'context') ++jitMissContextChanged;
     else if (reason === 'page') ++jitMissTwoPageContentChanged;
     else if (reason === 'capacity') ++jitMissOutputCapacity;
     else if (reason === 'output') ++jitMissOutputUnavailable;
+    // Status 5 is a page request, and other short statuses have no compiled
+    // output. Count a key only once per capacity eviction, on real output.
+    if (reason === 'key' && evictedKeys && returnedLength(status) >= 8 && evictedKeys.delete(key))
+      ++jitMissAfterEviction;
   }
 
   function branchHintKey(context) {
@@ -535,6 +560,7 @@ export function createLinkedMemo(imports, getMemory, {
       next: null,
     };
     entries.set(key, entry);
+    if (kind !== 'branch-hint') evictedKeys?.delete(key);
     if (lruTail) lruTail.next = entry;
     else lruHead = entry;
     lruTail = entry;
@@ -586,7 +612,7 @@ export function createLinkedMemo(imports, getMemory, {
 
     const status = Reflect.apply(compileSinglePage, imports, arguments);
     captureAfterCall(status);
-    if (context && returnedLength(status) !== 5) recordJitMiss(missReason);
+    if (context && returnedLength(status) !== 5) recordJitMiss(missReason, context.pc, status);
     const branchInputStillCurrent = returnedLength(status) === 5 && branchContext && branchInputCopy &&
       branchContext.memory.buffer.byteLength === branchContext.pages * MEMORY_PAGE_SIZE &&
       equalViewToCopy(branchContext.input, branchInputCopy);
@@ -655,7 +681,7 @@ export function createLinkedMemo(imports, getMemory, {
     ++twoPageMisses;
     const status = Reflect.apply(compileTwoPageOriginal, imports, args);
     captureAfterCall(status);
-    if (returnedLength(status) !== 5) recordJitMiss(missReason);
+    if (returnedLength(status) !== 5) recordJitMiss(missReason, key, status);
     const length = returnedLength(status);
     if (length === null || length < 8 || length === 5 || length > maxPayloadBytes ||
         length > context.capacity || pendingBranchPage !== 0n) return status;
@@ -725,10 +751,14 @@ export function createLinkedMemo(imports, getMemory, {
     get jitMissTwoPageContentChanged() { return jitMissTwoPageContentChanged; },
     get jitMissOutputCapacity() { return jitMissOutputCapacity; },
     get jitMissOutputUnavailable() { return jitMissOutputUnavailable; },
+    get jitMissAfterEviction() { return jitMissAfterEviction; },
+    get trackedEvictedKeys() { return evictedKeys?.size ?? 0; },
+    get evictedKeysSaturated() { return evictedKeysSaturated; },
     get capacityEvictions() { return capacityEvictions; },
     get missBreakdownEnabled() { return trackMissBreakdown; },
     get missBreakdown() { return {...missBreakdown}; },
     get expandedEnabled() { return expanded; },
+    get largeWorkingSetEnabled() { return useLargeWorkingSet; },
     get maxEntries() { return maxEntries; },
     get maxPayloadBytes() { return maxPayloadBytes; },
     resetMissBreakdown,
@@ -736,6 +766,7 @@ export function createLinkedMemo(imports, getMemory, {
       entries.clear();
       targetPages?.clear();
       sharedInputs?.clear();
+      evictedKeys?.clear();
       ++cacheGeneration;
       sharedInputBytes = 0;
       ownedPages = 0;

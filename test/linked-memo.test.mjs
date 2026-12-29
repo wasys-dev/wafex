@@ -920,3 +920,82 @@ for (const shortBlocks of [false, true]) {
   });
   assert.equal(snapshot.missBreakdownEnabled, true);
 }
+
+// Larger ceilings require both opt-ins; the snapshot reports effective limits.
+{
+  const m = new WebAssembly.Memory({initial:2});
+  const mock = mockImports(m);
+  for (const [options, entries, bytes, enabled] of [
+    [{largeWorkingSet:true}, 4096, 8, false],
+    [{expanded:true}, 16384, 32, false],
+    [{expanded:true, largeWorkingSet:true}, 32768, 64, true],
+  ]) {
+    const {snapshot:s} = createLinkedMemo(mock.imports, () => m, options);
+    assert.equal(s.maxEntries, entries);
+    assert.equal(s.maxPayloadBytes, bytes * 1024 * 1024);
+    assert.equal(s.largeWorkingSetEnabled, enabled);
+  }
+  const memo = createLinkedMemo(mock.imports, () => m, {expanded:true, largeWorkingSet:true});
+  const bytes = Uint8Array.of(1, 2, 3, 4);
+  for (let i = 0; i < 16385; ++i)
+    assert.equal(compile(memo.imports, {pc:0x1000000n + BigInt(i * 16), bytes}, m), MODULE.length);
+  assert.equal(memo.snapshot.entries, 16385);
+  assert.equal(memo.snapshot.capacityEvictions, 0);
+  memo.snapshot.clear();
+}
+
+// Capacity history is bounded, counts real output once per evicted key, and
+// ignores control results. Clearing drops the history; resetting diagnostics
+// also resets the accumulated counter.
+{
+  const m = new WebAssembly.Memory({initial:2});
+  const mock = mockImports(m);
+  const memo = createLinkedMemo(mock.imports, () => m,
+    {trackMissBreakdown:true, maxTrackedPcs:2});
+  const bytes = Uint8Array.of(1, 2, 3, 4);
+  const pc = i => 0x1000000n + BigInt(i * 16);
+  const request = i => compile(memo.imports, {pc:pc(i), bytes}, m);
+  for (let i = 0; i < 4099; ++i) request(i);
+  assert.equal(memo.snapshot.trackedEvictedKeys, 2);
+  assert.equal(memo.snapshot.evictedKeysSaturated, true);
+  request(0); // Its diagnostic history was dropped.
+  assert.equal(memo.snapshot.jitMissAfterEviction, 0);
+  assert.equal(compile(memo.imports, {pc:pc(2), bytes:Uint8Array.of(0xe2, 2, 3, 4)}, m), 5);
+  assert.equal(memo.snapshot.jitMissAfterEviction, 0);
+  request(2);
+  assert.equal(memo.snapshot.jitMissAfterEviction, 1);
+  request(2);
+  assert.equal(memo.snapshot.jitMissAfterEviction, 1);
+  memo.snapshot.clear();
+  assert.equal(memo.snapshot.trackedEvictedKeys, 0);
+  memo.snapshot.resetMissBreakdown();
+  assert.equal(memo.snapshot.jitMissAfterEviction, 0);
+  assert.equal(memo.snapshot.evictedKeysSaturated, false);
+}
+
+// Two-page keys include the target page; the same PC with a different page
+// is not evidence of reusing an evicted key. Branch hints are not JIT keys.
+{
+  const m = new WebAssembly.Memory({initial:2});
+  const mock = mockImports(m);
+  const memo = createLinkedMemo(mock.imports, () => m,
+    {twoPage:true, branchHints:true, trackMissBreakdown:true});
+  const bytes = Uint8Array.of(1, 2, 3, 4);
+  const pageBytes = new Uint8Array(PAGE_BYTES);
+  const pc = 0x2340n;
+  const page = pageBase => compileTwoPage(memo.imports, {pc, bytes, pageBase, pageBytes}, m);
+  page(0x9000n);
+  page(0xa000n);
+  for (let i = 0; i < 4095; ++i)
+    compile(memo.imports, {pc:0x1000000n + BigInt(i * 16), bytes}, m);
+  page(0xb000n);
+  assert.equal(memo.snapshot.jitMissAfterEviction, 0);
+  assert.equal(compileTwoPage(memo.imports, {
+    pc, bytes:Uint8Array.of(0xe2, 2, 3, 4), pageBase:0x9000n, pageBytes,
+  }, m), 5);
+  assert.equal(memo.snapshot.jitMissAfterEviction, 0);
+  page(0x9000n);
+  page(0xa000n);
+  assert.equal(memo.snapshot.jitMissAfterEviction, 2);
+  memo.snapshot.clear();
+}
