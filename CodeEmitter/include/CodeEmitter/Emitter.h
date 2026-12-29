@@ -558,10 +558,24 @@ public:
     uint32_t ImmOffset = 0;
     int64_t DeltaFromEntry = 0;
   };
-  void EnablePcRelocCapture(fextl::vector<WasmPcReloc>* Out, bool EnablePcGlobal = false) noexcept {
+  void EnablePcRelocCapture(fextl::vector<WasmPcReloc>* Out, bool EnablePcGlobal = false,
+                            bool EnablePcFrame = false, uint64_t Entry = 0) noexcept {
     PcRelocs = Out;
     PcRelocDecline = 0;
     PcGlobal = Out != nullptr && EnablePcGlobal;
+    PcFrame = Out != nullptr && EnablePcFrame && !PcGlobal;
+    PcFrameEntry = Entry;
+    PcFrameLocal = UINT32_MAX;
+  }
+  // Emit once, before the function body. This local is never written again:
+  // guest RIP may change later in the same block.
+  bool InitializePcFrameBase(uint32_t FrameParam, uint32_t RipOffset) {
+    if (!PcFrame) return true;
+    PcFrameLocal = GetOrAddScratchLocal(ValType::I64, PcFrameLocal);
+    LocalGet(FrameParam);
+    if (!I64Load(RipOffset, 3)) return false;
+    LocalSet(PcFrameLocal);
+    return true;
   }
   bool IsPcRelActive() const noexcept {
     return PcRelocs != nullptr;
@@ -592,6 +606,21 @@ public:
     LastZeroConstOffset = SIZE_MAX;
     ResetZExt32Peephole();
     ResetDeadTeeTracker();
+    if (PcFrame) {
+      // Only the original function entry supplies the frame base. A nested
+      // region with another base cannot be certified for relocation.
+      if (PcFrameLocal == UINT32_MAX || BaseEntry != PcFrameEntry) {
+        NotePcRelDecline(11u); // WasmPcRelocDecline::NonSingleRegion
+        I64Const(std::bit_cast<int64_t>(TargetPC));
+        return;
+      }
+      LocalGet(PcFrameLocal);
+      if (TargetPC != BaseEntry) {
+        I64Const(std::bit_cast<int64_t>(TargetPC - BaseEntry));
+        I64Add();
+      }
+      return;
+    }
     if (PcGlobal) {
       // Only compiler-proven entry-relative values reach this method.
       // The imported immutable i64 global is global index 0.
@@ -2987,6 +3016,9 @@ private:
   fextl::vector<WasmPcReloc>* PcRelocs = nullptr;
   uint32_t PcRelocDecline = 0;
   bool PcGlobal = false;
+  bool PcFrame = false;
+  uint64_t PcFrameEntry = 0;
+  uint32_t PcFrameLocal = UINT32_MAX;
 };
 
 /**

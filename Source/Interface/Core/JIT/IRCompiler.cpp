@@ -10767,7 +10767,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                                          DirectBase + MaxHelpers};
   fextl::vector<CodeEmitter::FunctionEmitter::WasmPcReloc> PcRelocs;
   if (SystemImports.EnablePcRelocCapture) {
-    Function.EnablePcRelocCapture(&PcRelocs, SystemImports.EnablePcGlobal);
+    Function.EnablePcRelocCapture(&PcRelocs, SystemImports.EnablePcGlobal, SystemImports.EnablePcFrame, GuestEntry);
     if (CheckTF) {
       Function.NotePcRelDecline(static_cast<uint32_t>(WasmPcRelocDecline::CheckTF));
     } else if (ReadOnlyMemory.Read != nullptr || ReadOnlyMemory.TranslatePage != nullptr) {
@@ -10784,6 +10784,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         CodeEmitter::TableIndexWidth::I32,
         CodeEmitter::MemoryAddressWidth::I32});
     Function.EnableCachedI32Param(WasmStateParameter);
+  }
+  if (SystemImports.EnablePcFrame) {
+    constexpr uint32_t RipOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
+    Require(Function.InitializePcFrameBase(WasmStateParameter, RipOffset), "Wasm frame-entry RIP load");
   }
 
   // These operations have no exit edge and cannot observe the active RIP.

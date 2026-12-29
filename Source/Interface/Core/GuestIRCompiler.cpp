@@ -11,6 +11,7 @@ bool snapshot_cold_read_only();
 bool snapshot_early_cold_prefix();
 void snapshot_count_early_prefix();
 bool snapshot_use_entry_binding(bool Multiblock);
+bool snapshot_use_frame_entry_binding(bool Multiblock);
 void snapshot_certify_entry_binding();
 void snapshot_mark_cold_declined(const char* RejectReason, const char* RejectOpName);
 #endif
@@ -1495,13 +1496,22 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   // Key covers every input determining the emitted self-contained Wasm64 bytes.
   auto& BlockCache = FEXCore::CPU::PersistentBlockCache::Default();
   bool EntryBinding = false;
+  bool FrameBinding = false;
 #if defined(WAFEX_SNAPSHOT_COMPILER) && defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
   EntryBinding = Arch == FEXCore::GuestArch::X86_64 && !Compat32 && !IsThumb &&
                  memory_snapshot() && EnableTailChaining &&
                  LiveSpecGPRs.empty() && EntryPC == BasePC && Code && CodeSize &&
                  CodeSize <= 4096ULL - (EntryPC & 4095ULL) && snapshot_use_entry_binding(EnableMultiblock);
+  // Dispatch and JIT tail exits publish State.rip before entering the next
+  // block. Only ordinary single-page JIT entries are eligible; the caller
+  // must not link unproven sources to a frame-bound block.
+  FrameBinding = Arch == FEXCore::GuestArch::X86_64 && !Compat32 && !IsThumb &&
+                 memory_snapshot() && Impl_->PreRAProbe == nullptr && LiveSpecGPRs.empty() &&
+                 EntryPC == BasePC && EntryPC != 0 && EntryPC < (1ULL << 47) &&
+                 Code && CodeSize && CodeSize <= 4096ULL - (EntryPC & 4095ULL) &&
+                 snapshot_use_frame_entry_binding(EnableMultiblock);
 #endif
-  const bool CacheActive = !EntryBinding && BlockCache.Enabled() && Code != nullptr && CodeSize > 0 && Impl_->PreRAProbe == nullptr;
+  const bool CacheActive = !EntryBinding && !FrameBinding && BlockCache.Enabled() && Code != nullptr && CodeSize > 0 && Impl_->PreRAProbe == nullptr;
   uint64_t CacheKeyHi = 0;
   uint64_t CacheKeyLo = 0;
   if (CacheActive) {
@@ -1699,7 +1709,9 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       return Result;
     }
     Imports.TailBlockType = BlockTypeIdx;
-    Imports.EnablePrivateGlobalMIC = true;
+    // A frame-bound module may run at multiple PCs. A private MIC can
+    // retain absolute targets from an earlier binding.
+    Imports.EnablePrivateGlobalMIC = !FrameBinding;
     Imports.PrivateGlobalBase = 0;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
     if (memory_snapshot()) {
@@ -1745,6 +1757,10 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     Imports.EnablePcRelocCapture = true;
     Imports.EnablePcGlobal = true;
     Imports.PrivateGlobalBase = Builder.GlobalImportCount();
+  }
+  if (FrameBinding) {
+    Imports.EnablePcRelocCapture = true;
+    Imports.EnablePcFrame = true;
   }
   GuestRegionSpec Spec {Code, CodeSize, BasePC, EntryPC, MaxInstructions, IsThumb};
   Spec.LiveSpecGPRs.assign(LiveSpecGPRs.begin(), LiveSpecGPRs.end());
@@ -2234,6 +2250,20 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
         Compilation.PcRelocs.empty() && Result.DecodedBytes && Result.DecodedBytes <= CodeSize) {
       snapshot_certify_entry_binding();
     }
+  }
+  // CIR exports and Pre-RA short circuits return before Wasm emission. Require
+  // a completed PostRA JIT result before issuing the frame-binding trailer.
+  if (FrameBinding && Result.Telemetry.PostRA && Result.Telemetry.PostTotalOps > 0u &&
+      !Result.Telemetry.ShortCircuitedBeforeRA && !Result.WasmModuleBytes.empty() && !CallSite.Instructions &&
+      Compilation.PcRelocDecline == FEXCore::CPU::WasmPcRelocDecline::None &&
+      Compilation.PrivateGlobalCount == 0u && Compilation.PcRelocs.empty() &&
+      Result.DecodedBytes && Result.DecodedBytes <= CodeSize) {
+    // Distinct from wafex.pc: no imported global. The trailing PC is
+    // installation metadata, stripped only by a frame-aware host.
+    auto& Bytes = Result.WasmModuleBytes;
+    Bytes.insert(Bytes.end(), {0, 17, 8, 'w','a','f','e','x','.','f','p'});
+    for (unsigned I = 0; I < 8; ++I) Bytes.push_back(static_cast<uint8_t>(EntryPC >> (I * 8)));
+    snapshot_certify_entry_binding();
   }
 #endif
   if (CacheActive) {
