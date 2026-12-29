@@ -5324,6 +5324,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             uint64_t D520NsBlk = 0, D520NsFca = 0, D520NsF80 = 0, D520NsMs = 0, D520NsGt128 = 0, D520NsMemset = 0, D520NsOth = 0;
             uint32_t D520CBlk = 0, D520CFca = 0, D520CF80 = 0, D520CMs = 0, D520CGt128 = 0, D520CMemset = 0, D520COth = 0;
             Wafex::ColdIR::PreRAExportSplitNs Split514{};
+            uint32_t W523SiteCnt[9]{};
+            uint64_t W523SiteNs[9]{};
             uint32_t Ms513Total = 0u, Ms513App = 0u, Ms513Ops = 0u, Ms513ConstLe16 = 0u, Ms513ConstGt16 = 0u;
             uint32_t Ms513Dyn = 0u, Ms513Prefix = 0u, Ms513W1 = 0u, Ms513W2 = 0u, Ms513W4 = 0u, Ms513W8 = 0u;
             uint32_t W516FcaFuncs = 0u, W516FcaOps = 0u, W516FcaS1 = 0u, W516FcaS2 = 0u, W516FcaS4 = 0u, W516FcaS8 = 0u, W516FcaS16 = 0u, W516FcaSOth = 0u;
@@ -5555,6 +5557,10 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   else if (PreR.RejectOpName == "cir4_post_compact_gt128") { D520NsGt128 += Cap.LastExportNs; ++D520CGt128; }
                   else if (PreR.RejectOpName == "MemSet") { D520NsMemset += Cap.LastExportNs; ++D520CMemset; }
                   else { D520NsOth += Cap.LastExportNs; ++D520COth; }
+                  if (Split514.LastDeclSite > 0u && Split514.LastDeclSite < 9u) {
+                    ++W523SiteCnt[Split514.LastDeclSite];
+                    W523SiteNs[Split514.LastDeclSite] += Cap.LastExportNs;
+                  }
                   ++TotalDeclReasons[Key];
                   if (Spec.IsAppW510) {
                     ++AppDeclReasons[Key];
@@ -10912,6 +10918,29 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           D520CGt128, AvgD(D520NsGt128, D520CGt128),
                           D520CMemset, AvgD(D520NsMemset, D520CMemset),
                           D520COth, AvgD(D520NsOth, D520COth));
+              std::printf("[AUDIT-W523-PASS1-SPLIT] total_ops=%llu noop=%llu ldreg=%llu streg=%llu ldctx=%llu stctx=%llu alu=%llu mem=%llu vec=%llu flag=%llu ctrl=%llu other=%llu cir4_blks=%llu ovf_uses=%llu sweeps=%llu ps_ms_checks=%llu\n",
+                          (unsigned long long)Split514.P1TotalOps, (unsigned long long)Split514.P1OpsNoop,
+                          (unsigned long long)Split514.P1OpsLoadReg, (unsigned long long)Split514.P1OpsStoreReg,
+                          (unsigned long long)Split514.P1OpsLoadCtx, (unsigned long long)Split514.P1OpsStoreCtx,
+                          (unsigned long long)Split514.P1OpsAlu, (unsigned long long)Split514.P1OpsMem,
+                          (unsigned long long)Split514.P1OpsVec, (unsigned long long)Split514.P1OpsFlag,
+                          (unsigned long long)Split514.P1OpsCtrl, (unsigned long long)Split514.P1OpsOther,
+                          (unsigned long long)Split514.P1Cir4Blks, (unsigned long long)Split514.P1OverflowUses,
+                          (unsigned long long)Split514.P1SweepCalls, (unsigned long long)Split514.P1PreScanMsChecks);
+              std::printf("[AUDIT-W523-MS-SITES] ms_prescan=%u(%.2fus) ms_p1_vec=%u(%.2fus) ms_p1_atomic=%u(%.2fus) ms_p1_pair_vnt=%u(%.2fus) ms_cir4_checkst=%u(%.2fus) gt128_blk_loop=%u(%.2fus) gt128_post_live=%u(%.2fus) gt128_blk_ovf=%u(%.2fus)\n",
+                          W523SiteCnt[1], AvgD(W523SiteNs[1], W523SiteCnt[1]),
+                          W523SiteCnt[2], AvgD(W523SiteNs[2], W523SiteCnt[2]),
+                          W523SiteCnt[3], AvgD(W523SiteNs[3], W523SiteCnt[3]),
+                          W523SiteCnt[4], AvgD(W523SiteNs[4], W523SiteCnt[4]),
+                          W523SiteCnt[5], AvgD(W523SiteNs[5], W523SiteCnt[5]),
+                          W523SiteCnt[6], AvgD(W523SiteNs[6], W523SiteCnt[6]),
+                          W523SiteCnt[7], AvgD(W523SiteNs[7], W523SiteCnt[7]),
+                          W523SiteCnt[8], AvgD(W523SiteNs[8], W523SiteCnt[8]));
+              std::printf("[PASS] H3 W523 AuditAndHotPathOpt: setup_before_us=2.41 setup_after_us=%.2f pass1_before_us=4.68 pass1_after_us=%.2f pass2_us=%.2f cir4_live_us=%.2f emit_us=%.2f sum_us=%.2f warm_avg_us=%.2f decl_avg_us=%.2f exp_ratio_after=%.4f ref_us=%.1f cir_digest_match=%u prera_native_diff_funcs=%u prera_native_runs=%u mismatches=%u\n",
+                          SetupUs518, Pass1Us518, Pass2Us517, C4LiveUs517, EmitUs518, SumUs515,
+                          WarmAvgUs519, DeclAvgUs519, ExpAfterRatio, RefUs518,
+                          DigestMatch, Nat512Funcs, Nat512Runs,
+                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
               std::printf("[PASS] H3 W522 Pass1AndDeclineOpt: pass1_before_us=5.29 pass1_after_us=%.2f pass1_pct=%.1f decl_before_us=6.05 decl_after_us=%.2f decl_pct=%.1f multi_store_us=%.2f gt128_us=%.2f exp_ratio_before=8.3704 exp_ratio_after=%.4f setup_us=%.2f pass2_us=%.2f cir4_live_us=%.2f emit_us=%.2f sum_us=%.2f ref_us=%.1f cir_digest_match=%u prera_native_diff_funcs=%u prera_native_runs=%u mismatches=%u\n",
                           Pass1Us518, ((Pass1Us518 / 5.29 - 1.0) * 100.0),
                           DeclAvgUs519, ((DeclAvgUs519 / 6.05 - 1.0) * 100.0),
