@@ -36,6 +36,22 @@ int WafexColdIR2BExecute(uint8_t *fr, size_t frame_size, const uint8_t *blob,
     return 0;
 }
 
+uint32_t WafexColdIR2BValidateCir3(const uint8_t *blob, size_t blob_len,
+                                   uint32_t *out_flags) {
+    (void)blob; (void)blob_len; (void)out_flags;
+    return 1u;
+}
+
+int WafexColdIR2BExecuteValidated(uint8_t *fr, size_t frame_size,
+                                  const uint8_t *blob, size_t blob_len,
+                                  uint32_t budget, uint32_t validated_flags,
+                                  const WafexColdIRMemOps *mem_ops,
+                                  WafexColdIR2BResult *result) {
+    (void)fr; (void)frame_size; (void)blob; (void)blob_len;
+    (void)budget; (void)validated_flags; (void)mem_ops; (void)result;
+    return 0;
+}
+
 static uint32_t rd32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
