@@ -527,6 +527,7 @@ jobs:
           node test/snapshot-indirect-call.mjs "$pkg/compiler.wasm" --require-two-way
           node test/snapshot-compiler-marker-count.mjs "$pkg/compiler.wasm" --require-compact
           node test/benchmark-snapshot-markers.mjs "$pkg/compiler.wasm" | tee "$RUNNER_TEMP/checks/markers.json"
+          node test/snapshot-shift-constant.mjs "$pkg/compiler.wasm"
           git rev-parse HEAD > "$pkg/revisions.txt"
           git -C External/FEX rev-parse HEAD >> "$pkg/revisions.txt"
           python3 scripts/snapshot-ci/package-inputs.py /tmp/wafex-wasm64-build "$pkg"

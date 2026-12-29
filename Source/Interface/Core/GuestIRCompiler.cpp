@@ -34,6 +34,7 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 
 #include "Interface/IR/WasmPasses.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <optional>
@@ -1339,11 +1340,16 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
               const bool ContInP1 =
                   FallthroughPC >= BasePC && FallthroughPC - BasePC < CodeSize;
               if (RetEndOff > 0 && ContInP1) {
-                const uint32_t ContMax = (CallerInsns + 12u < 64u) ? (64u - CallerInsns - 12u) : 0u;
+                // All three regions share this dispatch request's instruction
+                // budget. A short slice still has the standalone caller above.
+                constexpr uint32_t LeafMax = 12;
+                const uint32_t Budget = std::min(MaxInstructions, 64u);
+                const uint32_t Reserved = CallerInsns + LeafMax;
+                const uint32_t ContMax = Budget > Reserved ? Budget - Reserved : 0u;
                 if (ContMax >= 1u) {
                   GuestRegionSpec LeafRegions[3] {};
                   LeafRegions[0] = {Code, CodeSize, BasePC, EntryPC, CallerInsns, false, false};
-                  LeafRegions[1] = {LeafBuf + LeafStart, RetEndOff, TargetPC, TargetPC, 12u, false, false};
+                  LeafRegions[1] = {LeafBuf + LeafStart, RetEndOff, TargetPC, TargetPC, LeafMax, false, false};
                   LeafRegions[1].AllowedReturnTargets.push_back(FallthroughPC);
                   LeafRegions[2] = {Code, CodeSize, BasePC, FallthroughPC, ContMax, false, true};
                   const bool PrevOmit = g_inline_leaf_omit_epoch;
@@ -1359,10 +1365,11 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
                   g_inline_leaf_omit_epoch = PrevOmit;
                   if (LeafMod.Success && LeafMod.RegionCount == 3u &&
                       LeafMod.DecodedInstructions.size() == 3u &&
-                      LeafMod.DecodedInstructions[1] > 0u && LeafMod.DecodedInstructions[1] <= 12u &&
+                      LeafMod.DecodedInstructions[1] > 0u && LeafMod.DecodedInstructions[1] <= LeafMax &&
                       LeafMod.WasmModuleBytes.size() <= 50000u &&
                       LeafMod.DecodedBytes.size() == 3u &&
-                      CallerInsns + LeafMod.DecodedInstructions[1] + LeafMod.DecodedInstructions[2] <= 64u) {
+                      LeafMod.DecodedInstructions[0] == CallerInsns &&
+                      LeafMod.DecodedInstructions[2] <= ContMax) {
                     auto Bytes = LeafMod.WasmModuleBytes;
                     size_t pos = 8;
                     auto ReadUleb = [&](size_t& p) -> uint32_t {

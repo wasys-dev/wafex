@@ -233,6 +233,10 @@ const SEQ_SUB_JNE_MOVDQA   = '4883e9017501c3660f6f07c3';            // 401000: s
 const SEQ_SUB_JNE_MOVAPS   = '4883e9017501c30f2807c3';              // 401000: sub rcx,1; jne +1; ret; 401007: movaps   xmm0,[rdi]; ret
 const SEQ_SUB_JNE_NT_RIP_M = '4883e9017501c3660f382a05f80f0000c3';  // 401007: movntdqa xmm0,[rip+0xff8] (0x402008)
 const SEQ_SUB_JNE_NT_RIP_A = '4883e9017501c3660f382a05f00f0000c3';  // 401007: movntdqa xmm0,[rip+0xff0] (0x402000)
+// Diamond with two predecessor paths that merge immediately before the
+// faultable memory operation. The active snapshot RIP must be the merged
+// instruction's PC on either path, independent of IR block-list ownership.
+const SEQ_DIAMOND_MOVNTDQA = '85f6740583c001750383e801660f382a07c3'; // 40100c: movntdqa xmm0,[rdi]
 
 const MOVNT_GP_CASES = [
   // Multi-block sub -> jne/je -> movntdqa (BlockColdEdgeFlagReplays + OP_VLOADNONTEMPORAL)
@@ -257,6 +261,10 @@ const MOVNT_GP_CASES = [
   // Constant / RIP-relative misaligned vs aligned movntdqa after sub -> jne
   { name: 'gp_sub_jne_movntdqa_rip_mis',       hex: SEQ_SUB_JNE_NT_RIP_M, fault: true,  faultRip: 0x401007n, ripRel: true, rcx: 0n,                 expReg: 'rcx', expVal: 0xffffffffffffffffn, initFlags: 0x840, expFlags: 0x095 },
   { name: 'gp_sub_jne_movntdqa_rip_aln',       hex: SEQ_SUB_JNE_NT_RIP_A, fault: false, faultRip: 0n,        ripRel: true, rcx: 0n,                 expReg: 'rcx', expVal: 0xffffffffffffffffn, initFlags: 0x840, expFlags: 0x095 },
+  // Two predecessor blocks merge before the faulting load. Both arms must
+  // report the same precise guest RIP while preserving their path's flags.
+  { name: 'gp_diamond_movntdqa_path_a',        hex: SEQ_DIAMOND_MOVNTDQA,  fault: true,  faultRip: 0x40100cn, addrOff: 8n, rsi: 1n, rax: 5n, expReg: 'rax', expVal: 6n, initFlags: 0x000, expFlags: 0x004 },
+  { name: 'gp_diamond_movntdqa_path_b',        hex: SEQ_DIAMOND_MOVNTDQA,  fault: true,  faultRip: 0x40100cn, addrOff: 8n, rsi: 0n, rax: 5n, expReg: 'rax', expVal: 4n, initFlags: 0x000, expFlags: 0x000 },
 ];
 
 async function runMovntGpFlagReplayChecks(arch, w32, sc, pages, P1, P2, report) {
@@ -308,6 +316,7 @@ async function runMovntGpFlagReplayChecks(arch, w32, sc, pages, P1, P2, report) 
     dv.setBigUint64(frameBase + OFF_GPR + 1 * 8, c.rcx ?? 1n, true);
     dv.setBigUint64(frameBase + OFF_GPR + 3 * 8, c.rbx ?? RBX_SENTINEL, true);
     dv.setBigUint64(frameBase + OFF_GPR + 4 * 8, STACK_VA, true);
+    dv.setBigUint64(frameBase + OFF_GPR + 6 * 8, c.rsi ?? 0n, true);
     dv.setBigUint64(frameBase + OFF_GPR + 7 * 8, c.ripRel ? 0n : targetVa, true);
     dv.setBigUint64(frameBase + OFF_XMM + 0, XMM0_SENTINEL, true);
     dv.setBigUint64(frameBase + OFF_XMM + 8, XMM0_HI_SENTINEL, true);

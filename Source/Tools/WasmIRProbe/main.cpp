@@ -1047,6 +1047,7 @@ bool WriteManifest(const std::string& Path, uint64_t GuestEntry, uint64_t Syscal
       << "    \"register_size\": " << sizeof(Frame::State.gregs[0]) << ",\n"
       << "    \"xmm0_offset\": " << offsetof(Frame, State.xmm) << ",\n"
       << "    \"flags_offset\": " << offsetof(Frame, State.flags) << ",\n"
+      << "    \"rflag_nzcv_index\": " << FEXCore::X86State::RFLAG_NZCV_LOC << ",\n"
       << "    \"pf_offset\": " << offsetof(Frame, State.pf_raw) << ",\n"
       << "    \"af_offset\": " << offsetof(Frame, State.af_raw) << ",\n"
       << "    \"mxcsr_offset\": " << offsetof(Frame, State.mxcsr) << ",\n"
@@ -1065,11 +1066,19 @@ bool WriteManifest(const std::string& Path, uint64_t GuestEntry, uint64_t Syscal
       << "    \"rax_index\": " << FEXCore::X86State::REG_RAX << ",\n"
       << "    \"rcx_index\": " << FEXCore::X86State::REG_RCX << ",\n"
       << "    \"rbx_index\": " << FEXCore::X86State::REG_RBX << ",\n"
+      << "    \"rbp_index\": " << FEXCore::X86State::REG_RBP << ",\n"
       << "    \"r11_index\": " << FEXCore::X86State::REG_R11 << ",\n"
       << "    \"rdx_index\": " << FEXCore::X86State::REG_RDX << ",\n"
+      << "    \"r8_index\": " << FEXCore::X86State::REG_R8 << ",\n"
+      << "    \"r9_index\": " << FEXCore::X86State::REG_R9 << ",\n"
+      << "    \"r10_index\": " << FEXCore::X86State::REG_R10 << ",\n"
       << "    \"rsp_index\": " << FEXCore::X86State::REG_RSP << ",\n"
       << "    \"rsi_index\": " << FEXCore::X86State::REG_RSI << ",\n"
-      << "    \"rdi_index\": " << FEXCore::X86State::REG_RDI << "\n"
+      << "    \"rdi_index\": " << FEXCore::X86State::REG_RDI << ",\n"
+      << "    \"r12_index\": " << FEXCore::X86State::REG_R12 << ",\n"
+      << "    \"r13_index\": " << FEXCore::X86State::REG_R13 << ",\n"
+      << "    \"r14_index\": " << FEXCore::X86State::REG_R14 << ",\n"
+      << "    \"r15_index\": " << FEXCore::X86State::REG_R15 << "\n"
       << "  },\n"
       << "  \"named_vector_constants_bytes\": [";
   for (size_t Index = 0; Index < NamedVectorConstantsSize; ++Index) {
@@ -1124,6 +1133,9 @@ void PrintIR(const FEXCore::IR::IRListView& IR) {
         std::fprintf(stderr, "    size=%u\n", static_cast<unsigned>(Op->Size));
         PrintValue("src1", Sub->Src1);
         PrintValue("src2", Sub->Src2);
+      } else if (Op->Op == FEXCore::IR::IROps::OP_GUESTOPCODE) {
+        const auto* Marker = IR.GetOp<FEXCore::IR::IROp_GuestOpcode>(CodeNode);
+        std::fprintf(stderr, "    guest_offset=%" PRIu64 "\n", Marker->GuestEntryOffset);
       } else if (Op->Op == FEXCore::IR::IROps::OP_JUMP) {
         const auto* Jump = IR.GetOp<FEXCore::IR::IROp_Jump>(CodeNode);
         std::fprintf(stderr, "    target_node=%u\n", Jump->TargetBlock.ID().Value);

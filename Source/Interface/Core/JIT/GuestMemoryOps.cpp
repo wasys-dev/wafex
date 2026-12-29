@@ -568,11 +568,9 @@ void EmitMemoryFaultIfOnStack(LoweringContext& Context, bool MaterializeGuestSta
   // The helper has already recorded the precise signal, trap, and faulting
   // address. Materialize guest state and return that record without replacing it.
   // A thunk call enters here with its frame already materialized at the call RIP.
-  if (MaterializeGuestState && !EmitFaultState && Context.SharedColdExitDepth != 0) {
-    auto& F = Context.Function;
-    F.I64Const(static_cast<int64_t>(Context.CurrentGuestRIP));
-    F.LocalSet(WasmActiveGuestRIPLocal);
-  }
+  // With no marker pending, WasmActiveGuestRIPLocal already carries the RIP
+  // inherited along the executed path. Keep it: an internal block's static
+  // owner is not a path-sensitive replacement for the active instruction.
   if (MaterializeGuestState && !EmitFaultState && Context.SharedColdExitDepth != 0 && Context.EntryColdReloadGPRMask != 0u) {
     EmitRestoreGuestRegisters(Context.Function, GuestRegisterMask {Context.EntryColdReloadGPRMask, false, false, false, 0u});
   }
@@ -1210,6 +1208,14 @@ void EmitWideStoreSpanPreProbeDynamic(LoweringContext& Context) {
 void EmitGuestMemoryAtomic(LoweringContext& Context, IR::OpSize Size, WasmGuestAtomicOperation Operation) {
 #if defined(WAFEX_SNAPSHOT_COMPILER)
   EmitSnapshotLocation(Context);
+#else
+  // Atomic faults must use the latest guest marker. Flush it only when one is
+  // pending; otherwise preserve the path-sensitive active RIP across an
+  // internal block edge.
+  if (Context.PendingGuestRIP) {
+    Context.EmitPendingGuestRIP();
+    Context.PendingGuestRIP = false;
+  }
 #endif
   const uint32_t Width = ScalarSize(Size);
   if (Context.SystemImports != nullptr && Context.SystemImports->DirectFlatGuestMemory &&
@@ -1431,6 +1437,13 @@ void EmitGuestMemoryAtomic(LoweringContext& Context, IR::OpSize Size, WasmGuestA
 void EmitGuestMemoryCAS128(LoweringContext& Context) {
 #if defined(WAFEX_SNAPSHOT_COMPILER)
   EmitSnapshotLocation(Context);
+#else
+  // CMPXCHG16B uses the same dynamically tracked fault RIP as scalar
+  // atomics, including across internal block edges.
+  if (Context.PendingGuestRIP) {
+    Context.EmitPendingGuestRIP();
+    Context.PendingGuestRIP = false;
+  }
 #endif
   const uint32_t Import = RequireImport(Context.SystemImports, &WasmSystemImports::MemoryCAS128, "guest 128-bit compare-exchange");
 

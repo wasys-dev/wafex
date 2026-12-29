@@ -107,13 +107,39 @@ void LoweringContext::Op_Atomic(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   // helper appends Frame, width, and operation, then returns the old value.
   EmitMemoryAddress(Function, IR, Addr, IR::OrderedNodeWrapper {}, IR::MemOffsetType::SXTX, 1, GuestEntry);
   if (Operation == WasmGuestAtomicOperation::CompareExchange) {
+    // CMPXCHG's destination register is also its accumulator input. The
+    // atomic helper can take a guest-fault exit before the old memory value is
+    // written back, so publish the full expected accumulator value to that
+    // local before the helper. Emit Desired first because it may share the
+    // destination local after register allocation. Keep the unmasked expected
+    // value for a fault exit, then mask only the helper operand to the CAS
+    // width.
     EmitOperand(Desired);
-    EmitOperand(Expected);
+    EmitValue(Function, IR, Expected, GuestEntry);
+    Function.LocalTee(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    if (Width < 64) {
+      Function.I64Const(static_cast<int64_t>(Mask));
+      Function.I64And();
+    }
   } else {
     if (Operation == WasmGuestAtomicOperation::Negate) {
       Function.I64Const(0);
     } else {
-      EmitOperand(Value);
+      // XCHG and XADD return the old memory value in their register operand.
+      // On a fault the guest register has not been written, so preserve the
+      // evaluated input before entering the helper. Only do this when RA has
+      // assigned the result to that same physical register: memory-only RMWs
+      // also use this IR family but must leave their source GPR untouched.
+      EmitValue(Function, IR, Value, GuestEntry);
+      const IR::PhysicalRegister OutputRegister = IR::PhysicalRegister(CodeNode);
+      if ((Operation == WasmGuestAtomicOperation::Swap || Operation == WasmGuestAtomicOperation::Add) &&
+          !Value.IsImmediate() && IR::PhysicalRegister(IR.GetNode(Value)) == OutputRegister) {
+        Function.LocalTee(LocalForRegister(OutputRegister));
+      }
+      if (Width < 64) {
+        Function.I64Const(static_cast<int64_t>(Mask));
+        Function.I64And();
+      }
     }
     Function.I64Const(0);
   }

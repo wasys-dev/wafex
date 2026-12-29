@@ -45,9 +45,21 @@ void EmitAtomicPair(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_H
 
   if (IROp->Size == IR::OpSize::i32Bit) {
     // The scalar helper handles a single 64-bit atomic transaction. Snapshot
-    // desired and expected on the stack before it can write either output.
+    // desired before publishing either expected half to its output local. The
+    // fault path must retain the full pre-instruction RDX:RAX values; only the
+    // values passed to the helper are narrowed to 32-bit halves.
     EmitPairValue(Function, Context.IR, Pair->DesiredLo, Pair->DesiredHi, Context.GuestEntry);
-    EmitPairValue(Function, Context.IR, Pair->ExpectedLo, Pair->ExpectedHi, Context.GuestEntry);
+    EmitValue(Function, Context.IR, Pair->ExpectedHi, Context.GuestEntry);
+    Function.LocalTee(LocalForRegister(IR::PhysicalRegister(Pair->OutHi)));
+    Function.I64Const(static_cast<int64_t>(PairHalfMask));
+    Function.I64And();
+    Function.I64Const(32);
+    Function.I64Shl();
+    EmitValue(Function, Context.IR, Pair->ExpectedLo, Context.GuestEntry);
+    Function.LocalTee(LocalForRegister(IR::PhysicalRegister(Pair->OutLo)));
+    Function.I64Const(static_cast<int64_t>(PairHalfMask));
+    Function.I64And();
+    Function.I64Or();
     EmitGuestMemoryAtomic(Context, IR::OpSize::i64Bit, WasmGuestAtomicOperation::CompareExchange);
     Function.LocalSet(WasmMemoryResultLocal);
 
@@ -67,9 +79,20 @@ void EmitAtomicPair(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_H
   }
 
   // The 128-bit helper applies the process-wide guest-memory lock and owns
-  // alignment/fault handling. Its stack ABI is [address, expected, desired].
-  EmitPairVectorValue(Function, Context.IR, Pair->ExpectedLo, Pair->ExpectedHi, Context.GuestEntry);
+  // alignment/fault handling. Stage desired first so publishing the expected
+  // RDX:RAX pair cannot clobber an aliased input. Its stack ABI is
+  // [address, expected, desired].
   EmitPairVectorValue(Function, Context.IR, Pair->DesiredLo, Pair->DesiredHi, Context.GuestEntry);
+  Function.LocalSet(WasmSecondaryVectorLocal);
+  EmitPairVectorValue(Function, Context.IR, Pair->ExpectedLo, Pair->ExpectedHi, Context.GuestEntry);
+  Function.LocalTee(WasmMemoryVectorLocal);
+  Function.LocalGet(WasmMemoryVectorLocal);
+  Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract low expected CASPair i64 lane");
+  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(Pair->OutLo)));
+  Function.LocalGet(WasmMemoryVectorLocal);
+  Require(Function.I64x2ExtractLane(1), "Wasm64 could not extract high expected CASPair i64 lane");
+  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(Pair->OutHi)));
+  Function.LocalGet(WasmSecondaryVectorLocal);
   EmitGuestMemoryCAS128(Context);
   Function.LocalTee(WasmMemoryVectorLocal);
   Require(Function.I64x2ExtractLane(1), "Wasm64 could not extract high CASPair i64 result");
