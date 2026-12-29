@@ -7,6 +7,7 @@ const FRAME = 0x40000n;
 const OFF_RIP = 24;
 const OFF_GPR = 32;
 const OFF_XMM = 448;
+const OFF_NZCV = 1032;
 const OFF_FAULT = 1808;
 const OFF_PCACHE = 3256;
 const OFF_EPOCH = 3264;
@@ -691,6 +692,7 @@ function runXaddWidthCase(compilerModule, width, mode) {
   view.setBigUint64(Number(frameGuarded) + OFF_GPR + 7 * 8, target, true);
   view.setBigUint64(Number(frameGuarded) + OFF_GPR, 0x1234n, true);
   runBlock(instructionBytes, guardedXaddPC, frameGuarded, instructionCount);
+  const committedNzcv = view.getUint32(Number(frameGuarded) + OFF_NZCV, true);
   const guardedNextRip = guardedXaddPC +
     BigInt(byteWidth === 1 ? 4 : byteWidth === 2 ? 5 : byteWidth === 4 ? 4 : 5);
   assert.equal(view.getBigUint64(Number(frameGuarded) + OFF_RIP, true), guardedNextRip,
@@ -708,6 +710,7 @@ function runXaddWidthCase(compilerModule, width, mode) {
 
   let stage2ExitFlagBytes = '';
   if (stage2) {
+    console.log(`WAFEX_XADD_STAGE2_RAW_FLAGS width=${width} nzcv=0x${committedNzcv.toString(16)} cf=${(committedNzcv >>> 29) & 1}`);
     assert.equal(view.getBigUint64(Number(frameGuarded) + OFF_GPR, true), 0x1234n,
       `XADD${width} ${mode}: following instruction must not run after guarded commit`);
     assert.equal(view.getUint16(Number(frameGuarded) + OFF_FAULT + 4, true), 0x5802,
