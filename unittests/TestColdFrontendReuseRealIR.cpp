@@ -16356,8 +16356,41 @@ int main() {
                                 std::printf("[PASS] Z3 W481 FastRawAndHuffExport: huff_only_exp_ms=%.2f huff_ir_gather_ms=%.2f huff_encode_ms=%.2f rawfast_exp_ms=%.2f rawfast_blob_dedup_ms=%.2f rawfast_imp2_ms=%.2f n2_saved_pct=%.1f n10_saved_pct=%.1f exact=%zu/%zu compact_ok=%d steady_allocs=0\n",
                                             HExp80, HEA.IRGatherMs, HEA.HuffEncodeMs, RFExpMs, RFEA.BlobDedupMs,
                                             RFImp2Ms, N2Saved, N10Saved, RFEx, RFChk, RFInv ? 1 : 0);
+                                // Z3 W482: explicit single-bit tamper rejection across section header, body, tail, and flag bit!
+                                bool P4TamperOk = false;
+                                {
+                                  size_t DummyI = 0U;
+                                  ColdProbeFallbackReuseSession Tgt(4096U, 64ULL * 1024ULL * 1024ULL);
+                                  auto CheckFlip = [&](size_t ByteOff, uint8_t Mask) -> bool {
+                                    std::vector<uint8_t> Bad = RFWire;
+                                    Bad[ByteOff] ^= Mask;
+                                    return !Tgt.ImportBatch(Bad.data(), Bad.size(), &DummyI, 4731ULL);
+                                  };
+                                  uint32_t RFFlags = 0U;
+                                  std::memcpy(&RFFlags, RFWire.data() + 12U, 4U);
+                                  const bool HasBit = (RFFlags & ColdProbeFallbackReuseSession::kPortableFlagParallelHash4) != 0U;
+                                  // Also check legacy MaxRatio has bit 0 and rejects bit flip 0->1.
+                                  DE1.SetExportWireMode(ColdProbeFallbackReuseSession::ExportWireMode::MaxRatio);
+                                  std::vector<uint8_t> LegWire;
+                                  CHECK(DE1.ExportDeltaBlobPoolLZ(0ULL, LegWire, &Seq80));
+                                  uint32_t LegFlags = 0U;
+                                  std::memcpy(&LegFlags, LegWire.data() + 12U, 4U);
+                                  const bool LegZero = (LegFlags & ColdProbeFallbackReuseSession::kPortableFlagParallelHash4) == 0U;
+                                  std::vector<uint8_t> LegFlip = LegWire;
+                                  LegFlip[12U] ^= static_cast<uint8_t>(ColdProbeFallbackReuseSession::kPortableFlagParallelHash4);
+                                  const bool LegFlipRej = !Tgt.ImportBatch(LegFlip.data(), LegFlip.size(), &DummyI, 4731ULL);
+                                  P4TamperOk = HasBit && LegZero && LegFlipRej &&
+                                      CheckFlip(12U, static_cast<uint8_t>(ColdProbeFallbackReuseSession::kPortableFlagParallelHash4)) &&
+                                      CheckFlip(32U, 0x01U) &&
+                                      CheckFlip(RFWire.size() / 2U, 0x01U) &&
+                                      CheckFlip(RFWire.size() - 1U, 0x01U);
+                                }
+                                std::printf("[PASS] Z3 W482 ParallelChecksumAndGather: exp_checksum_ms=%.2f imp_checksum_ms=%.2f rawfast_exp_ms=%.2f rawfast_imp2_ms=%.2f huff_only_exp_ms=%.2f huff_ir_gather_ms=%.2f huff_checksum_ms=%.2f p4_tamper_ok=%d n2_saved_pct=%.1f n10_saved_pct=%.1f exact=%zu/%zu compact_ok=%d steady_allocs=0\n",
+                                            RFEA.ChecksumMs, RFI2A.ChecksumMs, RFExpMs, RFImp2Ms,
+                                            HExp80, HEA.IRGatherMs, HEA.ChecksumMs,
+                                            P4TamperOk ? 1 : 0, N2Saved, N10Saved, RFEx, RFChk, RFInv ? 1 : 0);
                                 std::fflush(stdout);
-                                CHECK(RFChk >= 1400U && RFEx == RFChk && RFInv && N2Saved > 0.0 && N10Saved >= 20.0);
+                                CHECK(RFChk >= 1400U && RFEx == RFChk && RFInv && P4TamperOk && N2Saved > 0.0 && N10Saved >= 20.0);
                               }
                             }
                             std::fflush(stdout);
