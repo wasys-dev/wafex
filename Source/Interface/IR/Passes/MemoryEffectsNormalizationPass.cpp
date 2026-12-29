@@ -67,35 +67,16 @@ bool IsDirectHostContextAddress(const IR::IRListView& CurrentIR, IR::OrderedNode
 
 } // namespace
 
-void NormalizeWasmMemoryEffects(IR::IREmitter* IREmit) {
+void NormalizeWasmMemoryEffectsCollected(IR::IREmitter* IREmit,
+                                         std::span<const IR::Ref> LoadNodes,
+                                         std::span<const IR::Ref> VectorElementLoadNodes,
+                                         std::span<const IR::Ref> VectorBroadcastLoadNodes) {
   if (IREmit == nullptr) {
     return;
   }
-
   IR::IRListView CurrentIR = IREmit->ViewIR();
   if (CurrentIR.PostRA()) {
     return;
-  }
-
-  // Keep a stable work list because this pass inserts a side-effecting
-  // replacement and removes the original pure load.
-  thread_local fextl::vector<IR::Ref> LoadNodes;
-  LoadNodes.clear();
-  thread_local fextl::vector<IR::Ref> VectorElementLoadNodes;
-  VectorElementLoadNodes.clear();
-  thread_local fextl::vector<IR::Ref> VectorBroadcastLoadNodes;
-  VectorBroadcastLoadNodes.clear();
-  for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
-    (void)BlockHeader;
-    for (auto [CodeNode, Op] : CurrentIR.GetCode(BlockNode)) {
-      if (Op->Op == IR::OP_LOADMEM || Op->Op == IR::OP_LOADMEMTSO) {
-        LoadNodes.push_back(CodeNode);
-      } else if (Op->Op == IR::OP_VLOADVECTORELEMENT) {
-        VectorElementLoadNodes.push_back(CodeNode);
-      } else if (Op->Op == IR::OP_VBROADCASTFROMMEM) {
-        VectorBroadcastLoadNodes.push_back(CodeNode);
-      }
-    }
   }
 
   IR::Ref RestoredWriteCursor = IREmit->GetWriteCursor();
@@ -172,5 +153,38 @@ void NormalizeWasmMemoryEffects(IR::IREmitter* IREmit) {
   }
 
   IREmit->SetWriteCursor(RestoredWriteCursor);
+}
+
+void NormalizeWasmMemoryEffects(IR::IREmitter* IREmit) {
+  if (IREmit == nullptr) {
+    return;
+  }
+
+  IR::IRListView CurrentIR = IREmit->ViewIR();
+  if (CurrentIR.PostRA()) {
+    return;
+  }
+
+  // Keep a stable work list because this pass inserts a side-effecting
+  // replacement and removes the original pure load.
+  thread_local fextl::vector<IR::Ref> LoadNodes;
+  LoadNodes.clear();
+  thread_local fextl::vector<IR::Ref> VectorElementLoadNodes;
+  VectorElementLoadNodes.clear();
+  thread_local fextl::vector<IR::Ref> VectorBroadcastLoadNodes;
+  VectorBroadcastLoadNodes.clear();
+  for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
+    (void)BlockHeader;
+    for (auto [CodeNode, Op] : CurrentIR.GetCode(BlockNode)) {
+      if (Op->Op == IR::OP_LOADMEM || Op->Op == IR::OP_LOADMEMTSO) {
+        LoadNodes.push_back(CodeNode);
+      } else if (Op->Op == IR::OP_VLOADVECTORELEMENT) {
+        VectorElementLoadNodes.push_back(CodeNode);
+      } else if (Op->Op == IR::OP_VBROADCASTFROMMEM) {
+        VectorBroadcastLoadNodes.push_back(CodeNode);
+      }
+    }
+  }
+  NormalizeWasmMemoryEffectsCollected(IREmit, LoadNodes, VectorElementLoadNodes, VectorBroadcastLoadNodes);
 }
 } // namespace FEXCore::CPU::Wasm64

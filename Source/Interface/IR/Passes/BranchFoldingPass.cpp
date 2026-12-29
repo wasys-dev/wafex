@@ -1112,7 +1112,6 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
   FoldNodes.clear();
 
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
-    Nodes.clear();
     bool BlockHasSub = false;
     bool BlockHasNZCVSel = false;
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
@@ -1125,10 +1124,15 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
       if (Op == IR::OP_SELECT || Op == IR::OP_CONDJUMP || Op == IR::OP_SUB) {
         FoldNodes.push_back(Node);
       }
-      Nodes.push_back(Node);
     }
     if (!BlockHasSub || !BlockHasNZCVSel) {
       continue;
+    }
+    // Z2 W560: Only materialize Nodes for blocks that actually contain both sub-flags and NZCVSelect.
+    Nodes.clear();
+    for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
+      (void)Header;
+      Nodes.push_back(Node);
     }
     for (size_t I = 0; I < Nodes.size(); ++I) {
       IR::Ref SubNode = Nodes[I];

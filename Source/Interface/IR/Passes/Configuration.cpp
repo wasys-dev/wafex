@@ -7,6 +7,7 @@
 #include "Interface/IR/Passes/RegisterAllocationPass.h"
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/fextl/memory.h>
+#include <FEXCore/fextl/vector.h>
 #include <cstddef>
 
 namespace FEXCore::CPU::Wasm64 {
@@ -14,7 +15,13 @@ namespace {
 void NormalizeWasmIR(IR::IREmitter* IREmit) {
   bool NeedX87 = false;
   bool NeedVec = false;
-  bool NeedMemEff = false;
+  // Z2 W560: Collect MemoryEffects worklists during this scan so NormalizeWasmMemoryEffects skips its duplicate full-IR walk.
+  thread_local fextl::vector<IR::Ref> LoadNodes;
+  thread_local fextl::vector<IR::Ref> VecElemNodes;
+  thread_local fextl::vector<IR::Ref> VecBcastNodes;
+  LoadNodes.clear();
+  VecElemNodes.clear();
+  VecBcastNodes.clear();
   if (IREmit != nullptr) {
     const IR::IRListView View = IREmit->ViewIR();
     if (View.PostRA()) {
@@ -39,9 +46,13 @@ void NormalizeWasmIR(IR::IREmitter* IREmit) {
           break;
         case IR::OP_LOADMEM:
         case IR::OP_LOADMEMTSO:
+          LoadNodes.push_back(CodeNode);
+          break;
         case IR::OP_VLOADVECTORELEMENT:
+          VecElemNodes.push_back(CodeNode);
+          break;
         case IR::OP_VBROADCASTFROMMEM:
-          NeedMemEff = true;
+          VecBcastNodes.push_back(CodeNode);
           break;
         default:
           break;
@@ -49,11 +60,12 @@ void NormalizeWasmIR(IR::IREmitter* IREmit) {
       }
     }
   }
+  const bool NeedMemEff = !LoadNodes.empty() || !VecElemNodes.empty() || !VecBcastNodes.empty();
   auto* Prof = ActiveCompilePhaseProfile();
   if (!Prof) {
     if (NeedX87) NormalizeWasmX87ControlWords(IREmit);
     if (NeedVec) NormalizeWasmVectors(IREmit);
-    if (NeedMemEff) NormalizeWasmMemoryEffects(IREmit);
+    if (NeedMemEff) NormalizeWasmMemoryEffectsCollected(IREmit, LoadNodes, VecElemNodes, VecBcastNodes);
     return;
   }
   uint64_t T0 = PhaseProfileNowNs();
@@ -61,7 +73,7 @@ void NormalizeWasmIR(IR::IREmitter* IREmit) {
   uint64_t T1 = PhaseProfileNowNs();
   if (NeedVec) NormalizeWasmVectors(IREmit);
   uint64_t T2 = PhaseProfileNowNs();
-  if (NeedMemEff) NormalizeWasmMemoryEffects(IREmit);
+  if (NeedMemEff) NormalizeWasmMemoryEffectsCollected(IREmit, LoadNodes, VecElemNodes, VecBcastNodes);
   uint64_t T3 = PhaseProfileNowNs();
   Prof->PassX87Ns += T1 - T0;
   Prof->PassVecNs += T2 - T1;

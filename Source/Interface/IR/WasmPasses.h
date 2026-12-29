@@ -2,6 +2,7 @@
 #pragma once
 
 #include "Interface/IR/IR.h"
+#include <span>
 
 namespace FEXCore::IR {
 class PassManager;
@@ -11,6 +12,10 @@ namespace FEXCore::CPU::Wasm64 {
 void ConfigureWasmPasses(IR::PassManager &PassManager);
 void NormalizeWasmVectors(IR::IREmitter *IREmit);
 void NormalizeWasmMemoryEffects(IR::IREmitter *IREmit);
+void NormalizeWasmMemoryEffectsCollected(IR::IREmitter *IREmit,
+                                         std::span<const IR::Ref> LoadNodes,
+                                         std::span<const IR::Ref> VectorElementLoadNodes,
+                                         std::span<const IR::Ref> VectorBroadcastLoadNodes);
 void NormalizeWasmX87ControlWords(IR::IREmitter *IREmit);
 // Preserve full-SMC state while folding flags branches on their unique success
 // edge.

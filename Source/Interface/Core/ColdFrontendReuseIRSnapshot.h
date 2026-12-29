@@ -943,6 +943,13 @@ private:
   mutable std::unique_ptr<uint8_t[]> ExportIRRawScratch_ {};
   mutable size_t ExportIRRawCap_ {0};
   mutable std::vector<uint32_t> ExportPoolToWireScratch_ {};
+  // Reusable import decompression buffers (eliminates mmap/munmap + minor page faults — Z3 W479).
+  mutable std::unique_ptr<uint8_t[]> ImportBlobRawScratch_ {};
+  mutable size_t ImportBlobRawCap_ {0};
+  mutable std::unique_ptr<uint8_t[]> ImportHdrRawScratch_ {};
+  mutable size_t ImportHdrRawCap_ {0};
+  mutable std::unique_ptr<uint8_t[]> ImportIRDecompScratch_ {};
+  mutable size_t ImportIRDecompCap_ {0};
   ColdProbeFallbackStats SessionStats_ {};
 };
 

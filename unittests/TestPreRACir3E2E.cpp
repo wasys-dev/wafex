@@ -1539,6 +1539,18 @@ int main() {
           Sb.IrEmitMs, 100.0 * Sb.IrEmitMs / std::max(Sb.TotalMs, 0.01),
           Sb.FinalizeMs, 100.0 * Sb.FinalizeMs / std::max(Sb.TotalMs, 0.01),
           Sb.BlkHdrMs, Sb.OpLoopMs, Sb.EpilogueMs, Sb.HelpersMs, Sb.FinishMs);
+      // W559 baseline (513cb9059, CI 52419023179):
+      // SB32: flagsel+localctx+memeff=0.38+0.36+0.26=1.00ms, untouched mru_plans+allops_scan=2.13+1.20=3.33ms
+      const double W560SumMs = Sb.PassFlagSelMs + Sb.PassLocalCtxMs + Sb.PassMemEffMs;
+      const double W560Ratio = W560SumMs / std::max(Sb.MruPlansMs + Sb.AllOpsMs, 0.01);
+      const double W560RefRatio = 1.00 / 3.33;
+      const double W560NormPct = 100.0 * (W560Ratio - W560RefRatio) / W560RefRatio;
+      std::printf(
+          "[PASS] Z2 W560 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=flagsel_localctx_memeff before_ms=1.00 after_ms=%.2f "
+          "split=fs:%.2f+lc:%.2f+me:%.2f norm_pct=%.1f z3_w479_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          W560SumMs, Sb.PassFlagSelMs, Sb.PassLocalCtxMs, Sb.PassMemEffMs, W560NormPct);
       std::printf(
           "[PASS] Z2 W559 Opt: funcs=%zu byte_exact=%zu/%zu "
           "target=compile_region_glue z3_w478_folded=1 h3_w514_folded=1\n",

@@ -1872,7 +1872,12 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
   };
   std::array<CachedSlot, 64> ActiveStores;
   size_t ActiveCount = 0;
-  thread_local std::vector<IR::Ref> Nodes;
+  struct LcNode {
+    IR::Ref Node;
+    IR::IROps Op;
+    uint8_t Flags;
+  };
+  thread_local std::vector<LcNode> Nodes;
   Nodes.clear();
   thread_local std::vector<IR::Ref> ToRemove;
   ToRemove.clear();
@@ -2006,14 +2011,15 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
     ActiveCount = 0;
     Nodes.clear();
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
-      if (LocalCtxFlags(Header->Op) != 0u) {
-        Nodes.push_back(Node);
+      const IR::IROps Op = Header->Op;
+      const uint8_t LcF = LocalCtxFlags(Op);
+      if (LcF != 0u) {
+        Nodes.push_back({Node, Op, LcF});
       }
     }
 
-    for (IR::Ref Node : Nodes) {
-      const auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
-      const uint8_t LcF = LocalCtxFlags(Header->Op);
+    for (const LcNode& Entry : Nodes) {
+      const uint8_t LcF = Entry.Flags;
       if ((LcF & kLcSpecial) == 0u) {
         if ((LcF & kLcClearPending) != 0u) {
           ClearPendingStores();
@@ -2022,7 +2028,9 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
         }
         continue;
       }
-      switch (Header->Op) {
+      const IR::Ref Node = Entry.Node;
+      const auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
+      switch (Entry.Op) {
       case IR::OP_STORECONTEXT: {
         const auto* Store = CurrentIR.GetOp<IR::IROp_StoreContext>(Node);
         const uint32_t Bytes = SizeBytes(Header->Size);
@@ -2150,23 +2158,23 @@ void NormalizeWasmLocalContextForwarding(IR::IREmitter* IREmit) {
                 const auto* Load = CurrentIR.GetOp<IR::IROp_LoadContext>(R);
                 const uint32_t LoadBytes = SizeBytes(H->Size);
                 bool ClobberedInCurBlock = false;
-                for (IR::Ref CN : Nodes) {
-                  if (CN == R) {
+                for (const LcNode& CNEntry : Nodes) {
+                  if (CNEntry.Node == R) {
                     break;
                   }
-                  const auto* CH = CurrentIR.GetOp<IR::IROp_Header>(CN);
-                  if (CH->Op == IR::OP_STORECONTEXT) {
-                    const auto* CSt = CurrentIR.GetOp<IR::IROp_StoreContext>(CN);
+                  if (CNEntry.Op == IR::OP_STORECONTEXT) {
+                    const auto* CH = CurrentIR.GetOp<IR::IROp_Header>(CNEntry.Node);
+                    const auto* CSt = CurrentIR.GetOp<IR::IROp_StoreContext>(CNEntry.Node);
                     const uint32_t CBytes = SizeBytes(CH->Size);
                     if (uint64_t(Load->Offset) < uint64_t(CSt->Offset) + CBytes && uint64_t(Load->Offset) + LoadBytes > uint64_t(CSt->Offset)) {
                       ClobberedInCurBlock = true;
                       break;
                     }
-                  } else if (CH->Op == IR::OP_STORECONTEXTINDEXED || CH->Op == IR::OP_STORECONTEXTPAIR ||
-                             CH->Op == IR::OP_CONTEXTCLEAR || CH->Op == IR::OP_SYSCALL ||
-                             CH->Op == IR::OP_WASMSYSCALL || CH->Op == IR::OP_CPUID ||
-                             CH->Op == IR::OP_BREAK || CH->Op == IR::OP_CALLBACKRETURN ||
-                             CH->Op == IR::OP_THUNK) {
+                  } else if (CNEntry.Op == IR::OP_STORECONTEXTINDEXED || CNEntry.Op == IR::OP_STORECONTEXTPAIR ||
+                             CNEntry.Op == IR::OP_CONTEXTCLEAR || CNEntry.Op == IR::OP_SYSCALL ||
+                             CNEntry.Op == IR::OP_WASMSYSCALL || CNEntry.Op == IR::OP_CPUID ||
+                             CNEntry.Op == IR::OP_BREAK || CNEntry.Op == IR::OP_CALLBACKRETURN ||
+                             CNEntry.Op == IR::OP_THUNK) {
                     ClobberedInCurBlock = true;
                     break;
                   }
