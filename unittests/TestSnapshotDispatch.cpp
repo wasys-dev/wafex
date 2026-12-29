@@ -444,6 +444,17 @@ int BindDirectChaining(void* Opaque, void*, uint64_t) noexcept {
   return 1;
 }
 
+int BindTailSource(void* Opaque, uint64_t Handle, uint64_t Slot,
+                   uint32_t ExitSlot) noexcept {
+  auto* H = static_cast<Harness*>(Opaque);
+  if (ExitSlot != WAFEX_PERSISTENT_DIRECT_CHAIN_EXIT_SLOT) return 0;
+  for (const auto& Entry : H->Entries)
+    if (Entry.Valid && Entry.Handle == Handle && Entry.Slot == Slot) return 1;
+  return 0;
+}
+
+void ClearTailSource(void*) noexcept {}
+
 void CacheDirectTarget(void* Opaque, uint64_t GuestPC, uint64_t Handle,
                        uint64_t TableSlot, uint64_t EpochBefore,
                        uint64_t EpochAfter) noexcept {
@@ -475,6 +486,8 @@ WafexPersistentDispatchHooks MakePersistentHooks(Harness& H,
     .cache_direct_target = CacheDirectTarget,
     .enable_direct_chaining = Direct,
     .stats = &H.Stats,
+    .bind_tail_source = BindTailSource,
+    .clear_tail_source = ClearTailSource,
   };
 }
 

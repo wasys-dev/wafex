@@ -582,6 +582,14 @@ function runXaddWidthCase(compilerModule, width, mode) {
         BigInt(state), 'atomic');
       return old;
     };
+    const vector = buildVectorBridge(
+      memory,
+      (addressValue, length) => readBytes(BigInt(addressValue), Number(length)).slice(),
+      (addressValue, payload) =>
+        writeGuest(BigInt(addressValue), payload, FRAME, 'vector'),
+    );
+    runtime.WafexMemoryLoadVector = vector.load_vec;
+    runtime.WafexMemoryStoreVector = vector.store_vec;
     for (const {name, kind} of WebAssembly.Module.imports(wasmModule)) {
       if (kind === 'function' && !Object.hasOwn(runtime, name)) runtime[name] = () => 0n;
     }
