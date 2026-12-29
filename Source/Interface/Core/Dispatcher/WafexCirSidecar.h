@@ -1591,6 +1591,100 @@ static inline void wafex_cir_note_committed_range_success(
     if (wafex_cir3_blob_has_vector_alu(rec)) ++m->vector_alu_blocks;
 }
 
+/* H3 W530: strict opt-in cross-ASID (pfn0, pc) CIR3/CIR4 rebind across
+ * fork/exec process transitions. Keeps every live host authorization invariant:
+ * single-vCPU strict_rebind_allowed, RX !W with zero active/pending write alias,
+ * exact pfn0 match, exact guest_bytes match, valid CIR3/CIR4 header for pc, and
+ * post-auth epoch stability before re-stamping (asid, code_gen, link_epoch). */
+static inline uint32_t wafex_cir_try_cross_asid_pfn_rebind(
+    struct WafexCirSidecar *sc,
+    uint64_t pc,
+    uint64_t live_asid,
+    uint64_t live_gen,
+    uint64_t live_epoch,
+    const uint8_t *fetched_bytes,
+    unsigned fetched_len) {
+    if (!sc || !sc->strict_rebind_enabled ||
+        !sc->auth.strict_rebind_allowed || !sc->auth.authorize_exec_block ||
+        !sc->auth.sync_and_get_epoch ||
+        sc->compile_window_open || sc->jit_busy ||
+        sc->force_jit_retry_valid || sc->pending_promote_valid ||
+        !fetched_bytes || fetched_len == 0u ||
+        !sc->auth.strict_rebind_allowed(sc->auth.ctx)) {
+        return WAFEX_CIR_SIDECAR_SLOT_NONE;
+    }
+    uint64_t live_pfn0 = 0ULL, dummy_pfn1 = 0ULL;
+    if (!sc->auth.authorize_exec_block(
+            sc->auth.ctx, pc, 1u, fetched_bytes,
+            0ULL, 0xffffffffffffffffULL, &live_pfn0, &dummy_pfn1) ||
+        live_pfn0 == 0ULL) {
+        return WAFEX_CIR_SIDECAR_SLOT_NONE;
+    }
+    const uint32_t b = wafex_cir_pfn_bucket(live_pfn0);
+    for (uint32_t cur = sc->pfn0_heads[b];
+         cur != WAFEX_CIR_SIDECAR_SLOT_NONE;
+         cur = sc->records[cur].pfn0_next) {
+        struct WafexCirSidecarRecord *r = &sc->records[cur];
+        if (!r->valid || r->promoted ||
+            r->source_kind != WAFEX_CIR_SRC_REAL_FEX_IR ||
+            r->has_pfn1 || r->pfn1 != 0xffffffffffffffffULL ||
+            r->pfn0 != live_pfn0 || r->pc != pc ||
+            !r->has_guest_bytes || r->guest_len == 0u ||
+            r->guest_len > WAFEX_CIR_SIDECAR_GUEST_MAX ||
+            r->guest_len > fetched_len ||
+            (uint64_t)(r->guest_len - 1u) > UINT64_MAX - pc ||
+            ((pc & ~0xfffULL) != ((pc + (uint64_t)(r->guest_len - 1u)) & ~0xfffULL)) ||
+            r->blob_len < WAFEX_CIR_SIDECAR_MIN_BLOB ||
+            r->blob_len > WAFEX_CIR_SIDECAR_BLOB_MAX ||
+            r->guest_insns == 0u || r->guest_insns > 64u) {
+            continue;
+        }
+        int hdr_ok = 0;
+        if (r->format == WAFEX_CIR_FMT_CIR3) {
+            hdr_ok = (r->blob[0] == 'C' && r->blob[1] == 'I' &&
+                      r->blob[2] == 'R' && r->blob[3] == '3' &&
+                      wafex_cir_rd32(r->blob + 4u) == r->blob_len &&
+                      wafex_cir_rd64(r->blob + 8u) == r->pc &&
+                      wafex_cir_rd16(r->blob + 34u) == r->guest_insns);
+        } else if (r->format == WAFEX_CIR_FMT_CIR4) {
+            uint8_t nb = 0u, max_steps = 0u;
+            hdr_ok = wafex_cir_validate_cir4_header(
+                         r->blob, r->blob_len, r->pc, &nb, &max_steps) &&
+                     wafex_cir4_guest_insns_from_header(r->blob, nb) == r->guest_insns;
+        }
+        if (!hdr_ok) continue;
+        int bytes_ok = 1;
+        for (uint32_t i = 0u; i < r->guest_len; ++i) {
+            if (fetched_bytes[i] != r->guest_bytes[i]) { bytes_ok = 0; break; }
+        }
+        if (!bytes_ok) continue;
+        uint64_t chk_pfn0 = 0ULL, chk_pfn1 = 0ULL;
+        if (!sc->auth.authorize_exec_block(
+                sc->auth.ctx, pc, r->guest_len, r->guest_bytes,
+                r->pfn0, r->pfn1, &chk_pfn0, &chk_pfn1) ||
+            chk_pfn0 != r->pfn0 || chk_pfn1 != 0xffffffffffffffffULL) {
+            continue;
+        }
+        uint64_t asid_after = 0ULL, gen_after = 0ULL, epoch_after = 0ULL;
+        if (sc->compile_window_open || sc->jit_busy ||
+            !sc->auth.strict_rebind_allowed(sc->auth.ctx) ||
+            !sc->auth.sync_and_get_epoch(sc->auth.ctx, &asid_after,
+                                         &gen_after, &epoch_after) ||
+            asid_after != live_asid || gen_after != live_gen ||
+            epoch_after != live_epoch) {
+            return WAFEX_CIR_SIDECAR_SLOT_NONE;
+        }
+        wafex_cir_pc_hash_remove_slot(sc, cur, r->asid, r->pc);
+        r->asid = live_asid;
+        r->code_gen = live_gen;
+        r->link_epoch = live_epoch;
+        wafex_cir_pc_hash_insert(sc, cur);
+        ++sc->stats.strict_rebind_successes;
+        return cur;
+    }
+    return WAFEX_CIR_SIDECAR_SLOT_NONE;
+}
+
 /* Called directly by SnapshotDispatch.c on every real block entry after a
  * persistent JIT cache miss (covers ordinary CALL/JMP/loop transitions!). */
 static inline enum WafexCirStepResult WafexCirSidecarTryExec(
@@ -1621,17 +1715,25 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
     }
     sc->last_live_asid = live_asid;
 
-    const uint32_t slot = wafex_cir_pc_hash_find(sc, live_asid, run->pc);
-    if (slot == WAFEX_CIR_SIDECAR_SLOT_NONE) return WAFEX_CIR_STEP_FALLBACK_JIT;
+    uint32_t slot = wafex_cir_pc_hash_find(sc, live_asid, run->pc);
+    int rebound = 0;
+    if (slot == WAFEX_CIR_SIDECAR_SLOT_NONE) {
+        slot = wafex_cir_try_cross_asid_pfn_rebind(
+            sc, run->pc, live_asid, live_gen, live_epoch,
+            fetched_bytes, fetched_len);
+        if (slot == WAFEX_CIR_SIDECAR_SLOT_NONE) return WAFEX_CIR_STEP_FALLBACK_JIT;
+        rebound = 1;
+    }
     struct WafexCirSidecarRecord *rec = &sc->records[slot];
 
     /* Fail-closed staleness, PFN identity & full-byte authorization check via kwfex. */
-    enum WafexCirPreExecAuthRejectReason reject_reason =
-        wafex_cir_preexec_auth_reject_reason(rec, live_asid, live_gen,
-            live_epoch, fetched_bytes, fetched_len);
-    int rebound = 0;
-    if (reject_reason == WAFEX_CIR_PREEXEC_AUTH_REJECT_CODE_GEN ||
-        reject_reason == WAFEX_CIR_PREEXEC_AUTH_REJECT_LINK_EPOCH) {
+    enum WafexCirPreExecAuthRejectReason reject_reason = rebound
+        ? WAFEX_CIR_PREEXEC_AUTH_REJECT_NONE
+        : wafex_cir_preexec_auth_reject_reason(rec, live_asid, live_gen,
+              live_epoch, fetched_bytes, fetched_len);
+    if (!rebound &&
+        (reject_reason == WAFEX_CIR_PREEXEC_AUTH_REJECT_CODE_GEN ||
+         reject_reason == WAFEX_CIR_PREEXEC_AUTH_REJECT_LINK_EPOCH)) {
         rebound = wafex_cir_try_strict_rebind(
             sc, rec, run->pc, live_asid, live_gen, live_epoch,
             fetched_bytes, fetched_len);
