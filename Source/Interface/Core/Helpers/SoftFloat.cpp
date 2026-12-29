@@ -508,7 +508,15 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector WafexSoftFloatBinary(FEXCo
     const X80SoftFloat ResultX80 {Result};
     const auto Flags = X87UnaryEdge::WithUnmaskedSubnormalUnderflow(
       FCW, State.State.exceptionFlags, ResultX80.Top.Exponent, ResultX80.Significand);
-    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, Flags);
+    const bool Trapped = X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, Flags);
+    const uint8_t OpKind = BinaryOperation == WasmSoftFloatBinary::Add ? 0u
+                         : BinaryOperation == WasmSoftFloatBinary::Subtract ? 1u
+                         : BinaryOperation == WasmSoftFloatBinary::Multiply ? 2u : 3u;
+    const uint16_t ResSe = static_cast<uint16_t>(ResultX80.Top.Exponent | (static_cast<uint16_t>(ResultX80.Top.Sign) << 15));
+    Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = X87BinaryEdge::ComputeBinaryArithmeticC1(
+      OpKind, X80Left.Significand, static_cast<uint16_t>(X80Left.Top.Exponent | (static_cast<uint16_t>(X80Left.Top.Sign) << 15)),
+      X80Right.Significand, static_cast<uint16_t>(X80Right.Top.Exponent | (static_cast<uint16_t>(X80Right.Top.Sign) << 15)),
+      ResultX80.Significand, ResSe, FCW, Flags, Trapped);
     if (((State.State.exceptionFlags & softfloat_flag_invalid) != 0 && (FCW & 0x0001) == 0) ||
         ((State.State.exceptionFlags & softfloat_flag_infinite) != 0 && (FCW & 0x0004) == 0)) {
       return Left;
