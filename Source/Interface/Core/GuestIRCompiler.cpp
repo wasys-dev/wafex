@@ -192,6 +192,8 @@ struct SnapshotReuseState {
     uint32_t P1Len {0};
     uint32_t P2Offset {0};
     uint32_t P2Len {0};
+    uint32_t VerP2Offset {0};
+    uint32_t VerP2Len {0};
     const uint8_t* P1Ptr {nullptr};
     const uint8_t* P2Ptr {nullptr};
     uint32_t SnapshotMarkerFlags {0};
@@ -237,6 +239,10 @@ void snapshot_reuse_configure(uint64_t Epoch, uint32_t Cap) {
   g_snap_reuse.Session->SetExportWireMode(
       Wafex::GuestIR::ColdProbeFallbackReuseSession::ExportWireMode::RawFast);
   g_snap_reuse.TemplateCap = UseCap;
+  const size_t BudgetBytes = UseCap * 16ULL * 1024ULL;
+  g_snap_reuse.TemplateMaxBytes =
+      BudgetBytes <= 64ULL * 1024ULL * 1024ULL ? 64ULL * 1024ULL * 1024ULL
+      : (BudgetBytes >= 128ULL * 1024ULL * 1024ULL ? 128ULL * 1024ULL * 1024ULL : BudgetBytes);
 }
 
 void snapshot_reuse_set_template_mode(bool Enable, bool Verify, bool OnlyTemplate = false) {
@@ -387,13 +393,16 @@ static bool SnapshotTemplateTryPatch(
       if (HasPage2) {
         if (E.EntryPageOff != EntryPageOff) continue;
         if ((P2Base - EntryPC) != (E.P2Base - E.BasePC)) continue;
-        if (!E.P2Bytes.empty()) {
-          if (!P2Ptr || E.P2Offset > P2Size || E.P2Bytes.size() > P2Size - E.P2Offset) continue;
-          if (std::memcmp(P2Ptr + E.P2Offset, E.P2Bytes.data(), E.P2Bytes.size()) != 0) continue;
+        // Desktop #51 soundness rule: match the COMPLETE P2 fetch window.
+        if (E.P2Offset != 0U || E.P2Bytes.size() != P2Size) continue;
+        if (P2Size > 0U) {
+          if (!P2Ptr || std::memcmp(P2Ptr, E.P2Bytes.data(), P2Size) != 0) continue;
         }
       }
-      if (E.P1Offset > CodeSize || E.P1Bytes.size() > CodeSize - E.P1Offset) continue;
-      if (std::memcmp(Code + E.P1Offset, E.P1Bytes.data(), E.P1Bytes.size()) != 0) continue;
+      // Desktop #51 soundness rule: match the COMPLETE P1 fetch window
+      // (consumed-only prefixes can alias across page-tail decode boundary changes).
+      if (E.P1Offset != 0U || E.P1Bytes.size() != CodeSize) continue;
+      if (std::memcmp(Code, E.P1Bytes.data(), CodeSize) != 0) continue;
       // Exact byte proof on BOTH P1 & P2 passed: copy template and apply explicit relocs.
       OutWasm = E.WasmBytes;
       for (const auto& R : E.Relocs) {
@@ -557,8 +566,8 @@ static void SnapshotTemplateStore(
   E.PostBlockCount = PostBlockCount;
   E.PostTotalOps = PostTotalOps;
   E.SnapshotMarkerFlags = Cap.SnapshotMarkerFlags;
-  E.VerP2Offset = Cap.P2Offset;
-  E.VerP2Span = Cap.P2Len;
+  E.VerP2Offset = Cap.VerP2Offset;
+  E.VerP2Span = Cap.VerP2Len;
   uint32_t MOffs[256] {};
   uint32_t MCnt = 0U;
   snapshot_get_markers(MOffs, E.MarkerNormBits, &MCnt);
@@ -1950,7 +1959,7 @@ struct GuestIRCompiler::Impl {
             const auto Sp = ComputeExactDecodedPageSpans(
                 Thread->FrontendDecoder.get(), Region.BasePC, Region.CodeSize,
                 SnapHasP2, SnapP2Base, static_cast<uint32_t>(SnapP2Size), false);
-            if (Sp.Sound) {
+            if (Sp.Sound && Region.CodeSize <= UINT32_MAX && (!SnapHasP2 || SnapP2Size <= UINT32_MAX)) {
               auto& PT = g_snap_reuse.PendingTpl;
               PT.Active = true;
               PT.HasPage2 = SnapHasP2;
@@ -1958,12 +1967,14 @@ struct GuestIRCompiler::Impl {
               PT.BasePC = Region.BasePC;
               PT.ModeHash = SnapshotTemplateModeHash(Region.MaxInstructions, SnapHasP2, Region.EntryPC, Region.CodeSize);
               PT.P2Base = SnapP2Base;
-              PT.P1Offset = Sp.Page1Offset;
-              PT.P1Len = Sp.Page1SpanBytes;
-              PT.P2Offset = Sp.Page2Offset;
-              PT.P2Len = Sp.Page2SpanBytes;
-              PT.P1Ptr = Region.Code + Sp.Page1Offset;
-              PT.P2Ptr = (SnapHasP2 && SnapP2Ptr) ? (SnapP2Ptr + Sp.Page2Offset) : nullptr;
+              PT.P1Offset = 0U;
+              PT.P1Len = static_cast<uint32_t>(Region.CodeSize);
+              PT.P2Offset = 0U;
+              PT.P2Len = SnapHasP2 ? static_cast<uint32_t>(SnapP2Size) : 0U;
+              PT.VerP2Offset = Sp.Page2Offset;
+              PT.VerP2Len = Sp.Page2SpanBytes;
+              PT.P1Ptr = Region.Code;
+              PT.P2Ptr = SnapHasP2 ? SnapP2Ptr : nullptr;
               PT.SnapshotMarkerFlags =
                   (isolated_rmw() ? kSnapshotMarkerIsolatedRmw : kSnapshotMarkerNone) |
                   (isolated_split_store() ? kSnapshotMarkerIsolatedSplitStore : kSnapshotMarkerNone);
@@ -2017,7 +2028,8 @@ struct GuestIRCompiler::Impl {
                   MS.CallSiteTarget = CallSite->Target;
                 }
               }
-              if (g_snap_reuse.TemplateMode) {
+              if (g_snap_reuse.TemplateMode && Region.CodeSize <= UINT32_MAX &&
+                  (!SnapHasP2 || SnapP2Size <= UINT32_MAX)) {
                 auto& PT = g_snap_reuse.PendingTpl;
                 PT.Active = true;
                 PT.HasPage2 = SnapHasP2;
@@ -2025,12 +2037,14 @@ struct GuestIRCompiler::Impl {
                 PT.BasePC = Region.BasePC;
                 PT.ModeHash = SnapshotTemplateModeHash(Region.MaxInstructions, SnapHasP2, Region.EntryPC, Region.CodeSize);
                 PT.P2Base = SnapP2Base;
-                PT.P1Offset = Sp.Page1Offset;
-                PT.P1Len = Sp.Page1SpanBytes;
-                PT.P2Offset = Sp.Page2Offset;
-                PT.P2Len = Sp.Page2SpanBytes;
-                PT.P1Ptr = Region.Code + Sp.Page1Offset;
-                PT.P2Ptr = (SnapHasP2 && SnapP2Ptr) ? (SnapP2Ptr + Sp.Page2Offset) : nullptr;
+                PT.P1Offset = 0U;
+                PT.P1Len = static_cast<uint32_t>(Region.CodeSize);
+                PT.P2Offset = 0U;
+                PT.P2Len = SnapHasP2 ? static_cast<uint32_t>(SnapP2Size) : 0U;
+                PT.VerP2Offset = Sp.Page2Offset;
+                PT.VerP2Len = Sp.Page2SpanBytes;
+                PT.P1Ptr = Region.Code;
+                PT.P2Ptr = SnapHasP2 ? SnapP2Ptr : nullptr;
                 PT.SnapshotMarkerFlags = MS.SnapshotMarkerFlags;
               }
               Stored = g_snap_reuse.Session->RecordExactFrontendView(SnapReuseKQ, *Generated.IRView, MS);

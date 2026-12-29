@@ -450,7 +450,7 @@ console.log(`[PASS] Z3 W501 SnapshotDynPythonHasPage2Reuse: modules=${JSON.strin
   tc.ctrl(10, 0n, 1);
   tc.ctrl(11, 0n, 1 | 4); // enable + template_only (skip FE reuse completely)
   const reqFlags = BASE_FLAGS | REUSE_FLAG;
-  function runTplPass(label, { verify = false, mutateCount = 0, invalidate = false }) {
+  function runTplPass(label, { verify = false, mutateCount = 0, mutateTailCount = 0, invalidate = false }) {
     tc.ctrl(11, 0n, 1 | (verify ? 2 : 0) | 4);
     if (invalidate) tc.ctrl(3, 0n, 0);
     const biases = new Map();
@@ -467,6 +467,9 @@ console.log(`[PASS] Z3 W501 SnapshotDynPythonHasPage2Reuse: modules=${JSON.strin
         bytes = Uint8Array.from(bytes);
         bytes[0] = bytes[0] === 0x90 ? 0xcc : 0x90;
         if (bytes.length > 1) bytes[1] ^= 0x01;
+      } else if (i < mutateCount + mutateTailCount && bytes.length > 0) {
+        bytes = Uint8Array.from(bytes);
+        bytes[bytes.length - 1] ^= 0x01;
       }
       const r = tc.compileSlice(pc, bytes, reqFlags, reqP2 => {
         const p2Vaddr = Number(reqP2 - bias);
@@ -495,6 +498,7 @@ console.log(`[PASS] Z3 W501 SnapshotDynPythonHasPage2Reuse: modules=${JSON.strin
   const tplOn3 = runTplPass('tpl_on3', {});
   const tplVer = runTplPass('tpl_verify', { verify: true });
   const tplMut = runTplPass('tpl_mut16', { verify: true, mutateCount: 16 });
+  const tplMutTail = runTplPass('tpl_mut_tail16', { verify: true, mutateTailCount: 16 });
   const tplInval = runTplPass('tpl_inval', { invalidate: true });
   assert.equal(tplCold.after.lookups, 0, 'tpl_only must perform 0 FE lookups');
   assert.equal(tplCold.after.recorded, 0, 'tpl_only must perform 0 FE records');
@@ -505,6 +509,8 @@ console.log(`[PASS] Z3 W501 SnapshotDynPythonHasPage2Reuse: modules=${JSON.strin
   assert(tplVer.d.tpl_hits > 0 && tplVer.d.tpl_verify_exact === tplVer.d.tpl_hits && tplVer.d.tpl_verify_mismatch === 0,
     `tpl_verify mismatch: exact=${tplVer.d.tpl_verify_exact} hits=${tplVer.d.tpl_hits} mis=${tplVer.d.tpl_verify_mismatch}`);
   assert(tplMut.d.tpl_misses >= 16 && tplMut.d.tpl_verify_mismatch === 0, 'tpl_mut16 must reject mutated P1 bytes');
+  assert(tplMutTail.d.tpl_misses >= 16 && tplMutTail.d.tpl_hits < tplVer.d.tpl_hits && tplMutTail.d.tpl_verify_mismatch === 0,
+    `tpl_mut_tail16 must reject trailing fetch-window byte mutations (Desktop #51): hits=${tplMutTail.d.tpl_hits} ver_hits=${tplVer.d.tpl_hits}`);
   assert.equal(tplInval.d.tpl_hits, 0, 'tpl_inval must get 0 stale hits after invalidate');
   const tplOnWall = (tplOn1.wallMs + tplOn2.wallMs + tplOn3.wallMs) / 3;
   const tplOnHits = (tplOn1.d.tpl_hits + tplOn2.d.tpl_hits + tplOn3.d.tpl_hits) / 3;
