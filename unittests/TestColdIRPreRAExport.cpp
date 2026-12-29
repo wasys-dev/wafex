@@ -175,6 +175,7 @@ struct PreRACaptureState {
   uint32_t BenchIters {0u};
   uint64_t BenchNs {0u};
   uint64_t LastExportNs {0u};
+  uint64_t LastWarmExportNs {0u};
   uint32_t LastMsCnt {0u};
   uint32_t LastMsConstLe16 {0u};
   uint32_t LastMsConstGt16 {0u};
@@ -223,8 +224,13 @@ public:
       const auto T1 = std::chrono::steady_clock::now();
       State_->LastExportNs = static_cast<uint64_t>(
           std::chrono::duration_cast<std::chrono::nanoseconds>(T1 - T0).count());
+      State_->LastWarmExportNs = 0u;
       if (State_->SplitProf && State_->Result.Success) {
+        const auto Tw0 = std::chrono::steady_clock::now();
         (void)Wafex::ColdIR::ExportPreRAToCIR3Profiled(View, State_->Input, State_->SplitProf);
+        const auto Tw1 = std::chrono::steady_clock::now();
+        State_->LastWarmExportNs = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(Tw1 - Tw0).count());
       }
       if (!State_->Result.Success && State_->Result.RejectOpName == "MemSet") {
         for (auto [BN, BH] : View.GetBlocks()) {
@@ -5311,6 +5317,9 @@ void TestRealFEXPreRAAndDifferentialOracle() {
             };
             std::vector<BenchFuncPair> DiffExecPairs;
             uint64_t TotalPreExportNs513 = 0u;
+            uint64_t TotalWarmExportNs519 = 0u;
+            uint64_t TotalDeclExportNs519 = 0u;
+            uint32_t DeclExportCnt519 = 0u;
             Wafex::ColdIR::PreRAExportSplitNs Split514{};
             uint32_t Ms513Total = 0u, Ms513App = 0u, Ms513Ops = 0u, Ms513ConstLe16 = 0u, Ms513ConstGt16 = 0u;
             uint32_t Ms513Dyn = 0u, Ms513Prefix = 0u, Ms513W1 = 0u, Ms513W2 = 0u, Ms513W4 = 0u, Ms513W8 = 0u;
@@ -5481,6 +5490,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 if (PreR.Success) {
                   ++PreOk; ++TotalPreOk;
                   TotalPreExportNs513 += Cap.LastExportNs;
+                  TotalWarmExportNs519 += Cap.LastWarmExportNs;
                   if (CurSpecIdx < 9u) {
                     Export3026Ns += Cap.LastExportNs;
                     HashCirNorm(PreR.Cir3Bytes, SysH.BaseElf, SysH.SizeElf);
@@ -5530,6 +5540,8 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                   const std::string Key = PreR.RejectReason +
                       (PreR.RejectOpName.empty() ? "" : (":" + PreR.RejectOpName));
                   ++TotalDeclined;
+                  TotalDeclExportNs519 += Cap.LastExportNs;
+                  ++DeclExportCnt519;
                   ++TotalDeclReasons[Key];
                   if (Spec.IsAppW510) {
                     ++AppDeclReasons[Key];
@@ -9935,23 +9947,23 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 };
                 // Pass A: prioritize cyclic CIR4 loops/back-edges from AllBlobs511
                 for (const auto& B : AllBlobs511) {
-                  if (Nat518Pool.size() - PreOnlyEnd518 >= 400u) break;
+                  if (Nat518Pool.size() - PreOnlyEnd518 >= 700u) break;
                   if (B.GuestBytes.empty() || B.GuestBytes.size() > 512u || !B.IsCir4) continue;
                   if (!SeenPc518.insert(B.EntryPC).second) continue;
                   if (IsC4Cyclic518(B.CirBytes)) {
                     Nat518Pool.push_back(BenchFuncPair{B.CirBytes, {}, B.EntryPC, B.GuestBytes});
                   }
                 }
-                // Pass B: fill remaining prioritized CIR4/CIR3 real ELF64 funcs up to 500 extra candidates
+                // Pass B: fill remaining prioritized CIR4/CIR3 real ELF64 funcs up to 1100 extra candidates
                 for (const auto& B : AllBlobs511) {
-                  if (Nat518Pool.size() - PreOnlyEnd518 >= 500u) break;
+                  if (Nat518Pool.size() - PreOnlyEnd518 >= 1000u) break;
                   if (B.GuestBytes.empty() || B.GuestBytes.size() > 512u) continue;
                   if (!B.IsCir4) continue;
                   if (!SeenPc518.insert(B.EntryPC).second) continue;
                   Nat518Pool.push_back(BenchFuncPair{B.CirBytes, {}, B.EntryPC, B.GuestBytes});
                 }
                 for (const auto& B : AllBlobs511) {
-                  if (Nat518Pool.size() - PreOnlyEnd518 >= 550u) break;
+                  if (Nat518Pool.size() - PreOnlyEnd518 >= 1100u) break;
                   if (B.GuestBytes.empty() || B.GuestBytes.size() > 512u) continue;
                   if (!SeenPc518.insert(B.EntryPC).second) continue;
                   Nat518Pool.push_back(BenchFuncPair{B.CirBytes, {}, B.EntryPC, B.GuestBytes});
@@ -9959,7 +9971,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                 for (size_t PoolIdx518 = 0u; PoolIdx518 < Nat518Pool.size(); ++PoolIdx518) {
                   const auto& P = Nat518Pool[PoolIdx518];
                   const bool IsPreOnly518 = (PoolIdx518 < PreOnlyEnd518);
-                  if (!IsPreOnly518 && Nat512Funcs >= 600u) break;
+                  if (!IsPreOnly518 && Nat512Funcs >= 850u) break;
                   if (P.GuestCode.empty() || P.GuestCode.size() > 512u) continue;
                   ++Nat512Cand;
                   const bool IsC3 = (P.PreBytes.size() >= WAFEX_CIR3_HEADER_BYTES && std::memcmp(P.PreBytes.data(), "CIR3", 4u) == 0);
@@ -10763,7 +10775,7 @@ void TestRealFEXPreRAAndDifferentialOracle() {
                           Nat518PreOnly, Nat518Extra, Nat512Funcs, Nat512Runs,
                           Nat518C4Cyc, Nat518C4Acyc, Nat512Rip, Nat512Vec, Nat512Div, Nat512Mem,
                           Nat512Mismatches);
-              CHECK(Nat512Mismatches == 0u && Nat512Funcs >= 500u && Nat518PreOnly >= 300u);
+              CHECK(Nat512Mismatches == 0u && Nat512Funcs >= 800u && Nat518PreOnly >= 300u);
               uint32_t MsAfter512 = 0u, AppMsAfter512 = 0u;
               for (const auto& [K, V] : TotalDeclReasons) {
                 if (K.find("multiple_stores_unsupported") != std::string::npos) MsAfter512 += V;
@@ -10873,6 +10885,16 @@ void TestRealFEXPreRAAndDifferentialOracle() {
               const double SetupUs518 = static_cast<double>(Split514.SetupResetNs) / Denom;
               const double EmitUs518 = static_cast<double>(Split514.EmitSerializeNs) / Denom;
               const double RefUs518 = RefUs509;
+              const double WarmAvgUs519 = (TotalPreOk > 0u) ? (static_cast<double>(TotalWarmExportNs519) / (1000.0 * TotalPreOk)) : 0.0;
+              const double DeclAvgUs519 = (DeclExportCnt519 > 0u) ? (static_cast<double>(TotalDeclExportNs519) / (1000.0 * DeclExportCnt519)) : 0.0;
+              const double ColdVsWarm519 = AvgExpUs - WarmAvgUs519;
+              const double WarmUntimed519 = WarmAvgUs519 - SumUs515;
+              std::printf("[AUDIT-W519-EXPORT-GAP] blobs=%u cold_avg_us=%.2f warm_avg_us=%.2f sum_phases_us=%.2f cold_vs_warm_us=%.2f warm_untimed_us=%.2f decl_funcs=%u decl_avg_us=%.2f\n",
+                          TotalPreOk, AvgExpUs, WarmAvgUs519, SumUs515, ColdVsWarm519, WarmUntimed519, DeclExportCnt519, DeclAvgUs519);
+              std::printf("[PASS] H3 W519 GapAndNative800: cold_avg_us=%.2f warm_avg_us=%.2f sum_us=%.2f setup_us=%.2f pass1_us=%.2f pass2_us=%.2f cir4_live_us=%.2f emit_us=%.2f decl_funcs=%u decl_avg_us=%.2f ref_us=%.1f cir_digest_match=%u prera_native_diff_funcs=%u prera_only_nat=%u cir4_cyc_nat=%u prera_native_runs=%u mismatches=%u\n",
+                          AvgExpUs, WarmAvgUs519, SumUs515, SetupUs518, Pass1Us518, Pass2Us517, C4LiveUs517, EmitUs518,
+                          DeclExportCnt519, DeclAvgUs519, RefUs518, DigestMatch, Nat512Funcs, Nat518PreOnly, Nat518C4Cyc, Nat512Runs,
+                          (DiffMismatches + ValMismatches + PreRaOnlyMismatches + PreRaNativeMismatches + Nat507Mismatches + SidecarE2eMismatches + Nat512Mismatches));
               std::printf("[PASS] H3 W518 Pass1AndNative500: pass1_us=%.2f setup_us=%.2f pass2_us=%.2f cir4_live_us=%.2f emit_us=%.2f sum_us=%.2f ref_us=%.1f pass1_over_sum_pct=%.1f avg_export_us=%.2f cir_digest_match=%u prera_native_diff_funcs=%u prera_only_nat=%u cir4_cyc_nat=%u prera_native_runs=%u mismatches=%u\n",
                           Pass1Us518, SetupUs518, Pass2Us517, C4LiveUs517, EmitUs518, SumUs515, RefUs518,
                           (SumUs515 > 0.0 ? (100.0 * Pass1Us518 / SumUs515) : 0.0),
