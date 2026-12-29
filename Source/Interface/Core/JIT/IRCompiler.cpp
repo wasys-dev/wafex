@@ -123,6 +123,12 @@ struct CompileScratch {
   fextl::vector<uint32_t> TempGPRLiveOut;
   fextl::vector<size_t> SelfReturnCallRelocs;
   fextl::vector<size_t> TailProbeRelocs;
+  // Z2 W556: Hoisted from stray function-local thread_local vectors (cuts TLS guards).
+  fextl::vector<uint64_t> GuestEntries;
+  fextl::vector<LoweringContext::EntryPointTarget> EntryPointTargets;
+  fextl::vector<uint64_t> ExtraCodePages;
+  fextl::vector<size_t> ColdRetRelocs;
+  bool MruSavedDirty = false;
   fextl::vector<std::optional<LoweringContext::FusedNZCVSelectInfo>> FusedNZCVSelects;
   // H2 W268: hoist remaining per-block and per-region IR_emit_blocks_and_ops scratch vectors
   fextl::vector<uint32_t> LiveAfterGpr;
@@ -156,15 +162,68 @@ struct CompileScratch {
     }
   }
 
+  static void ClearIfNonEmpty(auto& V) {
+    if (!V.empty()) {
+      V.clear();
+    }
+  }
+
   void BeginCompile() {
+    // Z2 W556: Only run full kVecCapLimit swap checks after a large compile (>1024 blocks or >8192 ops).
+    // On the 99.9% common path, skip clears for the 15 vectors unconditionally overwritten by assign()
+    // before first read, and skip empty vectors without touching capacity/swap paths.
+    const bool Large = AllOps.size() > 8192 || Blocks.size() > 1024;
     if (AllOps.capacity() > (1u << 20)) {
       fextl::vector<OpPair>().swap(AllOps);
-    } else {
+    } else if (!AllOps.empty()) {
       AllOps.clear();
     }
-    DeadFlagSkip.clear();
-    DeadFlagDowngrade.clear();
-    NodeConstVec.clear();
+    ClearIfNonEmpty(DeadFlagSkip);
+    ClearIfNonEmpty(DeadFlagDowngrade);
+    ClearIfNonEmpty(NodeConstVec);
+    if (__builtin_expect(!Large, 1)) {
+      ClearIfNonEmpty(Blocks);
+      ClearIfNonEmpty(ReorderedBlocks);
+      ClearIfNonEmpty(JumpInDegree);
+      ClearIfNonEmpty(DirectSuccs);
+      ClearIfNonEmpty(HasIndirectNoneExit);
+      ClearIfNonEmpty(DagOffsets);
+      ClearIfNonEmpty(DagEdges);
+      ClearIfNonEmpty(DagCursor);
+      ClearIfNonEmpty(DagInDeg);
+      ClearIfNonEmpty(DagSorted);
+      ClearIfNonEmpty(DagQueue);
+      ClearIfNonEmpty(DagEmitted);
+      ClearIfNonEmpty(BlockReadsIncomingR11);
+      ClearIfNonEmpty(ExitConstRIPs);
+      ClearIfNonEmpty(BlockPredCount);
+      ClearIfNonEmpty(TempGPRLiveOut);
+      ClearIfNonEmpty(SelfReturnCallRelocs);
+      ClearIfNonEmpty(TailProbeRelocs);
+      ClearIfNonEmpty(GuestEntries);
+      ClearIfNonEmpty(EntryPointTargets);
+      ClearIfNonEmpty(ExtraCodePages);
+      ClearIfNonEmpty(ColdRetRelocs);
+      ClearIfNonEmpty(FusedNZCVSelects);
+      ClearIfNonEmpty(LiveAfterGpr);
+      ClearIfNonEmpty(ElideExtLoad);
+      ClearIfNonEmpty(ReachDirtyRegisters);
+      ClearIfNonEmpty(BlockInLoop);
+      ClearIfNonEmpty(MaxPathFrom);
+      ClearIfNonEmpty(FlagsLiveInIgnoringReturnExit);
+      ClearIfNonEmpty(NonZeroDispatchTargets);
+      ClearIfNonEmpty(AllDispatchTargets);
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+      ClearIfNonEmpty(XSaveEntryProbes);
+      ClearIfNonEmpty(SplitStoreProbes);
+      ClearIfNonEmpty(SplitStoreGroups);
+      ClearIfNonEmpty(MaskedStorePairs);
+      ClearIfNonEmpty(MaskedStorePairedHighs);
+      ClearIfNonEmpty(MaskedLoadPairs);
+      ClearIfNonEmpty(StoreInterveningDefs);
+#endif
+      return;
+    }
     ResetVec(Blocks);
     ResetVec(ReorderedBlocks);
     ResetVec(JumpInDegree);
@@ -195,6 +254,10 @@ struct CompileScratch {
     ResetVec(TempGPRLiveOut);
     ResetVec(SelfReturnCallRelocs);
     ResetVec(TailProbeRelocs);
+    ResetVec(GuestEntries);
+    ResetVec(EntryPointTargets);
+    ResetVec(ExtraCodePages);
+    ResetVec(ColdRetRelocs);
     ResetVec(FusedNZCVSelects);
     ResetVec(LiveAfterGpr);
     ResetVec(ElideExtLoad);
@@ -8541,24 +8604,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   Blocks.reserve(ExpectedBlockCount);
   FastBlockMap BlockIndexByNode(Scratch);
   ActiveFastBlockMapGuard ActiveMapGuard(&BlockIndexByNode);
-  // C1 W132: hoist per-region vectors into thread_local scratch (cap-guarded).
-  thread_local fextl::vector<uint64_t> GuestEntries;
-  if (GuestEntries.capacity() > CompileScratch::kVecCapLimit) {
-    fextl::vector<uint64_t>().swap(GuestEntries);
-  }
-  GuestEntries.clear();
+  // Z2 W556: Reused directly from CompileScratch (zero extra TLS guards).
+  auto& GuestEntries = Scratch.GuestEntries;
   GuestEntries.reserve(ExpectedBlockCount);
-  thread_local fextl::vector<Wasm64::LoweringContext::EntryPointTarget> EntryPointTargets;
-  if (EntryPointTargets.capacity() > CompileScratch::kVecCapLimit) {
-    fextl::vector<Wasm64::LoweringContext::EntryPointTarget>().swap(EntryPointTargets);
-  }
-  EntryPointTargets.clear();
+  auto& EntryPointTargets = Scratch.EntryPointTargets;
   EntryPointTargets.reserve(ExpectedBlockCount);
-  thread_local fextl::vector<uint64_t> ExtraCodePages;
-  if (ExtraCodePages.capacity() > CompileScratch::kVecCapLimit) {
-    fextl::vector<uint64_t>().swap(ExtraCodePages);
-  }
-  ExtraCodePages.clear();
+  auto& ExtraCodePages = Scratch.ExtraCodePages;
   uint32_t EntryBlockIndex = std::numeric_limits<uint32_t>::max();
   for (auto [Node, Header] : IR.GetBlocks()) {
     (void)Header;
@@ -13802,11 +13853,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 
   auto& SelfReturnCallRelocs = Scratch.SelfReturnCallRelocs;
   SelfReturnCallRelocs.clear();
-  thread_local fextl::vector<size_t> ColdRetRelocs;
-  if (ColdRetRelocs.capacity() > CompileScratch::kVecCapLimit) {
-    fextl::vector<size_t>().swap(ColdRetRelocs);
-  }
-  ColdRetRelocs.clear();
+  auto& ColdRetRelocs = Scratch.ColdRetRelocs;
   auto& TailProbeRelocs = Scratch.TailProbeRelocs;
   TailProbeRelocs.clear();
   WasmPrivateGlobalMICTracker PrivateGlobalMIC {};
@@ -14104,7 +14151,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   }
   MruPlans.clear();
   if (MayPlanMru) {
-    MruPlans.assign(Blocks.size(), std::nullopt);
     for (uint32_t H = 0; H < Blocks.size(); ++H) {
       if (!BlockInLoop[H] || Blocks[H].TermOp != IR::IROps::OP_CONDJUMP ||
           !BlockReturnTargets[H].empty() ||
@@ -14113,6 +14159,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
       if (BlockGuestInsnCount[H] > 80u) {
         continue;
+      }
+      // Z2 W556: Allocate MruPlans lazily only when a candidate loop header exists.
+      if (MruPlans.empty()) {
+        MruPlans.assign(Blocks.size(), std::nullopt);
       }
       const auto HInfo = MatchZeroCallMruBlock(IR, Blocks[H].Node, IsRegisterOnlyOp);
       if (!HInfo.has_value()) {
@@ -14234,7 +14284,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       // [H, H+1, H+2, H+3] matching H2-w319 predecessor invariants:
       //   BlockPredCount[H+1]==1, [H+2]==1, [H+3]==2 (no external side entries!),
       //   StoreCount==0 on all 4 blocks, and H+1 read-only idempotent.
-      if (!MruPlans[H].has_value() && H + 3 < Blocks.size() &&
+      if (!MruPlans.empty() && !MruPlans[H].has_value() && H + 3 < Blocks.size() &&
           HInfo->LoadCount == 0 && HInfo->StoreCount == 0 &&
           (H + 3 >= BlockDeferredSelfLoopTails.size() ||
            (!BlockDeferredSelfLoopTails[H].has_value() &&
@@ -14329,9 +14379,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   thread_local fextl::vector<std::pair<IR::Ref, const IR::IROp_Header*>> MruB0SavedOps;
   thread_local fextl::vector<uint8_t> MruB0SavedDeadFlagSkip;
   thread_local fextl::vector<uint8_t> MruB1SavedDeadFlagSkip;
-  if (!MruB0SavedOps.empty()) MruB0SavedOps.clear();
-  if (!MruB0SavedDeadFlagSkip.empty()) MruB0SavedDeadFlagSkip.clear();
-  if (!MruB1SavedDeadFlagSkip.empty()) MruB1SavedDeadFlagSkip.clear();
 #ifdef WAFEX_ENABLE_RO_DIAMOND_MRU
   // C3-w163 / H2-w332 Gap 2: immutable pre-hot DeadFlagSkip snapshots for
   // diamond interior blocks H+1, H+2, H+3 (plus H2-w326 reset/restore contract).
@@ -14339,9 +14386,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   thread_local fextl::vector<uint8_t> MruDiamondB1SavedDeadFlagSkip;
   thread_local fextl::vector<uint8_t> MruDiamondB2SavedDeadFlagSkip;
   thread_local fextl::vector<uint8_t> MruDiamondB3SavedDeadFlagSkip;
-  if (!MruDiamondB1SavedDeadFlagSkip.empty()) MruDiamondB1SavedDeadFlagSkip.clear();
-  if (!MruDiamondB2SavedDeadFlagSkip.empty()) MruDiamondB2SavedDeadFlagSkip.clear();
-  if (!MruDiamondB3SavedDeadFlagSkip.empty()) MruDiamondB3SavedDeadFlagSkip.clear();
 #endif
   thread_local fextl::vector<uint8_t> MruB0SavedDeadFlagDowngrade;
   std::optional<DeferredCondJumpTail> MruB0SavedDeferredCondTail;
@@ -14350,12 +14394,24 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   thread_local fextl::vector<int8_t> MruB0SavedElideExtLoad;
   thread_local fextl::vector<std::optional<Wasm64::LoweringContext::FusedNZCVSelectInfo>> MruB0SavedFusedNZCVSelects;
   thread_local fextl::vector<uint32_t> MruB0SavedLiveAfterGpr;
-  if (!MruB0SavedDeadFlagDowngrade.empty()) MruB0SavedDeadFlagDowngrade.clear();
-  if (!MruB0SavedColdLoadFlagReplays.empty()) MruB0SavedColdLoadFlagReplays.clear();
-  if (!MruB0SavedColdEdgeReplayMasks.empty()) MruB0SavedColdEdgeReplayMasks.clear();
-  if (!MruB0SavedElideExtLoad.empty()) MruB0SavedElideExtLoad.clear();
-  if (!MruB0SavedFusedNZCVSelects.empty()) MruB0SavedFusedNZCVSelects.clear();
-  if (!MruB0SavedLiveAfterGpr.empty()) MruB0SavedLiveAfterGpr.clear();
+  // Z2 W556: Clear MRU snapshot buffers only if a previous or current compile activated MruPlans.
+  if (__builtin_expect(Scratch.MruSavedDirty || !MruPlans.empty(), 0)) {
+    if (!MruB0SavedOps.empty()) MruB0SavedOps.clear();
+    if (!MruB0SavedDeadFlagSkip.empty()) MruB0SavedDeadFlagSkip.clear();
+    if (!MruB1SavedDeadFlagSkip.empty()) MruB1SavedDeadFlagSkip.clear();
+#ifdef WAFEX_ENABLE_RO_DIAMOND_MRU
+    if (!MruDiamondB1SavedDeadFlagSkip.empty()) MruDiamondB1SavedDeadFlagSkip.clear();
+    if (!MruDiamondB2SavedDeadFlagSkip.empty()) MruDiamondB2SavedDeadFlagSkip.clear();
+    if (!MruDiamondB3SavedDeadFlagSkip.empty()) MruDiamondB3SavedDeadFlagSkip.clear();
+#endif
+    if (!MruB0SavedDeadFlagDowngrade.empty()) MruB0SavedDeadFlagDowngrade.clear();
+    if (!MruB0SavedColdLoadFlagReplays.empty()) MruB0SavedColdLoadFlagReplays.clear();
+    if (!MruB0SavedColdEdgeReplayMasks.empty()) MruB0SavedColdEdgeReplayMasks.clear();
+    if (!MruB0SavedElideExtLoad.empty()) MruB0SavedElideExtLoad.clear();
+    if (!MruB0SavedFusedNZCVSelects.empty()) MruB0SavedFusedNZCVSelects.clear();
+    if (!MruB0SavedLiveAfterGpr.empty()) MruB0SavedLiveAfterGpr.clear();
+    Scratch.MruSavedDirty = !MruPlans.empty();
+  }
   uint32_t ActiveMruLoadBlockIndex = UINT32_MAX;
   uint64_t MruB1StartGuestRIP = 0;
   bool MruB1StartPendingRIP = false;

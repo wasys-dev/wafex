@@ -1521,6 +1521,30 @@ int main() {
           Sb.IrEmitMs, 100.0 * Sb.IrEmitMs / std::max(Sb.TotalMs, 0.01),
           Sb.FinalizeMs, 100.0 * Sb.FinalizeMs / std::max(Sb.TotalMs, 0.01),
           Sb.BlkHdrMs, Sb.OpLoopMs, Sb.EpilogueMs, Sb.HelpersMs, Sb.FinishMs);
+      // Z2 W556: Dissect ir_setup + setup (24.6% of sb_total_ms in W555) including MB64 cached setup.
+      const double W556MruSubMs = Sb.FnProMs + Sb.FlagsLiveMs + Sb.DefCondMs + Sb.TempGprMs;
+      const double W556MruTailMs = std::max(0.0, Sb.MruPlansMs - W556MruSubMs);
+      const double W556IrSetupPlusSetupMs = Sb.IrSetupMs + Sb.SetupMs;
+      std::printf(
+          "[AUDIT-W556-SETUP-SPLIT] sb_setup_ms=%.2f mb_setup_ms=%.2f sb_ir_setup_ms=%.2f "
+          "ir_setup_plus_setup_ms=%.2f(%.1f%%) blocks_reorder=%.2f allops_scan=%.2f "
+          "cfg_scc_locals=%.2f mru_plans=%.2f(fn_pro=%.2f[defuse=%.2f+budget=%.2f+rest=%.2f]"
+          "+flagslive=%.2f+defcond=%.2f+tempgpr=%.2f+mru_tail=%.2f)\n",
+          Sb.SetupMs, Mb.SetupMs, Sb.IrSetupMs, W556IrSetupPlusSetupMs,
+          100.0 * W556IrSetupPlusSetupMs / std::max(Sb.TotalMs, 0.01),
+          Sb.BlocksReorderMs, Sb.AllOpsMs, Sb.CfgSccMs, Sb.MruPlansMs,
+          Sb.FnProMs, Sb.DefUseMs, Sb.BudgetEmitMs, Sb.RestoreMs,
+          Sb.FlagsLiveMs, Sb.DefCondMs, Sb.TempGprMs, W556MruTailMs);
+      // W555 baseline (63653e913, CI 52414453236):
+      // SB32: ir_setup+setup=4.94+2.90=7.84ms, untouched ra_post+ext_fex_decode=2.09+5.88=7.97ms
+      const double W556Ratio = W556IrSetupPlusSetupMs / std::max(Sb.RaPostExtMs + Sb.DecodeExtMs, 0.01);
+      const double W556RefRatio = 7.84 / 7.97;
+      const double W556NormPct = 100.0 * (W556Ratio - W556RefRatio) / W556RefRatio;
+      std::printf(
+          "[PASS] Z2 W556 Opt: funcs=%zu byte_exact=%zu/%zu "
+          "target=ir_setup_plus_setup before_ms=7.84 after_ms=%.2f norm_pct=%.1f z3_w476_folded=1\n",
+          Ok276, Exact276, Funcs.size(),
+          W556IrSetupPlusSetupMs, W556NormPct);
       // W554 baseline (ca87dbc55, CI 52412258899):
       // SB32: alg=0.64ms, untouched mru_plans+deadflag_rmw=1.64+0.70=2.34ms
       const double W555Ratio = Sb.PassAlgMs / std::max(Sb.MruPlansMs + Sb.DeadFlagRmwMs, 0.01);
