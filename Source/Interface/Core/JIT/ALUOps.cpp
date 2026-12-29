@@ -1979,12 +1979,15 @@ void LoweringContext::Op_InsertBits(IR::Ref CodeNode, const IR::IROp_Header* IRO
   // reads Src from bit zero and writes at LSB.
   const uint32_t SourceLSB = IROp->Op == IR::IROps::OP_BFXIL ? LSB : 0;
   const uint32_t DestinationLSB = IROp->Op == IR::IROps::OP_BFXIL ? 0 : LSB;
-  if (Width == 0) {
-    EmitValue(Function, IR, Dest, GuestEntry);
-    NormalizeIntegerTop(Function, IROp->Size);
-  } else if (Width == BitWidth && LSB == 0) {
-    EmitValue(Function, IR, Src, GuestEntry);
-    NormalizeIntegerTop(Function, IROp->Size);
+  if (Width == 0 || (Width == BitWidth && LSB == 0)) {
+    const auto Value = Width == 0 ? Dest : Src;
+    uint64_t Constant = 0;
+    if (TryResolveConstantValue(Value, Constant)) {
+      Function.I64Const(std::bit_cast<int64_t>(Constant & LowBitsMask(BitWidth)));
+    } else {
+      EmitValue(Function, IR, Value, GuestEntry);
+      NormalizeIntegerTop(Function, IROp->Size);
+    }
   } else {
     const uint64_t WidthMask = LowBitsMask(BitWidth);
     const uint64_t FieldMask = LowBitsMask(Width);
@@ -1993,38 +1996,53 @@ void LoweringContext::Op_InsertBits(IR::Ref CodeNode, const IR::IROp_Header* IRO
     uint64_t DestConst = 0;
     const bool HasDestConst = TryResolveConstantValue(Dest, DestConst);
     const uint64_t PreservedDest = DestConst & KeepMask;
-    const bool NeedDest = !HasDestConst || PreservedDest != 0;
-    if (HasDestConst) {
-      if (PreservedDest != 0) {
-        Function.I64Const(std::bit_cast<int64_t>(PreservedDest));
-      }
-    } else {
-      EmitValue(Function, IR, Dest, GuestEntry);
-      Function.I64Const(std::bit_cast<int64_t>(KeepMask));
-      Function.I64And();
-    }
     uint64_t SrcConst = 0;
-    if (TryResolveConstantValue(Src, SrcConst)) {
-      const uint64_t ShiftedSrc = ((SrcConst >> SourceLSB) & FieldMask) << DestinationLSB;
-      Function.I64Const(std::bit_cast<int64_t>(ShiftedSrc));
+    const bool HasSrcConst = TryResolveConstantValue(Src, SrcConst);
+    const uint64_t ShiftedSrc = HasSrcConst ? ((SrcConst >> SourceLSB) & FieldMask) << DestinationLSB : 0;
+    if (HasDestConst && HasSrcConst) {
+      Function.I64Const(std::bit_cast<int64_t>(PreservedDest | ShiftedSrc));
     } else {
-      EmitValue(Function, IR, Src, GuestEntry);
-      if (SourceLSB != 0) {
-        Function.I64Const(SourceLSB);
-        Function.I64ShrU();
+      const bool NeedDest = !HasDestConst || PreservedDest != 0;
+      const bool NeedSrc = !HasSrcConst || ShiftedSrc != 0;
+      if (NeedDest) {
+        if (HasDestConst) {
+          Function.I64Const(std::bit_cast<int64_t>(PreservedDest));
+        } else {
+          EmitValue(Function, IR, Dest, GuestEntry);
+          Function.I64Const(std::bit_cast<int64_t>(KeepMask));
+          Function.I64And();
+        }
       }
-      // H2-w372: Skip redundant FieldMask AND when SourceLSB + Width == 64 (shift already cleared upper bits).
-      if (!(BitWidth == 64 && SourceLSB != 0 && SourceLSB + Width == 64)) {
-        Function.I64Const(std::bit_cast<int64_t>(FieldMask));
-        Function.I64And();
+      if (NeedSrc) {
+        if (HasSrcConst) {
+          Function.I64Const(std::bit_cast<int64_t>(ShiftedSrc));
+        } else {
+          EmitValue(Function, IR, Src, GuestEntry);
+          if (SourceLSB != 0) {
+            Function.I64Const(SourceLSB);
+            Function.I64ShrU();
+          }
+          // A shift out of the top of i64 already removes bits above the field.
+          const bool SourceTruncated = SourceLSB + Width == 64;
+          const bool DestinationTruncates = DestinationLSB + Width == 64;
+          if (!SourceTruncated && !DestinationTruncates) {
+            if (Width == 32) {
+              Function.I32WrapI64();
+              Function.I64ExtendI32U();
+            } else {
+              Function.I64Const(std::bit_cast<int64_t>(FieldMask));
+              Function.I64And();
+            }
+          }
+          if (DestinationLSB != 0) {
+            Function.I64Const(DestinationLSB);
+            Function.I64Shl();
+          }
+        }
       }
-      if (DestinationLSB != 0) {
-        Function.I64Const(DestinationLSB);
-        Function.I64Shl();
+      if (NeedDest && NeedSrc) {
+        Function.I64Or();
       }
-    }
-    if (NeedDest) {
-      Function.I64Or();
     }
     // H2-w372: KeepMask already zero-extends BitWidth == 32 (and 64 is full width), so NormalizeIntegerTop is redundant.
     if (BitWidth != 32 && BitWidth != 64) {
