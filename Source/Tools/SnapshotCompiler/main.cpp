@@ -125,6 +125,7 @@ static uint32_t last_decoded_bytes = 0u;
 #endif
 // Published only for a successful ordinary compile; empty means unavailable.
 static std::vector<uint32_t> last_region_members;
+extern "C" uint64_t WafexDependentReadCount();
 static bool pin_fixed_regions = false;
 bool snapshot_pin_fixed_regions() { return pin_fixed_regions; }
 // Enabled only when the host promises same-page-offset bindings on every
@@ -810,6 +811,7 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     portable_candidate = false;
     aligned_region_candidate = false;
     return aligned_region_origin;
+  case 45u: return WafexDependentReadCount();
   case 17u:
     return aligned_region_candidate;
 #endif

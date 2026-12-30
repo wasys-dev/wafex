@@ -369,6 +369,118 @@ std::optional<int32_t> ReadSpanDisplacement(const IR::IRListView& IR, IR::Ordere
   return static_cast<int32_t>(Offset);
 }
 
+#if defined(WAFEX_H3_DEPENDENT_CHEAP) && defined(WAFEX_SNAPSHOT_COMPILER)
+static thread_local uint64_t H3DependentCheapEmitted;
+extern "C" uint64_t WafexDependentReadCount() { return H3DependentCheapEmitted; }
+// Match only a directly adjacent load, optionally connected by two 64-bit
+// register moves. No search across unrelated instructions or memory ops.
+// This chooses the existing TLB path; it never carries a translation forward.
+static bool IsDependentScalarRead(const IR::IRListView& IR, IR::Ref First,
+                                  IR::OrderedNodeWrapper Addr, IR::OrderedNodeWrapper Offset,
+                                  IR::MemOffsetType OffsetType, uint8_t OffsetScale) {
+  constexpr int FixedSlots = 16;
+  auto SlotForReg = [](IR::PhysicalRegister Reg) -> int {
+    if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < FixedSlots) {
+      return static_cast<int>(Reg.Reg);
+    }
+    if (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < WasmGPRLocalCount) {
+      return FixedSlots + static_cast<int>(Reg.Reg);
+    }
+    return -1;
+  };
+  auto SlotForValue = [&](IR::OrderedNodeWrapper Value) -> int {
+    if (Value.IsInvalid()) return -1;
+    if (Value.IsImmediate()) return SlotForReg(IR::PhysicalRegister {Value});
+    if (!Value.IsPointer()) return -1;
+    const auto* H = IR.GetOp<IR::IROp_Header>(Value);
+    if (!IR::GetHasDest(H->Op) || H->Op == IR::OP_INLINECONSTANT) return -1;
+    return SlotForReg(IR::PhysicalRegister {IR.GetNode(Value)});
+  };
+  auto SimpleOffset = [&](IR::OrderedNodeWrapper Off, IR::MemOffsetType Type, uint8_t Scale) {
+    return Off.IsInvalid() || (Type == IR::MemOffsetType::SXTX && Scale == 1 &&
+                               ReadSpanDisplacement(IR, Off).has_value());
+  };
+  auto IsStack = [](int Slot) {
+    return Slot == FEXCore::X86State::REG_RSP || Slot == FEXCore::X86State::REG_RBP;
+  };
+  if (!SimpleOffset(Offset, OffsetType, OffsetScale)) return false;
+  int Wanted = SlotForValue(Addr);
+  if (Wanted < 0 || IsStack(Wanted)) return false;
+
+  auto Prev = IR.at(First);
+  bool CrossedGuest = false;
+  unsigned Moves = 0;
+  // At most two moves, one guest marker and the producer. Inline constants
+  // have no physical write, but still consume this small bound.
+  for (unsigned N = 0; Prev != IR.begin() && N < 7; ++N) {
+    --Prev;
+    const auto [Node, H] = *Prev;
+    if (H->Op == IR::OP_INLINECONSTANT) continue;
+    if (H->Op == IR::OP_GUESTOPCODE) {
+      if (CrossedGuest) return false;
+      CrossedGuest = true;
+      continue;
+    }
+    const bool IsLoad = H->Op == IR::OP_LOADMEM || H->Op == IR::OP_WASMLOADMEM ||
+                        H->Op == IR::OP_LOADMEMTSO || H->Op == IR::OP_WASMLOADMEMTSO;
+    const bool IsMove = H->Op == IR::OP_COPY || H->Op == IR::OP_STOREREGISTER || H->Op == IR::OP_LOADREGISTER;
+    if ((!IsLoad && !IsMove) || H->Size != IR::OpSize::i64Bit ||
+        SlotForReg(IR::PhysicalRegister {Node}) != Wanted) {
+      return false;
+    }
+    if (IsLoad) {
+      if (!CrossedGuest) return false;
+      auto IsNonStackLoad = [&](const auto* Load) {
+        if (Load->Class != IR::RegClass::GPR || !Load->Addr.IsImmediate() ||
+            !SimpleOffset(Load->Offset, Load->OffsetType, Load->OffsetScale)) return false;
+        const IR::PhysicalRegister Base {Load->Addr};
+        return Base.AsRegClass() == IR::RegClass::GPRFixed && Base.Reg < FixedSlots &&
+               !IsStack(static_cast<int>(Base.Reg));
+      };
+      auto SourceIsNonStack = [&]() {
+        switch (H->Op) {
+        case IR::OP_LOADMEM: return IsNonStackLoad(IR.GetOp<IR::IROp_LoadMem>(Node));
+        case IR::OP_WASMLOADMEM: return IsNonStackLoad(IR.GetOp<IR::IROp_WasmLoadMem>(Node));
+        case IR::OP_LOADMEMTSO: return IsNonStackLoad(IR.GetOp<IR::IROp_LoadMemTSO>(Node));
+        case IR::OP_WASMLOADMEMTSO: return IsNonStackLoad(IR.GetOp<IR::IROp_WasmLoadMemTSO>(Node));
+        default: return false;
+        }
+      };
+      if (!SourceIsNonStack()) return false;
+      // A store in the current guest instruction would make this an RMW.
+      // Accept only a short register-only suffix ending at the next boundary.
+      auto Next = IR.at(First);
+      ++Next;
+      for (unsigned K = 0; Next != IR.end() && K < 4; ++Next, ++K) {
+        const auto [Unused, Op] = *Next;
+        (void)Unused;
+        if (Op->Op == IR::OP_GUESTOPCODE || Op->Op == IR::OP_ENDBLOCK) return true;
+        if (Op->Op != IR::OP_INLINECONSTANT && Op->Op != IR::OP_COPY &&
+            Op->Op != IR::OP_LOADREGISTER && Op->Op != IR::OP_STOREREGISTER) return false;
+      }
+      return false;
+    }
+    if (++Moves > 2) return false;
+    switch (H->Op) {
+    case IR::OP_COPY:
+      Wanted = SlotForValue(IR.GetOp<IR::IROp_Copy>(Node)->Source);
+      break;
+    case IR::OP_STOREREGISTER:
+      Wanted = SlotForValue(IR.GetOp<IR::IROp_StoreRegister>(Node)->Value);
+      break;
+    case IR::OP_LOADREGISTER: {
+      const auto* Load = IR.GetOp<IR::IROp_LoadRegister>(Node);
+      Wanted = Load->Class == IR::RegClass::GPR && Load->Reg < FixedSlots ? static_cast<int>(Load->Reg) : -1;
+      break;
+    }
+    default: return false;
+    }
+    if (Wanted < 0 || IsStack(Wanted)) return false;
+  }
+  return false;
+}
+#endif
+
 std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref First) {
   const auto& IR = Context.IR;
   auto& Span = Context.Span;
@@ -1973,7 +2085,13 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
 
       const uint32_t AccessBytes = ScalarSize(IROp->Size);
       const bool IsW32 = SystemImports->UseMem32Table32;
+#if defined(WAFEX_H3_DEPENDENT_CHEAP) && defined(WAFEX_SNAPSHOT_COMPILER)
+      const bool DependentCheap = !FallbackPreferWrite && !MruMissSkipL0Check && !MruMissBreakDepth.has_value() &&
+        IsDependentScalarRead(IR, CodeNode, Addr, Offset, OffsetType, OffsetScale);
+      const bool SkipL0Check = (MruMissSkipL0Check && !MruMissBreakDepth.has_value()) || DependentCheap;
+#else
       const bool SkipL0Check = MruMissSkipL0Check && !MruMissBreakDepth.has_value();
+#endif
 
       auto EmitInlineMruTlbReadRefill = [&]() {
         // Z3-w261: Direct inline hash-TLB read refill on the MRU miss cold path.
@@ -2116,6 +2234,9 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
           Function.LocalSet(WasmMemFastAddrLocal);
         }
         EmitInlineMruTlbReadRefill();
+#if defined(WAFEX_H3_DEPENDENT_CHEAP) && defined(WAFEX_SNAPSHOT_COMPILER)
+        if (DependentCheap) ++H3DependentCheapEmitted;
+#endif
         return;
       }
 

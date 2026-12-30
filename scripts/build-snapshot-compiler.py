@@ -296,6 +296,7 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
         with tempfile.TemporaryDirectory(dir=dest.parent) as scratch:
             trial_objects = list(objects)
             trial_sources = (
+                core / "JIT/MemoryOps.cpp",
                 core / "GuestIRCompiler.cpp",
                 tool / "main.cpp",
                 core / "Interpreter/ColdIR2BExport.cpp",
@@ -312,11 +313,13 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
                 region_flags = (["-DWAFEX_H3_REGION_MEMBERS=1"]
                                 if os.environ.get("WAFEX_H3_REGION_MEMBERS") == "1"
                                 and src.name in replace_names else [])
+                if src.name == "MemoryOps.cpp":
+                    region_flags.append("-DWAFEX_H3_DEPENDENT_CHEAP=1")
                 subprocess.run([*compile_jobs[0][:-4], "-DWAFEX_ENABLE_COLD_IR3=1",
                                 "-DWAFEX_EXPERIMENTAL_CIR_EXPORT=1", *region_flags,
                                 "-c", str(src), "-o", obj], cwd=root, check=True)
                 trial_obj_sha256[Path(obj).name] = _sha256_file(Path(obj))
-                if src.name in replace_names:
+                if src.name in replace_names or src.name == "MemoryOps.cpp":
                     trial_objects[trial_objects.index(str(output / Path(obj).name))] = obj
                 else:
                     trial_objects.append(obj)
