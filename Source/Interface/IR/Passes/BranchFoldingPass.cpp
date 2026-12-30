@@ -1200,7 +1200,25 @@ void RemoveWasmStage2GprLiveness(IR::IREmitter* IREmit) {
     Stage2BoundaryLivenessEmitter = nullptr;
     return;
   }
+  // Allocation may already unlink values that became redundant. Select only
+  // liveness nodes still present in the post-RA list; unlinking a stale Ref a
+  // second time would corrupt the emitter's block chain.
+  std::unordered_map<IR::Ref, bool> PendingNodes;
   for (IR::Ref Node : Stage2BoundaryGprLivenessNodes) {
+    PendingNodes.emplace(Node, true);
+  }
+  std::vector<IR::Ref> LiveNodes;
+  const auto CurrentIR = IREmit->ViewIR();
+  for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
+    (void)BlockHeader;
+    for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
+      (void)Header;
+      if (PendingNodes.erase(Node) != 0) {
+        LiveNodes.push_back(Node);
+      }
+    }
+  }
+  for (IR::Ref Node : LiveNodes) {
     // These nodes deliberately remain through register allocation. Their
     // operands have post-RA physical encodings, so only unlink the temporary
     // side-effect sinks; Remove() would interpret those encodings as SSA refs.
