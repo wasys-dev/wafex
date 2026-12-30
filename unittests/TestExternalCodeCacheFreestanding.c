@@ -37,6 +37,7 @@ struct AdapterMockState {
   uint64_t next_slot;
   uint64_t live_count;
   uint64_t asid;
+  uint64_t mode;
   uint64_t code_gen;
   uint64_t content_gen;
   uint32_t compile_calls;
@@ -112,7 +113,7 @@ static int adapter_test_describe(void *user_data, uint64_t pc,
   out->struct_size = sizeof(*out);
   out->abi_version = WAFEX_EXTERNALMM_MTRACK_ABI_V1;
   out->asid = st->asid;
-  out->mode = 3u;
+  out->mode = st->mode != 0u ? st->mode : 3u;
   out->global_code_gen = st->code_gen;
   out->page_count = 1u;
   out->effective_writable = 1u;
@@ -150,7 +151,7 @@ static int adapter_test_describe_legacy(
   if (source_length == 0u || out == 0) return 0;
   memset(out, 0, sizeof(*out));
   out->as_id = st->asid;
-  out->mode = 3u;
+  out->mode = st->mode != 0u ? st->mode : 3u;
   out->global_code_gen = st->code_gen;
   out->page_count = 1u;
   out->pages[0].guest_page_base = pc & ~4095ull;
@@ -180,6 +181,7 @@ static void test_stage2_adapter_links(struct WafexExtCache *cache) {
       .next_slot = 200u,
       .live_count = 0u,
       .asid = 1u,
+      .mode = 3u,
       .code_gen = 1u,
       .content_gen = 7u,
   };
@@ -298,6 +300,113 @@ static void test_stage2_adapter_links(struct WafexExtCache *cache) {
   assert(cache->active == 0u && st.live_count == 0u);
   fprintf(stderr,
           "MTRACK_STAGE2_ADAPTER_CHAIN=PASS stage1_rejected=1 tail_resolved=1 direct_registered=1 invalidated_edges=2 changed_source_compile=1 reentry_hit=1 active=0\n");
+}
+
+static void test_stage3_rwx_cache_reuse(struct WafexExtCache *cache) {
+  for (uint32_t width = 32u; width <= 64u; width += 32u) {
+    struct AdapterMockState st = {
+        .next_handle = 300u,
+        .next_slot = 400u,
+        .live_count = 0u,
+        .asid = 1u,
+        .mode = width,
+        .code_gen = 1u,
+        .content_gen = 9u,
+    };
+    struct WafexExternalCodeCacheAdapter adapter;
+    const struct WafexExternalCodeCacheZ1Bindings z1 = {
+        .user_data = &st,
+        .poll_invalidation = adapter_test_poll,
+        .install_module = adapter_test_install,
+        .resolve_handle = adapter_test_resolve,
+        .release_batch = adapter_test_release_batch,
+        .release_all = adapter_test_release_all,
+        .flush_data_cache = adapter_test_void,
+        .bump_tail_cache_epoch = adapter_test_void,
+        .poll_user_data = &st,
+    };
+    const uint64_t pc = 0x740000ull + (uint64_t)width * 0x1000ull;
+    unsigned char guest_code[4] = {0x90u, 0x90u, 0x90u, 0xc3u};
+    unsigned char patched_code[4] = {0x90u, 0x92u, 0x90u, 0xc3u};
+    unsigned char wasm[8];
+    unsigned decoded = 0u;
+    unsigned count = 0u;
+    uint32_t persistent = 0u;
+    uint64_t handle = 0u, slot = 0u;
+    WafexSnapshotBlock fn = 0;
+    assert(WafexExternalCodeCacheAdapterInit(
+        &adapter, cache, adapter_test_compile, &st,
+        adapter_test_describe_legacy, &st, &z1) == 1);
+    assert(WafexExternalCodeCacheAdapterSetPersistentReuse(&adapter, 1u) == 1);
+    assert(WafexExternalCodeCacheAdapterSetMTrackV1(
+        &adapter, 1u, adapter_test_describe, &st, adapter_test_mark, &st) == 1);
+    assert(WafexExternalCodeCacheAdapterSetMTrackInvalidationDiagnosticsV1(
+        &adapter, 1u) == 1);
+
+    assert(WafexExternalCodeCacheAdapterPrepareBlockV1(
+        &adapter, pc, sizeof(guest_code), 1u, 0u) == 1);
+    int wasm_length = WafexExternalCodeCacheAdapterCompileSnapshot(
+        &adapter, pc, guest_code, sizeof(guest_code), &decoded, wasm,
+        sizeof(wasm), 1u);
+    assert(wasm_length == (int)sizeof(wasm) && decoded == 1u &&
+           st.compile_calls == 1u);
+    assert(WafexExtCacheRecordPreparedSourceExact(
+        cache, pc, guest_code, sizeof(guest_code), sizeof(guest_code)) == 1);
+    assert(WafexExternalCodeCacheAdapterInstallBlock(
+        &adapter, pc, wasm, (unsigned)wasm_length, 1u, 0u, &handle, &slot,
+        &fn, &count, &persistent) == WafexPersistentBlockReady);
+    assert(persistent == 1u && count == 1u);
+    for (uint32_t i = 0u; i < 200u; ++i) {
+      uint64_t hit_handle = 0u, hit_slot = 0u;
+      WafexSnapshotBlock hit_fn = 0;
+      unsigned hit_count = 0u, hit_writable = 0u;
+      assert(WafexExternalCodeCacheAdapterPrepareBlockV1(
+          &adapter, pc, sizeof(guest_code), 0u, 0u) == 1);
+      assert(WafexExternalCodeCacheAdapterLookupBlock(
+          &adapter, pc, 1u, &hit_handle, &hit_slot, &hit_fn, &hit_count,
+          &hit_writable) == WafexPersistentBlockReady);
+      assert(hit_handle == handle && hit_slot == slot && hit_count == 1u &&
+             hit_writable == 0u);
+    }
+    assert(st.compile_calls == 1u && cache->active == 1u);
+
+    assert(WafexExtCacheAdapterInvalidatePhysRangeReasonV1(
+        &adapter, 7200u, 7201u,
+        WAFEX_MTRACK_INVALIDATION_GUARDED_WRITE) == 1u);
+    st.content_gen += 1u;
+    decoded = 0u;
+    assert(WafexExternalCodeCacheAdapterPrepareBlockV1(
+        &adapter, pc, sizeof(patched_code), 1u, 0u) == 1);
+    wasm_length = WafexExternalCodeCacheAdapterCompileSnapshot(
+        &adapter, pc, patched_code, sizeof(patched_code), &decoded, wasm,
+        sizeof(wasm), 1u);
+    assert(wasm_length == (int)sizeof(wasm) && decoded == 1u &&
+           st.compile_calls == 2u);
+    assert(WafexExtCacheRecordPreparedSourceExact(
+        cache, pc, patched_code, sizeof(patched_code), sizeof(patched_code)) ==
+           1);
+    assert(WafexExternalCodeCacheAdapterInstallBlock(
+        &adapter, pc, wasm, (unsigned)wasm_length, 1u, 0u, &handle, &slot,
+        &fn, &count, &persistent) == WafexPersistentBlockReady);
+    assert(persistent == 1u && count == 1u);
+    for (uint32_t i = 0u; i < 200u; ++i) {
+      uint64_t hit_handle = 0u, hit_slot = 0u;
+      WafexSnapshotBlock hit_fn = 0;
+      unsigned hit_count = 0u, hit_writable = 0u;
+      assert(WafexExternalCodeCacheAdapterPrepareBlockV1(
+          &adapter, pc, sizeof(patched_code), 0u, 0u) == 1);
+      assert(WafexExternalCodeCacheAdapterLookupBlock(
+          &adapter, pc, 1u, &hit_handle, &hit_slot, &hit_fn, &hit_count,
+          &hit_writable) == WafexPersistentBlockReady);
+      assert(hit_handle == handle && hit_slot == slot && hit_count == 1u &&
+             hit_writable == 0u);
+    }
+    assert(st.compile_calls == 2u && cache->active == 1u && st.live_count == 1u);
+    assert(WafexExternalCodeCacheAdapterReleaseAll(&adapter) == 1);
+    assert(cache->active == 0u && st.live_count == 0u);
+  }
+  fprintf(stderr,
+          "MTRACK_STAGE3_RWX_CACHE_REUSE=PASS widths=w32,w64 initial_compile=1 patch_compile=1 lookups=200+200 active=0\n");
 }
 
 static int mock_poll(void *user_data, struct WafexExtCacheInvEvent *out_events,
@@ -613,17 +722,18 @@ int main(void) {
   fprintf(stderr, "MTRACK_WRITE_INVALIDATE_RELEASE=PASS active=0 released=balanced\n");
 
 #if WAFEX_EXT_CACHE_CHAIN_CAP > 0u
-  // The Stage-2 dispatcher gate remains off, but exercise the cache's exact
-  // retirement primitive with a registered edge so a future opt-in cannot
-  // leave either a direct target or a tail-cache slot pointing at a retired
-  // guarded block.
+  // Retiring a guarded cross-page target must clear inbound slots while
+  // preserving the source and an unrelated guarded page/link.
+  const uint32_t stage3_modes[] = {32u, 64u};
+  for (uint32_t stage3_mode_index = 0u; stage3_mode_index < 2u;
+       ++stage3_mode_index) {
   memset(&mtrack, 0, sizeof(mtrack));
   mtrack.struct_size = sizeof(mtrack);
   mtrack.abi_version = WAFEX_EXTERNALMM_MTRACK_ABI_V1;
   mtrack.page_count = 1u;
   mtrack.effective_writable = 1u;
   mtrack.asid = 1u;
-  mtrack.mode = 3u;
+  mtrack.mode = stage3_modes[stage3_mode_index];
   mtrack.global_code_gen = 2u;
   mtrack.pages[0].asid = 1u;
   mtrack.pages[0].phys_pfn = 7200u;
@@ -647,7 +757,17 @@ int main(void) {
   assert(hooks.install_block(hooks.opaque, 0x631000ull, bytes, sizeof(bytes),
                              1u, 0u, &target_handle, &target_slot, &fn, &cnt,
                              &pers) == WafexPersistentBlockReady);
-  assert(pers == 1u && cache->active == 2u && st.live_count == 2u);
+  assert(pers == 1u);
+  mtrack.pages[0].va_page = 0x632000ull;
+  mtrack.pages[0].phys_pfn = 7202u;
+  mtrack.pages[0].mapping_gen = 32u;
+  uint64_t survivor_handle = 0u, survivor_slot = 0u;
+  assert(WafexExtCachePrepareBlockMTrackV1(cache, &mtrack, 0x632000ull,
+                                           1u) == 1);
+  assert(hooks.install_block(hooks.opaque, 0x632000ull, bytes, sizeof(bytes),
+                             1u, 0u, &survivor_handle, &survivor_slot, &fn,
+                             &cnt, &pers) == WafexPersistentBlockReady);
+  assert(pers == 1u && cache->active == 3u && st.live_count == 3u);
   assert(WafexExtCacheChainSetEnabled(cache, 1u) == 1);
   uint32_t tail_slot = 0u;
   assert(WafexExtCacheChainRegister(cache, from_handle, from_slot, 0u,
@@ -659,20 +779,144 @@ int main(void) {
                                     from_handle, from_slot,
                                     &reverse_tail_slot) == 1);
   assert(reverse_tail_slot == (uint32_t)from_slot);
-  assert(WafexExtCacheChainGetActive(cache) == 2u);
-  assert(WafexExtCacheInvalidatePhysRange(cache, 7201u, 7202u) == 1u);
+  uint32_t survivor_tail_slot = 0u;
+  assert(WafexExtCacheChainRegister(cache, from_handle, from_slot, 2u,
+                                    survivor_handle, survivor_slot,
+                                    &survivor_tail_slot) == 1);
+  assert(survivor_tail_slot == (uint32_t)survivor_slot);
+  uint32_t survivor_reverse_slot = 0u;
+  assert(WafexExtCacheChainRegister(cache, survivor_handle, survivor_slot, 3u,
+                                    from_handle, from_slot,
+                                    &survivor_reverse_slot) == 1);
+  assert(survivor_reverse_slot == (uint32_t)from_slot);
+  assert(WafexExtCacheChainGetActive(cache) == 4u);
+  assert(WafexExtCacheSetMTrackInvalidationDiagnosticsV1(cache, 1u) == 1);
+  WafexExternalMMInvalidationStatsV1 invalidation_stats = {
+      .struct_size = sizeof(WafexExternalMMInvalidationStatsV1),
+      .abi_version = WAFEX_MTRACK_INVALIDATION_STATS_ABI_V1,
+  };
+  const uint64_t target_epoch_before = cache->epoch;
+  const uint64_t target_chain_epoch_before = WafexExtCacheChainGetEpoch(cache);
+  assert(WafexExtCacheInvalidatePhysRangeReasonV1(
+             cache, 7201u, 7202u,
+             WAFEX_MTRACK_INVALIDATION_GUARDED_WRITE) == 1u);
   assert(tail_slot == 0u && reverse_tail_slot == 0u &&
-         WafexExtCacheChainGetActive(cache) == 0u);
+         survivor_tail_slot == (uint32_t)survivor_slot &&
+         survivor_reverse_slot == (uint32_t)from_slot &&
+         WafexExtCacheChainGetActive(cache) == 2u);
   uint64_t stale_target = 0u;
   uint32_t stale_slot = 0u;
   assert(WafexExtCacheChainResolve(cache, from_handle, from_slot, 0u,
                                    &stale_target, &stale_slot, 0) == 0);
-  assert(cache->active == 1u && st.live_count == 1u);
+  assert(WafexExtCacheChainResolve(cache, from_handle, from_slot, 2u,
+                                   &stale_target, &stale_slot, 0) == 1);
+  assert(stale_target == survivor_handle && stale_slot == survivor_slot);
+  assert(cache->active == 2u && st.live_count == 2u);
+  assert(WafexExtCacheChainGetEpoch(cache) > target_chain_epoch_before);
+  assert(WafexExtCacheReadMTrackInvalidationStatsV1(cache,
+                                                    &invalidation_stats) == 1);
+  assert(invalidation_stats.calls_by_reason[
+             WAFEX_MTRACK_INVALIDATION_GUARDED_WRITE] == 1u);
+  assert(invalidation_stats.blocks_by_reason[
+             WAFEX_MTRACK_INVALIDATION_GUARDED_WRITE] == 1u);
+  assert(invalidation_stats.inbound_tail_links_severed == 1u);
+  const uint64_t tail_epoch_after_code_invalidation =
+      invalidation_stats.tail_epoch_bumps;
+  assert(cache->epoch > target_epoch_before);
+  uint32_t unrelated_tail_hits = 0u;
+  for (uint32_t i = 0u; i < 100u; ++i) {
+    assert(WafexExtCacheChainResolve(cache, from_handle, from_slot, 2u,
+                                     &stale_target, &stale_slot, 0) == 1);
+    assert(stale_target == survivor_handle && stale_slot == survivor_slot);
+    ++unrelated_tail_hits;
+    assert(WafexExtCacheChainResolve(cache, survivor_handle, survivor_slot, 3u,
+                                     &stale_target, &stale_slot, 0) == 1);
+    assert(stale_target == from_handle && stale_slot == from_slot);
+    ++unrelated_tail_hits;
+  }
+  fprintf(stderr,
+          "MTRACK_STAGE3_CROSS_PAGE_TAIL_SEVER=PASS width=w%u target=P2-invalidated source=P1-survived unrelated=P3-survived inbound=1 p1_p3_chain_resolves=%u/200 relink-ready=1 active=2\n",
+          stage3_modes[stage3_mode_index], unrelated_tail_hits);
+
+  const uint64_t data_epoch_before = cache->epoch;
+  const uint64_t data_chain_epoch_before = WafexExtCacheChainGetEpoch(cache);
+  const uint32_t data_links_before = WafexExtCacheChainGetActive(cache);
+  for (uint64_t i = 0u; i < 100u; ++i) {
+    assert(WafexExtCacheInvalidatePhysRangeReasonV1(
+               cache, 9000u + i, 9001u + i,
+               WAFEX_MTRACK_INVALIDATION_RANGE) == 0u);
+  }
+  // This guarded mapping has no installed code block and must take the same
+  // O(1) skip path as ordinary writable data pages.
+  const WafexExternalMMPageDescV1 unrelated_guarded_p2 = {
+      .asid = 1u,
+      .va_page = 0x640000ull,
+      .phys_pfn = 12000u,
+      .mapping_gen = 81u,
+      .content_gen = 92u,
+      .flags = WAFEX_MTRACK_PAGE_CODE_GUARD,
+  };
+  assert((unrelated_guarded_p2.flags & WAFEX_MTRACK_PAGE_CODE_GUARD) != 0u);
+  for (uint64_t i = 0u; i < 100u; ++i) {
+    assert(WafexExtCacheInvalidatePhysRangeReasonV1(
+               cache, unrelated_guarded_p2.phys_pfn,
+               unrelated_guarded_p2.phys_pfn + 1u,
+               WAFEX_MTRACK_INVALIDATION_RANGE) == 0u);
+  }
+  assert(cache->epoch == data_epoch_before &&
+         WafexExtCacheChainGetEpoch(cache) == data_chain_epoch_before &&
+         WafexExtCacheChainGetActive(cache) == data_links_before &&
+         cache->active == 2u && st.live_count == 2u);
+  assert(WafexExtCacheReadMTrackInvalidationStatsV1(cache,
+                                                    &invalidation_stats) == 1);
+  assert(invalidation_stats.calls_by_reason[WAFEX_MTRACK_INVALIDATION_RANGE] ==
+         200u);
+  assert(invalidation_stats.blocks_by_reason[WAFEX_MTRACK_INVALIDATION_RANGE] ==
+         0u);
+  assert(invalidation_stats.skipped_untracked_notifications == 200u);
+  assert(invalidation_stats.tail_epoch_bumps == tail_epoch_after_code_invalidation);
+  unrelated_tail_hits = 0u;
+  for (uint32_t i = 0u; i < 100u; ++i) {
+    assert(WafexExtCacheChainResolve(cache, from_handle, from_slot, 2u,
+                                     &stale_target, &stale_slot, 0) == 1);
+    assert(stale_target == survivor_handle && stale_slot == survivor_slot);
+    ++unrelated_tail_hits;
+    assert(WafexExtCacheChainResolve(cache, survivor_handle, survivor_slot, 3u,
+                                     &stale_target, &stale_slot, 0) == 1);
+    assert(stale_target == from_handle && stale_slot == from_slot);
+    ++unrelated_tail_hits;
+  }
+  fprintf(stderr,
+          "MTRACK_STAGE3_UNTRACKED_DATA_ZERO_COLLATERAL=PASS width=w%u data_notifications=100 guarded_p2_notifications=100 blocks=0 links=unchanged tail_epoch_delta=0 p1_p3_chain_resolves=%u/200 active=2\n",
+          stage3_modes[stage3_mode_index], unrelated_tail_hits);
+
+  const unsigned char patched_target_bytes[4] = {0x90u, 0x92u, 0x90u, 0xc3u};
+  mtrack.pages[0].va_page = 0x631000ull;
+  mtrack.pages[0].phys_pfn = 7201u;
+  mtrack.pages[0].mapping_gen = 31u;
+  mtrack.pages[0].content_gen += 1u;
+  assert(WafexExtCachePrepareBlockMTrackV1(cache, &mtrack, 0x631000ull,
+                                           1u) == 1);
+  uint64_t patched_handle = 0u, patched_slot = 0u;
+  assert(hooks.install_block(hooks.opaque, 0x631000ull, patched_target_bytes,
+                             sizeof(patched_target_bytes), 1u, 0u,
+                             &patched_handle, &patched_slot, &fn, &cnt,
+                             &pers) == WafexPersistentBlockReady);
+  assert(pers == 1u && cache->active == 3u && st.live_count == 3u);
+  assert(WafexExtCacheChainRegister(cache, from_handle, from_slot, 0u,
+                                    patched_handle, patched_slot,
+                                    &tail_slot) == 1);
+  assert(tail_slot == (uint32_t)patched_slot);
+  assert(WafexExtCacheChainResolve(cache, from_handle, from_slot, 0u,
+                                   &stale_target, &stale_slot, 0) == 1);
+  assert(stale_target == patched_handle && stale_slot == patched_slot);
   assert(WafexExtCacheReleaseAll(cache) == 1);
   assert(cache->active == 0u && st.live_count == 0u);
   assert(WafexExtCacheChainSetEnabled(cache, 0u) == 1);
+  assert(WafexExtCacheSetMTrackInvalidationDiagnosticsV1(cache, 0u) == 1);
+  }
   fprintf(stderr,
-          "MTRACK_DIRECT_LINK_INVALIDATION=PASS incoming=cleared outgoing=cleared tail_slots=0 active_links=0 active=0\n");
+          "MTRACK_DIRECT_LINK_INVALIDATION=PASS incoming=cleared outgoing=cleared tail_slots=0 active=0\n");
 #endif
 
   WafexExtCacheSetMTrackEnabled(cache, 0u);
@@ -736,7 +980,24 @@ int main(void) {
   assert(hooks.lookup_block(hooks.opaque, 0x1000000ull, 16, &h, &slot, &fn,
                             &cnt, &wr) == WafexPersistentBlockMiss);
 
-  // 5. WritableAlias (Order-B) invalidation by phys_pfn + forced single-step.
+  // An unrelated writable-alias notification must not advance cache/tail
+  // epochs or force a data-cache flush when no installed code matches.
+  const uint64_t alias_skip_epoch = cache->epoch;
+  const uint32_t alias_skip_active = cache->active;
+  st.queued[0].kind = WafexExtCacheInvWritableAlias;
+  st.queued[0].as_id = 1;
+  st.queued[0].va_start = 0;
+  st.queued[0].va_end = 0;
+  st.queued[0].phys_pfn = 99000u;
+  st.queued_count = 1;
+  assert(hooks.sync_invalidation(hooks.opaque, &epoch, &flags) == 1);
+  assert(flags == 0u && cache->epoch == alias_skip_epoch &&
+         cache->active == alias_skip_active);
+  fprintf(stderr,
+          "MTRACK_STAGE3_UNTRACKED_ALIAS_ZERO_COLLATERAL=PASS blocks=0 flags=0 tail_epoch_delta=0\n");
+
+  // 5. WritableAlias (Order-B) invalidation by a tracked phys_pfn still
+  // retires matching code and requests the required flush/single-step path.
   st.queued[0].kind = WafexExtCacheInvWritableAlias;
   st.queued[0].as_id = 1;
   st.queued[0].va_start = 0;
@@ -804,6 +1065,7 @@ int main(void) {
   assert(st.bump_before_release_ok == 1u);
 
   test_stage2_adapter_links(cache);
+  test_stage3_rwx_cache_reuse(cache);
 
   free(cache);
   printf("FREESTANDING_CODECACHE_UNIT_PASS\n");

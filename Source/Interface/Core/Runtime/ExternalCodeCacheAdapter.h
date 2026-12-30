@@ -260,6 +260,17 @@ int WafexExternalCodeCacheAdapterSyncInvalidation(
 uint32_t WafexExtCacheAdapterInvalidatePhysRange(
     void *opaque, uint64_t phys_pfn_start,
     uint64_t phys_pfn_end) WAFEX_EXT_CACHE_ADAPTER_NOEXCEPT;
+uint32_t WafexExtCacheAdapterInvalidatePhysRangeReasonV1(
+    void *opaque, uint64_t phys_pfn_start, uint64_t phys_pfn_end,
+    WafexExternalMMInvalidationReasonV1 reason)
+    WAFEX_EXT_CACHE_ADAPTER_NOEXCEPT;
+int WafexExternalCodeCacheAdapterSetMTrackInvalidationDiagnosticsV1(
+    struct WafexExternalCodeCacheAdapter *adapter, uint32_t enabled)
+    WAFEX_EXT_CACHE_ADAPTER_NOEXCEPT;
+int WafexExternalCodeCacheAdapterReadMTrackInvalidationStatsV1(
+    const struct WafexExternalCodeCacheAdapter *adapter,
+    WafexExternalMMInvalidationStatsV1 *out_stats)
+    WAFEX_EXT_CACHE_ADAPTER_NOEXCEPT;
 // Adapter-local direct-chaining gate: boolean 0/1 only. The dispatcher's
 // enable_direct_chaining field is a separate bitmask (0, 2, or 3), selected by
 // the dispatcher owner after PopulateHooks; do not pass that bitmask here.

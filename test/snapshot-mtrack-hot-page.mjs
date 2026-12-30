@@ -1304,6 +1304,186 @@ function slotForPage(page) {
     ((page >> 7n) ^ (page >> 21n)) & BigInt(PAGE_CACHE_MASK));
 }
 
+function compileStage3RwxBlock(compilerModule, bytes, compat32, address,
+  limit = 2) {
+  const compiler = createSnapshotCompiler(compilerModule, {
+    dispatch: true,
+    memoryProvider: 'external',
+    profile: 'general',
+    sharedMemory: true,
+    hoistFastMem: true,
+    inlineTlb: true,
+    multiblock: true,
+    compat32,
+    externalMMMTrackCodegen: true,
+    externalMMMTrackStage2: true,
+  });
+  try {
+    return compiler.compile(address, Buffer.from(bytes, 'hex'), limit, 128);
+  } finally {
+    compiler.close();
+  }
+}
+
+function runStage3RwxFillExecPatch(compilerModule) {
+  const guestPc = GUEST_PAGE0 + 0x100n;
+  const patcherPc = GUEST_PAGE0 + 0x200n;
+  const target = GUEST_PAGE0 + 0x500n;
+  const initialCode = Buffer.from('b81300000090', 'hex'); // mov eax,19; nop
+  const patchedCode = Buffer.from('b82a00000090', 'hex'); // mov eax,42; nop
+  const patcherCode = 'c747012a000000b863000000'; // patch imm32; stale mov eax,99
+
+  for (const compat32 of [true, false]) {
+    const memory = new WebAssembly.Memory({
+      address: 'i64', shared: true, initial: 128n, maximum: 128n,
+    });
+    const view = new DataView(memory.buffer);
+    const guestSpan = (address, length) => {
+      const relative = BigInt(address) - GUEST_PAGE0;
+      assert(relative >= 0n && relative + BigInt(length) <= 0x2000n,
+        'Stage 3 RWX lifecycle must stay within the two mapped guest pages');
+      return new Uint8Array(memory.buffer, DATA_BASE + Number(relative), length);
+    };
+    setPageEntry(view, GUEST_PAGE0, DATA_BASE, 3);
+    setPageEntry(view, GUEST_PAGE1, DATA_BASE + 0x1000, 3);
+    guestSpan(target, initialCode.length).set(initialCode);
+
+    let compileCalls = 0;
+    let moduleConstructions = 0;
+    let instanceConstructions = 0;
+    const compileInstance = (bytes, address, store = null) => {
+      ++compileCalls;
+      const result = compileStage3RwxBlock(
+        compilerModule, bytes, compat32, address, 2);
+      assert.equal(result.telemetry.decoded, 2,
+        'Stage 3 must compile a two-instruction guarded multiblock');
+      assert(WebAssembly.validate(result.block),
+        'Stage 3 compiler output must validate before execution');
+      ++moduleConstructions;
+      const module = new WebAssembly.Module(result.block);
+      const runtime = {
+        WafexMemoryLoad: () => 0n,
+        WafexMemoryStore: store ?? (() => 0n),
+        WafexMemoryLoadVector: () => 0n,
+        WafexMemoryStoreVector: () => 0n,
+      };
+      for (const {name, kind} of WebAssembly.Module.imports(module)) {
+        if (kind === 'function' && !Object.hasOwn(runtime, name))
+          runtime[name] = () => 0n;
+      }
+      ++instanceConstructions;
+      return instantiateMemoryBlock(module, memory, runtime, {
+        general: true, hoistFastMem: true,
+      });
+    };
+    const initFrame = (address, budget = 2) => {
+      const base = Number(FRAME);
+      view.setBigUint64(base + OFF_RIP, address, true);
+      view.setBigUint64(base + OFF_PCACHE, BigInt(PAGE_CACHE_BASE), true);
+      view.setBigUint64(base + OFF_EPOCH, (1n << 32n) | 1n, true);
+      view.setUint32(base + OFF_BUDGET, budget, true);
+      for (let offset = 0; offset < 6; ++offset)
+        view.setUint8(base + OFF_FAULT + offset, 0);
+      for (let index = 0; index < 16; ++index)
+        view.setBigUint64(base + OFF_GPR + index * 8, 0n, true);
+    };
+    const runTarget = (instance, expectedEax) => {
+      initFrame(guestPc);
+      instance.exports.run(FRAME);
+      assert.equal(view.getUint8(Number(FRAME) + OFF_FAULT), 0,
+        'Stage 3 target execution must complete without a guest fault');
+      assert.equal(view.getBigUint64(Number(FRAME) + OFF_RIP, true),
+        guestPc + 6n, 'Stage 3 target must preserve exact next RIP');
+      assert.equal(view.getUint32(Number(FRAME) + OFF_GPR, true), expectedEax,
+        'Stage 3 target must execute the current code bytes');
+    };
+
+    const initialInstance = compileInstance(initialCode.toString('hex'), guestPc);
+    for (let i = 0; i < 200; ++i) runTarget(initialInstance, 19);
+    assert.equal(compileCalls, 1,
+      'the initial RWX code must compile once across 200 actual invocations');
+
+    let guardActive = false;
+    let guardedPageFlags = 0;
+    let beginCalls = 0;
+    let commitCalls = 0;
+    let guardedBaseline = null;
+    const store = (address, value, state, width) => {
+      const length = Number(width);
+      if (!guardActive) {
+        guestSpan(address, length).set(toBytes(value, length));
+        return 0n;
+      }
+      assert.equal(BigInt(address) & ~0xfffn, GUEST_PAGE0,
+        'guard callback must identify the guarded JIT page');
+      const offset = Number(BigInt(address) - target);
+      assert(guardedBaseline && offset >= 0 &&
+        offset + length <= guardedBaseline.length,
+      'guard callback must validate the complete write span against its baseline');
+      assert.deepEqual(Array.from(guestSpan(address, length)),
+        Array.from(guardedBaseline.subarray(offset, offset + length)),
+      'guard begin must run before the first byte changes');
+      ++beginCalls;
+      assert((guardedPageFlags & PAGE_FLAG_CODE_GUARD) !== 0,
+        'guarded callback must be authorized only for CODE_GUARD');
+      guestSpan(address, length).set(toBytes(value, length));
+      ++commitCalls;
+      const base = Number(state);
+      view.setUint8(base + OFF_FAULT, 1);
+      view.setUint8(base + OFF_FAULT + 1, 0);
+      view.setUint8(base + OFF_FAULT + 2, 0);
+      view.setUint8(base + OFF_FAULT + 3, 0x53);
+      view.setUint16(base + OFF_FAULT + 4, 0x5802, true);
+      return 0n;
+    };
+    const patcher = compileInstance(patcherCode, patcherPc, store);
+
+    // Warm the page's writable fast grant, then restore the initial bytes and
+    // revoke that grant with a real setPageEntry transition before the patch.
+    initFrame(patcherPc);
+    view.setBigUint64(Number(FRAME) + OFF_GPR + 7 * 8, target, true);
+    patcher.exports.run(FRAME);
+    assert.equal(view.getUint32(Number(FRAME) + OFF_GPR, true), 99,
+      'writable warm writer must finish the following instruction');
+    assert.equal(beginCalls, 0,
+      'writable warm writer must use its existing fast grant');
+    guestSpan(target, initialCode.length).set(initialCode);
+    setPageEntry(view, GUEST_PAGE0, DATA_BASE, 1);
+    assert.equal(view.getBigUint64(slotForPage(GUEST_PAGE0) + ENTRY_PERMS, true) & 2n,
+      0n, 'RO_CODE_GUARD transition must revoke the warmed write grant');
+
+    guardedBaseline = guestSpan(target, initialCode.length).slice();
+    guardedPageFlags = PAGE_FLAG_CODE_GUARD;
+    guardActive = true;
+    initFrame(patcherPc);
+    view.setBigUint64(Number(FRAME) + OFF_GPR + 7 * 8, target, true);
+    const flagsBefore = new Uint8Array(
+      memory.buffer, Number(FRAME) + 1008, 48).slice();
+    patcher.exports.run(FRAME);
+    assert.equal(beginCalls, 1, 'guarded patch must enter begin exactly once');
+    assert.equal(commitCalls, 1, 'guarded patch must commit exactly once');
+    assert.equal(view.getBigUint64(Number(FRAME) + OFF_RIP, true),
+      patcherPc + 7n, 'guarded patch must resume at the precise next RIP');
+    assert.equal(view.getUint32(Number(FRAME) + OFF_GPR, true), 0,
+      'stale post-store instruction must not execute');
+    assert.deepEqual(Array.from(new Uint8Array(
+      memory.buffer, Number(FRAME) + 1008, 48)), Array.from(flagsBefore),
+    'guarded patch early exit must preserve the exact guest flags');
+    assert.deepEqual(Array.from(guestSpan(target, patchedCode.length)),
+      Array.from(patchedCode), 'guarded patch must update the exact code bytes');
+
+    const patchedInstance = compileInstance(patchedCode.toString('hex'), guestPc);
+    for (let i = 0; i < 200; ++i) runTarget(patchedInstance, 42);
+    assert.equal(compileCalls, 3,
+      'patcher plus initial and patched target are the only three compiles');
+    assert.equal(moduleConstructions, 3,
+      'one module is constructed per distinct compiled block');
+    assert.equal(instanceConstructions, 3,
+      'one instance is retained per distinct compiled block');
+  }
+  console.log('MTRACK_STAGE3_PHP_RWX_FILL_EXEC_PATCH=PASS widths=w32,w64 initial_compile=1 patcher=1 patch_compile=1 invocations=200+200 begin_commit=1/1 stale_next_insn=0 exact_rip_flags=1');
+}
+
 export async function runMTrackHotPageChecks(compilerModule) {
   const scalarCases = [
     ...[
@@ -1545,6 +1725,7 @@ export async function runMTrackHotPageChecks(compilerModule) {
   runStage2CrossPageStore(compilerModule, false);
   runStage2CrossPageStore(compilerModule, true);
   runStage2MultiWriterFastPath(compilerModule);
+  runStage3RwxFillExecPatch(compilerModule);
 
   const defaultBytes = compile(compilerModule, '488937', undefined);
   const offBytes = compile(compilerModule, '488937', false);
