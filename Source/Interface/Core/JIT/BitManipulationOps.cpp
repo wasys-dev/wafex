@@ -172,6 +172,18 @@ void EmitBitManipulation(LoweringContext& Context, IR::Ref CodeNode, const IR::I
 
     // Consume both halves directly on the Wasm operand stack so either operand
     // may alias the destination register with zero scratch round-trips.
+    if (Width == 32) {
+      EmitI32Value(Function, Context.IR, Op->Lower, Context.GuestEntry);
+      Function.I32Const(static_cast<int32_t>(Op->LSB));
+      Function.I32ShrU();
+      EmitI32Value(Function, Context.IR, Op->Upper, Context.GuestEntry);
+      Function.I32Const(static_cast<int32_t>(32 - Op->LSB));
+      Function.I32Shl();
+      Function.I32Or();
+      Function.I64ExtendI32U();
+      Function.LocalSet(DestinationLocal);
+      return;
+    }
     EmitValue(Function, Context.IR, Op->Lower, Context.GuestEntry);
     NormalizeIntegerTop(Function, IROp->Size);
     Function.I64Const(Op->LSB);

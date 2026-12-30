@@ -45,8 +45,13 @@ namespace {
       Function.I64ShrS();
       return;
     case IR::ShiftType::ROR:
-      // Explicitly implement rotate at the IR width; i64 shifts mask their
-      // count modulo 64, which would be wrong for a 32-bit operand.
+      if (Size == IR::OpSize::i64Bit) {
+        Function.I64Const(ShiftAmount);
+        Function.I64Rotr();
+        return;
+      }
+      // Explicitly implement rotate at narrow IR widths; i64 shifts mask their
+      // count modulo 64, which would be wrong below 64 bits.
       Function.I64Const(ShiftAmount);
       Function.I64ShrU();
       Function.LocalGet(WasmScratchLocal1);
@@ -109,9 +114,9 @@ namespace {
       return;
     }
 
-    // When no ROR scratch is needed, keep Src1 on the Wasm operand stack to avoid
-    // an extra WasmScratchLocal0 set/get round-trip (e.g., xorshift64 hot loops).
-    if (Op->Shift != IR::ShiftType::ROR || Op->ShiftAmount == 0) {
+    // When no ROR scratch is needed (including 64-bit native i64.rotr), keep Src1
+    // on the Wasm operand stack to avoid an extra WasmScratchLocal0 set/get round-trip.
+    if (Op->Shift != IR::ShiftType::ROR || Op->ShiftAmount == 0 || IROp->Size == IR::OpSize::i64Bit) {
       EmitValue(Function, Context.IR, Op->Src1, Context.GuestEntry);
       NormalizeIntegerTop(Function, IROp->Size);
       EmitValue(Function, Context.IR, Op->Src2, Context.GuestEntry);
