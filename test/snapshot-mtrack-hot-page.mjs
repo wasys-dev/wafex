@@ -930,6 +930,16 @@ function runStage2MultiWriterFastPath(compilerModule) {
                 Number(address64 - GUEST_PAGE0), Number(address64 - GUEST_PAGE0) + width)),
               'Stage 2 write bytes changed before the pre-write callback');
             stats.begin++;
+            if (guardState.reject) {
+              stats.reject = (stats.reject ?? 0) + 1;
+              const frame = Number(state);
+              view.setUint8(frame + OFF_FAULT, 1);
+              view.setUint8(frame + OFF_FAULT + 1, 14);
+              view.setUint8(frame + OFF_FAULT + 2, 14);
+              view.setUint8(frame + OFF_FAULT + 3, 14);
+              view.setUint16(frame + OFF_FAULT + 4, 2, true);
+              return 0n;
+            }
             span(address64, width).set(payload);
             stats.commit++;
             stats.redispatch++;
@@ -1112,6 +1122,134 @@ function runStage2MultiWriterFastPath(compilerModule) {
     'new guarded code must publish its exact next RIP');
   console.log('MTRACK_STAGE2_MULTIWRITER_GUARD_EXIT=PASS decoded=5 write_begin=1 write_commit=1 early_redispatch=1 rip=exact flags=0x46 stale_next_insn=0 partial_write=0 new_bytes=executed');
   console.log('MTRACK_STAGE2_FLAG_LIVENESS=PASS pre_dfe_barrier=writer exit_sink_removed_before_ra=1 full_fast_block=1');
+
+  const earlyExitFlagCases = [
+    {name: 'ADD CF0', operation: '0501000000', instructions: 1, rax: 0x7fffffffn, rdx: 0n, rbx: 0n, flags: 0x894n},
+    {name: 'ADD CF1', operation: '0501000000', instructions: 1, rax: 0xffffffffn, rdx: 0n, rbx: 0n, flags: 0x55n},
+    {name: 'SUB CF0', operation: '2d01000000', instructions: 1, rax: 0x80000000n, rdx: 0n, rbx: 0n, flags: 0x814n},
+    {name: 'SUB CF1', operation: '2d01000000', instructions: 1, rax: 0n, rdx: 0n, rbx: 0n, flags: 0x95n},
+    {name: 'ADC CF0', operation: 'f91500000000', instructions: 2, rax: 0x7fffffffn, rdx: 0n, rbx: 0n, flags: 0x894n},
+    {name: 'ADC CF1', operation: 'f91500000000', instructions: 2, rax: 0xffffffffn, rdx: 0n, rbx: 0n, flags: 0x55n},
+    {name: 'SBB CF0', operation: 'f91d00000000', instructions: 2, rax: 0x80000000n, rdx: 0n, rbx: 0n, flags: 0x814n},
+    {name: 'SBB CF1', operation: 'f91d00000000', instructions: 2, rax: 0n, rdx: 0n, rbx: 0n, flags: 0x95n},
+    {name: 'INC CF0', operation: 'f8ffc0', instructions: 2, rax: 0x7fffffffn, rdx: 0n, rbx: 0n, flags: 0x894n},
+    {name: 'INC CF1', operation: 'f9ffc0', instructions: 2, rax: 0x7fffffffn, rdx: 0n, rbx: 0n, flags: 0x895n},
+    {name: 'DEC CF0', operation: 'f8ffc8', instructions: 2, rax: 0x80000000n, rdx: 0n, rbx: 0n, flags: 0x814n},
+    {name: 'DEC CF1', operation: 'f9ffc8', instructions: 2, rax: 0x80000000n, rdx: 0n, rbx: 0n, flags: 0x815n},
+    {name: 'CMPXCHG CF0', operation: '0fb1da', instructions: 1, rax: 0x7fffffffn, rdx: 0x7fffffffn, rbx: 0x42n, flags: 0x44n},
+    {name: 'CMPXCHG CF1', operation: '0fb1da', instructions: 1, rax: 0n, rdx: 1n, rbx: 0x42n, flags: 0x95n},
+  ];
+  const flagTarget = GUEST_PAGE0 + 0x600n;
+  for (const [index, testCase] of earlyExitFlagCases.entries()) {
+    const casePC = pc + 0x1000n + BigInt(index * 0x20);
+    const flagCapturePC = casePC + 0x18n;
+    const code = testCase.operation + '48890741b801000000';
+    const instructionCount = testCase.instructions + 2;
+    const compiled = compileModeResult(compilerModule, code, 'stage2', instructionCount, casePC);
+    assert.equal(compiled.telemetry.decoded, instructionCount,
+      `Stage 2 ${testCase.name}: compilation must retain the flag producer, guarded writer, and marker`);
+    const module = new WebAssembly.Module(compiled.block);
+    const stats = {storeHelpers: 0, begin: 0, commit: 0, redispatch: 0, reject: 0};
+    const guardState = {active: false, codeGuard: false, baseline: null, reject: false};
+    const instance = instantiateMemoryBlock(module, memory,
+      makeRuntime(module, stats, guardState), {general: true, hoistFastMem: true});
+    const flagCapture = compileModeResult(compilerModule, '9c415a', 'stage2', 2, flagCapturePC);
+    assert.equal(flagCapture.telemetry.decoded, 2,
+      `Stage 2 ${testCase.name}: flag capture must compile PUSHFQ and POP R10`);
+    const flagCaptureModule = new WebAssembly.Module(flagCapture.block);
+    const captureStats = {storeHelpers: 0, begin: 0, commit: 0, redispatch: 0, reject: 0};
+    const captureInstance = instantiateMemoryBlock(flagCaptureModule, memory,
+      makeRuntime(flagCaptureModule, captureStats, guardState),
+      {general: true, hoistFastMem: true});
+    const captureFlags = () => {
+      view.setUint32(Number(FRAME) + OFF_BUDGET, 2, true);
+      view.setBigUint64(Number(FRAME) + OFF_RIP, flagCapturePC, true);
+      captureInstance.exports.run(FRAME);
+      return view.getBigUint64(Number(FRAME) + OFF_GPR + 10 * 8, true);
+    };
+    setPageEntry(view, GUEST_PAGE0, DATA_BASE, 3);
+    setPageEntry(view, GUEST_PAGE1, DATA_BASE + 0x1000, 3);
+
+    const initCaseFrame = () => {
+      initFrame(FRAME, casePC, flagTarget, 0n, testCase.rax, instructionCount);
+      view.setBigUint64(Number(FRAME) + OFF_GPR + 2 * 8, testCase.rdx, true);
+      view.setBigUint64(Number(FRAME) + OFF_GPR + 3 * 8, testCase.rbx, true);
+    };
+    initCaseFrame();
+    const initialFlags = captureFlags();
+    initCaseFrame();
+    instance.exports.run(FRAME);
+    assert.equal(view.getBigUint64(Number(FRAME) + OFF_RIP, true), casePC + BigInt(code.length / 2),
+      `Stage 2 ${testCase.name}: writable control must complete the full block`);
+    assert.equal(view.getBigUint32(Number(FRAME) + OFF_GPR + 8 * 8, true), 1,
+      `Stage 2 ${testCase.name}: writable control must execute its trailing marker`);
+    assert.equal(stats.storeHelpers, 0,
+      `Stage 2 ${testCase.name}: writable control must keep its store inline`);
+
+    const guardedBaseline = new Uint8Array(memory.buffer, DATA_BASE, 0x2000).slice();
+    guardState.active = true;
+    guardState.codeGuard = true;
+    guardState.baseline = guardedBaseline;
+    initCaseFrame();
+    setPageEntry(view, GUEST_PAGE0, DATA_BASE, 1);
+    assert.equal((view.getBigUint64(slotForPage(GUEST_PAGE0) + ENTRY_PERMS, true) & 2n), 0n,
+      `Stage 2 ${testCase.name}: guard transition must revoke the warmed write grant`);
+    instance.exports.run(FRAME);
+    const writerPC = casePC + BigInt(testCase.operation.length / 2);
+    const writerNextPC = writerPC + 3n;
+    assert.equal(stats.begin, 1,
+      `Stage 2 ${testCase.name}: guarded store must begin exactly once`);
+    assert.equal(stats.commit, 1,
+      `Stage 2 ${testCase.name}: guarded store must commit exactly once`);
+    assert.equal(stats.redispatch, 1,
+      `Stage 2 ${testCase.name}: guarded store must redispatch at its committed boundary`);
+    assert.equal(view.getBigUint64(Number(FRAME) + OFF_RIP, true), writerNextPC,
+      `Stage 2 ${testCase.name}: committed exit must publish the exact next RIP`);
+    assert.equal(view.getBigUint32(Number(FRAME) + OFF_GPR + 8 * 8, true), 0,
+      `Stage 2 ${testCase.name}: trailing marker must not execute after commit`);
+    const committedValue = view.getBigUint64(Number(FRAME) + OFF_GPR, true);
+    assert.deepEqual(Array.from(span(flagTarget, 8)), Array.from(toBytes(committedValue, 8)),
+      `Stage 2 ${testCase.name}: committed bytes must match the architectural source`);
+    for (let offset = 0; offset < 6; ++offset)
+      view.setUint8(Number(FRAME) + OFF_FAULT + offset, 0);
+    guardState.active = false;
+    const committedFlags = captureFlags();
+    assert.equal(committedFlags, (initialFlags & ~0x8d5n) | testCase.flags,
+      `Stage 2 ${testCase.name}: committed early exit must preserve exact CF/PF/AF/ZF/SF/OF`);
+
+    span(flagTarget, 8).set(guardedBaseline.subarray(Number(flagTarget - GUEST_PAGE0), Number(flagTarget - GUEST_PAGE0) + 8));
+    guardState.active = true;
+    guardState.reject = true;
+    guardState.baseline = new Uint8Array(memory.buffer, DATA_BASE, 0x2000).slice();
+    initCaseFrame();
+    instance.exports.run(FRAME);
+    assert.equal(stats.begin, 2,
+      `Stage 2 ${testCase.name}: rejected store must reach begin exactly once`);
+    assert.equal(stats.commit, 1,
+      `Stage 2 ${testCase.name}: rejected store must not commit`);
+    assert.equal(stats.reject, 1,
+      `Stage 2 ${testCase.name}: reject must be recorded exactly once`);
+    assert.equal(view.getBigUint64(Number(FRAME) + OFF_RIP, true), writerPC,
+      `Stage 2 ${testCase.name}: rejected store must fault at the exact writer RIP`);
+    assert.equal(view.getUint8(Number(FRAME) + OFF_FAULT + 1), 14,
+      `Stage 2 ${testCase.name}: rejected store must preserve the exact guest signal`);
+    assert.equal(view.getUint8(Number(FRAME) + OFF_FAULT + 2), 14,
+      `Stage 2 ${testCase.name}: rejected store must preserve the exact fault trap`);
+    assert.equal(view.getUint16(Number(FRAME) + OFF_FAULT + 4, true), 2,
+      `Stage 2 ${testCase.name}: rejected store must preserve the exact page-fault error bits`);
+    assert.equal(view.getBigUint32(Number(FRAME) + OFF_GPR + 8 * 8, true), 0,
+      `Stage 2 ${testCase.name}: trailing marker must not execute after reject`);
+    assert.deepEqual(Array.from(span(flagTarget, 8)),
+      Array.from(guardedBaseline.subarray(Number(flagTarget - GUEST_PAGE0), Number(flagTarget - GUEST_PAGE0) + 8)),
+      `Stage 2 ${testCase.name}: rejected store must leave all bytes unchanged`);
+    for (let offset = 0; offset < 6; ++offset)
+      view.setUint8(Number(FRAME) + OFF_FAULT + offset, 0);
+    guardState.active = false;
+    const rejectedFlags = captureFlags();
+    assert.equal(rejectedFlags, (initialFlags & ~0x8d5n) | testCase.flags,
+      `Stage 2 ${testCase.name}: rejected early exit must preserve exact CF/PF/AF/ZF/SF/OF`);
+  }
+  console.log('MTRACK_STAGE2_COMMITTED_FLAG_MATRIX=PASS ops=ADD,SUB,ADC,SBB,INC,DEC,CMPXCHG carry=0,1 commit=exact reject=zero-write flags=CF,PF,AF,ZF,SF,OF rip=exact');
 }
 
 function slotForPage(page) {
