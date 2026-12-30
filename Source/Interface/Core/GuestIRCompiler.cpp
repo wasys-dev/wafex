@@ -959,6 +959,10 @@ struct GuestIRCompiler::Impl {
         ExternalMMMTrackCodegenMode == 2u);
     // Run FEXCore PassManager (ConfigureWasmPasses + RA) with non-x86 pruning.
     Thread->PassManager->Run(&Emitter, /*IsX86Guest=*/false);
+    // GPR liveness sinks must survive RA so temporary constants cannot be
+    // assigned to a guest register needed by an earlier Stage 2 write exit.
+    // Remove them before PostRA IR is handed to Wasm code generation.
+    FEXCore::CPU::Wasm64::RemoveWasmStage2GprLiveness(&Emitter);
     FEXCore::CPU::Wasm64::SetPreserveGuestBoundaryFlags(false);
 
     const FEXCore::IR::IRListView PostIR = Emitter.ViewIR();

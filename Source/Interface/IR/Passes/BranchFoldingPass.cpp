@@ -13,7 +13,9 @@
 namespace FEXCore::CPU::Wasm64 {
 namespace {
 thread_local bool PreserveGuestBoundaryFlags = false;
-thread_local std::vector<IR::Ref> Stage2BoundaryLivenessNodes;
+thread_local IR::IREmitter* Stage2BoundaryLivenessEmitter = nullptr;
+thread_local std::vector<IR::Ref> Stage2BoundaryFlagLivenessNodes;
+thread_local std::vector<IR::Ref> Stage2BoundaryGprLivenessNodes;
 static_assert(sizeof(IR::IROp_Add) == sizeof(IR::IROp_AddWithFlags));
 static_assert(offsetof(IR::IROp_Add, Src1) == offsetof(IR::IROp_AddWithFlags, Src1));
 static_assert(offsetof(IR::IROp_Add, Src2) == offsetof(IR::IROp_AddWithFlags, Src2));
@@ -1044,10 +1046,16 @@ bool IsStage2FlagWriter(IR::IROps Op) noexcept {
 } // namespace
 
 void PrepareWasmStage2FlagLiveness(IR::IREmitter* IREmit) {
-  Stage2BoundaryLivenessNodes.clear();
   if (!PreserveGuestBoundaryFlags || !IREmit) {
     return;
   }
+  // GuestIRCompiler seeds this before PassManager::Run, and the pass manager
+  // invokes a normalizer that reaches this function again. Keep the first
+  // set of snapshots alive rather than replacing its ownership list.
+  if (Stage2BoundaryLivenessEmitter == IREmit) {
+    return;
+  }
+  Stage2BoundaryLivenessEmitter = IREmit;
 
   auto CurrentIR = IREmit->ViewIR();
   std::vector<IR::Ref> Boundaries;
@@ -1093,44 +1101,80 @@ void PrepareWasmStage2FlagLiveness(IR::IREmitter* IREmit) {
   if (Boundaries.empty()) {
     return;
   }
-
   const IR::Ref SavedWriteCursor = IREmit->GetWriteCursor();
+
+  // Snapshot the actual guest GPR values before any instruction-local
+  // constants can be coalesced into GPRFixed by RA. At each guarded writer,
+  // keep the last architectural value live: entry value unless an earlier
+  // StoreRegister updated that guest register. This prevents a temporary
+  // immediate (such as ADD's 1) from replacing RDX before a committed exit.
+  for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
+    (void)BlockHeader;
+    std::vector<IR::Ref> Nodes;
+    for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
+      (void)Header;
+      Nodes.push_back(Node);
+    }
+    if (Nodes.empty()) {
+      continue;
+    }
+
+    std::vector<IR::Ref> CurrentGuestGPRs(16);
+    const auto* FirstHeader = CurrentIR.GetOp<IR::IROp_Header>(Nodes.front());
+    IR::Ref FirstAfterBlock = Nodes.front();
+    if (FirstHeader->Op == IR::OP_BEGINBLOCK && Nodes.size() > 1) {
+      FirstAfterBlock = Nodes[1];
+    }
+    IREmit->SetWriteCursorBefore(FirstAfterBlock);
+    for (uint32_t Register = 0; Register < CurrentGuestGPRs.size(); ++Register) {
+      CurrentGuestGPRs[Register] = IREmit->_LoadRegister(
+          Register, IR::RegClass::GPR, IR::OpSize::i64Bit).Node;
+      Stage2BoundaryGprLivenessNodes.push_back(CurrentGuestGPRs[Register]);
+    }
+
+    for (IR::Ref Node : Nodes) {
+      const auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
+      if (IsStage2GuestMemoryWriter(Header->Op)) {
+        IREmit->SetWriteCursorBefore(Node);
+        for (IR::Ref Value : CurrentGuestGPRs) {
+          auto SinkAddress = IREmit->_Constant(0);
+          SinkAddress.first->Header.Size = IR::OpSize::i64Bit;
+          const IR::Ref Sink = IREmit->_StoreMemGPR(
+              IR::OpSize::i64Bit, SinkAddress.Node, Value, IR::OpSize::i8Bit).Node;
+          Stage2BoundaryGprLivenessNodes.push_back(Sink);
+          Stage2BoundaryGprLivenessNodes.push_back(SinkAddress.Node);
+        }
+      } else if (Header->Op == IR::OP_STOREREGISTER) {
+        const IR::PhysicalRegister Dest(Node);
+        const auto Next = Header->Next;
+        if (Dest.AsRegClass() == IR::RegClass::GPRFixed && Dest.Reg < CurrentGuestGPRs.size() &&
+            !Next.IsInvalid()) {
+          // Read the newly committed architectural value immediately after
+          // StoreRegister. Keeping this SSA value alive protects it from a
+          // later temporary assignment to the same fixed guest register.
+          IREmit->SetWriteCursorBefore(CurrentIR.GetNode(Next));
+          CurrentGuestGPRs[Dest.Reg] = IREmit->_LoadRegister(
+              Dest.Reg, IR::RegClass::GPR, IR::OpSize::i64Bit).Node;
+          Stage2BoundaryGprLivenessNodes.push_back(CurrentGuestGPRs[Dest.Reg]);
+        }
+      }
+    }
+  }
+
   for (IR::Ref Boundary : Boundaries) {
     IREmit->SetWriteCursorBefore(Boundary);
     // These temporary side-effect sinks make the prior architectural flags
-    // visible to FEX's dead-flag pass. Remove every sink and operand after
-    // that pass and before Wasm code generation.
+    // visible to FEX's dead-flag pass. They are removed before RA; the
+    // separately tracked GPR sinks stay live through RA.
     auto AddFlagSink = [&](IR::Ref Value) {
       auto SinkAddress = IREmit->_Constant(0);
       SinkAddress.first->Header.Size = IR::OpSize::i64Bit;
       const IR::Ref Sink = IREmit->_StoreMemGPR(
           IR::OpSize::i64Bit, SinkAddress.Node, Value, IR::OpSize::i8Bit).Node;
-      Stage2BoundaryLivenessNodes.push_back(Sink);
-      Stage2BoundaryLivenessNodes.push_back(SinkAddress.Node);
-      Stage2BoundaryLivenessNodes.push_back(Value);
+      Stage2BoundaryFlagLivenessNodes.push_back(Sink);
+      Stage2BoundaryFlagLivenessNodes.push_back(SinkAddress.Node);
+      Stage2BoundaryFlagLivenessNodes.push_back(Value);
     };
-    auto AddGuestGprSink = [&](uint32_t Register) {
-      auto SinkAddress = IREmit->_Constant(0);
-      SinkAddress.first->Header.Size = IR::OpSize::i64Bit;
-      // Guest architectural registers live in GPRFixed. A GPR sink only
-      // keeps an allocator temporary live and does not prevent a later
-      // StoreRegister value from being coalesced into a guest register before
-      // a Stage 2 early-exit boundary.
-      const IR::Ref Value = IREmit->_LoadRegister(Register, IR::RegClass::GPRFixed, IR::OpSize::i64Bit).Node;
-      const IR::Ref Sink = IREmit->_StoreMemGPR(
-        IR::OpSize::i64Bit, SinkAddress.Node, Value, IR::OpSize::i8Bit).Node;
-      Stage2BoundaryLivenessNodes.push_back(Sink);
-      Stage2BoundaryLivenessNodes.push_back(SinkAddress.Node);
-      Stage2BoundaryLivenessNodes.push_back(Value);
-    };
-    // Keep architectural GPR values live through RA. A guarded write can
-    // leave before later instructions execute, and RA may otherwise coalesce
-    // a later constant into a fixed guest register before this writer (for
-    // example, an immediate needed by ADD being assigned to RDX before a
-    // guarded store, ahead of a later `mov edx,1`).
-    for (uint32_t Register = 0; Register < 16; ++Register) {
-      AddGuestGprSink(Register);
-    }
     AddFlagSink(IREmit->_LoadNZCV().Node);
     AddFlagSink(IREmit->_LoadPF(IR::OpSize::i64Bit).Node);
     AddFlagSink(IREmit->_LoadAF(IR::OpSize::i64Bit).Node);
@@ -1140,13 +1184,26 @@ void PrepareWasmStage2FlagLiveness(IR::IREmitter* IREmit) {
 
 void RemoveWasmStage2FlagLiveness(IR::IREmitter* IREmit) {
   if (!IREmit) {
-    Stage2BoundaryLivenessNodes.clear();
+    Stage2BoundaryFlagLivenessNodes.clear();
     return;
   }
-  for (IR::Ref Node : Stage2BoundaryLivenessNodes) {
+  for (IR::Ref Node : Stage2BoundaryFlagLivenessNodes) {
     IREmit->Remove(Node);
   }
-  Stage2BoundaryLivenessNodes.clear();
+  Stage2BoundaryFlagLivenessNodes.clear();
+}
+
+void RemoveWasmStage2GprLiveness(IR::IREmitter* IREmit) {
+  if (!IREmit) {
+    Stage2BoundaryGprLivenessNodes.clear();
+    Stage2BoundaryLivenessEmitter = nullptr;
+    return;
+  }
+  for (IR::Ref Node : Stage2BoundaryGprLivenessNodes) {
+    IREmit->Remove(Node);
+  }
+  Stage2BoundaryGprLivenessNodes.clear();
+  Stage2BoundaryLivenessEmitter = nullptr;
 }
 
 void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
