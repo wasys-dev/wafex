@@ -13,7 +13,7 @@
 namespace FEXCore::CPU::Wasm64 {
 namespace {
 thread_local bool PreserveGuestBoundaryFlags = false;
-thread_local std::vector<IR::Ref> Stage2FlagLivenessNodes;
+thread_local std::vector<IR::Ref> Stage2BoundaryLivenessNodes;
 static_assert(sizeof(IR::IROp_Add) == sizeof(IR::IROp_AddWithFlags));
 static_assert(offsetof(IR::IROp_Add, Src1) == offsetof(IR::IROp_AddWithFlags, Src1));
 static_assert(offsetof(IR::IROp_Add, Src2) == offsetof(IR::IROp_AddWithFlags, Src2));
@@ -1044,7 +1044,7 @@ bool IsStage2FlagWriter(IR::IROps Op) noexcept {
 } // namespace
 
 void PrepareWasmStage2FlagLiveness(IR::IREmitter* IREmit) {
-  Stage2FlagLivenessNodes.clear();
+  Stage2BoundaryLivenessNodes.clear();
   if (!PreserveGuestBoundaryFlags || !IREmit) {
     return;
   }
@@ -1105,10 +1105,27 @@ void PrepareWasmStage2FlagLiveness(IR::IREmitter* IREmit) {
       SinkAddress.first->Header.Size = IR::OpSize::i64Bit;
       const IR::Ref Sink = IREmit->_StoreMemGPR(
           IR::OpSize::i64Bit, SinkAddress.Node, Value, IR::OpSize::i8Bit).Node;
-      Stage2FlagLivenessNodes.push_back(Sink);
-      Stage2FlagLivenessNodes.push_back(SinkAddress.Node);
-      Stage2FlagLivenessNodes.push_back(Value);
+      Stage2BoundaryLivenessNodes.push_back(Sink);
+      Stage2BoundaryLivenessNodes.push_back(SinkAddress.Node);
+      Stage2BoundaryLivenessNodes.push_back(Value);
     };
+    auto AddGprSink = [&](uint32_t Register) {
+      auto SinkAddress = IREmit->_Constant(0);
+      SinkAddress.first->Header.Size = IR::OpSize::i64Bit;
+      const IR::Ref Value = IREmit->_LoadRegister(Register, IR::RegClass::GPR, IR::OpSize::i64Bit).Node;
+      const IR::Ref Sink = IREmit->_StoreMemGPR(
+        IR::OpSize::i64Bit, SinkAddress.Node, Value, IR::OpSize::i8Bit).Node;
+      Stage2BoundaryLivenessNodes.push_back(Sink);
+      Stage2BoundaryLivenessNodes.push_back(SinkAddress.Node);
+      Stage2BoundaryLivenessNodes.push_back(Value);
+    };
+    // Keep the pre-boundary versions of all guest GPRs live through RA. A
+    // guarded write can leave before later instructions execute, and RA may
+    // otherwise coalesce a later constant into a fixed guest register before
+    // this writer (e.g. `mov edx,1` appearing before an earlier guarded store).
+    for (uint32_t Register = 0; Register < 16; ++Register) {
+      AddGprSink(Register);
+    }
     AddFlagSink(IREmit->_LoadNZCV().Node);
     AddFlagSink(IREmit->_LoadPF(IR::OpSize::i64Bit).Node);
     AddFlagSink(IREmit->_LoadAF(IR::OpSize::i64Bit).Node);
@@ -1118,13 +1135,13 @@ void PrepareWasmStage2FlagLiveness(IR::IREmitter* IREmit) {
 
 void RemoveWasmStage2FlagLiveness(IR::IREmitter* IREmit) {
   if (!IREmit) {
-    Stage2FlagLivenessNodes.clear();
+    Stage2BoundaryLivenessNodes.clear();
     return;
   }
-  for (IR::Ref Node : Stage2FlagLivenessNodes) {
+  for (IR::Ref Node : Stage2BoundaryLivenessNodes) {
     IREmit->Remove(Node);
   }
-  Stage2FlagLivenessNodes.clear();
+  Stage2BoundaryLivenessNodes.clear();
 }
 
 void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
