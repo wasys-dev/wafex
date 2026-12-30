@@ -72,6 +72,59 @@ export const FASTMEM_HELPER_EXPORTS = [
   'WafexFastMemProbeWriteSpan',
 ];
 
+// Z2-W618: Compact 2-char Wasm import field names mapped to canonical long
+// names (100% backwards-compatible: both compact and canonical names are
+// accepted strictly under the same allowlists). Keeps env, memory,
+// wafex_entry_pc, and __indirect_function_table unchanged.
+export const COMPACT_IMPORT_TO_CANONICAL = Object.freeze({
+  f0: 'WafexFastMemLoad8',
+  f1: 'WafexFastMemLoad16',
+  f2: 'WafexFastMemLoad32',
+  f3: 'WafexFastMemLoad64',
+  f4: 'WafexFastMemLoad128',
+  f5: 'WafexFastMemStore8',
+  f6: 'WafexFastMemStore16',
+  f7: 'WafexFastMemStore32',
+  f8: 'WafexFastMemStore64',
+  f9: 'WafexFastMemStore128',
+  fa: 'WafexFastMemProbeReadSpan',
+  fb: 'WafexFastMemProbeWriteSpan',
+  tp: 'WafexTailProbe',
+  me: 'WafexLoadMicRefillEpoch',
+  se: 'WafexResolveSmcExit',
+  rt: 'WafexResolveTailTarget',
+  ml: 'WafexMemoryLoad',
+  ms: 'WafexMemoryStore',
+  ma: 'WafexMemoryAtomic',
+  vl: 'WafexMemoryLoadVector',
+  vs: 'WafexMemoryStoreVector',
+  mc: 'WafexMemoryCAS128',
+  bs: 'WafexMemoryBulkSet',
+  bc: 'WafexMemoryBulkCopy',
+  s4: 'WafexSSEFloat32',
+  s8: 'WafexSSEFloat64',
+  sh: 'WafexSSEHalfConvert',
+  m4: 'WafexSSEFMA32',
+  m8: 'WafexSSEFMA64',
+  xb: 'WafexSoftFloatBinary',
+  xc: 'WafexSoftFloatConvert',
+  xi: 'WafexSoftFloatFromInteger',
+  xt: 'WafexSoftFloatToInteger',
+  xu: 'WafexSoftFloatUnary',
+  xk: 'WafexSoftFloatCompare',
+  cp: 'WafexCPUID',
+  xg: 'WafexXGetBV',
+  cc: 'WafexCycleCounter',
+  pi: 'WafexProcessorID',
+  rn: 'WafexRandom',
+});
+
+export function canonicalImportName(name) {
+  return Object.hasOwn(COMPACT_IMPORT_TO_CANONICAL, name)
+    ? COMPACT_IMPORT_TO_CANONICAL[name]
+    : name;
+}
+
 function emitPageCacheAddress(body, mem32, cacheLocal, seqLocal, entry32Local, { width, isLoad, probeSpan, requireRW }) {
   // if (cachePtr == 0) br $miss
   body.push(0x20, cacheLocal, 0x50, 0x0d, 0x00);

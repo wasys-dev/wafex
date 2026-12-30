@@ -158,7 +158,10 @@ function runCase(compiler, pc, hex, registers) {
   const functionImports = WebAssembly.Module.imports(wasm)
     .filter(({kind}) => kind === 'function').map(({name}) => name);
   const expectedImports = new Set([
-    'WafexMemoryLoad', 'WafexMemoryStore', 'WafexMemoryBulkCopy', 'WafexMemoryBulkSet',
+    'WafexMemoryLoad', 'ml',
+    'WafexMemoryStore', 'ms',
+    'WafexMemoryBulkCopy', 'bc',
+    'WafexMemoryBulkSet', 'bs',
   ]);
   const unexpected = functionImports.filter(name => !expectedImports.has(name));
   assert.deepEqual(unexpected, [], `unexpected runtime imports: ${unexpected.join(', ')}`);

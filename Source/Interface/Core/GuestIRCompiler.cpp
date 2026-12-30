@@ -1007,6 +1007,59 @@ struct BatchCaptureState {
     return true;
   }
 };
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+// Z2-W618: Compact 2-char Wasm import field names for memory_snapshot() blocks.
+// Keeps "env", "memory", "wafex_entry_pc", and "__indirect_function_table"
+// unchanged; runtime/snapshot-block.mjs and kwfex slot_host.mjs accept both
+// compact and canonical long names strictly under the same allowlists.
+static constexpr const char* kHoistableFastMemCompactNames[12] = {
+  "f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "fa", "fb",
+};
+
+static constexpr const char* CompactSnapshotImportName(std::string_view Name) noexcept {
+  if (Name == "WafexFastMemLoad8") return "f0";
+  if (Name == "WafexFastMemLoad16") return "f1";
+  if (Name == "WafexFastMemLoad32") return "f2";
+  if (Name == "WafexFastMemLoad64") return "f3";
+  if (Name == "WafexFastMemLoad128") return "f4";
+  if (Name == "WafexFastMemStore8") return "f5";
+  if (Name == "WafexFastMemStore16") return "f6";
+  if (Name == "WafexFastMemStore32") return "f7";
+  if (Name == "WafexFastMemStore64") return "f8";
+  if (Name == "WafexFastMemStore128") return "f9";
+  if (Name == "WafexFastMemProbeReadSpan") return "fa";
+  if (Name == "WafexFastMemProbeWriteSpan") return "fb";
+  if (Name == "WafexTailProbe") return "tp";
+  if (Name == "WafexLoadMicRefillEpoch") return "me";
+  if (Name == "WafexResolveSmcExit") return "se";
+  if (Name == "WafexResolveTailTarget") return "rt";
+  if (Name == "WafexMemoryLoad") return "ml";
+  if (Name == "WafexMemoryStore") return "ms";
+  if (Name == "WafexMemoryAtomic") return "ma";
+  if (Name == "WafexMemoryLoadVector") return "vl";
+  if (Name == "WafexMemoryStoreVector") return "vs";
+  if (Name == "WafexMemoryCAS128") return "mc";
+  if (Name == "WafexMemoryBulkSet") return "bs";
+  if (Name == "WafexMemoryBulkCopy") return "bc";
+  if (Name == "WafexSSEFloat32") return "s4";
+  if (Name == "WafexSSEFloat64") return "s8";
+  if (Name == "WafexSSEHalfConvert") return "sh";
+  if (Name == "WafexSSEFMA32") return "m4";
+  if (Name == "WafexSSEFMA64") return "m8";
+  if (Name == "WafexSoftFloatBinary") return "xb";
+  if (Name == "WafexSoftFloatConvert") return "xc";
+  if (Name == "WafexSoftFloatFromInteger") return "xi";
+  if (Name == "WafexSoftFloatToInteger") return "xt";
+  if (Name == "WafexSoftFloatUnary") return "xu";
+  if (Name == "WafexSoftFloatCompare") return "xk";
+  if (Name == "WafexCPUID") return "cp";
+  if (Name == "WafexXGetBV") return "xg";
+  if (Name == "WafexCycleCounter") return "cc";
+  if (Name == "WafexProcessorID") return "pi";
+  if (Name == "WafexRandom") return "rn";
+  return nullptr;
+}
+#endif
 } // namespace
 
 GuestIRCompileResult GuestIRCompiler::CompileRegion(
@@ -1450,20 +1503,6 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
 
 #if defined(WAFEX_SNAPSHOT_COMPILER)
   if (memory_snapshot()) {
-    static constexpr const char* kHoistableFastMemNames[12] = {
-      "WafexFastMemLoad8",
-      "WafexFastMemLoad16",
-      "WafexFastMemLoad32",
-      "WafexFastMemLoad64",
-      "WafexFastMemLoad128",
-      "WafexFastMemStore8",
-      "WafexFastMemStore16",
-      "WafexFastMemStore32",
-      "WafexFastMemStore64",
-      "WafexFastMemStore128",
-      "WafexFastMemProbeReadSpan",
-      "WafexFastMemProbeWriteSpan",
-    };
     auto MakeHoistableFastMemType = [](uint32_t Slot) -> CodeEmitter::FunctionType {
       using VT = CodeEmitter::ValType;
       if (Slot <= 3u) {
@@ -1482,7 +1521,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     };
     for (uint32_t i : Compilation.UsedImports) {
       if (EnableTailChaining && Imports.ResolveTailTarget && i == *Imports.ResolveTailTarget) {
-        if (!Builder.TryImportFunction("env", "WafexResolveTailTarget", BlockTypeIdx)) {
+        if (!Builder.TryImportFunction("env", "rt", BlockTypeIdx)) {
           Result.Error = "Failed to import WafexResolveTailTarget";
           return Result;
         }
@@ -1491,7 +1530,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       if (EnableTailChaining && Imports.HoistTailProbeImport && i == *Imports.HoistTailProbeImport) {
         using VT = CodeEmitter::ValType;
         const uint32_t TypeIdx = Builder.GetOrAddType({{VT::I64, VT::I64}, {Imports.UseMem32Table32 ? VT::I32 : VT::I64}});
-        if (!Builder.TryImportFunction("env", "WafexTailProbe", TypeIdx)) {
+        if (!Builder.TryImportFunction("env", "tp", TypeIdx)) {
           Result.Error = "Failed to import hoisted WafexTailProbe";
           return Result;
         }
@@ -1500,7 +1539,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       if (EnableTailChaining && Imports.HoistMicRefillEpochImport && i == *Imports.HoistMicRefillEpochImport) {
         using VT = CodeEmitter::ValType;
         const uint32_t TypeIdx = Builder.GetOrAddType({{VT::I64}, {VT::I64}});
-        if (!Builder.TryImportFunction("env", "WafexLoadMicRefillEpoch", TypeIdx)) {
+        if (!Builder.TryImportFunction("env", "me", TypeIdx)) {
           Result.Error = "Failed to import hoisted WafexLoadMicRefillEpoch";
           return Result;
         }
@@ -1509,7 +1548,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       if (EnableTailChaining && Imports.HoistSmcExitImport && i == *Imports.HoistSmcExitImport) {
         using VT = CodeEmitter::ValType;
         const uint32_t TypeIdx = Builder.GetOrAddType({{VT::I64, VT::I64}, {VT::I64}});
-        if (!Builder.TryImportFunction("env", "WafexResolveSmcExit", TypeIdx)) {
+        if (!Builder.TryImportFunction("env", "se", TypeIdx)) {
           Result.Error = "Failed to import hoisted WafexResolveSmcExit";
           return Result;
         }
@@ -1520,7 +1559,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
           i < *Imports.HoistFastMemImportBase + 12u) {
         const uint32_t Slot = i - *Imports.HoistFastMemImportBase;
         const uint32_t TypeIdx = Builder.GetOrAddType(MakeHoistableFastMemType(Slot));
-        if (!Builder.TryImportFunction("env", kHoistableFastMemNames[Slot], TypeIdx)) {
+        if (!Builder.TryImportFunction("env", kHoistableFastMemCompactNames[Slot], TypeIdx)) {
           Result.Error = "Failed to import hoisted FastMem helper";
           return Result;
         }
@@ -1541,7 +1580,9 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
         return Result;
       }
       const auto& Import = Runtime.FunctionImports[i];
-      if (!Builder.TryImportFunction(Import.Module.Buf, Import.Field.Buf, Builder.GetOrAddType(Import.Type))) {
+      const char* ShortName = CompactSnapshotImportName({Import.Field.Buf, Import.Field.Len});
+      if (!Builder.TryImportFunction(Import.Module.Buf, ShortName ? ShortName : Import.Field.Buf,
+                                     Builder.GetOrAddType(Import.Type))) {
         Result.Error = "Cannot import memory runtime helper";
         return Result;
       }
@@ -2032,7 +2073,9 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
   };
   for (uint32_t OrigIdx : UsedRuntimeImports) {
     const auto& Import = Runtime.FunctionImports[OrigIdx];
-    const auto Added = Builder.TryImportFunction(Import.Module.Buf, Import.Field.Buf, Builder.GetOrAddType(Import.Type));
+    const char* ShortName = CompactSnapshotImportName({Import.Field.Buf, Import.Field.Len});
+    const auto Added = Builder.TryImportFunction(Import.Module.Buf, ShortName ? ShortName : Import.Field.Buf,
+                                                 Builder.GetOrAddType(Import.Type));
     if (!Added || *Added != NextImport) {
       Result.Error = "Failed to import batch runtime helper";
       return Result;
@@ -2065,7 +2108,7 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
     ++NextImport;
   }
   if (EnableTailChaining && NeedResolveTail) {
-    const auto Added = Builder.TryImportFunction("env", "WafexResolveTailTarget", BlockTypeIdx);
+    const auto Added = Builder.TryImportFunction("env", "rt", BlockTypeIdx);
     if (!Added || *Added != NextImport) {
       Result.Error = "Failed to import batch WafexResolveTailTarget";
       return Result;
@@ -2075,11 +2118,6 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
     Pass2Imports.EnablePrivateGlobalMIC = true;
   }
   if (HoistFastMemHelpers && NeedHoistFastMem) {
-    static constexpr const char* kHoistableFastMemNames[12] = {
-      "WafexFastMemLoad8", "WafexFastMemLoad16", "WafexFastMemLoad32", "WafexFastMemLoad64",
-      "WafexFastMemLoad128", "WafexFastMemStore8", "WafexFastMemStore16", "WafexFastMemStore32",
-      "WafexFastMemStore64", "WafexFastMemStore128", "WafexFastMemProbeReadSpan", "WafexFastMemProbeWriteSpan",
-    };
     auto MakeHoistableFastMemType = [](uint32_t Slot) -> CodeEmitter::FunctionType {
       using VT = CodeEmitter::ValType;
       if (Slot <= 3u) return {{VT::I64, VT::I64, VT::I64, VT::I64, VT::I64, VT::I64}, {VT::I64, VT::I32}};
@@ -2091,7 +2129,7 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
     const uint32_t HoistBase = NextImport;
     for (uint32_t Slot = 0; Slot < 12u; ++Slot) {
       const uint32_t TypeIdx = Builder.GetOrAddType(MakeHoistableFastMemType(Slot));
-      const auto Added = Builder.TryImportFunction("env", kHoistableFastMemNames[Slot], TypeIdx);
+      const auto Added = Builder.TryImportFunction("env", kHoistableFastMemCompactNames[Slot], TypeIdx);
       if (!Added || *Added != NextImport) {
         Result.Error = "Failed to import batch hoisted FastMem helper";
         return Result;
@@ -2105,7 +2143,7 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
   if (EnableTailChaining && HoistFastMemHelpers && !Compat32 && NeedHoistTailProbe) {
     using VT = CodeEmitter::ValType;
     const uint32_t TypeIdx = Builder.GetOrAddType({{VT::I64, VT::I64}, {UseMem32 ? VT::I32 : VT::I64}});
-    const auto Added = Builder.TryImportFunction("env", "WafexTailProbe", TypeIdx);
+    const auto Added = Builder.TryImportFunction("env", "tp", TypeIdx);
     if (!Added || *Added != NextImport) {
       Result.Error = "Failed to import batch hoisted WafexTailProbe";
       return Result;
@@ -2117,7 +2155,7 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
   if (EnableTailChaining && HoistFastMemHelpers && !Compat32 && NeedHoistMicEpoch) {
     using VT = CodeEmitter::ValType;
     const uint32_t TypeIdx = Builder.GetOrAddType({{VT::I64}, {VT::I64}});
-    const auto Added = Builder.TryImportFunction("env", "WafexLoadMicRefillEpoch", TypeIdx);
+    const auto Added = Builder.TryImportFunction("env", "me", TypeIdx);
     if (!Added || *Added != NextImport) {
       Result.Error = "Failed to import batch hoisted WafexLoadMicRefillEpoch";
       return Result;
@@ -2127,7 +2165,7 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
   if (EnableTailChaining && HoistFastMemHelpers && !Compat32 && NeedHoistSmcExit) {
     using VT = CodeEmitter::ValType;
     const uint32_t TypeIdx = Builder.GetOrAddType({{VT::I64, VT::I64}, {VT::I64}});
-    const auto Added = Builder.TryImportFunction("env", "WafexResolveSmcExit", TypeIdx);
+    const auto Added = Builder.TryImportFunction("env", "se", TypeIdx);
     if (!Added || *Added != NextImport) {
       Result.Error = "Failed to import batch hoisted WafexResolveSmcExit";
       return Result;
