@@ -4,6 +4,9 @@
 #include "ExternalDispatchBridge.h"
 #include "ExternalGuestIsa.h"
 #include "SnapshotFrame.h"
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+#include "WafexCirSidecar.h"
+#endif
 
 _Static_assert(WAFEX_SNAPSHOT_DISPATCH_EXTENDED_SIZE == SnapshotExtendedSize,
                "SnapshotExtendedSize macro mismatch");
@@ -1056,6 +1059,69 @@ static enum WafexStop dispatch(
                     }
                 }
                 if (lookup != WafexPersistentBlockReady) {
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+                    if (snapshot_hooks &&
+                        snapshot_hooks->hooks_size >= WAFEX_SNAPSHOT_DISPATCH_CIR_SIDECAR_SIZE &&
+                        snapshot_hooks->cir_sidecar &&
+                        !writable && !need_flush && !force_bypass_next &&
+                        !budget_tail_single_steps &&
+                        !(run->irq && *run->irq) &&
+                        (run->flags & 0x100ULL) == 0ULL &&
+                        inst->state[SnapshotFlags + 8u] == 0u &&
+                        run->budget > 0u) {
+                        enum WafexStop cir_stop = WafexSlice;
+                        struct WafexCirJitHint cir_handoff = {0};
+                        const enum WafexCirStepResult cir_rc = WafexCirSidecarTryExecFast(
+                            snapshot_hooks->cir_sidecar,
+                            inst->state, sizeof inst->state,
+                            run, inst->snapshot, n,
+                            epoch, chaining_mode,
+                            &cir_stop, &cir_handoff);
+                        if (cir_rc == WAFEX_CIR_STEP_HANDOFF_JIT) {
+                            const unsigned handoff_limit =
+                                (direct && !direct_multiblock) ? 1u :
+                                (run->budget < max_limit ? (unsigned)run->budget : max_limit);
+                            if (direct && !writable && !need_flush && !force_bypass_next &&
+                                !budget_tail_single_steps && !(run->irq && *run->irq) &&
+                                run->budget > 0u && cir_handoff.fn &&
+                                cir_handoff.epoch == epoch && cir_handoff.pc == run->pc &&
+                                cir_handoff.mode == chaining_mode &&
+                                cir_handoff.table_slot != 0u &&
+                                cir_handoff.table_slot <= 0xffffffffULL &&
+                                cir_handoff.handle != 0u &&
+                                valid_block((WafexSnapshotBlock)cir_handoff.fn,
+                                            cir_handoff.count, handoff_limit) &&
+                                inline_epoch_is_clean(inst, run, epoch)) {
+                                pc = run->pc;
+                                handle = cir_handoff.handle;
+                                table_slot = cir_handoff.table_slot;
+                                block = (WafexSnapshotBlock)cir_handoff.fn;
+                                count = cir_handoff.count;
+                                writable = 0u;
+                                persistent_hit = 1u;
+                                block_persistent = 1u;
+                                if (hooks->stats) ++hooks->stats->cache_hits;
+                                epoch_before = epoch;
+                                goto cir_handoff_dispatch;
+                            }
+                            ++snapshot_hooks->cir_sidecar->stats.miss_handoff_fallback;
+                            snapshot_hooks->cir_sidecar->jit_hints[
+                                wafex_cir_jit_hint_idx(run->pc)].fn = 0;
+                            if (cir_stop != WafexSlice) { stop = cir_stop; break; }
+                            if (run->budget == 0u) { stop = WafexSlice; break; }
+                            continue;
+                        }
+                        if (cir_rc == WAFEX_CIR_STEP_EXECUTED) {
+                            if (cir_stop != WafexSlice) { stop = cir_stop; break; }
+                            if (run->budget == 0u) { stop = WafexSlice; break; }
+                            continue;
+                        }
+                        if (cir_rc == WAFEX_CIR_STEP_FATAL) {
+                            stop = cir_stop;
+                            break;
+                        }
+                    }
+#endif
                     unsigned bypass = writable || need_flush || force_bypass_next ||
                                       budget_tail_single_steps;
                     if (bypass) limit = 1;
@@ -1064,12 +1130,93 @@ static enum WafexStop dispatch(
                     unsigned retry_outer = 0;
                     unsigned abort_dispatch = 0;
                     uint64_t used_branch_page2 = 0u;
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+                    int cir_last_bypass_cold = 0;
+#endif
                     for (;;) {
                         decoded_count = 0;
                         used_branch_page2 = 0u;
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+                        struct WafexCirSidecar *cir_sc =
+                            (snapshot_hooks &&
+                             snapshot_hooks->hooks_size >= WAFEX_SNAPSHOT_DISPATCH_CIR_SIDECAR_SIZE)
+                                ? snapshot_hooks->cir_sidecar
+                                : 0;
+                        int cir_bypass_cold = bypass || (cir_sc ? WafexCirSidecarShouldBypassCold(cir_sc, pc) : 0);
+                        cir_last_bypass_cold = cir_bypass_cold;
+                        if (cir_sc) {
+                            cir_sc->compile_window_open = 1u;
+                            cir_sc->jit_busy = 1u;
+                            cir_sc->compile_bypass_cold = (uint32_t)cir_bypass_cold;
+                        }
+#endif
                         compiled = hooks->compile_snapshot(
                             hooks->opaque, pc, inst->snapshot, n, &decoded_count,
                             inst->compiled_wasm, sizeof inst->compiled_wasm, limit);
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+                        if (cir_sc) {
+                            cir_sc->compile_window_open = 0u;
+                            cir_sc->jit_busy = 0u;
+                            cir_sc->compile_bypass_cold = 0u;
+                        }
+                        if (compiled == WafexSnapshotCompileCirDraft) {
+                            /* H3 W352: fail closed immediately if no enabled sidecar exists. */
+                            if (!cir_sc || !cir_sc->enabled) {
+                                if (cir_sc) WafexCirSidecarDiscardDraft(cir_sc);
+                                stop = WafexUnsupported;
+                                abort_dispatch = 1;
+                                break;
+                            }
+                            /* Codex 17:13 CST: distinct out-of-band CIR draft sentinel.
+                             * Close/sync the compile window FIRST, check flush/epoch,
+                             * recheck live ASID + leaf_pte RX !W + full bytes, and
+                             * redispatch at exact same (pc, budget, retired). */
+                            uint64_t draft_after_epoch = epoch;
+                            unsigned draft_flush = 0u;
+                            if (!synchronize(hooks, &draft_after_epoch, &draft_flush)) {
+                                if (cir_sc) WafexCirSidecarDiscardDraft(cir_sc);
+                                stop = WafexUnsupported;
+                                abort_dispatch = 1;
+                                break;
+                            }
+                            const int draft_epoch_changed = (draft_after_epoch != epoch);
+                            if (cir_bypass_cold) {
+                                if (cir_sc) {
+                                    WafexCirSidecarDiscardDraft(cir_sc);
+                                    ++cir_sc->stats.draft_rejected_promote;
+                                }
+                                stop = WafexUnsupported;
+                                abort_dispatch = 1;
+                                break;
+                            }
+                            if (cir_sc) {
+                                (void)WafexCirSidecarConsumeDeferredDraft(
+                                    cir_sc, pc, inst->snapshot, n,
+                                    (int)(draft_flush || need_flush),
+                                    draft_epoch_changed);
+                                wafex_cir_record_trace(
+                                    cir_sc, WAFEX_CIR_TRACE_DRAFT_REDISPATCH,
+                                    0u, pc,
+                                    pc, run->pc,
+                                    run->budget, run->budget,
+                                    run->retired, run->retired);
+                            }
+                            if (draft_epoch_changed) {
+                                epoch = draft_after_epoch;
+                                inst->active_epoch = epoch;
+                            }
+                            if (draft_flush) {
+                                force_bypass_next = 1;
+                            }
+                            if (!consume_zero_progress_retry(&zero_progress_retries)) {
+                                stop = WafexSlice;
+                                abort_dispatch = 1;
+                            } else {
+                                retry_outer = 1;
+                            }
+                            break;
+                        }
+#endif
                         if (compiled == WafexSnapshotCompileNeedBranchPage) {
                             compiled = handle_need_branch_page(
                                 inst, run, hooks, pc, n, limit, bypass,
@@ -1124,9 +1271,27 @@ static enum WafexStop dispatch(
                             limit = 1;
                             if (writable || need_flush || force_bypass_next || budget_tail_single_steps) limit = 1;
                             decoded_count = 0;
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+                            if (cir_sc) {
+                                cir_sc->compile_window_open = 1u;
+                                cir_sc->jit_busy = 1u;
+                                cir_sc->compile_bypass_cold = 1u;
+                            }
+#endif
                             compiled = hooks->compile_snapshot(
                                 hooks->opaque, pc, inst->snapshot, n, &decoded_count,
                                 inst->compiled_wasm, sizeof inst->compiled_wasm, limit);
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+                            if (cir_sc) {
+                                cir_sc->compile_window_open = 0u;
+                                cir_sc->jit_busy = 0u;
+                                cir_sc->compile_bypass_cold = 0u;
+                            }
+                            if (compiled == WafexSnapshotCompileCirDraft) {
+                                if (cir_sc) WafexCirSidecarDiscardDraft(cir_sc);
+                                compiled = WafexSnapshotCompileError;
+                            }
+#endif
                             if (compiled == WafexSnapshotCompileNeedPage && hooks->stats)
                                 ++hooks->stats->need_pages;
                             break;
@@ -1264,6 +1429,24 @@ static enum WafexStop dispatch(
                         stop = WafexUnsupported;
                         break;
                     }
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+                    if (snapshot_hooks &&
+                        snapshot_hooks->hooks_size >= WAFEX_SNAPSHOT_DISPATCH_CIR_SIDECAR_SIZE &&
+                        snapshot_hooks->cir_sidecar) {
+                        const int did_promote =
+                            WafexCirSidecarNoteJitInstalled(snapshot_hooks->cir_sidecar, pc);
+                        if (did_promote) {
+                            wafex_cir_record_trace(
+                                snapshot_hooks->cir_sidecar,
+                                WAFEX_CIR_TRACE_PROMOTE_HANDOFF,
+                                (uint32_t)(cir_last_bypass_cold != 0),
+                                pc,
+                                pc, run->pc,
+                                run->budget, run->budget,
+                                run->retired, run->retired);
+                        }
+                    }
+#endif
                 }
             } else {
                 block_persistent = 1;
@@ -1305,7 +1488,22 @@ static enum WafexStop dispatch(
             if (direct && block_persistent && !writable && table_slot)
                 hooks->cache_direct_target(hooks->opaque, run->pc, handle,
                                            table_slot, epoch_before, after_install);
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+            if (block_persistent && !writable && !need_flush && !force_bypass_next &&
+                !budget_tail_single_steps && handle && table_slot && block &&
+                snapshot_hooks &&
+                snapshot_hooks->hooks_size >= WAFEX_SNAPSHOT_DISPATCH_CIR_SIDECAR_SIZE &&
+                snapshot_hooks->cir_sidecar &&
+                snapshot_hooks->cir_sidecar->chain_enabled >= 2u) {
+                WafexCirSidecarNoteJitHint(snapshot_hooks->cir_sidecar, pc, epoch,
+                                           handle, table_slot, count, chaining_mode,
+                                           (void *)block);
+            }
+#endif
         }
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+    cir_handoff_dispatch:
+#endif
         if (count > run->budget) {
             // install() is required to honor limit. Treat a violation as a
             // rejected block instead of returning an unchanged slice.
