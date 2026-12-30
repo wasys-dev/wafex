@@ -1484,7 +1484,12 @@ void Emit64BitSpanProbe(LoweringContext& Context, const Planned64BitSpan& Plan, 
               static_assert(offsetof(WasmMemoryPageCacheEntry, EntryEpoch) ==
                             offsetof(WasmMemoryPageCacheEntry, Perms) + sizeof(uint32_t));
               const bool IsW32 = Context.SystemImports->UseMem32Table32;
-              const uint32_t EntryLocal = IsW32 ? WasmMemFastPtr32Local : WasmMemFastPtrLocal;
+              // Z2 W602: In wasm64 dual-stream span probes, Stream0 keeps its live
+              // hostPtr in WasmMemFastPtrLocal while Stream1 passes DestLocal =
+              // WasmMemFastValLocal. Reuse DestLocal (never WasmMemFastPtrLocal)
+              // for the TLB entry pointer so Stream1 cannot clobber Stream0's pointer
+              // and redirect Stream0 stores into WasmMemoryPageCache::Entries[].
+              const uint32_t EntryLocal = IsW32 ? WasmMemFastPtr32Local : DestLocal;
 
               Require(Fn.Block(), "Z3-w275 inline span read TLB done block");
               Require(Fn.Block(), "Z3-w275 inline span read TLB miss block");
