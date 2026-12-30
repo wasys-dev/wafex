@@ -7,6 +7,16 @@
 #include <FEXCore/Core/X86Enums.h>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
+namespace Z3W509Prof {
+inline uint64_t NowNs() noexcept {
+  struct timespec ts {};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return uint64_t(ts.tv_sec) * 1000000000ULL + uint64_t(ts.tv_nsec);
+}
+extern uint64_t t_total, n_snap;
+extern void Dump(const char* tag);
+}
 
 static uint64_t base;
 static const uint8_t* code;
@@ -405,8 +415,12 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   const auto addr_mode = mem32_table32
       ? Wafex::GuestIR::WasmAddressMode::Mem32Table32
       : Wafex::GuestIR::WasmAddressMode::Mem64Table64;
+  ++Z3W509Prof::n_snap;
+  const uint64_t _zt0 = Z3W509Prof::NowNs();
   const auto out = compiler->CompileRegion(guest_arch, r.bytes, r.length, r.pc,
                                           r.pc, r.count, false, r.pages, tail_chaining, {}, addr_mode, hoist_fastmem, elide_straightline_budget, multiblock, inline_tlb, compat32);
+  Z3W509Prof::t_total += (Z3W509Prof::NowNs() - _zt0);
+  if ((Z3W509Prof::n_snap % 10000ULL) == 0ULL) Z3W509Prof::Dump("tick");
   code = nullptr;
   size = 0;
   page2_staged = false;
@@ -593,6 +607,7 @@ extern "C" __attribute__((export_name("WafexCompileRegionBatch"))) int compile_r
 }
 
 extern "C" __attribute__((export_name("WafexCloseCompiler"))) void close_compiler() {
+  Z3W509Prof::Dump("close");
   compiler.reset();
 }
 
