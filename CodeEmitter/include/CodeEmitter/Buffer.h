@@ -127,6 +127,35 @@ public:
     }
   }
 
+  void EmitOpcodeAndSLEB128(uint8_t Op, int64_t V) {
+    if (__builtin_expect(V >= -64 && V <= 63, 1)) {
+      const size_t Old = Data.size();
+      if (__builtin_expect(Old + 2 <= Data.capacity(), 1)) {
+        Data.resize(Old + 2);
+        Data[Old] = Op;
+        Data[Old + 1] = static_cast<uint8_t>(V & 0x7F);
+      } else {
+        const uint8_t Pair[2] = {Op, static_cast<uint8_t>(V & 0x7F)};
+        Append(Pair, 2);
+      }
+      return;
+    }
+    uint8_t Tmp[11];
+    Tmp[0] = Op;
+    size_t N = 1;
+    for (;;) {
+      uint8_t Byte = V & 0x7F;
+      V >>= 7;
+      bool SignBitSet = (Byte & 0x40) != 0;
+      if ((V == 0 && !SignBitSet) || (V == -1 && SignBitSet)) {
+        Tmp[N++] = Byte;
+        Append(Tmp, N);
+        return;
+      }
+      Tmp[N++] = Byte | 0x80;
+    }
+  }
+
   void Append(void const* Ptr, size_t Size) {
     if (Size == 0 || Ptr == nullptr) {
       return;
@@ -138,6 +167,22 @@ public:
 
   void Append(CodeBuffer const& Other) {
     Append(Other.Data.data(), Other.Data.size());
+  }
+
+  void Prepend(void const* Ptr, size_t Size) {
+    if (Size == 0 || Ptr == nullptr) {
+      return;
+    }
+    const size_t Old = Data.size();
+    Data.resize(Old + Size);
+    if (Old != 0) {
+      memmove(Data.data() + Size, Data.data(), Old);
+    }
+    memcpy(Data.data(), Ptr, Size);
+  }
+
+  size_t Capacity() const {
+    return Data.capacity();
   }
 
   size_t Size() const {

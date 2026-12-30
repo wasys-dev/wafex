@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "Interface/Core/ColdFrontendReuseCache.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <list>
+#include <memory>
+#include <new>
+#include <vector>
+
+namespace FEXCore::IR {
+class IRListView;
+}
+
+namespace Wafex::GuestIR {
+
+struct ColdFrontendSnapshotMeta {
+  uint32_t DecodedInstructions {0};
+  uint32_t DecodedBytes {0};
+  uint64_t ExactExceptionBoundaryPC {0};
+  uint64_t PageAuthFlags {0};
+  bool HasTrailingPartialInsn {false};
+  uint64_t CodePageEpoch {0};
+  uint64_t SessionId {0};
+  uint32_t VerifiedSnapshotReads {0};
+  uint32_t VerifiedMarkerCount {0};
+  bool MultiblockClosed {false};
+  // Nonzero (32) only when decoder proved a complete closed 32-insn probe
+  // with a terminal exit (Return or indirect dynamic jump).
+  uint32_t ProducerMaxInstructions {0};
+};
+
+// Deep-copy, arena-independent snapshot of a FEXCore::IR::IRListView.
+// Owns 16-byte-aligned copies of both Data and ListData buffers so it remains
+// valid even after the originating FEX thread's IREmitter is overwritten.
+struct CapturedIRListSnapshot {
+  static constexpr size_t kMaxDataBytes = 256U * 1024U;
+  static constexpr size_t kMaxListBytes = 256U * 1024U;
+  static constexpr size_t kBufferAlignment = 16U;
+  static constexpr uint32_t kPayloadMagic = 0x53495243U; // "CRIS"
+  static constexpr uint32_t kPayloadVersion = 4U;
+
+  struct AlignedDeleter {
+    void operator()(uint8_t* Ptr) const noexcept {
+      if (Ptr) {
+        ::operator delete[](Ptr, std::align_val_t{kBufferAlignment});
+      }
+    }
+  };
+
+  using AlignedBuffer = std::unique_ptr<uint8_t[], AlignedDeleter>;
+
+  AlignedBuffer Data {};
+  size_t DataSize {0};
+  size_t DataCapacity {0};
+  AlignedBuffer ListData {};
+  size_t ListSize {0};
+  size_t ListCapacity {0};
+
+  bool WasPostRA {false};
+  uint32_t DecodedInstructions {0};
+  uint32_t DecodedBytes {0};
+  uint64_t ExactExceptionBoundaryPC {0};
+  uint64_t PageAuthFlags {0};
+  bool HasTrailingPartialInsn {false};
+  uint64_t CodePageEpoch {0};
+  uint64_t SessionId {0};
+  uint32_t VerifiedSnapshotReads {0};
+  uint32_t VerifiedMarkerCount {0};
+  bool MultiblockClosed {false};
+  uint32_t ProducerMaxInstructions {0};
+
+  [[nodiscard]] bool IsValid() const noexcept;
+
+  // Restore an IRListView backed strictly by this snapshot's owned buffers.
+  // Caller must ensure IsValid() is true and keep *this alive while using the view.
+  [[nodiscard]] FEXCore::IR::IRListView RestoreIRListView() const;
+
+  // Serialize/deserialize into ColdFrontendArtifact::Payload with strict header,
+  // alignment, bounds, and WasPostRA consistency checks.
+  [[nodiscard]] bool SerializePayload(std::vector<uint8_t>& OutPayload) const;
+  [[nodiscard]] static bool DeserializePayload(const std::vector<uint8_t>& Payload,
+                                               CapturedIRListSnapshot& OutSnapshot);
+
+  // Deep-copy an existing IRListView into OutSnapshot (reads WasPostRA directly
+  // from IRView.PostRA() and never relabels Pre-RA as Post-RA or vice versa).
+  [[nodiscard]] static bool CaptureIRListView(const FEXCore::IR::IRListView& IRView,
+                                              const ColdFrontendSnapshotMeta& Meta,
+                                              CapturedIRListSnapshot& OutSnapshot);
+
+  // Deep-copy into OutSnapshot reusing existing aligned Data/ListData
+  // capacity when large enough (1 memcpy per buffer, 0 steady-state allocs).
+  [[nodiscard]] static bool CaptureIRListViewInto(const FEXCore::IR::IRListView& IRView,
+                                                  const ColdFrontendSnapshotMeta& Meta,
+                                                  CapturedIRListSnapshot& OutSnapshot);
+
+  // Convenience helpers bridging directly to ColdFrontendArtifact.
+  [[nodiscard]] static bool CaptureToArtifact(const FEXCore::IR::IRListView& IRView,
+                                              const ColdFrontendSnapshotMeta& Meta,
+                                              ColdFrontendArtifact& OutArtifact);
+  [[nodiscard]] static bool RestoreFromArtifact(const ColdFrontendArtifact& Artifact,
+                                                CapturedIRListSnapshot& OutSnapshot);
+
+  // Strictly fail-closed check authorizing cross-mode common-frontend reuse
+  // from a single-block cold probe into MultiBlockJIT. Returns true ONLY
+  // when !HasPage2, CodeSize > 0, BlockCount == 1, no OP_CONDJUMP/OP_JUMP,
+  // no out-of-range/OP_DUMMY opcode, no OP_SYSCALL/OP_WASMSYSCALL, non-empty
+  // block, and the single exit is Return or a truly indirect dynamic jump/call
+  // (rejects all numeric direct jumps/calls because FEX multiblock lowers
+  // direct branches differently and FindDirectCall only matches 0xe8).
+  [[nodiscard]] static bool IsIRViewMultiblockClosed(const FEXCore::IR::IRListView& IRView,
+                                                     uint64_t BasePC,
+                                                     size_t CodeSize,
+                                                     bool HasPage2) noexcept;
+
+  // Stronger check required to stamp ProducerMaxInstructions=32 for the
+  // narrow 32 -> 64 budget equivalence proof: single block, no CONDJUMP/JUMP,
+  // no OP_DUMMY, and single OP_EXITFUNCTION that is Return or truly indirect
+  // dynamic jump/call (CallReturnBlock invalid; rejects direct 0xe8 calls,
+  // numeric jumps, syscalls, and fallthrough).
+  [[nodiscard]] static bool IsTerminalExitForBudgetProof(
+      const FEXCore::IR::IRListView& IRView) noexcept;
+};
+
+struct ColdProbeFallbackStats {
+  uint64_t ProducerStores {0};
+  uint64_t ProducerRejects {0};
+  uint64_t ProducerSkippedIneligible {0};
+  uint64_t ConsumerHits {0};
+  uint64_t ConsumerMisses {0};
+  uint64_t ConsumerRejects {0};
+  uint64_t Invalidations {0};
+};
+
+// Producer/consumer helper coupling ColdFrontendReuseCache with deep-copied
+// CapturedIRListSnapshot for immediate cold-probe-decline -> JIT-fallback reuse.
+class ColdProbeFallbackReuseSession {
+public:
+  explicit ColdProbeFallbackReuseSession(
+      size_t MaxEntries = ColdFrontendReuseCache::kDefaultMaxEntries) noexcept;
+
+  // Producer: record a declined SingleBlockColdProbe IRListView for immediate
+  // compatible SingleBlockJIT fallback. Strictly rejects non-SingleBlockColdProbe
+  // keys, EnableMultiblock==true, metadata drift, or malformed/oversized IR.
+  bool RecordDeclinedColdProbe(const ColdFrontendReuseKey& Key,
+                               const FEXCore::IR::IRListView& IRView,
+                               const ColdFrontendSnapshotMeta& Meta);
+
+  // Consumer: one-shot exact-match lookup & IR restore for SingleBlockJIT fallback.
+  // Rejects EnableMultiblock==true / MultiBlockJIT with MultiblockMismatch.
+  [[nodiscard]] bool TryConsumeForJitFallback(const ColdFrontendReuseKey& QueryKey,
+                                              CapturedIRListSnapshot& OutSnapshot,
+                                              ColdFrontendSnapshotMeta& OutMeta,
+                                              ReuseRejectReason& OutReason);
+
+  // Consumer: one-shot common-frontend reuse for production JIT fallback
+  // (including closed SingleBlockColdProbe -> MultiBlockJIT with distinct
+  // backend options). Caller MUST lower with QueryKey's backend options.
+  [[nodiscard]] bool TryConsumeCommonFrontendForJitFallback(
+      const ColdFrontendReuseKey& QueryKey,
+      CapturedIRListSnapshot& OutSnapshot,
+      ColdFrontendSnapshotMeta& OutMeta,
+      ReuseRejectReason& OutReason);
+
+  size_t InvalidateAll() noexcept;
+  size_t InvalidateByPC(uint64_t PC) noexcept;
+  size_t InvalidateByPageRange(uint64_t Base, uint64_t Size) noexcept;
+  size_t InvalidateBeforeEpoch(uint64_t MinEpoch) noexcept;
+  size_t InvalidateSession(uint64_t SessionId) noexcept;
+
+  // Opt-in zero-copy producer filter: when true, RecordDeclinedColdProbe
+  // skips entries ineligible for 32->64 BudgetProof BEFORE any IR memcpy,
+  // allocation, or LRU eviction (default false preserves all existing callers).
+  void SetStoreOnlyBudgetProofEligible(bool Enabled) noexcept { StoreOnlyBudgetProofEligible_ = Enabled; }
+  [[nodiscard]] bool StoreOnlyBudgetProofEligible() const noexcept { return StoreOnlyBudgetProofEligible_; }
+
+  [[nodiscard]] const ColdProbeFallbackStats& SessionStats() const noexcept { return SessionStats_; }
+  [[nodiscard]] const ColdFrontendReuseStats& CacheStats() const noexcept { return CacheStats_; }
+  // O(1) zero-hash PC filter for non-matching JIT lookups (never false-negative).
+  [[nodiscard]] bool HasEntryForGuestPC(uint64_t EntryPC) const noexcept;
+  [[nodiscard]] size_t Size() const noexcept { return Entries_.size(); }
+  [[nodiscard]] size_t Capacity() const noexcept { return MaxEntries_; }
+
+private:
+  struct DirectSlot {
+    ColdFrontendReuseKey Key {};
+    ColdFrontendArtifact MetaView {}; // Metadata only (Payload stays empty).
+    CapturedIRListSnapshot Snapshot {};
+  };
+  using SlotList = std::list<DirectSlot>;
+
+  void RecordReject(ReuseRejectReason Reason) noexcept;
+  void SetPcBloomBit(uint64_t EntryPC) noexcept;
+  void RebuildPcBloom() noexcept;
+  void ClearAndRecycleNoBloom(SlotList::iterator It) noexcept;
+  void ClearAndRecycle(SlotList::iterator It) noexcept;
+  SlotList::const_iterator FindBestCandidate(const ColdFrontendReuseKey& Query,
+                                             ReuseRejectReason& OutReason,
+                                             bool AllowCommonFrontend) const noexcept;
+  [[nodiscard]] bool TryConsumeImpl(const ColdFrontendReuseKey& QueryKey,
+                                    bool AllowCommonFrontend,
+                                    CapturedIRListSnapshot& OutSnapshot,
+                                    ColdFrontendSnapshotMeta& OutMeta,
+                                    ReuseRejectReason& OutReason);
+
+  size_t MaxEntries_ {ColdFrontendReuseCache::kDefaultMaxEntries};
+  bool StoreOnlyBudgetProofEligible_ {false};
+  uint64_t PcBloom_[32] {}; // 2048-bit PC bloom filter (keeps FP low at 512 entries).
+  SlotList Entries_ {};   // Front = MRU, Back = LRU (zero serialize/deserialize).
+  SlotList FreeSlots_ {}; // Recycled slots preserving buffer capacities.
+  ColdFrontendReuseStats CacheStats_ {};
+  ColdProbeFallbackStats SessionStats_ {};
+};
+
+} // namespace Wafex::GuestIR
