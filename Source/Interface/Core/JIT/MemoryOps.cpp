@@ -25,6 +25,17 @@ static thread_local bool H3TraceEnabled = false;
 static thread_local uint64_t H3TracePC = 0, H3TraceDropped = 0;
 static thread_local size_t H3TraceCount = 0;
 static thread_local std::array<std::array<uint64_t, H3TraceWords>, H3TraceCapacity> H3TraceRecords {};
+#if defined(WAFEX_H3_RESOLVE_DIAG)
+// Additive trace extension: op 24, record index 64, word 255 probes the
+// schema; words [0, Count) hold failures of the second load's resolver.
+enum class H3ResolveFailure : uint64_t {
+  Other, BaseOperand, BaseRegisterClass, LoadDependent, RegisterOverwrite,
+  NoTrackedWriter, OffsetType, OffsetOperand, OffsetScale, IndexRegisterClass,
+  CompositeAddress, DisplacementRange, Count
+};
+static constexpr size_t H3FailureCount = static_cast<size_t>(H3ResolveFailure::Count);
+static thread_local std::array<uint64_t, H3FailureCount> H3TraceFailures {};
+#endif
 
 uint64_t H3SpanTraceControl(uint32_t Op, uint64_t Arg) {
   switch (Op) {
@@ -32,6 +43,9 @@ uint64_t H3SpanTraceControl(uint32_t Op, uint64_t Arg) {
     if (Arg == 1) {
       H3TraceCount = 0;
       H3TraceDropped = 0;
+#if defined(WAFEX_H3_RESOLVE_DIAG)
+      H3TraceFailures.fill(0);
+#endif
       H3TraceEnabled = true;
     } else if (Arg == 0) {
       H3TraceEnabled = false;
@@ -40,6 +54,12 @@ uint64_t H3SpanTraceControl(uint32_t Op, uint64_t Arg) {
   case 23: return H3TraceCount;
   case 24: {
     const uint64_t Index = Arg >> 8, Word = Arg & 255;
+#if defined(WAFEX_H3_RESOLVE_DIAG)
+    if (Index == H3TraceCapacity) {
+      if (Word == 255) return 0x48534601ULL; // HSF1
+      return Word < H3FailureCount ? H3TraceFailures[Word] : UINT64_MAX;
+    }
+#endif
     return Index < H3TraceCount && Word < H3TraceWords ? H3TraceRecords[Index][Word] : UINT64_MAX;
   }
   case 25: H3TracePC = Arg; return H3TracePC; // zero means any emitter RIP
@@ -818,6 +838,96 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     return std::nullopt;
   };
 
+#if defined(WAFEX_H3_RESOLVE_DIAG) && defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+  // Diagnose only a sampled second load that actually failed ResolveMemExpr.
+  // Walk at most 96 IR nodes / four copies or constant adjustments; no
+  // architectural values or addresses are stored in the counters.
+  auto DiagnoseResolve = [&](IR::OrderedNodeWrapper Addr, IR::OrderedNodeWrapper Offset,
+                             IR::MemOffsetType Type, uint8_t Scale, IR::Ref At,
+                             uint64_t& Component) -> H3ResolveFailure {
+    auto ValueSlot = [&](IR::OrderedNodeWrapper W) -> int {
+      if (W.IsInvalid()) return -1;
+      if (W.IsImmediate()) return SlotForReg(IR::PhysicalRegister {W});
+      const auto* H = IR.GetOp<IR::IROp_Header>(W);
+      if (!IR::GetHasDest(H->Op) || H->Op == IR::OP_INLINECONSTANT ||
+          H->Op == IR::OP_INLINEENTRYPOINTOFFSET) return -1;
+      return SlotForReg(IR::PhysicalRegister {IR.GetNode(W)});
+    };
+    auto Origin = [&](int Wanted) -> H3ResolveFailure {
+      auto It = IR.at(At);
+      unsigned Hops = 0;
+      for (unsigned Steps = 0; It != IR.begin() && Steps < 96; ++Steps) {
+        --It;
+        const auto [N, H] = *It;
+        if (H->Op == IR::OP_BEGINBLOCK) break;
+        if ((!IR::GetHasDest(H->Op) && H->Op != IR::OP_STOREREGISTER) ||
+            SlotForReg(IR::PhysicalRegister {N}) != Wanted) continue;
+        switch (H->Op) {
+        case IR::OP_LOADMEM:
+        case IR::OP_LOADMEMTSO:
+        case IR::OP_WASMLOADMEM:
+        case IR::OP_WASMLOADMEMTSO:
+          return H3ResolveFailure::LoadDependent;
+        default: break;
+        }
+        if (++Hops > 4 || H->Size != IR::OpSize::i64Bit) return H3ResolveFailure::RegisterOverwrite;
+        IR::OrderedNodeWrapper Source {};
+        if (H->Op == IR::OP_COPY) Source = IR.GetOp<IR::IROp_Copy>(N)->Source;
+        else if (H->Op == IR::OP_STOREREGISTER) Source = IR.GetOp<IR::IROp_StoreRegister>(N)->Value;
+        else if (H->Op == IR::OP_LOADREGISTER) {
+          const auto* R = IR.GetOp<IR::IROp_LoadRegister>(N);
+          if (R->Class != IR::RegClass::GPR || R->Reg >= FixedSlots)
+            return H3ResolveFailure::RegisterOverwrite;
+          Wanted = static_cast<int>(R->Reg);
+          continue;
+        } else if (H->Op == IR::OP_ADD) {
+          const auto* A = IR.GetOp<IR::IROp_Add>(N);
+          if (ReadSpanDisplacement(IR, A->Src2)) Source = A->Src1;
+          else if (ReadSpanDisplacement(IR, A->Src1)) Source = A->Src2;
+          else return H3ResolveFailure::RegisterOverwrite;
+        } else if (H->Op == IR::OP_SUB) {
+          const auto* S = IR.GetOp<IR::IROp_Sub>(N);
+          if (!ReadSpanDisplacement(IR, S->Src2)) return H3ResolveFailure::RegisterOverwrite;
+          Source = S->Src1;
+        } else return H3ResolveFailure::RegisterOverwrite;
+        Wanted = ValueSlot(Source);
+        if (Wanted < 0) return H3ResolveFailure::RegisterOverwrite;
+      }
+      return H3ResolveFailure::NoTrackedWriter;
+    };
+    Component = 1; // base
+    if (!Addr.IsImmediate()) return H3ResolveFailure::BaseOperand;
+    const int Base = SlotForReg(IR::PhysicalRegister {Addr});
+    if (Base < 0) return H3ResolveFailure::BaseRegisterClass;
+    if (!Exprs[Base].Valid()) return Origin(Base);
+    const auto& B = Exprs[Base];
+    Component = 2; // offset / index
+    if (Offset.IsInvalid()) return H3ResolveFailure::Other;
+    if (Type != IR::MemOffsetType::SXTX) return H3ResolveFailure::OffsetType;
+    if (Scale == 1) {
+      if (const auto D = ReadSpanDisplacement(IR, Offset)) {
+        const int64_t Sum = static_cast<int64_t>(B.Offset) + *D;
+        return Sum < -16384 || Sum > 16384 ? H3ResolveFailure::DisplacementRange : H3ResolveFailure::Other;
+      }
+    }
+    if (!Offset.IsImmediate()) {
+      const auto* H = IR.GetOp<IR::IROp_Header>(Offset);
+      return H->Op == IR::OP_CONSTANT || H->Op == IR::OP_INLINECONSTANT
+        ? H3ResolveFailure::DisplacementRange : H3ResolveFailure::OffsetOperand;
+    }
+    if (!std::has_single_bit(Scale) || Scale > 16) return H3ResolveFailure::OffsetScale;
+    const int Index = SlotForReg(IR::PhysicalRegister {Offset});
+    if (Index < 0) return H3ResolveFailure::IndexRegisterClass;
+    if (!Exprs[Index].Valid()) return Origin(Index);
+    if (B.IndexLocal != UINT32_MAX || Exprs[Index].IndexLocal != UINT32_MAX)
+      return H3ResolveFailure::CompositeAddress;
+    const int64_t Sum = static_cast<int64_t>(B.Offset) +
+      static_cast<int64_t>(Exprs[Index].Offset) * Scale;
+    if (Sum < -16384 || Sum > 16384) return H3ResolveFailure::DisplacementRange;
+    return H3ResolveFailure::Other;
+  };
+#endif
+
   // Resolve PriorAligns against the pre-span Exprs snapshot before the scan
   // loop below reuses scratch temp registers (e.g. movaps 0x20/0x30(%rsi)).
   for (uint32_t I = 0; I < PriorAlignCount; ++I) {
@@ -1004,6 +1114,17 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
       if (!Expr) {
 #if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
         TraceLoad(3);
+#if defined(WAFEX_H3_RESOLVE_DIAG)
+        if (H3Trace.Words && Node == H3Trace.Second) {
+          uint64_t Component = 0;
+          const auto Failure = DiagnoseResolve(Load->Addr, Load->Offset, Load->OffsetType, Load->OffsetScale, Node, Component);
+          const auto Code = static_cast<size_t>(Failure);
+          ++H3TraceFailures[Code];
+          auto* W = H3Trace.Words + 28;
+          W[10] = Code; // H3ResolveFailure; meaningful only when state W[9] == 3
+          W[11] = Component; // 1 base, 2 offset/index
+        }
+#endif
 #endif
         return false;
       }
