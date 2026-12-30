@@ -20862,9 +20862,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 #if defined(WAFEX_SNAPSHOT_COMPILER)
   if (SharedSmcColdExitDepth != 0) {
     // Shared cold-only Case-B dual-VA SMC redispatch epilogue (H1 W244/W259).
-    // Stack carries either InsnLen in [1, 15] (SnapshotAccessPC holds CurrentGuestRIP)
-    // or full NextRIP (>= 16, WasmActiveGuestRIPLocal already set). Falls directly
-    // into SharedColdExit with SnapshotTranslationMiss.
+    // Stack carries 0 (Z2 W604: CALL cold exit, clear synthetic SMC flag only),
+    // InsnLen in [1, 15] (SnapshotAccessPC holds CurrentGuestRIP), or full
+    // NextRIP (>= 16, WasmActiveGuestRIPLocal already set). Falls directly into
+    // SharedColdExit with SnapshotTranslationMiss.
     Function.End();
     if (!HasPotentialGuestStore) {
       // H3-w281c: Read-only regions (e.g. qsort_cmp_u32, strcmp, strlen) contain
@@ -20879,15 +20880,24 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       Function.End();
     } else {
       Function.LocalTee(WasmScratchLocal0);
-      Function.I64Const(16);
-      Function.I64LtU();
+      Function.I64Eqz();
       Function.If();
+        // CALL cold exit: restart at AccessPC (do not bump SnapshotCompleted).
         Function.LocalGet(WasmStateParameter);
-        Require(Function.I64Load(SnapshotAccessPC), "shared snapshot SMC load access PC");
-        Function.LocalTee(WasmActiveGuestRIPLocal);
+        Require(Function.I64Load(SnapshotAccessPC), "shared snapshot CALL load access PC");
+        Function.LocalSet(WasmActiveGuestRIPLocal);
+      Function.Else();
         Function.LocalGet(WasmScratchLocal0);
-        Function.I64Add();
-        Function.LocalSet(WasmScratchLocal0);
+        Function.I64Const(16);
+        Function.I64LtU();
+        Function.If();
+          Function.LocalGet(WasmStateParameter);
+          Require(Function.I64Load(SnapshotAccessPC), "shared snapshot SMC load access PC");
+          Function.LocalTee(WasmActiveGuestRIPLocal);
+          Function.LocalGet(WasmScratchLocal0);
+          Function.I64Add();
+          Function.LocalSet(WasmScratchLocal0);
+        Function.End();
       Function.End();
       Function.LocalGet(WasmStateParameter);
       Require(Function.I32Load8U(SnapshotFaultCode), "shared snapshot SMC si_code");
@@ -20899,14 +20909,22 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       Function.I32Eq();
       Function.I32And();
       Function.IfUnlikely();
-        Function.LocalGet(WasmStateParameter);
-        Function.LocalGet(WasmStateParameter);
-        Require(Function.I64Load(SnapshotCompleted), "shared snapshot SMC load completed");
-        Function.I64Const(1);
-        Function.I64Add();
-        Require(Function.I64Store(SnapshotCompleted), "shared snapshot SMC store completed+1");
         Function.LocalGet(WasmScratchLocal0);
-        Function.LocalSet(WasmActiveGuestRIPLocal);
+        Function.I64Eqz();
+        Function.If();
+          Function.LocalGet(WasmStateParameter);
+          Function.I32Const(0);
+          Require(Function.I32Store8(SnapshotFaultFlag), "shared snapshot clear CALL SMC flag");
+        Function.Else();
+          Function.LocalGet(WasmStateParameter);
+          Function.LocalGet(WasmStateParameter);
+          Require(Function.I64Load(SnapshotCompleted), "shared snapshot SMC load completed");
+          Function.I64Const(1);
+          Function.I64Add();
+          Require(Function.I64Store(SnapshotCompleted), "shared snapshot SMC store completed+1");
+          Function.LocalGet(WasmScratchLocal0);
+          Function.LocalSet(WasmActiveGuestRIPLocal);
+        Function.End();
       Function.End();
     }
     Function.I64Const(static_cast<int64_t>(SnapshotTranslationMiss));
