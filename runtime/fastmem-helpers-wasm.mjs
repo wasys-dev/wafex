@@ -8,6 +8,8 @@ const ENTRY_GUEST_PAGE = 128;   // Entries + offsetof(Entry, GuestPage)
 const ENTRY_PERMS = 144;        // Entries + offsetof(Entry, Perms) (Perms:u32, EntryEpoch:u32)
 const ENTRY_HOST_DELTA = 152;   // Entries + offsetof(Entry, HostDelta)
 const FAULT_FLAG_OFFSET = 1808; // SnapshotFaultFlag
+const ACCESS_PC_OFFSET = 4160;  // SnapshotAccessPC (SnapshotFrameSize)
+const COMPLETED_OFFSET = 4168;  // SnapshotCompleted (SnapshotAccessPC + 8)
 const PAGE_SIZE = 4096;
 const INDEX_MASK = (16384 - 1) * 32; // 524256
 
@@ -118,9 +120,10 @@ function emitPageCacheAddress(body, mem32, cacheLocal, seqLocal, entry32Local, {
 function buildLoadBody(mem32, width, fallbackIdx) {
   const isVec = width === 16;
   const wrap = () => { if (mem32) body.push(0xa7); };
-  const body = mem32 ? [0x01, 0x01, VT_I32] : [0x00]; // mem32: 1 i32 local (4=entry32)
+  // Params: (addr=0, frame=1, cache=2, seq=3, accessPC=4, completed=5)
+  const body = mem32 ? [0x01, 0x01, VT_I32] : [0x00]; // mem32: 1 i32 local (6=entry32)
   body.push(0x02, 0x40); // block
-  emitPageCacheAddress(body, mem32, 2, 3, 4, { width, isLoad: true, probeSpan: false, requireRW: false });
+  emitPageCacheAddress(body, mem32, 2, 3, 6, { width, isLoad: true, probeSpan: false, requireRW: false });
   wrap();
   if (width === 1) body.push(0x31, ...memArg(0, 0));       // i64.load8_u
   else if (width === 2) body.push(0x33, ...memArg(0, 0));  // i64.load16_u
@@ -128,7 +131,13 @@ function buildLoadBody(mem32, width, fallbackIdx) {
   else if (width === 8) body.push(0x29, ...memArg(0, 0));  // i64.load
   else if (isVec) body.push(0xfd, 0x00, ...memArg(0, 0));  // v128.load
   body.push(0x41, 0x00, 0x0f, 0x0b); // i32.const 0; return; end
-  // miss: fallback(addr, frame, width), read FaultFlag
+  // miss: sink (accessPC, completed) before calling fallback(addr, frame, width), read FaultFlag
+  body.push(0x20, 0x01);
+  wrap();
+  body.push(0x20, 0x04, 0x37, ...memArg(0, ACCESS_PC_OFFSET));
+  body.push(0x20, 0x01);
+  wrap();
+  body.push(0x20, 0x05, 0x37, ...memArg(0, COMPLETED_OFFSET));
   body.push(0x20, 0x00, 0x20, 0x01, 0x41, ...sleb(width), 0x10, ...uleb(fallbackIdx));
   body.push(0x20, 0x01);
   wrap();
@@ -139,9 +148,10 @@ function buildLoadBody(mem32, width, fallbackIdx) {
 function buildStoreBody(mem32, width, fallbackIdx) {
   const isVec = width === 16;
   const wrap = () => { if (mem32) body.push(0xa7); };
-  const body = mem32 ? [0x01, 0x01, VT_I32] : [0x00]; // mem32: 1 i32 local (5=entry32)
+  // Params: (addr=0, val=1, frame=2, cache=3, seq=4, accessPC=5, completed=6)
+  const body = mem32 ? [0x01, 0x01, VT_I32] : [0x00]; // mem32: 1 i32 local (7=entry32)
   body.push(0x02, 0x40); // block
-  emitPageCacheAddress(body, mem32, 3, 4, 5, { width, isLoad: false, probeSpan: false, requireRW: false });
+  emitPageCacheAddress(body, mem32, 3, 4, 7, { width, isLoad: false, probeSpan: false, requireRW: false });
   wrap();
   body.push(0x20, 0x01); // val
   if (width === 1) body.push(0x3c, ...memArg(0, 0));       // i64.store8
@@ -150,7 +160,13 @@ function buildStoreBody(mem32, width, fallbackIdx) {
   else if (width === 8) body.push(0x37, ...memArg(0, 0));  // i64.store
   else if (isVec) body.push(0xfd, 0x0b, ...memArg(0, 0));  // v128.store
   body.push(0x41, 0x00, 0x0f, 0x0b); // i32.const 0; return; end
-  // miss: fallback(addr, val, frame, width), read FaultFlag
+  // miss: sink (accessPC, completed) before calling fallback(addr, val, frame, width), read FaultFlag
+  body.push(0x20, 0x02);
+  wrap();
+  body.push(0x20, 0x05, 0x37, ...memArg(0, ACCESS_PC_OFFSET));
+  body.push(0x20, 0x02);
+  wrap();
+  body.push(0x20, 0x06, 0x37, ...memArg(0, COMPLETED_OFFSET));
   body.push(0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0x41, ...sleb(width), 0x10, ...uleb(fallbackIdx));
   body.push(0x20, 0x02);
   wrap();
@@ -180,14 +196,14 @@ export function buildFastMemHelpersWasm({ mem32Table32 = false, sharedMemory = t
     [0x60, 3, VT_I64, VT_I64, VT_I32, 1, VT_V128],
     // 3: WafexMemoryStoreVector (i64, v128, i64, i32) -> ()
     [0x60, 4, VT_I64, VT_V128, VT_I64, VT_I32, 0],
-    // 4: FastMem Load8/16/32/64 (i64, i64, i64, i64) -> (i64, i32)
-    [0x60, 4, VT_I64, VT_I64, VT_I64, VT_I64, 2, VT_I64, VT_I32],
-    // 5: FastMem Load128 (i64, i64, i64, i64) -> (v128, i32)
-    [0x60, 4, VT_I64, VT_I64, VT_I64, VT_I64, 2, VT_V128, VT_I32],
-    // 6: FastMem Store8/16/32/64 (i64, i64, i64, i64, i64) -> (i32)
-    [0x60, 5, VT_I64, VT_I64, VT_I64, VT_I64, VT_I64, 1, VT_I32],
-    // 7: FastMem Store128 (i64, v128, i64, i64, i64) -> (i32)
-    [0x60, 5, VT_I64, VT_V128, VT_I64, VT_I64, VT_I64, 1, VT_I32],
+    // 4: FastMem Load8/16/32/64 (addr, frame, cache, seq, accessPC, completed) -> (i64, i32)
+    [0x60, 6, VT_I64, VT_I64, VT_I64, VT_I64, VT_I64, VT_I64, 2, VT_I64, VT_I32],
+    // 5: FastMem Load128 (addr, frame, cache, seq, accessPC, completed) -> (v128, i32)
+    [0x60, 6, VT_I64, VT_I64, VT_I64, VT_I64, VT_I64, VT_I64, 2, VT_V128, VT_I32],
+    // 6: FastMem Store8/16/32/64 (addr, val, frame, cache, seq, accessPC, completed) -> (i32)
+    [0x60, 7, VT_I64, VT_I64, VT_I64, VT_I64, VT_I64, VT_I64, VT_I64, 1, VT_I32],
+    // 7: FastMem Store128 (addr, val, frame, cache, seq, accessPC, completed) -> (i32)
+    [0x60, 7, VT_I64, VT_V128, VT_I64, VT_I64, VT_I64, VT_I64, VT_I64, 1, VT_I32],
     // 8: FastMem ProbeReadSpan/ProbeWriteSpan (i64, i64, i64, i64) -> (i64)
     [0x60, 4, VT_I64, VT_I64, VT_I64, VT_I64, 1, VT_I64],
   ];
@@ -279,6 +295,8 @@ export const FASTMEM_ABI = {
   ENTRY_PERMS,
   ENTRY_HOST_DELTA,
   FAULT_FLAG_OFFSET,
+  ACCESS_PC_OFFSET,
+  COMPLETED_OFFSET,
   PAGE_SIZE,
   INDEX_MASK,
 };

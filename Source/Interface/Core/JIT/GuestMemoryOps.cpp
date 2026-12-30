@@ -48,11 +48,12 @@ void EmitSnapshotLocation(LoweringContext& Context, bool Unconditional = true) {
   }
 }
 
-// C3-w110: For module-internal 64-bit PageCache FastMem helpers (H2-w260
-// PreferLocalFastMemHelpers), pass (AccessPC, Completed) to the helper so
-// SnapshotAccessPC (+4160) and SnapshotCompleted (+4168) are written ONLY on
-// the cold TLB-miss path right before ExternalGuestMemory::Resolve().
-// Zero external ABI change, 100% generic Run->resolve(rip, completed) contract.
+// C3-w110 / Z2-W613: For 64-bit PageCache FastMem Load/Store helpers (both
+// module-internal and hoisted WafexFastMemLoad/Store* imports, slots 0..9),
+// pass (AccessPC, Completed) to the helper so SnapshotAccessPC (+4160) and
+// SnapshotCompleted (+4168) are written ONLY on the cold TLB-miss path right
+// before ExternalGuestMemory::Resolve(). Probe* (slots 10..11) stay 4-arg.
+// Zero external resolve ABI change, 100% generic Run->resolve(rip, completed) contract.
 
 inline bool IsSelectiveLocalFastMemKind(const LoweringContext& Context, WasmFastMemKind Kind) {
   const uint32_t Idx = static_cast<uint32_t>(Kind);
@@ -63,9 +64,12 @@ inline bool IsSelectiveLocalFastMemKind(const LoweringContext& Context, WasmFast
 }
 
 inline bool CanSinkSnapshotLocationToLocalFastMem(const LoweringContext& Context, WasmFastMemKind Kind) {
+  const uint32_t Idx = static_cast<uint32_t>(Kind);
   return memory_snapshot() &&
+         Idx < 10u &&
          Context.FastMem != nullptr &&
-         (Context.FastMem->HoistTracker == nullptr || IsSelectiveLocalFastMemKind(Context, Kind)) &&
+         (Context.FastMem->HoistTracker == nullptr ||
+          WasmFastMemTracker::IsHoistableKind(Kind)) &&
          Context.SystemImports != nullptr &&
          !Context.SystemImports->DirectFlatGuestMemory &&
          Context.HasHoistedPageCache &&
@@ -949,6 +953,9 @@ void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size, GuestMemory
     F.LocalGet(WasmStateParameter);
     F.LocalGet(WasmScratchLocal0);
     Require(F.I64Store(SnapshotRmwAddress), "snapshot split store base");
+    if (CanSinkSnapshotLocationToLocalFastMem(Context, Kind)) {
+      EmitSnapshotLocation(Context, false);
+    }
     F.I64Const(0);
     F.LocalGet(WasmStateParameter);
     F.I32Const(10);

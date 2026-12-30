@@ -88,44 +88,36 @@ function makeV128Bridge(memory, mem32) {
 function makeVec128Caller(memory, helpers, mem32) {
   const memFlags = mem32 ? 0x03 : 0x07;
   const wrap = mem32 ? [0xa7] : [];
-  // test_st128(srcHost, guestAddr, frame, cache, seq) -> fault:i32
-  // Loads v128 from srcHost, calls WafexFastMemStore128(guestAddr, vec, frame, cache, seq)
+  // test_st128(srcHost, guestAddr, frame, cache, seq, accessPC, completed) -> fault:i32
   const stBody = [
     0x00,
     0x20, 0x01, // guestAddr
     0x20, 0x00, ...wrap, 0xfd, 0x00, 0x00, 0x00, // v128.load srcHost
-    0x20, 0x02, 0x20, 0x03, 0x20, 0x04,
+    0x20, 0x02, 0x20, 0x03, 0x20, 0x04, 0x20, 0x05, 0x20, 0x06,
     0x10, 0x01, // call WafexFastMemStore128
     0x0b,
   ];
-  // test_ld128(dstHost, guestAddr, frame, cache, seq) -> fault:i32
-  // Calls WafexFastMemLoad128(guestAddr, frame, cache, seq) -> (v128, i32), stores v128 to dstHost
-  const ldBody = [
-    0x01, 0x01, 0x7b, // 1 local: v128
-    0x20, 0x01, 0x20, 0x02, 0x20, 0x03, 0x20, 0x04,
-    0x10, 0x00, // call WafexFastMemLoad128 -> (v128, i32)
-    0x20, 0x00, ...wrap, // oops: save fault in temp? Use direct local i32 instead!
-    0x0b,
-  ];
-  // Clean ldBody with 1 i32 local (5) and 1 v128 local (6):
+  // test_ld128(dstHost, guestAddr, frame, cache, seq, accessPC, completed) -> fault:i32
   const ldClean = [
     0x02, 0x01, 0x7f, 0x01, 0x7b,
-    0x20, 0x01, 0x20, 0x02, 0x20, 0x03, 0x20, 0x04,
+    0x20, 0x01, 0x20, 0x02, 0x20, 0x03, 0x20, 0x04, 0x20, 0x05, 0x20, 0x06,
     0x10, 0x00, // (v128, i32)
-    0x21, 0x05, // local.set fault
-    0x21, 0x06, // local.set vec
-    0x20, 0x00, ...wrap, 0x20, 0x06, 0xfd, 0x0b, 0x00, 0x00, // v128.store dstHost, vec
-    0x20, 0x05, // return fault
+    0x21, 0x07, // local.set fault
+    0x21, 0x08, // local.set vec
+    0x20, 0x00, ...wrap, 0x20, 0x08, 0xfd, 0x0b, 0x00, 0x00, // v128.store dstHost, vec
+    0x20, 0x07, // return fault
     0x0b,
   ];
-  void ldBody;
+  const typePayload = [
+    3,
+    0x60, 6, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 2, 0x7b, 0x7f, // type 0: Load128
+    0x60, 7, 0x7e, 0x7b, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 1, 0x7f, // type 1: Store128
+    0x60, 7, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 1, 0x7f, // type 2: test_ld128 / test_st128
+  ];
   const code = [0x02, ldClean.length, ...ldClean, stBody.length, ...stBody];
   const bytes = new Uint8Array([
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-    0x01, 28, 3,
-    0x60, 4, 0x7e, 0x7e, 0x7e, 0x7e, 2, 0x7b, 0x7f, // type 0: Load128
-    0x60, 5, 0x7e, 0x7b, 0x7e, 0x7e, 0x7e, 1, 0x7f, // type 1: Store128
-    0x60, 5, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 1, 0x7f, // type 2: test_ld128 / test_st128
+    0x01, typePayload.length, ...typePayload,
     0x02, 21, 3,
     1, 0x65, 1, 0x6c, 0x00, 0, // e.l
     1, 0x65, 1, 0x73, 0x00, 1, // e.s
@@ -192,16 +184,23 @@ function runSuite(mem32) {
     assert.equal(typeof helpers[name], 'function', `missing export ${name}`);
   }
 
-  // --- TLB HIT fast paths (fallbackCalls must remain 0) ---
-  assert.equal(helpers.WafexFastMemStore8(guestPage + 0n, 0xabn, framePtr, cachePtr, seqReadTag), 0);
-  assert.equal(helpers.WafexFastMemStore16(guestPage + 2n, 0xcdefn, framePtr, cachePtr, seqReadTag), 0);
-  assert.equal(helpers.WafexFastMemStore32(guestPage + 4n, 0x12345678n, framePtr, cachePtr, seqReadTag), 0);
-  assert.equal(helpers.WafexFastMemStore64(guestPage + 8n, 0x0102030405060708n, framePtr, cachePtr, seqReadTag), 0);
+  const sentinelPC = 0x1122334455667788n;
+  const sentinelDone = 0x99aabbccddeeff00n;
+  const accPCOff = Number(framePtr) + FASTMEM_ABI.ACCESS_PC_OFFSET;
+  const doneOff = Number(framePtr) + FASTMEM_ABI.COMPLETED_OFFSET;
+  dv.setBigUint64(accPCOff, sentinelPC, true);
+  dv.setBigUint64(doneOff, sentinelDone, true);
 
-  assert.deepEqual(helpers.WafexFastMemLoad8(guestPage + 0n, framePtr, cachePtr, seqReadTag), [0xabn, 0]);
-  assert.deepEqual(helpers.WafexFastMemLoad16(guestPage + 2n, framePtr, cachePtr, seqReadTag), [0xcdefn, 0]);
-  assert.deepEqual(helpers.WafexFastMemLoad32(guestPage + 4n, framePtr, cachePtr, seqReadTag), [0x12345678n, 0]);
-  assert.deepEqual(helpers.WafexFastMemLoad64(guestPage + 8n, framePtr, cachePtr, seqReadTag), [0x0102030405060708n, 0]);
+  // --- TLB HIT fast paths (fallbackCalls must remain 0, +4160/+4168 untouched) ---
+  assert.equal(helpers.WafexFastMemStore8(guestPage + 0n, 0xabn, framePtr, cachePtr, seqReadTag, 0x101n, 1n), 0);
+  assert.equal(helpers.WafexFastMemStore16(guestPage + 2n, 0xcdefn, framePtr, cachePtr, seqReadTag, 0x102n, 2n), 0);
+  assert.equal(helpers.WafexFastMemStore32(guestPage + 4n, 0x12345678n, framePtr, cachePtr, seqReadTag, 0x103n, 3n), 0);
+  assert.equal(helpers.WafexFastMemStore64(guestPage + 8n, 0x0102030405060708n, framePtr, cachePtr, seqReadTag, 0x104n, 4n), 0);
+
+  assert.deepEqual(helpers.WafexFastMemLoad8(guestPage + 0n, framePtr, cachePtr, seqReadTag, 0x201n, 11n), [0xabn, 0]);
+  assert.deepEqual(helpers.WafexFastMemLoad16(guestPage + 2n, framePtr, cachePtr, seqReadTag, 0x202n, 12n), [0xcdefn, 0]);
+  assert.deepEqual(helpers.WafexFastMemLoad32(guestPage + 4n, framePtr, cachePtr, seqReadTag, 0x203n, 13n), [0x12345678n, 0]);
+  assert.deepEqual(helpers.WafexFastMemLoad64(guestPage + 8n, framePtr, cachePtr, seqReadTag, 0x204n, 14n), [0x0102030405060708n, 0]);
 
   assert.equal(helpers.WafexFastMemProbeReadSpan(guestPage + 16n, 64n, cachePtr, seqReadTag), hostPage + 16n);
   assert.equal(helpers.WafexFastMemProbeWriteSpan(guestPage + 16n, 64n, cachePtr, seqReadTag), hostPage + 16n);
@@ -211,29 +210,39 @@ function runSuite(mem32) {
   const srcHost = hostPage + 0x100n;
   const dstHost = hostPage + 0x120n;
   [11, 22, 33, 44].forEach((v, i) => dv.setInt32(Number(srcHost) + i * 4, v, true));
-  assert.equal(vecCaller.st(srcHost, guestPage + 0x40n, framePtr, cachePtr, seqReadTag), 0);
-  assert.equal(vecCaller.ld(dstHost, guestPage + 0x40n, framePtr, cachePtr, seqReadTag), 0);
+  assert.equal(vecCaller.st(srcHost, guestPage + 0x40n, framePtr, cachePtr, seqReadTag, 0x301n, 21n), 0);
+  assert.equal(vecCaller.ld(dstHost, guestPage + 0x40n, framePtr, cachePtr, seqReadTag, 0x302n, 22n), 0);
   assert.deepEqual([0, 1, 2, 3].map((i) => dv.getInt32(Number(dstHost) + i * 4, true)), [11, 22, 33, 44]);
   assert.equal(fallbackCalls, 0, 'TLB hit path must not call fallbackImports');
+  assert.equal(dv.getBigUint64(accPCOff, true), sentinelPC, 'TLB hit must not write SnapshotAccessPC');
+  assert.equal(dv.getBigUint64(doneOff, true), sentinelDone, 'TLB hit must not write SnapshotCompleted');
 
-  // --- TLB MISS / cross-page slow paths (fallbackCalls must increment) ---
+  // --- TLB MISS / cross-page slow paths (fallbackCalls must increment AND +4160/+4168 must update) ---
   const staleTag = ((epoch - 1n) << 32n) | 1n;
   assert.equal(helpers.WafexFastMemProbeReadSpan(guestPage + 16n, 64n, cachePtr, staleTag), 0n);
   assert.equal(helpers.WafexFastMemProbeWriteSpan(guestPage + 4090n, 16n, cachePtr, seqReadTag), 0n); // cross-page
-  const missLoad = helpers.WafexFastMemLoad64(guestPage + 4092n, framePtr, cachePtr, seqReadTag); // cross-page
+  const missLoad = helpers.WafexFastMemLoad64(guestPage + 4092n, framePtr, cachePtr, seqReadTag, 0x401000n, 0x100000007n); // cross-page
   assert.equal(missLoad[1], 0);
   assert.equal(BigInt.asUintN(64, missLoad[0]), 0xdeadbeefcafebaben);
   assert.equal(fallbackCalls, 1);
   assert.equal(lastFallback.kind, 'load');
   assert.equal(lastFallback.width, 8);
+  assert.equal(dv.getBigUint64(accPCOff, true), 0x401000n, 'load miss must sink SnapshotAccessPC');
+  assert.equal(dv.getBigUint64(doneOff, true), 0x100000007n, 'load miss must sink SnapshotCompleted');
 
-  assert.equal(helpers.WafexFastMemStore32(guestPage + 16n, 0x55n, framePtr, cachePtr, staleTag), 0);
+  assert.equal(helpers.WafexFastMemStore32(guestPage + 16n, 0x55n, framePtr, cachePtr, staleTag, 0x402000n, 9n), 0);
   assert.equal(fallbackCalls, 2);
   assert.equal(lastFallback.kind, 'store');
   assert.equal(lastFallback.width, 4);
+  assert.equal(dv.getBigUint64(accPCOff, true), 0x402000n, 'store miss must sink SnapshotAccessPC');
+  assert.equal(dv.getBigUint64(doneOff, true), 9n, 'store miss must sink SnapshotCompleted');
 
-  assert.equal(vecCaller.st(srcHost, guestPage + 4090n, framePtr, cachePtr, seqReadTag), 0);
-  assert.equal(vecCaller.ld(dstHost, guestPage + 4090n, framePtr, cachePtr, seqReadTag), 0);
+  assert.equal(vecCaller.st(srcHost, guestPage + 4090n, framePtr, cachePtr, seqReadTag, 0x403000n, 15n), 0);
+  assert.equal(dv.getBigUint64(accPCOff, true), 0x403000n, 'vec store miss must sink SnapshotAccessPC');
+  assert.equal(dv.getBigUint64(doneOff, true), 15n, 'vec store miss must sink SnapshotCompleted');
+  assert.equal(vecCaller.ld(dstHost, guestPage + 4090n, framePtr, cachePtr, seqReadTag, 0x404000n, 16n), 0);
+  assert.equal(dv.getBigUint64(accPCOff, true), 0x404000n, 'vec load miss must sink SnapshotAccessPC');
+  assert.equal(dv.getBigUint64(doneOff, true), 16n, 'vec load miss must sink SnapshotCompleted');
   const vecMisses = dv.getUint32(0x10400, true);
   assert.equal(vecMisses, 2, `expected 2 v128 fallback misses, got ${vecMisses}`);
   void u8;
@@ -251,12 +260,12 @@ function makeMockHoistedBlock(mem32) {
   const memFlags = mem32 ? 0x03 : 0x07;
   const enc = (s) => { const b = new TextEncoder().encode(s); return [b.length, ...b]; };
   const types = [
-    [0x60, 4, 0x7e, 0x7e, 0x7e, 0x7e, 2, 0x7e, 0x7f], // 0: Load8..64
-    [0x60, 4, 0x7e, 0x7e, 0x7e, 0x7e, 2, 0x7b, 0x7f], // 1: Load128
-    [0x60, 5, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 1, 0x7f], // 2: Store8..64
-    [0x60, 5, 0x7e, 0x7b, 0x7e, 0x7e, 0x7e, 1, 0x7f], // 3: Store128
-    [0x60, 4, 0x7e, 0x7e, 0x7e, 0x7e, 1, 0x7e],       // 4: ProbeRead/Write
-    [0x60, 1, 0x7e, 1, 0x7e],                         // 5: run(i64) -> i64
+    [0x60, 6, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 2, 0x7e, 0x7f], // 0: Load8..64
+    [0x60, 6, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 2, 0x7b, 0x7f], // 1: Load128
+    [0x60, 7, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 1, 0x7f], // 2: Store8..64
+    [0x60, 7, 0x7e, 0x7b, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 1, 0x7f], // 3: Store128
+    [0x60, 4, 0x7e, 0x7e, 0x7e, 0x7e, 1, 0x7e],                   // 4: ProbeRead/Write
+    [0x60, 1, 0x7e, 1, 0x7e],                                     // 5: run(i64) -> i64
   ];
   const helperTypeIdx = [0, 0, 0, 0, 1, 2, 2, 2, 2, 3, 4, 4];
   const imports = FASTMEM_HELPER_EXPORTS.map((n, i) => [
