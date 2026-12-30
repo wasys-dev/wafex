@@ -10,6 +10,9 @@
 #include <FEXCore/Core/X86Enums.h>
 #include <cstdio>
 #include <cstring>
+#if defined(WAFEX_H3_LOOP_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
+extern "C" uint64_t WafexLoopReadCount(uint64_t Reset);
+#endif
 
 static uint64_t base;
 static const uint8_t* code;
@@ -783,6 +786,9 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     cold_header_relocations = 0u;
     cold_expanded_header_relocations = 0u;
     cold_body_relocations = {};
+#if defined(WAFEX_H3_LOOP_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
+    (void)WafexLoopReadCount(1);
+#endif
     (void)pre_ra_reuse_session.InvalidateAll();
     pre_ra_stats_base = pre_ra_reuse_session.SessionStats();
     return 0u;
@@ -812,6 +818,10 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     return aligned_region_origin;
   case 17u:
     return aligned_region_candidate;
+#endif
+#if defined(WAFEX_H3_LOOP_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
+  // Number of successfully emitted loop plans. Passing 1 also resets it.
+  case 45u: return WafexLoopReadCount(arg);
 #endif
   case 10u:
     return binding_outcome;

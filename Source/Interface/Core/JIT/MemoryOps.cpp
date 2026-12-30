@@ -1879,6 +1879,37 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
   }
   if (Class == IR::RegClass::GPR) {
+#if defined(WAFEX_H3_LOOP_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
+    if (HasHoistedReadPage) {
+      // The prologue proved every read's full byte range on this page. The
+      // sentinel means the precheck failed, so preserve the ordinary fault path.
+      Require(Addr.IsImmediate(), "Wasm64 loop read lost its fixed base");
+      const IR::PhysicalRegister Base {Addr};
+      // The loop planner also accepts exact 64-bit copies of the fixed
+      // register into allocated GPRs; it checked their definitions in order.
+      Require((Base.AsRegClass() == IR::RegClass::GPRFixed &&
+               WasmFixedRegisterLocalBase + Base.Reg == HoistedReadBaseLocal) ||
+              Base.AsRegClass() == IR::RegClass::GPR, "Wasm64 loop read base changed");
+      Function.LocalSet(WasmMemFastAddrLocal);
+      Function.LocalGet(WasmStackGuestPageLocal);
+      Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
+      Function.I64Ne();
+      Function.IfLikely();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.LocalGet(WasmStackHostDeltaLocal);
+      Function.I64Add();
+      EmitSpanLoadFromStack(Function, 0, IROp->Size);
+      if (Destination) Function.LocalSet(*Destination);
+      else Function.Drop();
+      Function.Else();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      EmitGuestMemoryLoad(*this, IROp->Size, nullptr, 0, !HasMruPageCache);
+      if (Destination) Function.LocalSet(*Destination);
+      else Function.Drop();
+      Function.End();
+      return;
+    }
+#endif
     if (HasHoistedStackPage && GuestAddressSize == IR::OpSize::i64Bit) {
       const uint32_t BaseLocal = ResolveBaseLocal(Addr);
       const bool IsX86Stack = (StackBaseLocal == (WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RSP));

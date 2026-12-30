@@ -295,6 +295,7 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
         ]
         with tempfile.TemporaryDirectory(dir=dest.parent) as scratch:
             trial_objects = list(objects)
+            loop_read = os.environ.get("WAFEX_H3_LOOP_READ") == "1"
             trial_sources = (
                 core / "GuestIRCompiler.cpp",
                 tool / "main.cpp",
@@ -302,8 +303,10 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
                 core / "Interpreter/ColdIRPreRAExport.cpp",
                 core / "ColdFrontendReuseCache.cpp",
                 core / "ColdFrontendReuseIRSnapshot.cpp",
-            )
+            ) + ((core / "JIT/IRCompiler.cpp", core / "JIT/MemoryOps.cpp") if loop_read else ())
             replace_names = {"GuestIRCompiler.cpp", "main.cpp"}
+            if loop_read:
+                replace_names.update(("IRCompiler.cpp", "MemoryOps.cpp"))
             trial_obj_sha256 = {}
             for src in trial_sources:
                 obj = str(Path(scratch) / src.with_suffix(".o").name)
@@ -311,9 +314,11 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
                 # GuestIRCompiler.h is shared by these two trial translation units.
                 region_flags = (["-DWAFEX_H3_REGION_MEMBERS=1"]
                                 if os.environ.get("WAFEX_H3_REGION_MEMBERS") == "1"
-                                and src.name in replace_names else [])
+                                and src.name in {"GuestIRCompiler.cpp", "main.cpp"} else [])
+                loop_flags = (["-DWAFEX_H3_LOOP_READ=1"] if loop_read and
+                              src.name in {"IRCompiler.cpp", "MemoryOps.cpp", "main.cpp"} else [])
                 subprocess.run([*compile_jobs[0][:-4], "-DWAFEX_ENABLE_COLD_IR3=1",
-                                "-DWAFEX_EXPERIMENTAL_CIR_EXPORT=1", *region_flags,
+                                "-DWAFEX_EXPERIMENTAL_CIR_EXPORT=1", *region_flags, *loop_flags,
                                 "-c", str(src), "-o", obj], cwd=root, check=True)
                 trial_obj_sha256[Path(obj).name] = _sha256_file(Path(obj))
                 if src.name in replace_names:

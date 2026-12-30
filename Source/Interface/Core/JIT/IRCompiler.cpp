@@ -8434,6 +8434,14 @@ std::optional<DeferredReturnFlagsPlan> MatchDeferredReturnFlags(
 } // namespace FEXCore::CPU::Wasm64
 
 namespace FEXCore::CPU {
+#if defined(WAFEX_H3_LOOP_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
+static thread_local uint64_t LoopReadPlans = 0;
+extern "C" uint64_t WafexLoopReadCount(uint64_t Reset) {
+  const uint64_t Count = LoopReadPlans;
+  if (Reset == 1) LoopReadPlans = 0;
+  return Count;
+}
+#endif
 #if defined(WAFEX_SNAPSHOT_COMPILER)
 namespace Wasm64 {
 void SetActiveRmwSavedFlagsBase(uint32_t LocalBase) noexcept;
@@ -11474,6 +11482,149 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     HasArm64StackPage ? (WasmExtGPRLocalBase + 15u)
     : HasX86RbpOnlyStackPage ? (WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RBP)
                              : (WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RSP);
+#if defined(WAFEX_H3_LOOP_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
+  // Reuse the stack page's existing page/delta locals only when they are
+  // otherwise unused. A single self-loop, one fixed base, no stores or calls:
+  // the JIT reader scope protects mappings until exit. Never speculate a
+  // guest access; a failed precheck leaves the sentinel and uses normal loads.
+  uint32_t LoopReadReg = UINT32_MAX, LoopReadBaseLocal = UINT32_MAX;
+  int64_t LoopReadLow = 0, LoopReadEnd = 0;
+  const bool HasHoistedReadPage = [&]() {
+    if (!HasHoistedPageCache || HasHoistedStackPage || !HasExplicitLoopBackEdge ||
+        HasInlineableSyscall || DisableMegaSccMru || CheckTF || WritesCsIdx ||
+        !SystemImports.MemoryLoad.has_value() || FastMem.HoistTracker != nullptr ||
+        Blocks.size() != 2 || EntryBlockIndex != 0 || !BlockInLoop[0] || !Blocks[0].SelfLoopBranch ||
+        Blocks[1].TermOp != IR::IROps::OP_EXITFUNCTION) {
+      return false;
+    }
+    // The conditional backedge has a distinct exit block. Never admit
+    // secondary entry paths or a successor that can call out and loop back.
+    for (const auto& Pair : BlockFullOps(1)) {
+      switch (Pair.second->Op) {
+      case IR::IROps::OP_BEGINBLOCK:
+      case IR::IROps::OP_ENDBLOCK:
+      case IR::IROps::OP_GUESTOPCODE:
+      case IR::IROps::OP_INLINECONSTANT:
+      case IR::IROps::OP_CONSTANT:
+      case IR::IROps::OP_EXITFUNCTION: break;
+      default: return false;
+      }
+    }
+    uint32_t Count = 0, WrittenFixed = BlockDirtyRegisters[0].GPRMask;
+    // Track only exact 64-bit copies of fixed guest registers. Arithmetic,
+    // loads and every other temporary definition discard the alias.
+    std::array<uint32_t, WasmGPRLocalCount> ReadAliases;
+    ReadAliases.fill(UINT32_MAX);
+    auto FixedForReg = [&](IR::PhysicalRegister Reg) -> uint32_t {
+      if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < 16) return Reg.Reg;
+      if (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < ReadAliases.size()) return ReadAliases[Reg.Reg];
+      return UINT32_MAX;
+    };
+    int64_t FirstOffset = 0;
+    bool DistinctOffset = false;
+    auto Record = [&](const auto* Load, const IR::IROp_Header* H) {
+      if (Load->Class != IR::RegClass::GPR || !Load->Addr.IsImmediate()) return false;
+      const uint32_t Base = FixedForReg(IR::PhysicalRegister {Load->Addr});
+      if (Base >= 16 || Base == FEXCore::X86State::REG_RSP || Base == FEXCore::X86State::REG_RBP) return false;
+      int64_t Off = 0;
+      if (!Load->Offset.IsInvalid()) {
+        if (Load->Offset.IsImmediate() || !Load->Offset.IsPointer() ||
+            Load->OffsetType != IR::MemOffsetType::SXTX || Load->OffsetScale != 1) return false;
+        const auto* OH = IR.GetOp<IR::IROp_Header>(Load->Offset);
+        if (OH->Op != IR::IROps::OP_INLINECONSTANT || OH->Size != IR::OpSize::i64Bit) return false;
+        Off = std::bit_cast<int64_t>(IR.GetOp<IR::IROp_InlineConstant>(Load->Offset)->Constant);
+        if (Off < -4096 || Off > 4095) return false;
+      }
+      int64_t Width;
+      switch (H->Size) {
+      case IR::OpSize::i8Bit: Width = 1; break;
+      case IR::OpSize::i16Bit: Width = 2; break;
+      case IR::OpSize::i32Bit: Width = 4; break;
+      case IR::OpSize::i64Bit: Width = 8; break;
+      default: return false;
+      }
+      if (Count == 0) {
+        LoopReadReg = Base;
+        LoopReadLow = FirstOffset = Off;
+        LoopReadEnd = Off + Width;
+      } else {
+        if (LoopReadReg != Base) return false;
+        DistinctOffset |= Off != FirstOffset;
+        LoopReadLow = std::min(LoopReadLow, Off);
+        LoopReadEnd = std::max(LoopReadEnd, Off + Width);
+      }
+      ++Count;
+      return LoopReadEnd - LoopReadLow <= 4096;
+    };
+    for (const auto [Node, H] : BlockFullOps(0)) {
+      bool Okay = true;
+      switch (H->Op) {
+      case IR::IROps::OP_LOADMEM: Okay = Record(IR.GetOp<IR::IROp_LoadMem>(Node), H); break;
+      case IR::IROps::OP_LOADMEMTSO: Okay = Record(IR.GetOp<IR::IROp_LoadMemTSO>(Node), H); break;
+      case IR::IROps::OP_WASMLOADMEM: Okay = Record(IR.GetOp<IR::IROp_WasmLoadMem>(Node), H); break;
+      case IR::IROps::OP_WASMLOADMEMTSO: Okay = Record(IR.GetOp<IR::IROp_WasmLoadMemTSO>(Node), H); break;
+      case IR::IROps::OP_JUMP:
+      case IR::IROps::OP_CONDJUMP:
+        if (H != Blocks[0].SelfLoopBranch) return false;
+        break;
+      case IR::IROps::OP_BEGINBLOCK:
+      case IR::IROps::OP_ENDBLOCK:
+      case IR::IROps::OP_GUESTOPCODE:
+      case IR::IROps::OP_INLINECONSTANT:
+      case IR::IROps::OP_CONSTANT:
+      case IR::IROps::OP_COPY:
+      case IR::IROps::OP_LOADREGISTER:
+      case IR::IROps::OP_STOREREGISTER:
+      case IR::IROps::OP_ADD:
+      case IR::IROps::OP_SUB:
+      case IR::IROps::OP_AND:
+      case IR::IROps::OP_OR:
+      case IR::IROps::OP_XOR:
+      case IR::IROps::OP_ADDWITHFLAGS:
+      case IR::IROps::OP_SUBWITHFLAGS:
+      case IR::IROps::OP_ANDWITHFLAGS:
+      case IR::IROps::OP_ADDNZCV:
+      case IR::IROps::OP_SUBNZCV:
+      case IR::IROps::OP_TESTNZ:
+      case IR::IROps::OP_TESTZ:
+      case IR::IROps::OP_LOADNZCV:
+      case IR::IROps::OP_STORENZCV:
+      case IR::IROps::OP_LOADPF:
+      case IR::IROps::OP_STOREPF:
+      case IR::IROps::OP_LOADAF:
+      case IR::IROps::OP_STOREAF:
+      case IR::IROps::OP_CARRYINVERT:
+      case IR::IROps::OP_INVALIDATEFLAGS:
+        break;
+      default: return false; // Includes writes, atomics, helpers and unknown ops.
+      }
+      if (!Okay) return false;
+      if (H->Op != IR::IROps::OP_INLINECONSTANT &&
+          (IR::GetHasDest(H->Op) || H->Op == IR::IROps::OP_STOREREGISTER)) {
+        const IR::PhysicalRegister Dest {Node};
+        if (Dest.AsRegClass() == IR::RegClass::GPRFixed && Dest.Reg < 16) {
+          if (H->Op != IR::IROps::OP_LOADREGISTER || H->Size != IR::OpSize::i64Bit ||
+              IR.GetOp<IR::IROp_LoadRegister>(Node)->Reg != Dest.Reg) WrittenFixed |= 1u << Dest.Reg;
+        } else if (Dest.AsRegClass() == IR::RegClass::GPR && Dest.Reg < ReadAliases.size()) {
+          uint32_t Alias = UINT32_MAX;
+          if (H->Size == IR::OpSize::i64Bit && H->Op == IR::IROps::OP_LOADREGISTER) {
+            const auto* Load = IR.GetOp<IR::IROp_LoadRegister>(Node);
+            if (Load->Class == IR::RegClass::GPR && Load->Reg < 16) Alias = Load->Reg;
+          } else if (H->Size == IR::OpSize::i64Bit && H->Op == IR::IROps::OP_COPY) {
+            const auto Src = IR.GetOp<IR::IROp_Copy>(Node)->Source;
+            if (Src.IsImmediate()) Alias = FixedForReg(IR::PhysicalRegister {Src});
+          }
+          ReadAliases[Dest.Reg] = Alias;
+        }
+      }
+    }
+    if (Count < 2 || !DistinctOffset || (WrittenFixed & (1u << LoopReadReg))) return false;
+    LoopReadBaseLocal = WasmFixedRegisterLocalBase + LoopReadReg;
+    return true;
+  }();
+#else
+  constexpr bool HasHoistedReadPage = false;
+#endif
   if (HasX86StackPage) {
     const uint32_t StackReg = HasX86RbpOnlyStackPage ? FEXCore::X86State::REG_RBP : FEXCore::X86State::REG_RSP;
     RestoreRegisters.GPRMask |= (1u << StackReg);
@@ -11481,6 +11632,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   } else if (HasArm64StackPage) {
     RestoreRegisters.ExtGPRMask |= (1u << 15);
   }
+#if defined(WAFEX_H3_LOOP_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
+  if (HasHoistedReadPage) {
+    RestoreRegisters.GPRMask |= 1u << LoopReadReg;
+    DeferredGPRDefBeforeUse &= ~(1u << LoopReadReg);
+  }
+#endif
   RestoreRegisters.GPRMask &= ~DeferredGPRDefBeforeUse;
   EmitRestoreGuestRegisters(Function, RestoreRegisters);
   if (HasHoistedPageCache) {
@@ -11493,7 +11650,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Require(Function.I64Load(SeqReadTagOffset), "Wasm64 prologue could not load MemorySeqReadTag");
     Function.LocalSet(WasmMemorySeqReadTagLocal);
   }
-  if (HasHoistedStackPage) {
+  if (HasHoistedStackPage || HasHoistedReadPage) {
     constexpr uint32_t Entries = offsetof(WasmMemoryPageCache, Entries);
     constexpr uint32_t Scale = 5;
     constexpr uint32_t Unit = 1u << Scale;
@@ -11505,7 +11662,16 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.LocalGet(WasmPageCacheLocal);
     Function.I64Eqz();
     Require(Function.BrIf(0), "Wasm64 prologue could not branch on null PageCache for stack page");
-    Function.LocalGet(StackBaseLocal);
+#if defined(WAFEX_H3_LOOP_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
+    if (HasHoistedReadPage) {
+      Function.LocalGet(LoopReadBaseLocal);
+      Function.I64Const(LoopReadLow);
+      Function.I64Add();
+    } else
+#endif
+    {
+      Function.LocalGet(StackBaseLocal);
+    }
     Function.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
     Function.I64And();
     Function.LocalTee(WasmScratchLocal0);
@@ -11531,11 +11697,23 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
     Require(Function.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, Perms)),
             "Wasm64 prologue could not load stack page cache Perms");
-    Function.I64Const(std::bit_cast<int64_t>(EpochMask | WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write));
+#if defined(WAFEX_H3_LOOP_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
+    if (HasHoistedReadPage) {
+      Function.I64Const(std::bit_cast<int64_t>(EpochMask | WasmGuestAddressSpace::Read));
+    } else
+#endif
+    {
+      Function.I64Const(std::bit_cast<int64_t>(EpochMask | WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write));
+    }
     Function.I64And();
     Function.LocalGet(WasmMemorySeqReadTagLocal);
-    Function.I64Const(static_cast<int64_t>(WasmGuestAddressSpace::Write));
-    Function.I64Or();
+#if defined(WAFEX_H3_LOOP_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
+    if (!HasHoistedReadPage)
+#endif
+    {
+      Function.I64Const(static_cast<int64_t>(WasmGuestAddressSpace::Write));
+      Function.I64Or();
+    }
     Function.I64Ne();
     Require(Function.BrIf(0), "Wasm64 prologue could not branch on stack page perms");
     Function.LocalGet(SystemImports.UseMem32Table32 ? WasmMemFastPtr32Local : WasmScratchLocal1);
@@ -11544,6 +11722,20 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.LocalGet(WasmScratchLocal0);
     Function.I64Ne();
     Require(Function.BrIf(0), "Wasm64 prologue could not branch on stack page GuestPage");
+#if defined(WAFEX_H3_LOOP_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
+    if (HasHoistedReadPage) {
+      // The low address selected the page. Check the last byte of the
+      // whole region, including 64-bit wrap, before publishing its delta.
+      Function.LocalGet(LoopReadBaseLocal);
+      Function.I64Const(LoopReadEnd - 1);
+      Function.I64Add();
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Sub();
+      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 1));
+      Function.I64GtU();
+      Require(Function.BrIf(0), "Wasm64 loop read span crosses page");
+    }
+#endif
     Function.LocalGet(WasmScratchLocal0);
     Function.LocalSet(WasmStackGuestPageLocal);
     Function.LocalGet(SystemImports.UseMem32Table32 ? WasmMemFastPtr32Local : WasmScratchLocal1);
@@ -13877,7 +14069,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     fextl::vector<std::optional<ZeroCallMruLoopPlan>>().swap(MruPlans);
   }
   MruPlans.assign(Blocks.size(), std::nullopt);
-  if (UseBlockLabels && HasMruPageCache && HasHoistedPageCache &&
+  if (!HasHoistedReadPage && UseBlockLabels && HasMruPageCache && HasHoistedPageCache &&
       !CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit &&
       !HasDeferredSyscallR11 && !SystemImports.DirectFlatGuestMemory &&
       FastMem.HoistTracker == nullptr && !HasDecodedSyscall &&
@@ -14354,6 +14546,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.HasHoistedPageCache = HasHoistedPageCache;
     Context.HasHoistedSysFlags = HasHoistedSysFlags;
     Context.HasHoistedStackPage = HasHoistedStackPage;
+#if defined(WAFEX_H3_LOOP_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
+    Context.HasHoistedReadPage = HasHoistedReadPage && BlockIndex == 0;
+    Context.HoistedReadBaseLocal = LoopReadBaseLocal;
+#endif
     Context.StackBaseLocal = StackBaseLocal;
     Context.HasMruPageCache = HasMruPageCache && BlockInLoop[BlockIndex];
     Context.HasDualWriteMru = HasDualWriteMru && Context.HasMruPageCache;
@@ -14604,7 +14800,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       if (CheckTF && Block.Header->EntryPoint) {
         EmitSingleStepEntryCheck(Context);
       }
-      if (Block.SelfLoopBranch && !CheckTF) {
+      if (Block.SelfLoopBranch && !CheckTF && !HasHoistedReadPage) {
         if (GuestAddressSize == IR::OpSize::i32Bit) {
           EmitScalarLoopPrefix(Context, Block.Node);
         } else if (GuestAddressSize == IR::OpSize::i64Bit && Context.FastMem && Context.HasHoistedPageCache) {
@@ -19986,7 +20182,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
         }
       }
-      if (!Context.MruMissBreakDepth.has_value() &&
+      if (!HasHoistedReadPage && !Context.MruMissBreakDepth.has_value() &&
           (BlockInLoop[BlockIndex] || Context.HasHoistedStackPage || Context.HasHoistedPageCache) &&
           CanStart64BitSpan(Idx, IROp)) {
         if (auto PlannedSpan = Plan64BitSpan(Context, CodeNode)) {
@@ -21328,6 +21524,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   auto Body = Function.FinishAndTake();
   auto BranchHints = Function.TakeBranchHints();
   Require(!Body.empty(), "Wasm64 IR compilation produced an empty function body");
+#if defined(WAFEX_H3_LOOP_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
+  // Count successfully emitted plans, not candidates or runtime page hits.
+  if (HasHoistedReadPage) ++LoopReadPlans;
+#endif
   return Wasm64IRCompileResult {
     .FunctionBody = std::move(Body),
     .GuestEntry = GuestEntry,

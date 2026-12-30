@@ -517,6 +517,7 @@ jobs:
           WAFEX_SNAPSHOT_CCACHE: '1'
           WAFEX_CIR_TRIAL_OUTPUT: ${{ runner.temp }}/cir-compiler.wasm
           WAFEX_H3_REGION_MEMBERS: "1"
+          WAFEX_H3_LOOP_READ: "1"
         run: |
           set -euo pipefail
           cmake --build /tmp/wafex-wasm64-build --parallel 3 --target FEXOfflineCompiler

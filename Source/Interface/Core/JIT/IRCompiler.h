@@ -656,6 +656,9 @@ namespace Wasm64 {
     bool HasHoistedPageCache = false;
     bool HasHoistedSysFlags = false;
     bool HasHoistedStackPage = false;
+    // Layout is shared by baseline and trial translation units.
+    bool HasHoistedReadPage = false;
+    uint32_t HoistedReadBaseLocal = UINT32_MAX;
     bool HasMruPageCache = false;
     bool HasDualWriteMru = false;
     // H2-w384: BB-local same-page span verification tracker (strictly separated
