@@ -1747,6 +1747,80 @@ static enum WafexStop dispatch(
                 --budget_tail_single_steps;
                 if (budget_tail_single_steps) force_bypass_next = 1;
             }
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+            // H3 W548: post-JIT direct CIR fast-loop (chain_mode >= 2 only,
+            // default OFF). Preserves JIT priority via jit_hints check and
+            // runs full live authorize_exec_block() on every JIT->CIR entry.
+            if (direct && hooks && !need_flush && !force_bypass_next &&
+                !budget_tail_single_steps &&
+                !(yield_budget_tail && multiblock_ok &&
+                  run->retired > retired_at_entry && run->budget < max_limit) &&
+                !(run->irq && *run->irq) &&
+                (run->flags & 0x100ULL) == 0ULL &&
+                inst->state[SnapshotFlags + 8u] == 0u &&
+                run->budget > 0u &&
+                snapshot_hooks &&
+                snapshot_hooks->hooks_size >= WAFEX_SNAPSHOT_DISPATCH_CIR_SIDECAR_SIZE &&
+                snapshot_hooks->cir_sidecar &&
+                snapshot_hooks->cir_sidecar->enabled &&
+                snapshot_hooks->cir_sidecar->chain_enabled >= 2u &&
+                inline_epoch_is_clean(inst, run, epoch)) {
+                enum WafexStop cir_stop = WafexSlice;
+                struct WafexCirJitHint cir_handoff = {0};
+                const enum WafexCirStepResult cir_rc = WafexCirSidecarTryExecFast(
+                    snapshot_hooks->cir_sidecar,
+                    inst->state, sizeof inst->state,
+                    run, 0, 0u,
+                    epoch, chaining_mode,
+                    &cir_stop, &cir_handoff);
+                if (cir_rc == WAFEX_CIR_STEP_HANDOFF_JIT) {
+                    const unsigned handoff_limit =
+                        (direct && !direct_multiblock) ? 1u :
+                        (run->budget < max_limit ? (unsigned)run->budget : max_limit);
+                    if (!force_bypass_next && !budget_tail_single_steps &&
+                        !(run->irq && *run->irq) && run->budget > 0u &&
+                        cir_handoff.fn && cir_handoff.epoch == epoch &&
+                        cir_handoff.pc == run->pc &&
+                        cir_handoff.mode == chaining_mode &&
+                        cir_handoff.table_slot != 0u &&
+                        cir_handoff.table_slot <= 0xffffffffULL &&
+                        cir_handoff.handle != 0u &&
+                        valid_block((WafexSnapshotBlock)cir_handoff.fn,
+                                    cir_handoff.count, handoff_limit) &&
+                        inline_epoch_is_clean(inst, run, epoch)) {
+                        ++snapshot_hooks->cir_sidecar->stats.jit_to_cir_fast_hits;
+                        pc = run->pc;
+                        handle = cir_handoff.handle;
+                        table_slot = cir_handoff.table_slot;
+                        block = (WafexSnapshotBlock)cir_handoff.fn;
+                        count = cir_handoff.count;
+                        writable = 0u;
+                        persistent_hit = 1u;
+                        block_persistent = 1u;
+                        if (hooks->stats) ++hooks->stats->cache_hits;
+                        epoch_before = epoch;
+                        goto cir_handoff_dispatch;
+                    }
+                    ++snapshot_hooks->cir_sidecar->stats.miss_handoff_fallback;
+                    snapshot_hooks->cir_sidecar->jit_hints[
+                        wafex_cir_jit_hint_idx(run->pc)].fn = 0;
+                    if (cir_stop != WafexSlice) { stop = cir_stop; break; }
+                    if (run->budget == 0u) { stop = WafexSlice; break; }
+                    continue;
+                }
+                if (cir_rc == WAFEX_CIR_STEP_EXECUTED) {
+                    ++snapshot_hooks->cir_sidecar->stats.jit_to_cir_fast_hits;
+                    if (cir_stop != WafexSlice) { stop = cir_stop; break; }
+                    if (run->budget == 0u) { stop = WafexSlice; break; }
+                    continue;
+                }
+                if (cir_rc == WAFEX_CIR_STEP_FATAL) {
+                    stop = cir_stop;
+                    break;
+                }
+                ++snapshot_hooks->cir_sidecar->stats.jit_to_cir_fast_fallback;
+            }
+#endif
             continue;
         }
         // WasmExitReason::DecodedSyscall leaves RIP on the instruction, while

@@ -241,6 +241,9 @@ struct WafexCirSidecarStats {
     uint64_t miss_jit_handoff_hits;
     uint64_t miss_cold;
     uint64_t miss_handoff_fallback;
+    /* H3 W548: post-JIT direct CIR fast-loop telemetry (appended). */
+    uint64_t jit_to_cir_fast_hits;
+    uint64_t jit_to_cir_fast_fallback;
 };
 
 /* Experimental per-guest-PC committed CIR3 measurement. Kept separate from
@@ -1950,10 +1953,28 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExecFast(
         return WAFEX_CIR_STEP_FALLBACK_JIT;
     }
     sc->last_live_asid = live_asid;
+    const uint32_t chain_mode = sc->chain_enabled;
+    const int no_fetch_fast = (!fetched_bytes && out_handoff != 0 && chain_mode >= 2u);
+    if (!fetched_bytes && !no_fetch_fast) {
+        return WAFEX_CIR_STEP_FALLBACK_JIT;
+    }
+    if (no_fetch_fast) {
+        if (snap_epoch == 0ULL) return WAFEX_CIR_STEP_FALLBACK_JIT;
+        /* Preserve JIT priority (Desktop #63): yield to normal JIT dispatch
+         * whenever jit_hints already tracks a live block at run->pc. */
+        const struct WafexCirJitHint *jh =
+            &sc->jit_hints[wafex_cir_jit_hint_idx(run->pc)];
+        if (jh->asid == live_asid && jh->epoch == snap_epoch &&
+            jh->pc == run->pc && jh->mode == chaining_mode &&
+            jh->fn && jh->handle && jh->table_slot && jh->count > 0u) {
+            return WAFEX_CIR_STEP_FALLBACK_JIT;
+        }
+    }
 
     uint32_t slot = wafex_cir_pc_hash_find(sc, live_asid, run->pc);
     int rebound = 0;
     if (slot == WAFEX_CIR_SIDECAR_SLOT_NONE) {
+        if (no_fetch_fast) return WAFEX_CIR_STEP_FALLBACK_JIT;
         slot = wafex_cir_try_cross_asid_pfn_rebind(
             sc, run->pc, live_asid, live_gen, live_epoch,
             fetched_bytes, fetched_len);
@@ -1962,17 +1983,45 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExecFast(
     }
     struct WafexCirSidecarRecord *rec = &sc->records[slot];
 
-    /* Fail-closed staleness, PFN identity & full-byte authorization check via kwfex. */
-    enum WafexCirPreExecAuthRejectReason reject_reason = rebound
-        ? WAFEX_CIR_PREEXEC_AUTH_REJECT_NONE
-        : wafex_cir_preexec_auth_reject_reason(rec, live_asid, live_gen,
-              live_epoch, fetched_bytes, fetched_len);
+    /* Fail-closed staleness, PFN identity & full-byte authorization check via kwfex.
+     * In no_fetch_fast mode (post-JIT direct CIR entry), fetched_bytes is NULL so
+     * rec->has_guest_bytes MUST be set and authorize_exec_block() below verifies
+     * rec->guest_bytes directly against live RX !W guest physical memory. */
+    enum WafexCirPreExecAuthRejectReason reject_reason;
+    if (rebound) {
+        reject_reason = WAFEX_CIR_PREEXEC_AUTH_REJECT_NONE;
+    } else if (no_fetch_fast) {
+        if (rec->asid != live_asid) {
+            reject_reason = WAFEX_CIR_PREEXEC_AUTH_REJECT_ASID;
+        } else if (rec->code_gen != live_gen) {
+            reject_reason = WAFEX_CIR_PREEXEC_AUTH_REJECT_CODE_GEN;
+        } else if (rec->link_epoch != live_epoch) {
+            reject_reason = WAFEX_CIR_PREEXEC_AUTH_REJECT_LINK_EPOCH;
+        } else if (rec->pfn0 == 0ULL) {
+            reject_reason = WAFEX_CIR_PREEXEC_AUTH_REJECT_INVALID_PFN;
+        } else if (!rec->has_guest_bytes || rec->guest_len == 0u ||
+                   rec->guest_len > WAFEX_CIR_SIDECAR_GUEST_MAX) {
+            reject_reason = WAFEX_CIR_PREEXEC_AUTH_REJECT_SNAPSHOT_MISSING;
+        } else {
+            reject_reason = WAFEX_CIR_PREEXEC_AUTH_REJECT_NONE;
+        }
+    } else {
+        reject_reason = wafex_cir_preexec_auth_reject_reason(
+            rec, live_asid, live_gen, live_epoch, fetched_bytes, fetched_len);
+    }
     if (!rebound &&
         (reject_reason == WAFEX_CIR_PREEXEC_AUTH_REJECT_CODE_GEN ||
          reject_reason == WAFEX_CIR_PREEXEC_AUTH_REJECT_LINK_EPOCH)) {
-        rebound = wafex_cir_try_strict_rebind(
-            sc, rec, run->pc, live_asid, live_gen, live_epoch,
-            fetched_bytes, fetched_len);
+        if (no_fetch_fast) {
+            if (chain_mode >= 3u && rec->has_guest_bytes) {
+                rebound = wafex_cir_try_strict_rebind_inchain(
+                    sc, rec, run->pc, live_asid, live_gen, live_epoch, 0);
+            }
+        } else {
+            rebound = wafex_cir_try_strict_rebind(
+                sc, rec, run->pc, live_asid, live_gen, live_epoch,
+                fetched_bytes, fetched_len);
+        }
         if (rebound) reject_reason = WAFEX_CIR_PREEXEC_AUTH_REJECT_NONE;
     }
     int auth_ok = reject_reason == WAFEX_CIR_PREEXEC_AUTH_REJECT_NONE;
@@ -2026,7 +2075,6 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExecFast(
 
     const uint64_t chain_page0 = run->pc & ~0xfffULL;
     const uint64_t chain_pfn0 = rec->pfn0;
-    const uint32_t chain_mode = sc->chain_enabled;
     const uint32_t chain_max = (chain_mode >= 3u) ? 512u : ((chain_mode >= 2u) ? 256u : 32u);
     uint64_t auth_pages_va[32];
     uint64_t auth_pages_pfn[32];
