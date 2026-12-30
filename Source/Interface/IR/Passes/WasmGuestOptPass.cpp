@@ -184,6 +184,11 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
     }
   };
 
+  thread_local std::vector<IR::Ref> Walk3Nodes;
+  if (Walk3Nodes.capacity() > 16384U) std::vector<IR::Ref>().swap(Walk3Nodes); else Walk3Nodes.clear();
+  thread_local std::vector<IR::Ref> Walk1Removed;
+  if (Walk1Removed.capacity() > 4096U) std::vector<IR::Ref>().swap(Walk1Removed); else Walk1Removed.clear();
+
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     Nodes.clear();
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
@@ -203,6 +208,7 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       }
       if (IsWalk3Op(Op)) {
         RegionMask |= RegHasWalk3;
+        Walk3Nodes.push_back(Node);
       }
       if ((Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit) && IsWalk1Op(Op)) {
         Nodes.push_back(Node);
@@ -504,6 +510,10 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
     }
   }
 
+  if (!ToRemove.empty()) {
+    Walk1Removed = ToRemove;
+    std::sort(Walk1Removed.begin(), Walk1Removed.end());
+  }
   for (IR::Ref Node : ToRemove) {
     IREmit->Remove(Node);
   }
@@ -607,14 +617,18 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
   // Cross-arch Wasm IR fusion:
   // 1) Add(Mul(a, b), c) / Add(c, Mul(a, b)) / Sub(c, Mul(a, b)) -> WasmMAdd
   // 2) Add(AddShift(Base, Index, LSL, Shift), Const(Disp)) -> WasmAddrScaleAdd
-  // Walk #1 and Walk #2 never emit any Walk #3 root op, so skipping when RegHasWalk3==0 is exact BIT_IDENTICAL.
+  // Walk #1 and Walk #2 never emit any Walk #3 root op, so reusing Walk3Nodes eliminates the full-IR scan with ZERO fallback.
   if (RegionMask & RegHasWalk3) {
   CurrentIR = IREmit->ViewIR();
-  for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
+  {
     Nodes.clear();
-    for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
-      if (IsWalk3Op(Header->Op)) {
-        Nodes.push_back(Node);
+    if (Walk1Removed.empty()) {
+      Nodes = Walk3Nodes;
+    } else {
+      for (IR::Ref N : Walk3Nodes) {
+        if (!std::binary_search(Walk1Removed.begin(), Walk1Removed.end(), N)) {
+          Nodes.push_back(N);
+        }
       }
     }
     for (IR::Ref Node : Nodes) {
@@ -1675,23 +1689,24 @@ uint32_t NormalizeWasmLocalContextForwardingWithHints(IR::IREmitter* IREmit) {
       return true;
     };
     for (auto [BNode, BHeader] : CurrentIR.GetBlocks()) {
-      (void)BHeader;
-      for (auto [N, H] : CurrentIR.GetCode(BNode)) {
-        if (H->Op == IR::OP_JUMP) {
-          if (IsQueuedForRemoval(N)) continue;
-          const auto* J = CurrentIR.GetOp<IR::IROp_Jump>(N);
-          if (J->TargetBlock.IsPointer() && !RecordEdge(CurrentIR.GetNode(J->TargetBlock), BNode)) {
-            return nullptr;
-          }
-        } else if (H->Op == IR::OP_CONDJUMP) {
-          if (IsQueuedForRemoval(N)) continue;
-          const auto* CJ = CurrentIR.GetOp<IR::IROp_CondJump>(N);
-          if (CJ->TrueBlock.IsPointer() && !RecordEdge(CurrentIR.GetNode(CJ->TrueBlock), BNode)) {
-            return nullptr;
-          }
-          if (CJ->FalseBlock.IsPointer() && !RecordEdge(CurrentIR.GetNode(CJ->FalseBlock), BNode)) {
-            return nullptr;
-          }
+      const auto* BlockOp = BHeader->C<IR::IROp_CodeBlock>();
+      auto CodeLast = CurrentIR.at(BlockOp->Last);
+      --CodeLast;
+      auto [N, H] = CodeLast();
+      if (H->Op == IR::OP_JUMP) {
+        if (IsQueuedForRemoval(N)) continue;
+        const auto* J = CurrentIR.GetOp<IR::IROp_Jump>(N);
+        if (J->TargetBlock.IsPointer() && !RecordEdge(CurrentIR.GetNode(J->TargetBlock), BNode)) {
+          return nullptr;
+        }
+      } else if (H->Op == IR::OP_CONDJUMP) {
+        if (IsQueuedForRemoval(N)) continue;
+        const auto* CJ = CurrentIR.GetOp<IR::IROp_CondJump>(N);
+        if (CJ->TrueBlock.IsPointer() && !RecordEdge(CurrentIR.GetNode(CJ->TrueBlock), BNode)) {
+          return nullptr;
+        }
+        if (CJ->FalseBlock.IsPointer() && !RecordEdge(CurrentIR.GetNode(CJ->FalseBlock), BNode)) {
+          return nullptr;
         }
       }
     }
