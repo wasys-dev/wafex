@@ -14986,7 +14986,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
         }
       }
-      FusedNZCVSelects.assign(BlockOps.size(), std::nullopt);
+      FusedNZCVSelects.clear();
       if (BlockHasNZCVSelect[BlockIndex]) {
         auto IsFusableSubSelectCond = [](IR::CondClass C) noexcept {
           switch (C) {
@@ -15103,6 +15103,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                                           : IsFusableTestSelectCond(Cond))
                                      : IsFusableSubSelectCond(Cond);
               if (Fusable) {
+                if (FusedNZCVSelects.size() <= OpIdx) {
+                  FusedNZCVSelects.resize(BlockOps.size(), std::nullopt);
+                }
                 FusedNZCVSelects[OpIdx] = *ActiveCmp;
               }
               if ((Cmp1Reg && OverwritesReg(Node, Header, *Cmp1Reg)) ||
@@ -16110,7 +16113,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         case IR::IROps::OP_SELECT:
         case IR::IROps::OP_NZCVSELECT:
         case IR::IROps::OP_NZCVSELECTINCREMENT:
-          if (!FusedNZCVSelects[Rev].has_value()) {
+          if (!(Rev < FusedNZCVSelects.size() && FusedNZCVSelects[Rev].has_value())) {
             Live = static_cast<uint8_t>(Live | FlagBit_NZCV);
           }
           break;
@@ -16240,7 +16243,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         DeferredReadGprMask |= MruColdLiveIn;
       }
 
-      LiveAfterGpr.assign(BlockOps.size(), ~0u);
+      LiveAfterGpr.resize(BlockOps.size());
       uint32_t Live = (BlockIndex < TempGPRLiveOut.size() ? TempGPRLiveOut[BlockIndex] : ~0u) | DeferredReadGprMask;
       for (size_t Rev = BlockOps.size(); Rev-- > 0;) {
         LiveAfterGpr[Rev] = Live;
@@ -16258,7 +16261,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
 
       if (CacheExtGPR) {
-        ElideExtLoad.assign(BlockOps.size(), -1);
+        ElideExtLoad.clear();
         auto IsSafeReadWriteAliasOp = [](IR::IROps Op) noexcept {
           switch (Op) {
           case IR::IROps::OP_ADD:
@@ -16396,6 +16399,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             }
           }
           if (Safe) {
+            if (ElideExtLoad.size() <= i) {
+              ElideExtLoad.resize(BlockOps.size(), -1);
+            }
             ElideExtLoad[i] = static_cast<int8_t>(*ExtIdx);
           }
         }
@@ -17390,7 +17396,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 
       struct ColdEdgeReplayGuard {
         std::function<void()>& Slot;
-        ~ColdEdgeReplayGuard() { Slot = nullptr; }
+        bool Active = false;
+        ~ColdEdgeReplayGuard() {
+          if (__builtin_expect(Active, 0)) {
+            Slot = nullptr;
+          }
+        }
       } EdgeReplayGuard {Context.EmitColdEdgeFlagReplay};
 #if defined(WAFEX_SNAPSHOT_COMPILER)
       auto EmitSubAssignFlagsReplayBody = [&]() {
@@ -17409,6 +17420,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         // Only #GP alignment checks (direct EmitGuestFaultExit) replay inline.
         if (!SharedSubAssignReplay.Active || IROp->Op == IR::IROps::OP_WASMCHECKALIGNMENT ||
             IROp->Op == IR::IROps::OP_VLOADNONTEMPORAL || IROp->Op == IR::IROps::OP_WASMVLOADNONTEMPORAL) {
+          EdgeReplayGuard.Active = true;
           Context.EmitColdEdgeFlagReplay = [&]() {
             Function.LocalGet(WasmDeferredRetKindLocal);
             Function.I64Eqz();
@@ -17421,6 +17433,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       } else if (EdgeReplayMask != 0 && EdgeReplayBlockIndex < BlockColdEdgeFlagReplays.size() &&
                  BlockColdEdgeFlagReplays[EdgeReplayBlockIndex].has_value()) {
         const auto& Plan = *BlockColdEdgeFlagReplays[EdgeReplayBlockIndex];
+        EdgeReplayGuard.Active = true;
         Context.EmitColdEdgeFlagReplay = [&]() {
           if (Plan.UseSubAssignInverse) {
             EmitSubAssignFlagsReplay(

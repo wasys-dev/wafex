@@ -215,6 +215,33 @@ public:
     Size_ = static_cast<size_t>(WriteULEB128(Buf_ + Size_, V) - Buf_);
   }
 
+  void EmitOpcodeAndULEB128U32(uint8_t Op, uint32_t V) {
+    if (__builtin_expect(V < 0x80u, 1)) {
+      if (__builtin_expect(Cap_ - Size_ < 2, 0)) {
+        Grow(2);
+      }
+      uint8_t* P = Buf_ + Size_;
+      P[0] = Op;
+      P[1] = static_cast<uint8_t>(V);
+      Size_ += 2;
+      return;
+    }
+    if (__builtin_expect(Cap_ - Size_ < 6, 0)) {
+      Grow(6);
+    }
+    uint8_t* P = Buf_ + Size_;
+    *P++ = Op;
+    do {
+      uint8_t Byte = static_cast<uint8_t>(V & 0x7Fu);
+      V >>= 7;
+      if (V != 0u) {
+        Byte |= 0x80u;
+      }
+      *P++ = Byte;
+    } while (V != 0u);
+    Size_ = static_cast<size_t>(P - Buf_);
+  }
+
   void EmitOpcodeAndULEB128(uint8_t Op, uint64_t V) {
     if (__builtin_expect(V < 0x80, 1)) {
       if (__builtin_expect(Cap_ - Size_ < 2, 0)) {
@@ -318,6 +345,35 @@ public:
       Grow(10);
     }
     Size_ = static_cast<size_t>(WriteSLEB128(Buf_ + Size_, V) - Buf_);
+  }
+
+  void EmitOpcodeAndSLEB128I32(uint8_t Op, int32_t V) {
+    if (__builtin_expect(V >= -64 && V <= 63, 1)) {
+      if (__builtin_expect(Cap_ - Size_ < 2, 0)) {
+        Grow(2);
+      }
+      uint8_t* P = Buf_ + Size_;
+      P[0] = Op;
+      P[1] = static_cast<uint8_t>(V & 0x7F);
+      Size_ += 2;
+      return;
+    }
+    if (__builtin_expect(Cap_ - Size_ < 6, 0)) {
+      Grow(6);
+    }
+    uint8_t* P = Buf_ + Size_;
+    *P++ = Op;
+    for (;;) {
+      uint8_t Byte = static_cast<uint8_t>(V & 0x7F);
+      V >>= 7;
+      const bool SignBitSet = (Byte & 0x40) != 0;
+      if ((V == 0 && !SignBitSet) || (V == -1 && SignBitSet)) {
+        *P++ = Byte;
+        Size_ = static_cast<size_t>(P - Buf_);
+        return;
+      }
+      *P++ = static_cast<uint8_t>(Byte | 0x80);
+    }
   }
 
   void EmitOpcodeAndSLEB128(uint8_t Op, int64_t V) {
