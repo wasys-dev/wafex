@@ -70,9 +70,31 @@ export const FASTMEM_HELPER_EXPORTS = [
   'WafexFastMemProbeWriteSpan',
 ];
 
-function emitPageCacheAddress(body, mem32, cacheLocal, seqLocal, entry32Local, { width, isLoad, probeSpan, requireRW }) {
+function emitBrIfUnlikely(body, hints) {
+  if (hints) hints.push(body.length);
+  body.push(0x0d, 0x00); // br_if $miss
+}
+
+function buildBranchHintSection(funcHintLists) {
+  const entries = [];
+  let funcCount = 0;
+  for (let i = 0; i < funcHintLists.length; i++) {
+    const offs = funcHintLists[i];
+    if (!offs.length) continue;
+    funcCount += 1;
+    entries.push(...uleb(4 + i), ...uleb(offs.length));
+    for (const off of offs) {
+      entries.push(...uleb(off), 0x01, 0x00); // size=1, hint=0x00 (unlikely)
+    }
+  }
+  const payload = [...encodeName('metadata.code.branch_hint'), ...uleb(funcCount), ...entries];
+  return section(0, payload);
+}
+
+function emitPageCacheAddress(body, mem32, cacheLocal, seqLocal, entry32Local, { width, isLoad, probeSpan, requireRW }, hints) {
   // if (cachePtr == 0) br $miss
-  body.push(0x20, cacheLocal, 0x50, 0x0d, 0x00);
+  body.push(0x20, cacheLocal, 0x50);
+  emitBrIfUnlikely(body, hints);
   // entry = cachePtr + (((addr >> 7) ^ (addr >> 21)) & 524256)
   body.push(
     0x20, cacheLocal,
@@ -100,7 +122,8 @@ function emitPageCacheAddress(body, mem32, cacheLocal, seqLocal, entry32Local, {
   } else if (!isLoad) {
     body.push(0x42, ...sleb(3), 0x85); // ^ (Read ^ Write)
   }
-  body.push(0x52, 0x0d, 0x00); // i64.ne; br_if $miss
+  body.push(0x52); // i64.ne
+  emitBrIfUnlikely(body, hints);
   // Check (addr - GuestPage) <= (probeSpan ? lastOffset : 4096 - width)
   body.push(0x20, 0x00, 0x20, entryLocal);
   body.push(0x29, ...memArg(3, ENTRY_GUEST_PAGE));
@@ -110,21 +133,28 @@ function emitPageCacheAddress(body, mem32, cacheLocal, seqLocal, entry32Local, {
   } else {
     body.push(0x42, ...sleb(PAGE_SIZE - width));
   }
-  body.push(0x56, 0x0d, 0x00); // i64.gt_u; br_if $miss
-  // Leave hostPtr = addr + HostDelta on stack
-  body.push(0x20, 0x00, 0x20, entryLocal);
-  body.push(0x29, ...memArg(3, ENTRY_HOST_DELTA));
-  body.push(0x7c); // i64.add
+  body.push(0x56); // i64.gt_u
+  emitBrIfUnlikely(body, hints);
+  if (mem32 && !probeSpan) {
+    // Leave i32 hostPtr = (u32)HostDelta + (u32)addr directly on stack (matches IRCompiler.cpp).
+    body.push(0x20, entry32Local, 0x28, ...memArg(2, ENTRY_HOST_DELTA));
+    body.push(0x20, 0x00, 0xa7, 0x6a); // i32.wrap_i64(addr); i32.add
+  } else {
+    // Leave i64 hostPtr = addr + HostDelta on stack
+    body.push(0x20, 0x00, 0x20, entryLocal);
+    body.push(0x29, ...memArg(3, ENTRY_HOST_DELTA));
+    body.push(0x7c); // i64.add
+  }
 }
 
 function buildLoadBody(mem32, width, fallbackIdx) {
   const isVec = width === 16;
   const wrap = () => { if (mem32) body.push(0xa7); };
+  const hints = [];
   // Params: (addr=0, frame=1, cache=2, seq=3, accessPC=4, completed=5)
   const body = mem32 ? [0x01, 0x01, VT_I32] : [0x00]; // mem32: 1 i32 local (6=entry32)
   body.push(0x02, 0x40); // block
-  emitPageCacheAddress(body, mem32, 2, 3, 6, { width, isLoad: true, probeSpan: false, requireRW: false });
-  wrap();
+  emitPageCacheAddress(body, mem32, 2, 3, 6, { width, isLoad: true, probeSpan: false, requireRW: false }, hints);
   if (width === 1) body.push(0x31, ...memArg(0, 0));       // i64.load8_u
   else if (width === 2) body.push(0x33, ...memArg(0, 0));  // i64.load16_u
   else if (width === 4) body.push(0x35, ...memArg(0, 0));  // i64.load32_u
@@ -142,17 +172,17 @@ function buildLoadBody(mem32, width, fallbackIdx) {
   body.push(0x20, 0x01);
   wrap();
   body.push(0x2d, ...memArg(0, FAULT_FLAG_OFFSET), 0x0f, 0x0b); // i32.load8_u; return; end
-  return [...uleb(body.length), ...body];
+  return { body: [...uleb(body.length), ...body], hints };
 }
 
 function buildStoreBody(mem32, width, fallbackIdx) {
   const isVec = width === 16;
   const wrap = () => { if (mem32) body.push(0xa7); };
+  const hints = [];
   // Params: (addr=0, val=1, frame=2, cache=3, seq=4, accessPC=5, completed=6)
   const body = mem32 ? [0x01, 0x01, VT_I32] : [0x00]; // mem32: 1 i32 local (7=entry32)
   body.push(0x02, 0x40); // block
-  emitPageCacheAddress(body, mem32, 3, 4, 7, { width, isLoad: false, probeSpan: false, requireRW: false });
-  wrap();
+  emitPageCacheAddress(body, mem32, 3, 4, 7, { width, isLoad: false, probeSpan: false, requireRW: false }, hints);
   body.push(0x20, 0x01); // val
   if (width === 1) body.push(0x3c, ...memArg(0, 0));       // i64.store8
   else if (width === 2) body.push(0x3d, ...memArg(0, 0));  // i64.store16
@@ -171,16 +201,17 @@ function buildStoreBody(mem32, width, fallbackIdx) {
   body.push(0x20, 0x02);
   wrap();
   body.push(0x2d, ...memArg(0, FAULT_FLAG_OFFSET), 0x0f, 0x0b); // i32.load8_u; return; end
-  return [...uleb(body.length), ...body];
+  return { body: [...uleb(body.length), ...body], hints };
 }
 
 function buildProbeBody(mem32, requireRW) {
+  const hints = [];
   const body = mem32 ? [0x01, 0x01, VT_I32] : [0x00]; // mem32: 1 i32 local (4=entry32)
   body.push(0x02, 0x40);
-  emitPageCacheAddress(body, mem32, 2, 3, 4, { width: 0, isLoad: !requireRW, probeSpan: true, requireRW });
+  emitPageCacheAddress(body, mem32, 2, 3, 4, { width: 0, isLoad: !requireRW, probeSpan: true, requireRW }, hints);
   body.push(0x0f, 0x0b); // return; end
   body.push(0x42, 0x00, 0x0f, 0x0b); // i64.const 0; return; end
-  return [...uleb(body.length), ...body];
+  return { body: [...uleb(body.length), ...body], hints };
 }
 
 /**
@@ -230,7 +261,7 @@ export function buildFastMemHelpersWasm({ mem32Table32 = false, sharedMemory = t
   ]);
   const exportSec = section(7, [...uleb(exportItems.length), ...exportItems.flat()]);
 
-  const codeBodies = [
+  const built = [
     buildLoadBody(mem32Table32, 1, 0),
     buildLoadBody(mem32Table32, 2, 0),
     buildLoadBody(mem32Table32, 4, 0),
@@ -244,6 +275,8 @@ export function buildFastMemHelpersWasm({ mem32Table32 = false, sharedMemory = t
     buildProbeBody(mem32Table32, false),
     buildProbeBody(mem32Table32, true),
   ];
+  const branchHintSec = buildBranchHintSection(built.map((e) => e.hints));
+  const codeBodies = built.map((e) => e.body);
   const codeSec = section(10, [...uleb(codeBodies.length), ...codeBodies.flat()]);
 
   return new Uint8Array([
@@ -252,6 +285,7 @@ export function buildFastMemHelpersWasm({ mem32Table32 = false, sharedMemory = t
     ...importSec,
     ...funcSec,
     ...exportSec,
+    ...branchHintSec,
     ...codeSec,
   ]);
 }
