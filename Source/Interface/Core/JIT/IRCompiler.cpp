@@ -17236,24 +17236,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           // Stage 2 returns immediately after a committed guarded writer.
           // Use the lowering's live carry-polarity state at this boundary,
           // rather than reconstructing it from PostRA op names.
-          if (Context.CurrentBlockSeenMarker) {
-            const unsigned Completed = snapshot_prefix(Context.CurrentGuestRIP);
-            if (snapshot_normalize_carry(Completed)) {
-              record_snapshot_op("Stage2CarryCurrent=1", sizeof("Stage2CarryCurrent=1") - 1u);
-            } else {
-              record_snapshot_op("Stage2CarryCurrent=0", sizeof("Stage2CarryCurrent=0") - 1u);
-            }
-            if (snapshot_normalize_carry(Completed + 1u)) {
-              record_snapshot_op("Stage2CarryNext=1", sizeof("Stage2CarryNext=1") - 1u);
-            } else {
-              record_snapshot_op("Stage2CarryNext=0", sizeof("Stage2CarryNext=0") - 1u);
-            }
-            if (Context.PendingCarryInvert) {
-              record_snapshot_op("Stage2CarryLive=1", sizeof("Stage2CarryLive=1") - 1u);
-            } else {
-              record_snapshot_op("Stage2CarryLive=0", sizeof("Stage2CarryLive=0") - 1u);
-            }
-          }
           set_snapshot_marker_carry(Marker->GuestEntryOffset, Context.PendingCarryInvert);
         }
         if (SystemImports.ExternalMMMTrackStage2 && Context.CurrentBlockSeenMarker) {

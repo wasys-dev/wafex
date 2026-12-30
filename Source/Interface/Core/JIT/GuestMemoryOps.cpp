@@ -390,7 +390,10 @@ void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitPro
       Require(F.I32Store8(SnapshotFaultFlag), "clear CALL SMC flag");
       F.End();
     } else if (NextRIP != 0) {
-      if (MaterializeGuestState && !isolated_rmw() && Context.SharedSmcColdExitDepth != 0 &&
+      const bool Stage2NeedsCommittedFlags =
+        Context.SystemImports != nullptr && Context.SystemImports->ExternalMMMTrackStage2;
+      if (MaterializeGuestState && !Stage2NeedsCommittedFlags && !isolated_rmw() &&
+          Context.SharedSmcColdExitDepth != 0 &&
           g_active_rmw_saved_flags_base == 0u && g_active_rep_entry_flags_base == 0u) {
         // H1 W244/W259: jump to the single shared SMC check block.
         // When SnapshotAccessPC already holds CurrentGuestRIP and InsnLen is
@@ -423,6 +426,8 @@ void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitPro
         Require(F.Br(Depth - Context.SharedSmcColdExitDepth), "Wasm64 could not branch to shared SMC cold exit");
         return;
       }
+      // Stage 2 must pass through the local SMC branch below. The fast shared
+      // path returns early and would skip committed-write NZCV/PF/AF materialization.
       // Select only SnapshotCompleted and WasmActiveGuestRIPLocal; fall through
       // to the SINGLE EmitMaterializeGuestRegisters / SharedColdExit path below
       // so zero duplicate register spills are emitted in ANY block.
