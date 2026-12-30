@@ -118,6 +118,14 @@ void snapshot_end_leaf_batch() {
 }
 extern "C" __attribute__((import_module("pilot"), import_name("marker")))
 void report_marker(uint32_t, uint32_t);
+extern "C" __attribute__((import_module("pilot"), import_name("stage2_carry_trace")))
+void pilot_stage2_carry_trace(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+void report_stage2_carry_trace(uint32_t currentRip, uint32_t completedPrefix,
+                               uint32_t markerNormalize, uint32_t pendingCarryInvert,
+                               uint32_t nextRip, uint32_t isCall) {
+  pilot_stage2_carry_trace(currentRip, completedPrefix, markerNormalize,
+                           pendingCarryInvert, nextRip, isCall);
+}
 void set_snapshot_marker_base(uint64_t entry_pc) {
   marker_base = entry_pc;
 }

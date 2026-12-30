@@ -86,11 +86,12 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
   assert(typeof checkBlockValid === 'boolean');
   assert(!generalExternal || memoryProvider==='external', 'general externalProfile requires external memoryProvider');
   assert(!hasMemory || dispatch);
-  let markers, markerOperationPositions, accessPositions, rmw, previousAccess;
+  let markers, markerOperationPositions, accessPositions, stage2CarryTrace, rmw, previousAccess;
   let pc, input, count, pages, wantTailChain=false, wantMem32=mem32Table32, wantHoistFastMem=hoistFastMem,
     wantElideBudget=elideStraightlineBudgetCheck, wantMultiblock=multiblock, wantInlineTlb=inlineTlb, wantCompat32=compat32, wantBranchPage=branchPage, busy=false, closed=false, requests=0;
   markers = [];
   markerOperationPositions = [];
+  stage2CarryTrace = [];
   const operations = new Set();
   const operationSequence = [];
   assert(typeof compilerMem32 === 'boolean');
@@ -168,6 +169,9 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
         markers.push(offset);
         if (collectOperationSequence) markerOperationPositions.push(operationSequence.length);
       },
+      stage2_carry_trace(currentRip,completedPrefix,markerNormalize,pendingCarryInvert,nextRip,isCall) {
+        stage2CarryTrace.push({currentRip,completedPrefix,markerNormalize,pendingCarryInvert,nextRip,isCall});
+      },
       operation(ptr,len) {
         if (!trackOperations) return;
         const name = Buffer.from(bytes(ptr,len)).toString();
@@ -208,7 +212,8 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       },
       result(ptr,len,decoded,blocks,ops,reads) {
         assert(received && !result);
-        result = {block:Buffer.from(bytes(ptr,len)),telemetry:{decoded,blocks,ops,reads,postRA:true}};
+        result = {block:Buffer.from(bytes(ptr,len)),
+          telemetry:{decoded,blocks,ops,reads,postRA:true,stage2CarryTrace:stage2CarryTrace.slice()}};
       }
     }};
   for (const {module:ns,name,kind} of WebAssembly.Module.imports(module)) {
@@ -260,6 +265,7 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       operations.clear();
       markers=[];
       markerOperationPositions=[];
+      stage2CarryTrace=[];
       operationSequence.length=0;
       accessPositions=[];
       previousAccess=undefined;

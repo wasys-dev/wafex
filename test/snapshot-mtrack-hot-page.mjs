@@ -619,6 +619,9 @@ function runXaddWidthCase(compilerModule, width, mode, forceCarry = false) {
   const runBlock = (bytes, address, frame, limit = 1) => {
     const compiled = compileModeResult(compilerModule, bytes, mode, limit, address);
     const moduleBytes = compiled.block;
+    if (stage2 && width === 8 && bytes === instructionBytes) {
+      console.log(`WAFEX_STAGE2_XADD8_CARRY_TRACE=${JSON.stringify(compiled.telemetry.stage2CarryTrace)}`);
+    }
     if (stage2) {
       assert.equal(compiled.telemetry.decoded, limit,
         `XADD${width} ${mode}: Stage 2 must retain the full requested prefix`);
@@ -1163,6 +1166,9 @@ function runStage2MultiWriterFastPath(compilerModule) {
     const code = testCase.operation + '488907ba01000000';
     const instructionCount = testCase.instructions + 2;
     const compiled = compileModeResult(compilerModule, code, 'stage2', instructionCount, casePC);
+    if (traceStage2SbbCf0) {
+      console.log(`WAFEX_STAGE2_SBB_CF0_CARRY_TRACE=${JSON.stringify(compiled.telemetry.stage2CarryTrace)}`);
+    }
     assert.equal(compiled.telemetry.decoded, instructionCount,
       `Stage 2 ${testCase.name}: compilation must retain the flag producer, guarded writer, and marker`);
     const module = new WebAssembly.Module(compiled.block);

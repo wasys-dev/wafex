@@ -372,6 +372,12 @@ void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitPro
     // snapshot_normalize_carry(Completed) above already ran on this cold edge.
     const bool IsCall = snapshot_is_call_at(Context.CurrentGuestRIP);
     const uint64_t NextRIP = IsCall ? 0 : snapshot_next_rip(Context.CurrentGuestRIP);
+    if (Context.SystemImports != nullptr && Context.SystemImports->ExternalMMMTrackStage2) {
+      report_stage2_carry_trace(static_cast<uint32_t>(Context.CurrentGuestRIP), Completed,
+                                snapshot_normalize_carry(Completed),
+                                Context.PendingCarryInvert,
+                                static_cast<uint32_t>(NextRIP), IsCall);
+    }
     if (IsCall) {
       // CALL's stack push already committed: clear synthetic SMC flag and let
       // CALL finish branching to CalleeRIP (cache epoch forces clean re-fetch).
