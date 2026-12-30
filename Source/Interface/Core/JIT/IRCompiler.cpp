@@ -10923,7 +10923,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 #else
       constexpr bool AllowStore = true;
 #endif
-      if (AllowStore && (Op == IR::IROps::OP_STOREMEM || Op == IR::IROps::OP_WASMSTOREMEM)) {
+      if (AllowStore && Op == IR::IROps::OP_STOREMEM) {
         return true;
       }
       return Op == IR::IROps::OP_LOADMEM || Op == IR::IROps::OP_LOADMEMTSO ||
