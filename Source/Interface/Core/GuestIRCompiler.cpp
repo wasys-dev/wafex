@@ -1197,6 +1197,8 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       Imports.HoistFastMemImportBase = static_cast<uint32_t>(Runtime.FunctionImports.size()) + 1u;
       if (EnableTailChaining && !Compat32) {
         Imports.HoistTailProbeImport = *Imports.HoistFastMemImportBase + 12u;
+        Imports.HoistMicRefillEpochImport = *Imports.HoistFastMemImportBase + 13u;
+        Imports.HoistSmcExitImport = *Imports.HoistFastMemImportBase + 14u;
       }
     }
     const auto& T = CachedRuntime.TemplateImports;
@@ -1491,6 +1493,24 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
         const uint32_t TypeIdx = Builder.GetOrAddType({{VT::I64, VT::I64}, {Imports.UseMem32Table32 ? VT::I32 : VT::I64}});
         if (!Builder.TryImportFunction("env", "WafexTailProbe", TypeIdx)) {
           Result.Error = "Failed to import hoisted WafexTailProbe";
+          return Result;
+        }
+        continue;
+      }
+      if (EnableTailChaining && Imports.HoistMicRefillEpochImport && i == *Imports.HoistMicRefillEpochImport) {
+        using VT = CodeEmitter::ValType;
+        const uint32_t TypeIdx = Builder.GetOrAddType({{VT::I64}, {VT::I64}});
+        if (!Builder.TryImportFunction("env", "WafexLoadMicRefillEpoch", TypeIdx)) {
+          Result.Error = "Failed to import hoisted WafexLoadMicRefillEpoch";
+          return Result;
+        }
+        continue;
+      }
+      if (EnableTailChaining && Imports.HoistSmcExitImport && i == *Imports.HoistSmcExitImport) {
+        using VT = CodeEmitter::ValType;
+        const uint32_t TypeIdx = Builder.GetOrAddType({{VT::I64, VT::I64}, {VT::I64}});
+        if (!Builder.TryImportFunction("env", "WafexResolveSmcExit", TypeIdx)) {
+          Result.Error = "Failed to import hoisted WafexResolveSmcExit";
           return Result;
         }
         continue;
@@ -1883,6 +1903,8 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
   const uint32_t ResolveSentinel = static_cast<uint32_t>(Runtime.FunctionImports.size());
   const uint32_t HoistSentinel = ResolveSentinel + 1u;
   const uint32_t HoistTailProbeSentinel = HoistSentinel + 12u;
+  const uint32_t HoistMicEpochSentinel = HoistSentinel + 13u;
+  const uint32_t HoistSmcExitSentinel = HoistSentinel + 14u;
 
   FEXCore::CPU::WasmSystemImports Pass1Imports = TemplateImports;
   Pass1Imports.DirectFlatGuestMemory = false;
@@ -1900,6 +1922,8 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
     Pass1Imports.HoistFastMemImportBase = HoistSentinel;
     if (EnableTailChaining && !Compat32) {
       Pass1Imports.HoistTailProbeImport = HoistTailProbeSentinel;
+      Pass1Imports.HoistMicRefillEpochImport = HoistMicEpochSentinel;
+      Pass1Imports.HoistSmcExitImport = HoistSmcExitSentinel;
     }
   }
   if (EnableTailChaining) {
@@ -1917,6 +1941,8 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
   bool NeedResolveTail = false;
   bool NeedHoistFastMem = false;
   bool NeedHoistTailProbe = false;
+  bool NeedHoistMicEpoch = false;
+  bool NeedHoistSmcExit = false;
 
   auto RecordImport = [&](uint32_t Id) {
     if (EnableTailChaining && Id == ResolveSentinel) {
@@ -1925,6 +1951,14 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
     }
     if (EnableTailChaining && HoistFastMemHelpers && !Compat32 && Id == HoistTailProbeSentinel) {
       NeedHoistTailProbe = true;
+      return;
+    }
+    if (EnableTailChaining && HoistFastMemHelpers && !Compat32 && Id == HoistMicEpochSentinel) {
+      NeedHoistMicEpoch = true;
+      return;
+    }
+    if (EnableTailChaining && HoistFastMemHelpers && !Compat32 && Id == HoistSmcExitSentinel) {
+      NeedHoistSmcExit = true;
       return;
     }
     if (HoistFastMemHelpers && Id >= HoistSentinel && Id < HoistSentinel + 12u) {
@@ -2079,6 +2113,26 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
     Pass2Imports.TailBlockType = BlockTypeIdx;
     Pass2Imports.HoistTailProbeImport = NextImport++;
     Pass2Imports.EnablePrivateGlobalMIC = true;
+  }
+  if (EnableTailChaining && HoistFastMemHelpers && !Compat32 && NeedHoistMicEpoch) {
+    using VT = CodeEmitter::ValType;
+    const uint32_t TypeIdx = Builder.GetOrAddType({{VT::I64}, {VT::I64}});
+    const auto Added = Builder.TryImportFunction("env", "WafexLoadMicRefillEpoch", TypeIdx);
+    if (!Added || *Added != NextImport) {
+      Result.Error = "Failed to import batch hoisted WafexLoadMicRefillEpoch";
+      return Result;
+    }
+    Pass2Imports.HoistMicRefillEpochImport = NextImport++;
+  }
+  if (EnableTailChaining && HoistFastMemHelpers && !Compat32 && NeedHoistSmcExit) {
+    using VT = CodeEmitter::ValType;
+    const uint32_t TypeIdx = Builder.GetOrAddType({{VT::I64, VT::I64}, {VT::I64}});
+    const auto Added = Builder.TryImportFunction("env", "WafexResolveSmcExit", TypeIdx);
+    if (!Added || *Added != NextImport) {
+      Result.Error = "Failed to import batch hoisted WafexResolveSmcExit";
+      return Result;
+    }
+    Pass2Imports.HoistSmcExitImport = NextImport++;
   }
 
   const uint32_t NumImports = NextImport;

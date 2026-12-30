@@ -246,6 +246,10 @@ struct WasmSystemImports {
   // Z2-W616: Disjoint sentinel import ID for hoisted WafexTailProbe helper
   // ((frame: i64, newRip: i64) -> slot: i32 on mem32 / i64 on mem64).
   std::optional<uint32_t> HoistTailProbeImport;
+  // Z2-W617: Disjoint sentinel import IDs for hoisted cold MIC epoch guard
+  // ((frame: i64) -> ep: i64) and cold SMC redispatch ((frame: i64, payload: i64) -> rip: i64).
+  std::optional<uint32_t> HoistMicRefillEpochImport;
+  std::optional<uint32_t> HoistSmcExitImport;
   // Static AOT mode: skip SMC TailCache epoch checks on cross-region direct calls/returns.
   bool OmitDirectModuleEpochCheck = false;
   // When set, CompileWasm64IR keeps global function indices unremapped and

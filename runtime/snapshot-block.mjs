@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { createFastMemHelpers, createTailProbeHelper, FASTMEM_HELPER_EXPORTS, TAIL_PROBE_EXPORT } from './fastmem-helpers-wasm.mjs';
+import { createFastMemHelpers, createTailProbeHelper, FASTMEM_HELPER_EXPORTS, TAIL_HELPER_EXPORTS } from './fastmem-helpers-wasm.mjs';
 // GuestIRCompiler emits a single run(i64)->i64, using a shared
 // memory64 import. This experiment targets unkernel's single-CPU memory64.
 // Match the complete ABI prefix and leave every byte of the code section alone.
@@ -50,6 +50,7 @@ const GENERAL_EXTERNAL_IMPORTS = new Set([
 ]);
 
 const FASTMEM_HELPER_SET = new Set(FASTMEM_HELPER_EXPORTS);
+const TAIL_HELPER_SET = new Set(TAIL_HELPER_EXPORTS);
 const fastMemHelperCache = new WeakMap();
 const tailProbeHelperCache = new WeakMap();
 
@@ -120,7 +121,7 @@ function memoryImports(compiled, {general = false, tailChaining = false, hoistFa
         if (allowTail && kind === 'table' && name === '__indirect_function_table') return false;
         if (allowTail && kind === 'function' && name === 'WafexResolveTailTarget') return false;
         if (hoistFastMem && kind === 'function' && FASTMEM_HELPER_SET.has(name)) return false;
-        if (allowTail && hoistFastMem && kind === 'function' && name === TAIL_PROBE_EXPORT) return false;
+        if (allowTail && hoistFastMem && kind === 'function' && TAIL_HELPER_SET.has(name)) return false;
         return kind !== 'function' || !allowed.has(name);
       }))
     throw Error('unexpected memory runtime imports');
@@ -151,7 +152,7 @@ export function createMemoryBlockInstantiator(memory, runtime, {general = false,
   }
   if (general && tailChaining && hoistFastMem && typeof runtime.WafexResolveTailTarget === 'function') {
     const tailProbe = getCachedTailProbeHelper(memory, mem32Table32, runtime);
-    env[TAIL_PROBE_EXPORT] = tailProbe[TAIL_PROBE_EXPORT];
+    for (const name of TAIL_HELPER_EXPORTS) env[name] = tailProbe[name];
   }
   const importObject = { env };
   return (compiled) => new WebAssembly.Instance(compiled, importObject);
@@ -181,8 +182,8 @@ export function instantiateMemoryBlock(compiled, memory, runtime, {general = fal
   for (const {name} of memoryImports(compiled, {general, tailChaining, hoistFastMem})) {
     env[name] = (hoisted && FASTMEM_HELPER_SET.has(name))
       ? hoisted[name]
-      : (tailProbe && name === TAIL_PROBE_EXPORT)
-        ? tailProbe[TAIL_PROBE_EXPORT]
+      : (tailProbe && TAIL_HELPER_SET.has(name))
+        ? tailProbe[name]
         : runtime[name];
   }
   return new WebAssembly.Instance(compiled,{env});

@@ -4957,36 +4957,47 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
                                                   std::optional<uint32_t> Way2Base = std::nullopt,
                                                   std::optional<uint32_t> Way3Base = std::nullopt) {
       Require(Function.Block(), "Wasm64 could not open MIC resolver refill block");
-      Function.LocalGet(WasmStateParameter);
-      Require(Function.I64Load(TailCachePtrOffset), "Wasm64 could not load TailCache ptr for MIC refill");
-      Function.LocalTee(WasmScratchLocal2);
-      Function.I64Eqz();
-      Require(Function.BrIf(0), "Wasm64 could not skip MIC refill on null TailCache ptr");
-      if (CheckCsIdx) {
+      if (Pure64Bit && SystemImports->HoistMicRefillEpochImport.has_value()) {
         Function.LocalGet(WasmStateParameter);
-        Require(Function.I32Load16U(CsIdxOffset), "Wasm64 could not load cs_idx for MIC refill");
+        const uint32_t EpochFn =
+          ImportTracker != nullptr ? ImportTracker->Map(*SystemImports->HoistMicRefillEpochImport)
+                                   : *SystemImports->HoistMicRefillEpochImport;
+        Function.Call(EpochFn);
+        Function.LocalTee(CurEpLocal);
+        Function.I64Eqz();
+        Require(Function.BrIf(0), "Wasm64 could not skip MIC refill on invalid epoch");
+      } else {
         Function.LocalGet(WasmStateParameter);
-        Require(Function.I32Load(ExpectedCsIdxOffset), "Wasm64 could not load expected cs_idx for MIC refill");
-        Function.I32Ne();
-        Require(Function.BrIf(0), "Wasm64 could not skip MIC refill on cs_idx mismatch");
+        Require(Function.I64Load(TailCachePtrOffset), "Wasm64 could not load TailCache ptr for MIC refill");
+        Function.LocalTee(WasmScratchLocal2);
+        Function.I64Eqz();
+        Require(Function.BrIf(0), "Wasm64 could not skip MIC refill on null TailCache ptr");
+        if (CheckCsIdx) {
+          Function.LocalGet(WasmStateParameter);
+          Require(Function.I32Load16U(CsIdxOffset), "Wasm64 could not load cs_idx for MIC refill");
+          Function.LocalGet(WasmStateParameter);
+          Require(Function.I32Load(ExpectedCsIdxOffset), "Wasm64 could not load expected cs_idx for MIC refill");
+          Function.I32Ne();
+          Require(Function.BrIf(0), "Wasm64 could not skip MIC refill on cs_idx mismatch");
+        }
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load(GlobalTailEpochPtrOffset), "Wasm64 could not load epoch ptr for MIC refill");
+        Function.LocalTee(SlotTmpLocal);
+        Function.I64Eqz();
+        Require(Function.BrIf(0), "Wasm64 could not skip MIC refill on null epoch ptr");
+        Function.LocalGet(SlotTmpLocal);
+        Require(Function.I64Load(0), "Wasm64 could not load epoch for MIC refill");
+        Function.LocalTee(CurEpLocal);
+        // C3-w114: Reject any epoch with (uint32_t)ep == 0 (incl. 0 and cold sentinel 1<<32).
+        Function.I32WrapI64();
+        Function.I32Eqz();
+        Require(Function.BrIf(0), "Wasm64 could not skip MIC refill on zero low-32 epoch");
+        Function.LocalGet(WasmScratchLocal2);
+        Require(Function.I64Load(offsetof(WasmTailCache, LocalEpoch)), "Wasm64 could not load LocalEpoch for MIC refill");
+        Function.LocalGet(CurEpLocal);
+        Function.I64Ne();
+        Require(Function.BrIf(0), "Wasm64 could not skip MIC refill on epoch mismatch");
       }
-      Function.LocalGet(WasmStateParameter);
-      Require(Function.I64Load(GlobalTailEpochPtrOffset), "Wasm64 could not load epoch ptr for MIC refill");
-      Function.LocalTee(SlotTmpLocal);
-      Function.I64Eqz();
-      Require(Function.BrIf(0), "Wasm64 could not skip MIC refill on null epoch ptr");
-      Function.LocalGet(SlotTmpLocal);
-      Require(Function.I64Load(0), "Wasm64 could not load epoch for MIC refill");
-      Function.LocalTee(CurEpLocal);
-      // C3-w114: Reject any epoch with (uint32_t)ep == 0 (incl. 0 and cold sentinel 1<<32).
-      Function.I32WrapI64();
-      Function.I32Eqz();
-      Require(Function.BrIf(0), "Wasm64 could not skip MIC refill on zero low-32 epoch");
-      Function.LocalGet(WasmScratchLocal2);
-      Require(Function.I64Load(offsetof(WasmTailCache, LocalEpoch)), "Wasm64 could not load LocalEpoch for MIC refill");
-      Function.LocalGet(CurEpLocal);
-      Function.I64Ne();
-      Require(Function.BrIf(0), "Wasm64 could not skip MIC refill on epoch mismatch");
       if (IsConst) {
         if (SlotIsI32) {
           Function.LocalGet(WasmNZCVLocal);
@@ -5250,28 +5261,39 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         Function.If();
         // Single shared fail-closed refill guard (mirrors EmitMicGuardAndRefillOnResolverHit).
         Require(Function.Block(), "Wasm64 could not open multi-const MIC refill block");
-        Function.LocalGet(WasmStateParameter);
-        Require(Function.I64Load(TailCachePtrOffset), "Wasm64 could not load TailCache ptr for multi-const refill");
-        Function.LocalTee(WasmScratchLocal2);
-        Function.I64Eqz();
-        Require(Function.BrIf(0), "Wasm64 could not skip multi-const refill on null TailCache ptr");
-        Function.LocalGet(WasmStateParameter);
-        Require(Function.I64Load(GlobalTailEpochPtrOffset), "Wasm64 could not load epoch ptr for multi-const refill");
-        Function.LocalTee(SlotTmpLocal);
-        Function.I64Eqz();
-        Require(Function.BrIf(0), "Wasm64 could not skip multi-const refill on null epoch ptr");
-        Function.LocalGet(SlotTmpLocal);
-        Require(Function.I64Load(0), "Wasm64 could not load epoch for multi-const refill");
-        Function.LocalTee(CurEpLocal);
-        // C3-w114: Reject any epoch with (uint32_t)ep == 0 (incl. 0 and cold sentinel 1<<32).
-        Function.I32WrapI64();
-        Function.I32Eqz();
-        Require(Function.BrIf(0), "Wasm64 could not skip multi-const refill on zero low-32 epoch");
-        Function.LocalGet(WasmScratchLocal2);
-        Require(Function.I64Load(offsetof(WasmTailCache, LocalEpoch)), "Wasm64 could not load LocalEpoch for multi-const refill");
-        Function.LocalGet(CurEpLocal);
-        Function.I64Ne();
-        Require(Function.BrIf(0), "Wasm64 could not skip multi-const refill on epoch mismatch");
+        if (Pure64Bit && SystemImports->HoistMicRefillEpochImport.has_value()) {
+          Function.LocalGet(WasmStateParameter);
+          const uint32_t EpochFn =
+            ImportTracker != nullptr ? ImportTracker->Map(*SystemImports->HoistMicRefillEpochImport)
+                                     : *SystemImports->HoistMicRefillEpochImport;
+          Function.Call(EpochFn);
+          Function.LocalTee(CurEpLocal);
+          Function.I64Eqz();
+          Require(Function.BrIf(0), "Wasm64 could not skip multi-const refill on invalid epoch");
+        } else {
+          Function.LocalGet(WasmStateParameter);
+          Require(Function.I64Load(TailCachePtrOffset), "Wasm64 could not load TailCache ptr for multi-const refill");
+          Function.LocalTee(WasmScratchLocal2);
+          Function.I64Eqz();
+          Require(Function.BrIf(0), "Wasm64 could not skip multi-const refill on null TailCache ptr");
+          Function.LocalGet(WasmStateParameter);
+          Require(Function.I64Load(GlobalTailEpochPtrOffset), "Wasm64 could not load epoch ptr for multi-const refill");
+          Function.LocalTee(SlotTmpLocal);
+          Function.I64Eqz();
+          Require(Function.BrIf(0), "Wasm64 could not skip multi-const refill on null epoch ptr");
+          Function.LocalGet(SlotTmpLocal);
+          Require(Function.I64Load(0), "Wasm64 could not load epoch for multi-const refill");
+          Function.LocalTee(CurEpLocal);
+          // C3-w114: Reject any epoch with (uint32_t)ep == 0 (incl. 0 and cold sentinel 1<<32).
+          Function.I32WrapI64();
+          Function.I32Eqz();
+          Require(Function.BrIf(0), "Wasm64 could not skip multi-const refill on zero low-32 epoch");
+          Function.LocalGet(WasmScratchLocal2);
+          Require(Function.I64Load(offsetof(WasmTailCache, LocalEpoch)), "Wasm64 could not load LocalEpoch for multi-const refill");
+          Function.LocalGet(CurEpLocal);
+          Function.I64Ne();
+          Require(Function.BrIf(0), "Wasm64 could not skip multi-const refill on epoch mismatch");
+        }
         // C3-w194: (1) Hoist w32 slot zero-extension once into unused WasmScratchLocal0
         // (cuts py_re_6448ab tailExt32u 11->1, py_json_5848b0 7->1).
         // (2) Use exact wrapping 64-bit BaseRIP-relative delta in SlotTmpLocal when
@@ -21304,6 +21326,33 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         Function.End();
         Function.LocalGet(WasmStateParameter);
         Require(Function.I64Load(SnapshotAccessPC), "shared snapshot RO load access PC");
+        Function.LocalSet(WasmActiveGuestRIPLocal);
+      Function.End();
+    } else if (SystemImports.HoistSmcExitImport.has_value() &&
+               GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx) {
+      Function.LocalTee(WasmScratchLocal0);
+      Function.I64Const(32);
+      Function.I64LtU();
+      Function.If();
+        Function.LocalGet(WasmScratchLocal0);
+        Function.I32WrapI64();
+        Function.I32Const(0x10);
+        Function.I32And();
+        Function.If();
+          Function.LocalGet(WasmNZCVLocal);
+          Function.I32Const(1 << 29);
+          Function.I32Xor();
+          Function.LocalSet(WasmNZCVLocal);
+        Function.End();
+      Function.End();
+      Function.LocalGet(WasmStateParameter);
+      Function.LocalGet(WasmScratchLocal0);
+      Function.Call(ImportTracker.Map(*SystemImports.HoistSmcExitImport));
+      Function.LocalTee(WasmScratchLocal1);
+      Function.I64Eqz();
+      Function.I32Eqz();
+      Function.If();
+        Function.LocalGet(WasmScratchLocal1);
         Function.LocalSet(WasmActiveGuestRIPLocal);
       Function.End();
     } else {
