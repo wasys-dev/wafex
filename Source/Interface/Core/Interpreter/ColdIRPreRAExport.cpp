@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <string_view>
 
@@ -31,21 +32,35 @@ static_assert(kCir3VecSlots == 24u);
 constexpr uint32_t kMaxFastSSA = 512u;
 constexpr uint32_t kMaxPreScanOps = 512u;
 constexpr size_t kFastMapCap = 16u;
-constexpr size_t kMaxCir3BufBytes = kCir3HeaderBytes + kCir3MaxRecords * kCir3RecordBytes;
 
 struct StackWriter {
   uint8_t* Buf = nullptr;
   size_t Pos = 0u;
   void U8(uint8_t V) noexcept { Buf[Pos++] = V; }
   void U16LE(uint16_t V) noexcept {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    std::memcpy(Buf + Pos, &V, sizeof(V));
+    Pos += sizeof(V);
+#else
     Buf[Pos++] = static_cast<uint8_t>(V & 0xffu);
     Buf[Pos++] = static_cast<uint8_t>((V >> 8) & 0xffu);
+#endif
   }
   void U32LE(uint32_t V) noexcept {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    std::memcpy(Buf + Pos, &V, sizeof(V));
+    Pos += sizeof(V);
+#else
     for (unsigned i = 0; i < 4u; ++i) Buf[Pos++] = static_cast<uint8_t>((V >> (i * 8u)) & 0xffu);
+#endif
   }
   void U64LE(uint64_t V) noexcept {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    std::memcpy(Buf + Pos, &V, sizeof(V));
+    Pos += sizeof(V);
+#else
     for (unsigned i = 0; i < 8u; ++i) Buf[Pos++] = static_cast<uint8_t>((V >> (i * 8u)) & 0xffu);
+#endif
   }
 };
 
@@ -87,129 +102,6 @@ struct SmallNodeMap {
     return true;
   }
 };
-
-[[nodiscard]] bool IsSupportedPreRAOp(FEXCore::IR::IROps Op) noexcept {
-  switch (Op) {
-  case FEXCore::IR::IROps::OP_DUMMY:
-  case FEXCore::IR::IROps::OP_BEGINBLOCK:
-  case FEXCore::IR::IROps::OP_ENDBLOCK:
-  case FEXCore::IR::IROps::OP_CODEBLOCK:
-  case FEXCore::IR::IROps::OP_INLINECONSTANT:
-  case FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET:
-  case FEXCore::IR::IROps::OP_CONSTANT:
-  case FEXCore::IR::IROps::OP_ENTRYPOINTOFFSET:
-  case FEXCore::IR::IROps::OP_INVALIDATEFLAGS:
-  case FEXCore::IR::IROps::OP_PREFETCH:
-  case FEXCore::IR::IROps::OP_GUESTOPCODE:
-  case FEXCore::IR::IROps::OP_LOADREGISTER:
-  case FEXCore::IR::IROps::OP_LOADCONTEXT:
-  case FEXCore::IR::IROps::OP_STOREREGISTER:
-  case FEXCore::IR::IROps::OP_STORECONTEXT:
-  case FEXCore::IR::IROps::OP_COPY:
-  case FEXCore::IR::IROps::OP_SBFE:
-  case FEXCore::IR::IROps::OP_BFE:
-  case FEXCore::IR::IROps::OP_BFI:
-  case FEXCore::IR::IROps::OP_NOT:
-  case FEXCore::IR::IROps::OP_NEG:
-  case FEXCore::IR::IROps::OP_LSHL:
-  case FEXCore::IR::IROps::OP_LSHR:
-  case FEXCore::IR::IROps::OP_ASHR:
-  case FEXCore::IR::IROps::OP_NZCVSELECT:
-  case FEXCore::IR::IROps::OP_SELECT:
-  case FEXCore::IR::IROps::OP_LOADMEM:
-  case FEXCore::IR::IROps::OP_LOADMEMTSO:
-  case FEXCore::IR::IROps::OP_WASMLOADMEM:
-  case FEXCore::IR::IROps::OP_WASMLOADMEMTSO:
-  case FEXCore::IR::IROps::OP_PUSH:
-  case FEXCore::IR::IROps::OP_ALLOCATEGPR:
-  case FEXCore::IR::IROps::OP_RMWHANDLE:
-  case FEXCore::IR::IROps::OP_POP:
-  case FEXCore::IR::IROps::OP_ADD:
-  case FEXCore::IR::IROps::OP_SUB:
-  case FEXCore::IR::IROps::OP_AND:
-  case FEXCore::IR::IROps::OP_OR:
-  case FEXCore::IR::IROps::OP_XOR:
-  case FEXCore::IR::IROps::OP_ADDSHIFT:
-  case FEXCore::IR::IROps::OP_SUBSHIFT:
-  case FEXCore::IR::IROps::OP_MUL:
-  case FEXCore::IR::IROps::OP_UMUL:
-  case FEXCore::IR::IROps::OP_UMULH:
-  case FEXCore::IR::IROps::OP_MULH:
-  case FEXCore::IR::IROps::OP_UMULL:
-  case FEXCore::IR::IROps::OP_SMULL:
-  case FEXCore::IR::IROps::OP_REV:
-  case FEXCore::IR::IROps::OP_FINDLSB:
-  case FEXCore::IR::IROps::OP_FINDTRAILINGZEROES:
-  case FEXCore::IR::IROps::OP_COUNTLEADINGZEROES:
-  case FEXCore::IR::IROps::OP_FINDMSB:
-  case FEXCore::IR::IROps::OP_POPCOUNT:
-  case FEXCore::IR::IROps::OP_ROR:
-  case FEXCore::IR::IROps::OP_EXTR:
-  case FEXCore::IR::IROps::OP_STOREMEM:
-  case FEXCore::IR::IROps::OP_STOREMEMTSO:
-  case FEXCore::IR::IROps::OP_ADDWITHFLAGS:
-  case FEXCore::IR::IROps::OP_SUBWITHFLAGS:
-  case FEXCore::IR::IROps::OP_ANDWITHFLAGS:
-  case FEXCore::IR::IROps::OP_ADC:
-  case FEXCore::IR::IROps::OP_SBB:
-  case FEXCore::IR::IROps::OP_ADCWITHFLAGS:
-  case FEXCore::IR::IROps::OP_SBBWITHFLAGS:
-  case FEXCore::IR::IROps::OP_ADDNZCV:
-  case FEXCore::IR::IROps::OP_SUBNZCV:
-  case FEXCore::IR::IROps::OP_TESTNZ:
-  case FEXCore::IR::IROps::OP_CARRYINVERT:
-  case FEXCore::IR::IROps::OP_LOADNZCV:
-  case FEXCore::IR::IROps::OP_CONDSUBNZCV:
-  case FEXCore::IR::IROps::OP_CONDADDNZCV:
-  case FEXCore::IR::IROps::OP_SHIFTFLAGS:
-  case FEXCore::IR::IROps::OP_RMIFNZCV:
-  case FEXCore::IR::IROps::OP_ROTATEFLAGS:
-  case FEXCore::IR::IROps::OP_STORENZCV:
-  case FEXCore::IR::IROps::OP_STOREPF:
-  case FEXCore::IR::IROps::OP_STOREAF:
-  case FEXCore::IR::IROps::OP_LOADNAMEDVECTORCONSTANT:
-  case FEXCore::IR::IROps::OP_VMOV:
-  case FEXCore::IR::IROps::OP_VXOR:
-  case FEXCore::IR::IROps::OP_VAND:
-  case FEXCore::IR::IROps::OP_VOR:
-  case FEXCore::IR::IROps::OP_VCASTFROMGPR:
-  case FEXCore::IR::IROps::OP_VEXTRACTTOGPR:
-  case FEXCore::IR::IROps::OP_WASMVEXTRACTTOGPR:
-  case FEXCore::IR::IROps::OP_TESTZ:
-  case FEXCore::IR::IROps::OP_ANDN:
-  case FEXCore::IR::IROps::OP_ANDSHIFT:
-  case FEXCore::IR::IROps::OP_XORSHIFT:
-  case FEXCore::IR::IROps::OP_XORNSHIFT:
-  case FEXCore::IR::IROps::OP_ORLSHL:
-  case FEXCore::IR::IROps::OP_ORLSHR:
-  case FEXCore::IR::IROps::OP_ORNROR:
-  case FEXCore::IR::IROps::OP_ADCNZCV:
-  case FEXCore::IR::IROps::OP_SBBNZCV:
-  case FEXCore::IR::IROps::OP_ADCZERO:
-  case FEXCore::IR::IROps::OP_ADCZEROWITHFLAGS:
-  case FEXCore::IR::IROps::OP_LOADPF:
-  case FEXCore::IR::IROps::OP_LOADAF:
-  case FEXCore::IR::IROps::OP_LOADDF:
-  case FEXCore::IR::IROps::OP_PARITY:
-  case FEXCore::IR::IROps::OP_VADD:
-  case FEXCore::IR::IROps::OP_VSUB:
-  case FEXCore::IR::IROps::OP_VANDN:
-  case FEXCore::IR::IROps::OP_VORN:
-  case FEXCore::IR::IROps::OP_VCMPEQ:
-  case FEXCore::IR::IROps::OP_VCMPGT:
-  case FEXCore::IR::IROps::OP_VCMPGTZ:
-  case FEXCore::IR::IROps::OP_VCMPLTZ:
-  case FEXCore::IR::IROps::OP_VINSGPR:
-  case FEXCore::IR::IROps::OP_VZIP:
-  case FEXCore::IR::IROps::OP_VZIP2:
-  case FEXCore::IR::IROps::OP_VSIGNBITMASK:
-  case FEXCore::IR::IROps::OP_CONDJUMP:
-  case FEXCore::IR::IROps::OP_EXITFUNCTION:
-    return true;
-  default:
-    return false;
-  }
-}
 
 [[nodiscard]] bool IsCanonicalRIP(uint64_t RIP) noexcept {
   const uint64_t Top = RIP >> 47;
@@ -465,50 +357,8 @@ ColdIR2BExportResult ExportPreRAToCIR3(
     return Reject(Input.EntryRIP, "unsupported_block_count");
   }
 
-  // Zero-allocation fast pre-scan: reject unsupported opcodes, RO stores,
-  // over-budget ops/SSA IDs, or missing/malformed terminators before touching
-  // any lowering state or heap memory.
-  {
-    uint32_t ScanOps = 0u;
-    uint32_t ScanInsns = 0u;
-    bool ScanSawTerm = false;
-    for (auto [CN, IROp] : IR.GetCode(Blocks[0].Node)) {
-      if (!IROp) return Reject(Input.EntryRIP, "null_ir_op");
-      if (++ScanOps > kMaxPreScanOps) {
-        return Reject(Input.EntryRIP, "ir_op_count_overflow");
-      }
-      const uint32_t Id = IR.GetID(CN).Value;
-      if (Id >= kMaxFastSSA) {
-        return Reject(Input.EntryRIP, "ssa_id_overflow");
-      }
-      const auto Op = IROp->Op;
-      if (ScanSawTerm && Op != FEXCore::IR::IROps::OP_ENDBLOCK && Op != FEXCore::IR::IROps::OP_DUMMY) {
-        return Reject(Input.EntryRIP, "op_after_terminator", FEXCore::IR::GetName(Op));
-      }
-      if (!IsSupportedPreRAOp(Op)) {
-        return Reject(Input.EntryRIP, "unsupported_ir_op", FEXCore::IR::GetName(Op));
-      }
-      if (Op == FEXCore::IR::IROps::OP_GUESTOPCODE) {
-        if (++ScanInsns > kCir3MaxGuestInsns) {
-          return Reject(Input.EntryRIP, "guest_insn_count_overflow", "GuestOpcode");
-        }
-      } else if (Input.ReadOnlyMemory) {
-        if (Op == FEXCore::IR::IROps::OP_PUSH) {
-          return Reject(Input.EntryRIP, "memory_write_unavailable", "Push");
-        }
-        if (Op == FEXCore::IR::IROps::OP_STOREMEM || Op == FEXCore::IR::IROps::OP_STOREMEMTSO) {
-          return Reject(Input.EntryRIP, "memory_write_unavailable", "StoreMem");
-        }
-      }
-      if (Op == FEXCore::IR::IROps::OP_CONDJUMP || Op == FEXCore::IR::IROps::OP_EXITFUNCTION) {
-        ScanSawTerm = true;
-      }
-    }
-    if (!ScanSawTerm) {
-      return Reject(Input.EntryRIP, "missing_terminator");
-    }
-  }
-
+  // H3 W551: fused single-pass export (eliminates redundant IR pre-scan pass).
+  // All lowering state lives strictly on the stack (zero heap alloc on decline).
   auto FindBlock = [&](uint32_t ID) -> std::optional<FEXCore::IR::Ref> {
     for (size_t i = 0u; i < BlockCount; ++i) if (Blocks[i].ID == ID) return Blocks[i].Node;
     return std::nullopt;
@@ -608,57 +458,99 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   RecordVec Records;
   auto Emit = [&](Cir3Op Op, uint8_t Width, uint8_t Dst, uint8_t Src, uint8_t Src2,
                   uint8_t FlagsMode, uint64_t Imm, uint16_t Reserved = 0u) noexcept -> const char* {
-    if (Op == Cir3Op::Load || Op == Cir3Op::Store || Op == Cir3Op::LoadScaled ||
-        Op == Cir3Op::StoreScaled || Op == Cir3Op::LoadTls || Op == Cir3Op::Bfe ||
-        Op == Cir3Op::Bfi || Op == Cir3Op::SelectCc || Op == Cir3Op::Ctz ||
-        Op == Cir3Op::Clz || Op == Cir3Op::RotateFlags || Op == Cir3Op::ShiftFlags ||
-        Op == Cir3Op::CondSubNZCV || Op == Cir3Op::CondAddNZCV || Op == Cir3Op::AdcSbb) {
+    // H3 W551: compact switch validation (replaces 30-branch if/else chain).
+    switch (Op) {
+    case Cir3Op::Load:
+    case Cir3Op::Store:
+    case Cir3Op::LoadScaled:
+    case Cir3Op::StoreScaled:
+    case Cir3Op::LoadTls:
+    case Cir3Op::Bfe:
+    case Cir3Op::Bfi:
+    case Cir3Op::SelectCc:
+    case Cir3Op::Ctz:
+    case Cir3Op::Clz:
+    case Cir3Op::RotateFlags:
+    case Cir3Op::ShiftFlags:
+    case Cir3Op::CondSubNZCV:
+    case Cir3Op::CondAddNZCV:
+    case Cir3Op::AdcSbb:
       if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_width";
-    } else if (Op == Cir3Op::BitCount || Op == Cir3Op::Rev) {
+      if (Dst > kCir3MaxTempSlot || Src > kCir3MaxTempSlot || Src2 > kCir3MaxTempSlot) return "slot_oob";
+      break;
+    case Cir3Op::BitCount:
+    case Cir3Op::Rev:
       if (Width != 2u && Width != 4u && Width != 8u) return "invalid_width";
-    } else if (Op == Cir3Op::LoadNzcv || Op == Cir3Op::StoreNzcv || Op == Cir3Op::CarryInvert) {
+      if (Dst > kCir3MaxTempSlot || Src > kCir3MaxTempSlot || Src2 > kCir3MaxTempSlot) return "slot_oob";
+      break;
+    case Cir3Op::LoadNzcv:
+    case Cir3Op::StoreNzcv:
+    case Cir3Op::CarryInvert:
       if (Width != 4u) return "invalid_nzcv_width";
-    } else if (Op == Cir3Op::LoadPf || Op == Cir3Op::LoadAf) {
+      if (Dst > kCir3MaxTempSlot || Src > kCir3MaxTempSlot || Src2 > kCir3MaxTempSlot) return "slot_oob";
+      break;
+    case Cir3Op::LoadPf:
+    case Cir3Op::LoadAf:
       if (Width != 1u && Width != 4u && Width != 8u) return "invalid_flag_byte_width";
-    } else if (Op == Cir3Op::StorePf || Op == Cir3Op::StoreAf || Op == Cir3Op::StoreDf) {
+      if (Dst > kCir3MaxTempSlot || Src > kCir3MaxTempSlot || Src2 > kCir3MaxTempSlot) return "slot_oob";
+      break;
+    case Cir3Op::StorePf:
+    case Cir3Op::StoreAf:
+    case Cir3Op::StoreDf:
       if (Width != 1u) return "invalid_flag_byte_width";
-    } else if (Op == Cir3Op::VecLoad || Op == Cir3Op::VecStore) {
+      if (Dst > kCir3MaxTempSlot || Src > kCir3MaxTempSlot || Src2 > kCir3MaxTempSlot) return "slot_oob";
+      break;
+    case Cir3Op::VecLoad:
       if (Width != 1u && Width != 2u && Width != 4u && Width != 8u && Width != 16u) return "invalid_vec_width";
-    } else if (Op == Cir3Op::VecMov || Op == Cir3Op::VecXor || Op == Cir3Op::VecAnd ||
-               Op == Cir3Op::VecOr || Op == Cir3Op::VecCmpEqB) {
-      if (Width != 16u) return "invalid_vec_width";
-    } else if (Op == Cir3Op::VecFromGpr || Op == Cir3Op::VecToGpr) {
-      if (Width != 4u && Width != 8u) return "invalid_vec_gpr_width";
-    } else if (Op == Cir3Op::VecExtractElem) {
-      if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_vec_elem_width";
-    } else if (Op == Cir3Op::VecPmovmskb) {
-      if (Width != 4u) return "invalid_vec_pmovmskb_width";
-    } else if (Op == Cir3Op::VecAddI || Op == Cir3Op::VecSubI || Op == Cir3Op::VecInsertElem ||
-               Op == Cir3Op::VecZipLo || Op == Cir3Op::VecZipHi) {
-      if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_vec_elem_width";
-    } else if (Op == Cir3Op::VecAluExt) {
-      if (Width != 1u && Width != 2u && Width != 4u && Width != 8u && Width != 16u) return "invalid_vec_width";
-    } else if (Width != 4u && Width != 8u) {
-      return "invalid_width";
-    }
-    if (Op == Cir3Op::VecLoad) {
       if (Dst >= kCir3VecSlots || Src > kCir3MaxTempSlot || Src2 != 0u) return "slot_oob";
-    } else if (Op == Cir3Op::VecStore) {
+      break;
+    case Cir3Op::VecStore:
+      if (Width != 1u && Width != 2u && Width != 4u && Width != 8u && Width != 16u) return "invalid_vec_width";
       if (Dst != 0u || Src > kCir3MaxTempSlot || Src2 >= kCir3VecSlots) return "slot_oob";
-    } else if (Op == Cir3Op::VecMov || Op == Cir3Op::VecXor || Op == Cir3Op::VecAnd ||
-               Op == Cir3Op::VecOr || Op == Cir3Op::VecCmpEqB) {
+      break;
+    case Cir3Op::VecMov:
+    case Cir3Op::VecXor:
+    case Cir3Op::VecAnd:
+    case Cir3Op::VecOr:
+    case Cir3Op::VecCmpEqB:
+      if (Width != 16u) return "invalid_vec_width";
       if (Dst >= kCir3VecSlots || Src >= kCir3VecSlots || Src2 >= kCir3VecSlots) return "slot_oob";
-    } else if (Op == Cir3Op::VecFromGpr) {
+      break;
+    case Cir3Op::VecFromGpr:
+      if (Width != 4u && Width != 8u) return "invalid_vec_gpr_width";
       if (Dst >= kCir3VecSlots || Src > kCir3MaxTempSlot || Src2 != 0u) return "slot_oob";
-    } else if (Op == Cir3Op::VecToGpr || Op == Cir3Op::VecExtractElem || Op == Cir3Op::VecPmovmskb) {
+      break;
+    case Cir3Op::VecToGpr:
+      if (Width != 4u && Width != 8u) return "invalid_vec_gpr_width";
       if (Dst > kCir3MaxTempSlot || Src >= kCir3VecSlots || Src2 != 0u) return "slot_oob";
-    } else if (Op == Cir3Op::VecAddI || Op == Cir3Op::VecSubI || Op == Cir3Op::VecAluExt ||
-               Op == Cir3Op::VecZipLo || Op == Cir3Op::VecZipHi) {
+      break;
+    case Cir3Op::VecExtractElem:
+      if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_vec_elem_width";
+      if (Dst > kCir3MaxTempSlot || Src >= kCir3VecSlots || Src2 != 0u) return "slot_oob";
+      break;
+    case Cir3Op::VecPmovmskb:
+      if (Width != 4u) return "invalid_vec_pmovmskb_width";
+      if (Dst > kCir3MaxTempSlot || Src >= kCir3VecSlots || Src2 != 0u) return "slot_oob";
+      break;
+    case Cir3Op::VecAddI:
+    case Cir3Op::VecSubI:
+    case Cir3Op::VecZipLo:
+    case Cir3Op::VecZipHi:
+      if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_vec_elem_width";
       if (Dst >= kCir3VecSlots || Src >= kCir3VecSlots || Src2 >= kCir3VecSlots) return "slot_oob";
-    } else if (Op == Cir3Op::VecInsertElem) {
+      break;
+    case Cir3Op::VecInsertElem:
+      if (Width != 1u && Width != 2u && Width != 4u && Width != 8u) return "invalid_vec_elem_width";
       if (Dst >= kCir3VecSlots || Src >= kCir3VecSlots || Src2 > kCir3MaxTempSlot) return "slot_oob";
-    } else if (Dst > kCir3MaxTempSlot || Src > kCir3MaxTempSlot || Src2 > kCir3MaxTempSlot) {
-      return "slot_oob";
+      break;
+    case Cir3Op::VecAluExt:
+      if (Width != 1u && Width != 2u && Width != 4u && Width != 8u && Width != 16u) return "invalid_vec_width";
+      if (Dst >= kCir3VecSlots || Src >= kCir3VecSlots || Src2 >= kCir3VecSlots) return "slot_oob";
+      break;
+    default:
+      if (Width != 4u && Width != 8u) return "invalid_width";
+      if (Dst > kCir3MaxTempSlot || Src > kCir3MaxTempSlot || Src2 > kCir3MaxTempSlot) return "slot_oob";
+      break;
     }
     if (Records.size() >= kCir3MaxRecords) return "record_count_overflow";
     Records.push_back(Cir3Record{static_cast<uint8_t>(Op), Width, Dst, Src, Src2, FlagsMode, Reserved, Imm});
@@ -855,6 +747,7 @@ ColdIR2BExportResult ExportPreRAToCIR3(
     return nullptr;
   };
 
+  uint32_t ScanOps = 0u;
   uint32_t GuestInsns = 0u;
   bool SawTerm = false;
   uint8_t TermKind = static_cast<uint8_t>(Cir3TermKind::StraightLine);
@@ -865,6 +758,12 @@ ColdIR2BExportResult ExportPreRAToCIR3(
 
   for (auto [CN, IROp] : IR.GetCode(Blocks[0].Node)) {
     if (!IROp) return Reject(Input.EntryRIP, "null_ir_op");
+    if (++ScanOps > kMaxPreScanOps) {
+      return Reject(Input.EntryRIP, "ir_op_count_overflow");
+    }
+    if (IR.GetID(CN).Value >= kMaxFastSSA) {
+      return Reject(Input.EntryRIP, "ssa_id_overflow");
+    }
     if (SawTerm && IROp->Op != FEXCore::IR::IROps::OP_ENDBLOCK && IROp->Op != FEXCore::IR::IROps::OP_DUMMY) {
       return Reject(Input.EntryRIP, "op_after_terminator", FEXCore::IR::GetName(IROp->Op));
     }
@@ -3449,8 +3348,17 @@ ColdIR2BExportResult ExportPreRAToCIR3(
 
   const uint32_t RecCount = static_cast<uint32_t>(Records.size());
   const uint32_t TotalBytes = static_cast<uint32_t>(kCir3HeaderBytes + kCir3RecordBytes * RecCount);
-  uint8_t Cir3StackBuf[kMaxCir3BufBytes];
-  StackWriter W{Cir3StackBuf, 0u};
+  ColdIR2BExportResult Out;
+  Out.Success = true;
+  Out.EntryRIP = Input.EntryRIP;
+  Out.FallthroughRIP = FallthroughRIP;
+  Out.TakenRIP = TakenRIP;
+  Out.TermKind = TermKind;
+  Out.CondKind = CondKind;
+  Out.GuestInsns = static_cast<uint16_t>(EffInsns);
+  Out.RecordCount = RecCount;
+  Out.Cir3Bytes.resize(TotalBytes);
+  StackWriter W{Out.Cir3Bytes.data(), 0u};
   for (uint8_t M : kCir3Magic) W.U8(M);
   W.U32LE(TotalBytes);
   W.U64LE(Input.EntryRIP);
@@ -3471,17 +3379,6 @@ ColdIR2BExportResult ExportPreRAToCIR3(
     W.U16LE(R.Reserved);
     W.U64LE(R.Imm);
   }
-
-  ColdIR2BExportResult Out;
-  Out.Success = true;
-  Out.EntryRIP = Input.EntryRIP;
-  Out.FallthroughRIP = FallthroughRIP;
-  Out.TakenRIP = TakenRIP;
-  Out.TermKind = TermKind;
-  Out.CondKind = CondKind;
-  Out.GuestInsns = static_cast<uint16_t>(EffInsns);
-  Out.RecordCount = RecCount;
-  Out.Cir3Bytes.assign(Cir3StackBuf, Cir3StackBuf + TotalBytes);
   return Out;
 }
 
