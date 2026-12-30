@@ -33,31 +33,23 @@ void EmitMaskedLocal(CodeEmitter::FunctionEmitter& Function, uint32_t Local, uin
   }
 }
 
-void EmitExtendSignedLocal(CodeEmitter::FunctionEmitter& Function, uint32_t Local, uint32_t Width) {
-  EmitMaskedLocal(Function, Local, Width);
-  if (Width < 64) {
-    const uint32_t ExtensionShift = 64 - Width;
-    Function.I64Const(ExtensionShift);
-    Function.I64Shl();
-    Function.I64Const(ExtensionShift);
-    Function.I64ShrS();
-  }
-}
-
-void EmitExtractBitToPackedFlag(CodeEmitter::FunctionEmitter& Function, uint32_t BitPosition, uint32_t PackedBit,
-                                bool Invert = false) {
+void EmitExtractBitToPackedFlagI32(CodeEmitter::FunctionEmitter& Function, uint32_t BitPosition, uint32_t PackedBit,
+                                   bool Invert = false) {
+  const bool AlreadySingleBit = (BitPosition == 31);
   if (BitPosition != 0) {
-    Function.I64Const(BitPosition);
-    Function.I64ShrU();
+    Function.I32Const(static_cast<int32_t>(BitPosition));
+    Function.I32ShrU();
   }
-  Function.I64Const(1);
-  Function.I64And();
+  if (!AlreadySingleBit) {
+    Function.I32Const(1);
+    Function.I32And();
+  }
   if (Invert) {
-    Function.I64Const(1);
-    Function.I64Xor();
+    Function.I32Const(1);
+    Function.I32Xor();
   }
-  Function.I64Const(PackedBit);
-  Function.I64Shl();
+  Function.I32Const(static_cast<int32_t>(PackedBit));
+  Function.I32Shl();
 }
 
 void EmitMaskShiftCount(CodeEmitter::FunctionEmitter& Function, uint32_t CountLocal, IR::OpSize Size) {
@@ -89,39 +81,91 @@ void EmitShiftFlagsCarry(CodeEmitter::FunctionEmitter& Function, uint32_t Width,
     // Native lowering consumes bit Width of the untruncated i32 shift result.
     // At count == Width this is the original bit zero; above Width it is zero.
     Function.LocalGet(WasmScratchLocal0);
-    EmitExtractBitToPackedFlag(Function, Width, PackedCBit, InvertCF);
+    Function.I32WrapI64();
+    EmitExtractBitToPackedFlagI32(Function, Width, PackedCBit, InvertCF);
     return;
   }
 
-  if (Shift == IR::ShiftType::LSL) {
-    // For i32/i64, CF is Src1[Width - count]. Count is nonzero in this block.
-    EmitMaskedLocal(Function, WasmScratchLocal1, Width);
-    if (ConstCount) {
-      Function.I64Const(static_cast<int64_t>(Width - *ConstCount));
-    } else {
-      Function.I64Const(Width);
-      Function.LocalGet(WasmScratchLocal2);
-      Function.I64Sub();
-    }
-    Function.I64ShrU();
-  } else {
-    // LSR and ASR take Src1[count - 1]. ASR's source is first sign extended
-    // from the IR operation width so counts beyond i8/i16 keep its sign bit.
-    if (Shift == IR::ShiftType::ASR) {
-      EmitExtendSignedLocal(Function, WasmScratchLocal1, Width);
-    } else {
-      EmitMaskedLocal(Function, WasmScratchLocal1, Width);
-    }
-    if (ConstCount) {
-      Function.I64Const(static_cast<int64_t>(*ConstCount - 1));
+  if (Width == 64) {
+    // For i64, LSL takes Src1[64 - count]; LSR/ASR take Src1[count - 1].
+    Function.LocalGet(WasmScratchLocal1);
+    bool AlreadySingleBit = false;
+    if (Shift == IR::ShiftType::LSL) {
+      if (ConstCount) {
+        const uint32_t ShiftAmt = 64 - *ConstCount;
+        Function.I64Const(static_cast<int64_t>(ShiftAmt));
+        AlreadySingleBit = (ShiftAmt == 63);
+      } else {
+        Function.I64Const(64);
+        Function.LocalGet(WasmScratchLocal2);
+        Function.I64Sub();
+      }
+      Function.I64ShrU();
+    } else if (ConstCount) {
+      if (*ConstCount > 1) {
+        Function.I64Const(static_cast<int64_t>(*ConstCount - 1));
+        Function.I64ShrU();
+      }
     } else {
       Function.LocalGet(WasmScratchLocal2);
       Function.I64Const(1);
       Function.I64Sub();
+      Function.I64ShrU();
     }
-    Function.I64ShrU();
+    Function.I32WrapI64();
+    if (!AlreadySingleBit) {
+      Function.I32Const(1);
+      Function.I32And();
+    }
+    if (InvertCF) {
+      Function.I32Const(1);
+      Function.I32Xor();
+    }
+    Function.I32Const(static_cast<int32_t>(PackedCBit));
+    Function.I32Shl();
+    return;
   }
-  EmitExtractBitToPackedFlag(Function, 0, PackedCBit, InvertCF);
+
+  // Width <= 32: compute carry bit directly in i32 (variable counts are masked to 0..31).
+  Function.LocalGet(WasmScratchLocal1);
+  Function.I32WrapI64();
+  if (Shift == IR::ShiftType::LSL) {
+    // Width == 32 here (Width < 32 handled above).
+    if (ConstCount) {
+      const uint32_t ShiftAmt = 32 - *ConstCount;
+      EmitExtractBitToPackedFlagI32(Function, ShiftAmt, PackedCBit, InvertCF);
+      return;
+    }
+    Function.I32Const(32);
+    Function.LocalGet(WasmScratchLocal2);
+    Function.I32WrapI64();
+    Function.I32Sub();
+    Function.I32ShrU();
+  } else {
+    if (Width < 32) {
+      if (Shift == IR::ShiftType::ASR) {
+        // ASR's source is sign-extended from the IR width so counts beyond i8/i16 keep its sign bit.
+        const int32_t ExtensionShift = static_cast<int32_t>(32 - Width);
+        Function.I32Const(ExtensionShift);
+        Function.I32Shl();
+        Function.I32Const(ExtensionShift);
+        Function.I32ShrS();
+      } else {
+        Function.I32Const(static_cast<int32_t>(LowBitsMask(Width)));
+        Function.I32And();
+      }
+    }
+    if (ConstCount) {
+      EmitExtractBitToPackedFlagI32(Function, *ConstCount - 1, PackedCBit, InvertCF);
+      return;
+    }
+    Function.LocalGet(WasmScratchLocal2);
+    Function.I32WrapI64();
+    Function.I32Const(1);
+    Function.I32Sub();
+    Function.I32ShrU();
+  }
+  EmitExtractBitToPackedFlagI32(Function, 0, PackedCBit, InvertCF);
 }
 
 void EmitShiftFlagsOverflow(CodeEmitter::FunctionEmitter& Function, uint32_t Width) {
@@ -130,19 +174,44 @@ void EmitShiftFlagsOverflow(CodeEmitter::FunctionEmitter& Function, uint32_t Wid
   Function.LocalGet(WasmScratchLocal1);
   Function.LocalGet(WasmScratchLocal0);
   Function.I64Xor();
-  EmitExtractBitToPackedFlag(Function, Width - 1, PackedVBit);
+  if (Width == 64) {
+    Function.I64Const(0);
+    Function.I64LtS();
+    Function.I32Const(static_cast<int32_t>(PackedVBit));
+    Function.I32Shl();
+  } else {
+    Function.I32WrapI64();
+    EmitExtractBitToPackedFlagI32(Function, Width - 1, PackedVBit);
+  }
 }
 
-void EmitShiftFlagsNZ(CodeEmitter::FunctionEmitter& Function, uint32_t Width) {
-  Function.LocalGet(WasmScratchLocal0);
-  EmitExtractBitToPackedFlag(Function, Width - 1, 31);
+void EmitShiftFlagsNZ(CodeEmitter::FunctionEmitter& Function, uint32_t Width, uint32_t MaskedResultLocal) {
+  // MaskedResultLocal already holds Result truncated/zero-extended to Width bits.
+  Function.LocalGet(MaskedResultLocal);
+  if (Width == 64) {
+    Function.I64Const(0);
+    Function.I64LtS();
+    Function.I32Const(31);
+    Function.I32Shl();
+  } else if (Width == 32) {
+    Function.I32WrapI64();
+    Function.I32Const(0);
+    Function.I32LtS();
+    Function.I32Const(31);
+    Function.I32Shl();
+  } else {
+    Function.I32WrapI64();
+    Function.I32Const(Width == 8 ? 127 : 32767);
+    Function.I32GtU();
+    Function.I32Const(31);
+    Function.I32Shl();
+  }
 
-  EmitMaskedLocal(Function, WasmScratchLocal0, Width);
+  Function.LocalGet(MaskedResultLocal);
   Function.I64Eqz();
-  Function.I64ExtendI32U();
-  Function.I64Const(30);
-  Function.I64Shl();
-  Function.I64Or();
+  Function.I32Const(30);
+  Function.I32Shl();
+  Function.I32Or();
 }
 
 void EmitVariableShiftFlags(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -200,12 +269,11 @@ void EmitVariableShiftFlags(LoweringContext& Context, IR::Ref CodeNode, const IR
     Context.Function.If();
   }
 
-  EmitShiftFlagsNZ(Context.Function, Width);
+  EmitShiftFlagsNZ(Context.Function, Width, DestLocal);
   EmitShiftFlagsCarry(Context.Function, Width, Op->Shift, Op->InvertCF, ConstCount);
-  Context.Function.I64Or();
+  Context.Function.I32Or();
   EmitShiftFlagsOverflow(Context.Function, Width);
-  Context.Function.I64Or();
-  Context.Function.I32WrapI64();
+  Context.Function.I32Or();
   Context.Function.LocalSet(WasmNZCVLocal);
   if (ConstCount) {
     Context.PendingCarryInvert =
@@ -232,40 +300,78 @@ void EmitRotateFlags(LoweringContext& Context, IR::Ref CodeNode) {
     // Frontend already masks this value; repeat the x86 mask here to make the
     // lowering's zero-count condition explicit. For i8/i16 it remains 5 bits,
     // so nonzero multiples of the operand width still update CF/OF.
-    Context.Function.I64Const(Op->Size == IR::OpSize::i64Bit ? 0x3f : 0x1f);
-    Context.Function.I64And();
     Context.Function.I32WrapI64();
+    Context.Function.I32Const(Op->Size == IR::OpSize::i64Bit ? 0x3f : 0x1f);
+    Context.Function.I32And();
     Context.Function.If();
   }
   Context.Function.LocalGet(WasmNZCVLocal);
-  Context.Function.I64ExtendI32U();
-  Context.Function.I64Const(PackedNZMask);
-  Context.Function.I64And();
+  Context.Function.I32Const(static_cast<int32_t>(PackedNZMask));
+  Context.Function.I32And();
 
   // FEX stores carry inverted in NZCV for rotate lowering, matching the
   // frontend's RectifyCarryInvert(true).
-  Context.Function.LocalGet(WasmScratchLocal0);
-  EmitExtractBitToPackedFlag(Context.Function, Op->Left ? 0 : (Width - 1), PackedCBit, true);
-  Context.Function.I64Or();
+  if (Op->Left) {
+    Context.Function.LocalGet(WasmScratchLocal0);
+    Context.Function.I32WrapI64();
+    EmitExtractBitToPackedFlagI32(Context.Function, 0, PackedCBit, true);
+  } else if (Width == 64) {
+    Context.Function.LocalGet(WasmScratchLocal0);
+    Context.Function.I64Const(63);
+    Context.Function.I64ShrU();
+    Context.Function.I32WrapI64();
+    Context.Function.I32Const(1);
+    Context.Function.I32Xor();
+    Context.Function.I32Const(static_cast<int32_t>(PackedCBit));
+    Context.Function.I32Shl();
+  } else {
+    Context.Function.LocalGet(WasmScratchLocal0);
+    Context.Function.I32WrapI64();
+    EmitExtractBitToPackedFlagI32(Context.Function, Width - 1, PackedCBit, true);
+  }
+  Context.Function.I32Or();
 
   // Native chooses these OF values for every nonzero masked count; x86 only
   // defines them when the effective count is one.
-  Context.Function.LocalGet(WasmScratchLocal0);
-  if (Op->Left) {
-    Context.Function.LocalGet(WasmScratchLocal0);
-    Context.Function.I64Const(Width - 1);
-    Context.Function.I64ShrU();
+  if (Width == 64) {
+    if (Op->Left) {
+      Context.Function.LocalGet(WasmScratchLocal0);
+      Context.Function.I32WrapI64();
+      Context.Function.LocalGet(WasmScratchLocal0);
+      Context.Function.I64Const(63);
+      Context.Function.I64ShrU();
+      Context.Function.I32WrapI64();
+      Context.Function.I32Xor();
+    } else {
+      Context.Function.LocalGet(WasmScratchLocal0);
+      Context.Function.I64Const(63);
+      Context.Function.I64ShrU();
+      Context.Function.LocalGet(WasmScratchLocal0);
+      Context.Function.I64Const(62);
+      Context.Function.I64ShrU();
+      Context.Function.I64Xor();
+      Context.Function.I32WrapI64();
+    }
   } else {
-    Context.Function.I64Const(Width - 1);
-    Context.Function.I64ShrU();
     Context.Function.LocalGet(WasmScratchLocal0);
-    Context.Function.I64Const(Width - 2);
-    Context.Function.I64ShrU();
+    Context.Function.I32WrapI64();
+    if (Op->Left) {
+      Context.Function.LocalGet(WasmScratchLocal0);
+      Context.Function.I32WrapI64();
+      Context.Function.I32Const(static_cast<int32_t>(Width - 1));
+      Context.Function.I32ShrU();
+    } else {
+      Context.Function.I32Const(static_cast<int32_t>(Width - 1));
+      Context.Function.I32ShrU();
+      Context.Function.LocalGet(WasmScratchLocal0);
+      Context.Function.I32WrapI64();
+      Context.Function.I32Const(static_cast<int32_t>(Width - 2));
+      Context.Function.I32ShrU();
+    }
+    Context.Function.I32Xor();
   }
-  Context.Function.I64Xor();
-  EmitExtractBitToPackedFlag(Context.Function, 0, PackedVBit);
-  Context.Function.I64Or();
-  Context.Function.I32WrapI64();
+  EmitExtractBitToPackedFlagI32(Context.Function, 0, PackedVBit);
+  Context.Function.I32Or();
   Context.Function.LocalSet(WasmNZCVLocal);
   if (ConstCount) {
     Context.PendingCarryInvert = false;

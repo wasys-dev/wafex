@@ -288,6 +288,18 @@ inline void EmitAddSubNZCVI32(CodeEmitter::FunctionEmitter& Function, uint32_t W
       Function.I32ShrU();
       Function.I32Const(28);
       Function.I32Shl();
+    } else if (Width == 8) {
+      // Inputs and ResultLocal are zero-extended to 8 bits, so >127 << 28 saves -3 B.
+      Function.I32Const(127);
+      Function.I32GtU();
+      Function.I32Const(28);
+      Function.I32Shl();
+    } else if (Width == 16) {
+      // Inputs and ResultLocal are zero-extended to 16 bits, so >32767 << 28 saves -2 B.
+      Function.I32Const(32767);
+      Function.I32GtU();
+      Function.I32Const(28);
+      Function.I32Shl();
     } else {
       if (Width < 29) {
         Function.I32Const(static_cast<int32_t>(29 - Width));

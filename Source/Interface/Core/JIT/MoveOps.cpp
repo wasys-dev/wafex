@@ -22,6 +22,22 @@ namespace {
     Function.LocalSet(Local);
   }
 
+  void EmitSwapStage32(CodeEmitter::FunctionEmitter& Function, uint32_t Local, uint32_t LowMask, uint32_t Shift) {
+    const uint32_t HighMask = LowMask << Shift;
+    Function.LocalGet(Local);
+    Function.I32Const(std::bit_cast<int32_t>(LowMask));
+    Function.I32And();
+    Function.I32Const(static_cast<int32_t>(Shift));
+    Function.I32Shl();
+    Function.LocalGet(Local);
+    Function.I32Const(std::bit_cast<int32_t>(HighMask));
+    Function.I32And();
+    Function.I32Const(static_cast<int32_t>(Shift));
+    Function.I32ShrU();
+    Function.I32Or();
+    Function.LocalSet(Local);
+  }
+
   bool IsSameGPRLocal(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint32_t DestLocal) {
     if (Value.IsInvalid()) {
       return false;
@@ -197,20 +213,28 @@ void LoweringContext::Op_ByteSwap(IR::Ref CodeNode, const IR::IROp_Header* IROp)
   Function.LocalSet(DestLocal);
 
   if (IsBitReverse) {
-    EmitSwapStage(Function, DestLocal, 0x5555'5555'5555'5555ULL, 1);
-    EmitSwapStage(Function, DestLocal, 0x3333'3333'3333'3333ULL, 2);
-    EmitSwapStage(Function, DestLocal, 0x0f0f'0f0f'0f0f'0f0fULL, 4);
-    EmitSwapStage(Function, DestLocal, 0x00ff'00ff'00ff'00ffULL, 8);
     if (IROp->Size == IR::OpSize::i64Bit) {
+      EmitSwapStage(Function, DestLocal, 0x5555'5555'5555'5555ULL, 1);
+      EmitSwapStage(Function, DestLocal, 0x3333'3333'3333'3333ULL, 2);
+      EmitSwapStage(Function, DestLocal, 0x0f0f'0f0f'0f0f'0f0fULL, 4);
+      EmitSwapStage(Function, DestLocal, 0x00ff'00ff'00ff'00ffULL, 8);
       EmitSwapStage(Function, DestLocal, 0x0000'ffff'0000'ffffULL, 16);
       Function.LocalGet(DestLocal);
       Function.I64Const(32);
       Function.I64Rotr();
       Function.LocalSet(DestLocal);
     } else {
-      // i32Bit: finish 16-bit half-swap + zero-extension via native i32.rotr 16.
+      // i32Bit: perform all swap stages in i32 (half-size constants, zero upper-half work).
+      uint32_t TempSlot = UINT32_MAX;
+      const uint32_t TempI32 = Function.AllocI32Scratch(TempSlot);
       Function.LocalGet(DestLocal);
       Function.I32WrapI64();
+      Function.LocalSet(TempI32);
+      EmitSwapStage32(Function, TempI32, 0x5555'5555U, 1);
+      EmitSwapStage32(Function, TempI32, 0x3333'3333U, 2);
+      EmitSwapStage32(Function, TempI32, 0x0f0f'0f0fU, 4);
+      EmitSwapStage32(Function, TempI32, 0x00ff'00ffU, 8);
+      Function.LocalGet(TempI32);
       Function.I32Const(16);
       Function.I32Rotr();
       Function.I64ExtendI32U();
