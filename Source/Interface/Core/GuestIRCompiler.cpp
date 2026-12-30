@@ -386,6 +386,17 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
             if (DestLength > 0 && static_cast<size_t>(DestLength) < sizeof(DestName)) {
               record_snapshot_op(DestName, static_cast<size_t>(DestLength));
             }
+          } else if (EmitSnapshotMarkers && Op->Op == FEXCore::IR::OP_CONSTANT) {
+            const auto Dest = FEXCore::IR::PhysicalRegister(CodeNode);
+            const auto* Constant = IR.GetOp<FEXCore::IR::IROp_Constant>(CodeNode);
+            char DestName[64] {};
+            const int DestLength = std::snprintf(
+              DestName, sizeof(DestName), "ConstantDest=%u:%u:0x%llx",
+              static_cast<unsigned>(Dest.AsRegClass()), static_cast<unsigned>(Dest.Reg),
+              static_cast<unsigned long long>(Constant->Constant));
+            if (DestLength > 0 && static_cast<size_t>(DestLength) < sizeof(DestName)) {
+              record_snapshot_op(DestName, static_cast<size_t>(DestLength));
+            }
           }
         }
       }
