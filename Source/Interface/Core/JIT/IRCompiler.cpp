@@ -10910,11 +10910,22 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // to be loaded from Frame->State at block entry.
   GuestRegisterMask RestoreRegisters = UsedRegisters;
   uint32_t DeferredGPRDefBeforeUse = 0u;
+  uint8_t DeferredFlagDefBeforeUse = 0u; // bit0=PF, bit1=AF, bit2=NZCV
   if (GuestEntries.size() == 1 && !CheckTF) {
     GuestRegisterMask SeenRead {0u, false, false, false, 0u};
     GuestRegisterMask DefBeforeUse {0u, false, false, false, 0u};
     bool PassedPureReadLoad = false;
+    // Z2 W612: Also advance past pure non-TSO guest stores (e.g. `push rbp`)
+    // since cold fault edges reload EntryColdReload{GPR,Flag}Mask before spill.
     auto IsPureReadLoadOp = [](IR::IROps Op) noexcept -> bool {
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+      const bool AllowStore = !isolated_rmw() && !isolated_split_store();
+#else
+      constexpr bool AllowStore = true;
+#endif
+      if (AllowStore && Op == IR::IROps::OP_STOREMEM) {
+        return true;
+      }
       return Op == IR::IROps::OP_LOADMEM || Op == IR::IROps::OP_LOADMEMTSO ||
              Op == IR::IROps::OP_WASMLOADMEM || Op == IR::IROps::OP_WASMLOADMEMTSO;
     };
@@ -11043,6 +11054,28 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         MarkDefIfUnread(IR::PhysicalRegister(CodeNode), IROp->Size);
       }
       if (PassedPureReadLoad) {
+        // Z2 W612: Record deferred PF/AF/NZCV overwrites after loads/stores
+        // (e.g. `mov rax, [rdi]; test rax, rax; je ...`) so prologue loads are
+        // skipped and only replayed on cold fault edges before the overwrite.
+        switch (IROp->Op) {
+        case IR::IROps::OP_STOREPF:
+          if (!SeenRead.PF && !DefBeforeUse.PF) DeferredFlagDefBeforeUse |= 1u;
+          break;
+        case IR::IROps::OP_STOREAF:
+          if (!SeenRead.AF && !DefBeforeUse.AF) DeferredFlagDefBeforeUse |= 2u;
+          break;
+        case IR::IROps::OP_STORENZCV:
+        case IR::IROps::OP_ADDWITHFLAGS:
+        case IR::IROps::OP_SUBWITHFLAGS:
+        case IR::IROps::OP_ADDNZCV:
+        case IR::IROps::OP_SUBNZCV:
+        case IR::IROps::OP_ANDWITHFLAGS:
+        case IR::IROps::OP_TESTNZ:
+        case IR::IROps::OP_TESTZ:
+          if (!SeenRead.NZCV && !DefBeforeUse.NZCV) DeferredFlagDefBeforeUse |= 4u;
+          break;
+        default: break;
+        }
         continue;
       }
       if (ExtStoreIdx.has_value()) {
@@ -11091,6 +11124,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   if (HasInternalLoop) {
     // C3-w172: Limit cold-reload prologue pruning to loop-free single-entry blocks.
     DeferredGPRDefBeforeUse = 0u;
+    DeferredFlagDefBeforeUse = 0u;
   }
   const bool ExactInsnBudgetMode =
     SystemImports.ResolveTailTarget.has_value() ||
@@ -11509,6 +11543,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     RestoreRegisters.ExtGPRMask |= (1u << 15);
   }
   RestoreRegisters.GPRMask &= ~DeferredGPRDefBeforeUse;
+  if (!RestoreRegisters.PF) DeferredFlagDefBeforeUse &= static_cast<uint8_t>(~1u);
+  if (!RestoreRegisters.AF) DeferredFlagDefBeforeUse &= static_cast<uint8_t>(~2u);
+  if (!RestoreRegisters.NZCV) DeferredFlagDefBeforeUse &= static_cast<uint8_t>(~4u);
+  if ((DeferredFlagDefBeforeUse & 1u) != 0u) RestoreRegisters.PF = false;
+  if ((DeferredFlagDefBeforeUse & 2u) != 0u) RestoreRegisters.AF = false;
+  if ((DeferredFlagDefBeforeUse & 4u) != 0u) RestoreRegisters.NZCV = false;
   EmitRestoreGuestRegisters(Function, RestoreRegisters);
   if (HasHoistedPageCache) {
     constexpr uint32_t PageCachePtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTopEnterEC);
@@ -20058,18 +20098,39 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
     uint32_t PendingEntryColdReloadGPRMask =
       (BlockIndex == EntryBlockIndex && !ActiveMruPlan.has_value()) ? DeferredGPRDefBeforeUse : 0u;
-    auto ClearPendingColdReload = [&](IR::Ref Node, const IR::IROp_Header* Header) {
-      if (PendingEntryColdReloadGPRMask == 0u) return;
-      if ((IR::GetHasDest(Header->Op) || Header->Op == IR::IROps::OP_STOREREGISTER) &&
+    uint8_t PendingEntryColdReloadFlagMask =
+      (BlockIndex == EntryBlockIndex && !ActiveMruPlan.has_value()) ? DeferredFlagDefBeforeUse : 0u;
+    auto ClearPendingColdReload = [&](size_t OpIdx, IR::Ref Node, const IR::IROp_Header* Header) {
+      if (PendingEntryColdReloadGPRMask != 0u &&
+          (IR::GetHasDest(Header->Op) || Header->Op == IR::IROps::OP_STOREREGISTER) &&
           (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) {
         const IR::PhysicalRegister Dst(Node);
         if (Dst.AsRegClass() == IR::RegClass::GPRFixed && Dst.Reg < GuestGPRCount) {
           PendingEntryColdReloadGPRMask &= ~(1u << Dst.Reg);
         }
       }
+      if (PendingEntryColdReloadFlagMask != 0u &&
+          !(OpIdx < DeadFlagSkip.size() && DeadFlagSkip[OpIdx])) {
+        switch (Header->Op) {
+        case IR::IROps::OP_STOREPF: PendingEntryColdReloadFlagMask &= static_cast<uint8_t>(~1u); break;
+        case IR::IROps::OP_STOREAF: PendingEntryColdReloadFlagMask &= static_cast<uint8_t>(~2u); break;
+        case IR::IROps::OP_STORENZCV:
+        case IR::IROps::OP_ADDWITHFLAGS:
+        case IR::IROps::OP_SUBWITHFLAGS:
+        case IR::IROps::OP_ADDNZCV:
+        case IR::IROps::OP_SUBNZCV:
+        case IR::IROps::OP_ANDWITHFLAGS:
+        case IR::IROps::OP_TESTNZ:
+        case IR::IROps::OP_TESTZ:
+          PendingEntryColdReloadFlagMask &= static_cast<uint8_t>(~4u);
+          break;
+        default: break;
+        }
+      }
     };
     for (size_t Idx = 0; Idx < BlockOps.size(); ++Idx) {
       Context.EntryColdReloadGPRMask = PendingEntryColdReloadGPRMask;
+      Context.EntryColdReloadFlagMask = PendingEntryColdReloadFlagMask;
       const auto [CodeNode, IROp] = BlockOps[Idx];
       // H2-w341 P0: Never run 64-bit WholeSpan planning/emission inside an active ZeroCallMru
       // hot block. WholeSpan's `Idx = *EndIdx; continue;` skips ZeroCallMruHasSnapshot (17683)
@@ -20546,15 +20607,18 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               Context.Span.Next = 0;
               Context.HasLastSnapshotLocation = false;
               const uint32_t SavedPendingColdReload = PendingEntryColdReloadGPRMask;
+              const uint8_t SavedPendingColdReloadFlags = PendingEntryColdReloadFlagMask;
               for (size_t K = Idx; K <= *EndIdx; ++K) {
                 if (K < SlowAlignSkip.size() && SlowAlignSkip[K]) {
                   continue;
                 }
                 Context.EntryColdReloadGPRMask = PendingEntryColdReloadGPRMask;
+                Context.EntryColdReloadFlagMask = PendingEntryColdReloadFlagMask;
                 EmitBlockOp(K, BlockOps[K].first, BlockOps[K].second);
-                ClearPendingColdReload(BlockOps[K].first, BlockOps[K].second);
+                ClearPendingColdReload(K, BlockOps[K].first, BlockOps[K].second);
               }
               PendingEntryColdReloadGPRMask = SavedPendingColdReload;
+              PendingEntryColdReloadFlagMask = SavedPendingColdReloadFlags;
               Context.HasLastSnapshotLocation = false;
               Require(Context.Span.Next == SavedCount, "Wasm64 whole-span slow arm did not consume all span ops");
               Require(Function.Br(Function.CurrentControlDepth() - DoneDepth),
@@ -20594,8 +20658,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                   continue;
                 }
                 Context.EntryColdReloadGPRMask = PendingEntryColdReloadGPRMask;
+                Context.EntryColdReloadFlagMask = PendingEntryColdReloadFlagMask;
                 EmitBlockOp(K, BlockOps[K].first, BlockOps[K].second);
-                ClearPendingColdReload(BlockOps[K].first, BlockOps[K].second);
+                ClearPendingColdReload(K, BlockOps[K].first, BlockOps[K].second);
               }
               Require(Context.Span.Next == SavedCount, "Wasm64 whole-span fast arm did not consume all span ops");
               Context.Span.Stream0Ptr32Valid = false;
@@ -20657,6 +20722,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         MruB1SnapReadAliases = Function.SaveLocalReadAliases();
       }
       Context.EntryColdReloadGPRMask = PendingEntryColdReloadGPRMask;
+      Context.EntryColdReloadFlagMask = PendingEntryColdReloadFlagMask;
       // H2-w352: Hoist the 3-way MXCSR (0x1F80 / 0x9FC0 / slow) check over any
       // contiguous pure f32x4 run of length >= 2 (e.g. Embree 0x6d0924 runs [3,5,11,15]
       // -> eliminates 30/39 per-op diamonds with zero #PF or #XM semantic change).
@@ -20767,7 +20833,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
       }
       const bool KeepGoing = EmitBlockOp(Idx, CodeNode, IROp);
-      ClearPendingColdReload(CodeNode, IROp);
+      ClearPendingColdReload(Idx, CodeNode, IROp);
       if (Context.VerifiedSpanValid || Context.VerifiedSpan2Valid || Context.CachedPageBaseValid) {
         bool InvalidateAll = false;
         uint32_t DefRaw[3] {};
@@ -20916,6 +20982,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
     }
     Context.EntryColdReloadGPRMask = 0u;
+    Context.EntryColdReloadFlagMask = 0u;
     Function.ClearAllLocalReadAliases();
     Function.ClearConsumeDeadLocal();
     Context.CurrentStoreValueDeadAfterOp = false;

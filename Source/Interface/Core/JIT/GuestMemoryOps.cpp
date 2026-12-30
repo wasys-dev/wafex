@@ -343,6 +343,17 @@ thread_local uint32_t g_active_rep_entry_flags_base = 0u;
 
 void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitProgress, bool MaterializeGuestState = true, bool AccessPCInFrame = false) {
   auto& F = Context.Function;
+  // Z2 W612: Reload deferred entry PF/AF/NZCV on this cold fault edge BEFORE
+  // NeedNormCarry flips bit 29, BEFORE any deferred flag replay, and BEFORE
+  // SharedSmcColdExit / SharedColdExit materialization.
+  if (Context.EntryColdReloadFlagMask != 0u && g_active_rmw_saved_flags_base == 0u) {
+    EmitRestoreGuestRegisters(F, GuestRegisterMask {
+      0u,
+      (Context.EntryColdReloadFlagMask & 1u) != 0u,
+      (Context.EntryColdReloadFlagMask & 2u) != 0u,
+      (Context.EntryColdReloadFlagMask & 4u) != 0u,
+      0u});
+  }
   const unsigned Completed = snapshot_prefix(Context.CurrentGuestRIP);
   const bool NeedNormCarry = snapshot_normalize_carry(Completed);
   const bool NoColdFlagReplay =
@@ -608,8 +619,14 @@ void EmitMemoryFaultIfOnStack(LoweringContext& Context, bool MaterializeGuestSta
     F.I64Const(static_cast<int64_t>(Context.CurrentGuestRIP));
     F.LocalSet(WasmActiveGuestRIPLocal);
   }
-  if (MaterializeGuestState && !EmitFaultState && Context.SharedColdExitDepth != 0 && Context.EntryColdReloadGPRMask != 0u) {
-    EmitRestoreGuestRegisters(Context.Function, GuestRegisterMask {Context.EntryColdReloadGPRMask, false, false, false, 0u});
+  if (MaterializeGuestState && !EmitFaultState && Context.SharedColdExitDepth != 0 &&
+      (Context.EntryColdReloadGPRMask != 0u || Context.EntryColdReloadFlagMask != 0u)) {
+    EmitRestoreGuestRegisters(Context.Function, GuestRegisterMask {
+      Context.EntryColdReloadGPRMask,
+      (Context.EntryColdReloadFlagMask & 1u) != 0u,
+      (Context.EntryColdReloadFlagMask & 2u) != 0u,
+      (Context.EntryColdReloadFlagMask & 4u) != 0u,
+      0u});
   }
   if (MaterializeGuestState && !EmitFaultState && TryEmitSharedColdExit(Context, WasmExitReason::GuestFault)) {
     Context.Function.End();

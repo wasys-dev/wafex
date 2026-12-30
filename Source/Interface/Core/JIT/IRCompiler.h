@@ -617,6 +617,7 @@ namespace Wasm64 {
     }
     uint32_t SharedColdExitDepth = 0;
     uint32_t EntryColdReloadGPRMask = 0;
+    uint8_t EntryColdReloadFlagMask = 0; // bit0=PF, bit1=AF, bit2=NZCV
     uint32_t SharedSmcColdExitDepth = 0;
     uint32_t SharedInvalidateExitDepth = 0;
     uint32_t SharedTailDispatchDepth = 0;
