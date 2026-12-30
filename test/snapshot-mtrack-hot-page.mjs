@@ -1169,6 +1169,17 @@ function runStage2MultiWriterFastPath(compilerModule) {
     console.log(`WAFEX_STAGE2_FLAG_CARRY_TRACE name=${testCase.name} entries=${JSON.stringify(compiled.telemetry.stage2CarryTrace)}`);
     assert.equal(compiled.telemetry.decoded, instructionCount,
       `Stage 2 ${testCase.name}: compilation must retain the flag producer, guarded writer, and marker`);
+    if (testCase.name.startsWith('SBB ')) {
+      const storeBoundary = Number(casePC) + testCase.operation.length / 2;
+      const carryState = compiled.telemetry.stage2CarryTrace.find(
+        (entry) => entry.currentRip === storeBoundary,
+      );
+      assert(carryState, `Stage 2 ${testCase.name}: missing post-SBB store-boundary trace`);
+      assert.equal(carryState.markerNormalize, 0,
+        `Stage 2 ${testCase.name}: SBB's no-borrow NZCV must not request marker carry inversion`);
+      assert.equal(carryState.pendingCarryInvert, 0,
+        `Stage 2 ${testCase.name}: committed SBB boundary must retain canonical NZCV carry`);
+    }
     const module = new WebAssembly.Module(compiled.block);
     const stats = {storeHelpers: 0, begin: 0, commit: 0, redispatch: 0, reject: 0};
     const guardState = {active: false, codeGuard: false, baseline: null, reject: false};

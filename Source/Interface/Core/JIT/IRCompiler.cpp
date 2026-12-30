@@ -18804,13 +18804,24 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_SBB:
       case IR::IROps::OP_ADCZERO:
       case IR::IROps::OP_ADCWITHFLAGS:
-      case IR::IROps::OP_SBBWITHFLAGS:
       case IR::IROps::OP_ADCZEROWITHFLAGS:
       case IR::IROps::OP_ADCNZCV:
-      case IR::IROps::OP_SBBNZCV:
       case IR::IROps::OP_CARRYINVERT:
         Context.Op_CarryArithmetic(CodeNode, IROp);
         Context.PendingCarryInvert = !Context.PendingCarryInvert;
+        break;
+      case IR::IROps::OP_SBBWITHFLAGS:
+      case IR::IROps::OP_SBBNZCV:
+        Context.Op_CarryArithmetic(CodeNode, IROp);
+        if (SystemImports.ExternalMMMTrackStage2) {
+          // These ops publish ARM no-borrow C directly into NZCV. At a
+          // Stage-2 committed-write boundary that frame value is already in
+          // its architectural form; marking it inverted makes the cold exit
+          // flip CF after a correctly completed SBB.
+          Context.PendingCarryInvert = false;
+        } else {
+          Context.PendingCarryInvert = !Context.PendingCarryInvert;
+        }
         break;
       case IR::IROps::OP_RMIFNZCV:
         Context.Op_RmifNZCV(CodeNode, IROp);
