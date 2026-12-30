@@ -57,7 +57,7 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
     profile,externalProfile=profile??'strict',warmup=false,mem32Table32=false,
     hoistFastMem=false,elideStraightlineBudgetCheck=false,multiblock=false,inlineTlb=false,compat32=false,branchPage=false,
     externalMMMTrackCodegen=false,externalMMMTrackStage2=false,
-    collectOperations,validateBlock,onReady,compilerMem32=false}={}) {
+    collectOperations,collectOperationSequence=false,validateBlock,onReady,compilerMem32=false}={}) {
   assert(['external','software','none'].includes(memoryProvider));
   assert(['strict','general'].includes(externalProfile));
   assert(typeof mem32Table32 === 'boolean');
@@ -69,6 +69,7 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
   assert(typeof branchPage === 'boolean');
   assert(typeof externalMMMTrackCodegen === 'boolean');
   assert(typeof externalMMMTrackStage2 === 'boolean');
+  assert(typeof collectOperationSequence === 'boolean');
   assert(!externalMMMTrackCodegen || (dispatch && memoryProvider === 'external'),
     'externalMMMTrackCodegen requires ExternalMM dispatch');
   assert(!externalMMMTrackStage2 || (externalMMMTrackCodegen && dispatch && memoryProvider === 'external'),
@@ -89,6 +90,7 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
   let pc, input, count, pages, wantTailChain=false, wantMem32=mem32Table32, wantHoistFastMem=hoistFastMem,
     wantElideBudget=elideStraightlineBudgetCheck, wantMultiblock=multiblock, wantInlineTlb=inlineTlb, wantCompat32=compat32, wantBranchPage=branchPage, busy=false, closed=false, requests=0;
   const operations = new Set();
+  const operationSequence = [];
   assert(typeof compilerMem32 === 'boolean');
   const memory = compilerMem32
     ? new WebAssembly.Memory({shared:true, initial:512, maximum:4096})
@@ -186,6 +188,7 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
           accessPositions.push(position);
         }
         operations.add(name);
+        if (collectOperationSequence) operationSequence.push(name);
       },
       request(ptr) {
         assert(!received);
@@ -280,6 +283,9 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
           assert(result.telemetry.decoded > 0 && result.telemetry.decoded <= count && (!trackOperations || operations.size));
           if (trackOperations) {
             result.telemetry.operations=Array.from(operations);
+          }
+          if (collectOperationSequence) {
+            result.telemetry.operationSequence=operationSequence.slice();
           }
           if (hasMemory) {
             if (!wantBranchPage) assert.equal(markers.length,result.telemetry.decoded);

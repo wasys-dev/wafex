@@ -162,6 +162,7 @@ function compileModeResult(compilerModule, bytes, mode, limit, address) {
     externalMMMTrackStage2: stage2,
     multiblock: stage2,
     collectOperations: traceStage2Xadd8 || traceStage2AddGuardExit,
+    collectOperationSequence: traceStage2AddGuardExit,
   });
   try {
     const result = compiler.compile(address, Buffer.from(bytes, 'hex'), limit, 128);
@@ -169,7 +170,7 @@ function compileModeResult(compilerModule, bytes, mode, limit, address) {
       console.log(`WAFEX_STAGE2_XADD8_POSTRA_OPS=${result.telemetry.operations.join(',')}`);
     }
     if (traceStage2AddGuardExit) {
-      console.log(`WAFEX_STAGE2_ADD_GUARD_EXIT_POSTRA_OPS=${result.telemetry.operations.join(',')}`);
+      console.log(`WAFEX_STAGE2_ADD_GUARD_EXIT_POSTRA_OPS=${result.telemetry.operationSequence.join(',')}`);
     }
     return result;
   } finally {
