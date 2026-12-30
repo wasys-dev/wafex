@@ -216,6 +216,17 @@ void LoweringContext::Op_ConditionalSelect(IR::Ref CodeNode, const IR::IROp_Head
 
     // Read both values before writing the destination. This preserves aliases
     // after register allocation, including the common TrueVal == FalseVal case.
+    if (IROp->Size == IR::OpSize::i32Bit) {
+      EmitI32Value(Function, IR, Select->TrueVal, GuestEntry);
+      EmitI32Value(Function, IR, Select->FalseVal, GuestEntry);
+      Function.I32Const(1);
+      Function.I32Add();
+      EmitNZCVOrFusedCond(Select->Cond);
+      Function.Select();
+      Function.I64ExtendI32U();
+      Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+      return;
+    }
     EmitValue(Function, IR, Select->TrueVal, GuestEntry);
     EmitValue(Function, IR, Select->FalseVal, GuestEntry);
     Function.I64Const(1);
@@ -299,13 +310,22 @@ void LoweringContext::Op_ConditionalSelect(IR::Ref CodeNode, const IR::IROp_Head
 }
 
 void LoweringContext::Op_Neg(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
-  (void)RequireIntegerBitWidth(IROp->Size);
+  const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
   const auto* Neg = IR.GetOp<IR::IROp_Neg>(CodeNode);
 
-  if (IROp->Size == IR::OpSize::i32Bit && Neg->Cond == IR::CondClass::AL) {
+  if (BitWidth <= 32) {
     Function.I32Const(0);
     EmitI32Value(Function, IR, Neg->Src, GuestEntry);
     Function.I32Sub();
+    if (Neg->Cond != IR::CondClass::AL) {
+      EmitI32Value(Function, IR, Neg->Src, GuestEntry);
+      EmitNZCVCondition(Function, Neg->Cond);
+      Function.Select();
+    }
+    if (BitWidth < 32) {
+      Function.I32Const(static_cast<int32_t>(LowBitsMask(BitWidth)));
+      Function.I32And();
+    }
     Function.I64ExtendI32U();
     Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
     return;
@@ -428,10 +448,14 @@ void LoweringContext::Op_Add(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     Function.LocalSet(DestLocal);
     return;
   }
-  if (IROp->Size == IR::OpSize::i32Bit) {
+  if (BitWidth <= 32) {
     EmitI32Value(Function, IR, Add->Src1, GuestEntry);
     EmitI32Value(Function, IR, Add->Src2, GuestEntry);
     Function.I32Add();
+    if (BitWidth < 32) {
+      Function.I32Const(static_cast<int32_t>(Mask));
+      Function.I32And();
+    }
     Function.I64ExtendI32U();
     Function.LocalSet(DestLocal);
     return;
@@ -879,10 +903,14 @@ void LoweringContext::Op_Sub(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     Function.LocalSet(DestLocal);
     return;
   }
-  if (IROp->Size == IR::OpSize::i32Bit) {
+  if (BitWidth <= 32) {
     EmitI32Value(Function, IR, Sub->Src1, GuestEntry);
     EmitI32Value(Function, IR, Sub->Src2, GuestEntry);
     Function.I32Sub();
+    if (BitWidth < 32) {
+      Function.I32Const(static_cast<int32_t>(Mask));
+      Function.I32And();
+    }
     Function.I64ExtendI32U();
     Function.LocalSet(DestLocal);
     return;
@@ -1048,10 +1076,14 @@ void LoweringContext::Op_Multiply(IR::Ref CodeNode, const IR::IROp_Header* IROp)
         return;
       }
       if (std::has_single_bit(Masked)) {
-        if (Width == 32) {
+        if (Width <= 32) {
           EmitI32Value(Function, IR, VarOperand, GuestEntry);
           Function.I32Const(static_cast<int32_t>(std::countr_zero(Masked)));
           Function.I32Shl();
+          if (Width < 32) {
+            Function.I32Const(static_cast<int32_t>(Mask));
+            Function.I32And();
+          }
           Function.I64ExtendI32U();
           Function.LocalSet(DestLocal);
           return;
@@ -1063,12 +1095,34 @@ void LoweringContext::Op_Multiply(IR::Ref CodeNode, const IR::IROp_Header* IROp)
         Function.LocalSet(DestLocal);
         return;
       }
+      if (Masked == Mask) {
+        if (Width <= 32) {
+          Function.I32Const(0);
+          EmitI32Value(Function, IR, VarOperand, GuestEntry);
+          Function.I32Sub();
+          if (Width < 32) {
+            Function.I32Const(static_cast<int32_t>(Mask));
+            Function.I32And();
+          }
+          Function.I64ExtendI32U();
+        } else {
+          Function.I64Const(0);
+          EmitValue(Function, IR, VarOperand, GuestEntry);
+          Function.I64Sub();
+        }
+        Function.LocalSet(DestLocal);
+        return;
+      }
     }
 
-    if (Width == 32) {
+    if (Width <= 32) {
       EmitI32Value(Function, IR, Src1, GuestEntry);
       EmitI32Value(Function, IR, Src2, GuestEntry);
       Function.I32Mul();
+      if (Width < 32) {
+        Function.I32Const(static_cast<int32_t>(Mask));
+        Function.I32And();
+      }
       Function.I64ExtendI32U();
       Function.LocalSet(DestLocal);
       return;
@@ -1645,10 +1699,14 @@ void LoweringContext::Op_Not(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   }
 
   const auto* Not = IR.GetOp<IR::IROp_Not>(CodeNode);
-  if (BitWidth == 32) {
+  if (BitWidth <= 32) {
     EmitI32Value(Function, IR, Not->Src, GuestEntry);
     Function.I32Const(-1);
     Function.I32Xor();
+    if (BitWidth < 32) {
+      Function.I32Const(static_cast<int32_t>(LowBitsMask(BitWidth)));
+      Function.I32And();
+    }
     Function.I64ExtendI32U();
     Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
     return;
