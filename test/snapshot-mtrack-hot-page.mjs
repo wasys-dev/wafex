@@ -908,6 +908,7 @@ function runStage2MultiWriterFastPath(compilerModule) {
     // Keep unused fallbacks callable so helper construction reaches the block.
     const runtime = {
       WafexMemoryLoad: () => 0n,
+      WafexMemoryStore: () => 0n,
       WafexMemoryLoadVector: () => 0n,
       WafexMemoryStoreVector: () => 0n,
     };
