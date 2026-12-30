@@ -12203,8 +12203,34 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         CommonTailDirtyRegisters.NZCV = CommonTailDirtyRegisters.NZCV && DirtyRegisters.NZCV;
         CommonTailDirtyRegisters.PF = CommonTailDirtyRegisters.PF && DirtyRegisters.PF;
         CommonTailDirtyRegisters.AF = CommonTailDirtyRegisters.AF && DirtyRegisters.AF;
-        Function.Block();
-        SharedTailDispatchDepth = Function.CurrentControlDepth();
+        // Z2 W611b: Only open SharedTailDispatchDepth when at least one external
+        // exit has ExitDirtyRegisters == CommonTailDirtyRegisters (strictly
+        // smaller than DirtyRegisters), so zero extra store instructions and zero
+        // extra block/end bytes are emitted for non-benefiting functions.
+        bool AnyZeroDeltaExit = false;
+        for (uint32_t Bi = 0; Bi < Blocks.size(); ++Bi) {
+          const auto& B = Blocks[Bi];
+          if (B.TermOp != IR::IROps::OP_EXITFUNCTION || InternalExitTarget[Bi] >= 0) {
+            continue;
+          }
+          const auto& R = ReachDirtyRegisters[Bi];
+          if (R.GPRMask == CommonTailDirtyRegisters.GPRMask &&
+              R.ExtGPRMask == CommonTailDirtyRegisters.ExtGPRMask &&
+              R.XMMMask == CommonTailDirtyRegisters.XMMMask &&
+              R.ExtVecMask == CommonTailDirtyRegisters.ExtVecMask &&
+              R.NZCV == CommonTailDirtyRegisters.NZCV &&
+              R.PF == CommonTailDirtyRegisters.PF &&
+              R.AF == CommonTailDirtyRegisters.AF) {
+            AnyZeroDeltaExit = true;
+            break;
+          }
+        }
+        if (AnyZeroDeltaExit) {
+          Function.Block();
+          SharedTailDispatchDepth = Function.CurrentControlDepth();
+        } else {
+          CommonTailDirtyRegisters = GuestRegisterMask {};
+        }
       } else {
         CommonTailDirtyRegisters = GuestRegisterMask {};
       }
