@@ -2,6 +2,7 @@
 #include "Interface/IR/WasmPasses.h"
 
 #include "Interface/IR/IREmitter.h"
+#include "Interface/IR/RegisterAllocationData.h"
 
 #include <FEXCore/Core/CoreState.h>
 
@@ -1146,7 +1147,7 @@ void PrepareWasmStage2FlagLiveness(IR::IREmitter* IREmit) {
         }
       } else if (Header->Op == IR::OP_STOREREGISTER) {
         const IR::PhysicalRegister Dest(Node);
-        const auto Next = Header->Next;
+        const auto Next = Node->Header.Next;
         if (Dest.AsRegClass() == IR::RegClass::GPRFixed && Dest.Reg < CurrentGuestGPRs.size() &&
             !Next.IsInvalid()) {
           // Read the newly committed architectural value immediately after
