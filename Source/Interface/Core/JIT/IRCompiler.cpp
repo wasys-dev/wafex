@@ -12326,6 +12326,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
     OpenSharedTailExit = true;
   } else if (ExternalExitFunctionCount == 1 && !CheckTF && !WritesCsIdx &&
+             !SystemImports.DirectFunctionBaseIndex.has_value() &&
              !HasSyscallOrThunk && !HasDeferredSyscallR11 && GuestAddressSize == IR::OpSize::i64Bit &&
              (HasPotentialGuestMem || HasLocalBudget || ExactInsnBudgetMode) &&
              (TotalDirtyWeight >= 2u || (TotalDirtyWeight >= 1u && HasLocalBudget))) {
