@@ -320,7 +320,26 @@ int main() {
   };
 
   const auto RdtscBase = RunDecline("kRdtsc", kRdtsc, sizeof(kRdtsc), 0x51005000ULL);
-  (void)RunDecline("kIndJmp", kIndJmp, sizeof(kIndJmp), 0x51006000ULL);
+  {
+    // H3 W553: indirect jump (`jmp rax`) is now accepted by Pre-RA CIR3 export
+    // and matches Post-RA CIR3 differentially, failing closed on non-canonical targets.
+    std::fprintf(stderr, "[STEP] positive IndJmp\n");
+    std::fflush(stderr);
+    Compiler.SetPreRACir3Mode({true, false, false, false});
+    const auto Res = Compiler.CompileRegion(
+        FEXCore::GuestArch::X86_64, kIndJmp, sizeof(kIndJmp), 0x51006000ULL, 0x51006000ULL, 16u);
+    CHECK(Res.Success && Res.ShortCircuitedBeforeRA && Res.Telemetry.RARunCount == 0u);
+    CHECK(Res.PreRAPayloadBytes.size() >= Wafex::ColdIR::kCir3HeaderBytes);
+    CHECK(Res.PreRAPayloadBytes[32] == static_cast<uint8_t>(Wafex::ColdIR::Cir3TermKind::IndirectJmp));
+    const auto PostCir = Oracle.ExportPostRA(0x51006000ULL, static_cast<uint32_t>(sizeof(kIndJmp)), 16u);
+    std::array<uint64_t, 16> In{}, Out{};
+    In[0] = 0x51007234ULL;
+    AssertDiffMatch("IndJmp", Res.PreRAPayloadBytes, PostCir, 0x51006000ULL, In, nullptr,
+                    WAFEX_CIR3_OK, 0x51007234ULL, 1u, Out);
+    In[0] = 0x0001000000000000ULL;
+    AssertDiffMatch("IndJmpNonCanon", Res.PreRAPayloadBytes, PostCir, 0x51006000ULL, In, nullptr,
+                    WAFEX_CIR3_ERR_BAD_RET_RIP, 0u, 1u, Out);
+  }
 
   // Boundary declines: Pre-RA hook must reject BEFORE invoking ExportPreRAToCIR3.
   std::fprintf(stderr, "[STEP] boundary cross-page\n"); std::fflush(stderr);
