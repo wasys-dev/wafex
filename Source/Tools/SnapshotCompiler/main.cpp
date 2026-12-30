@@ -731,6 +731,11 @@ extern "C" __attribute__((export_name("WafexProbeColdSnapshot"))) int probe_cold
 extern "C" __attribute__((export_name("WafexProbeReadOnlyColdSnapshot"))) int probe_read_only_cold_snapshot() {
   return run_cold_snapshot(true, true);
 }
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+namespace FEXCore::CPU::Wasm64 {
+uint64_t GetH3NearbyPairCount(bool WholeSpan, bool Reset);
+}
+#endif
 extern "C" __attribute__((export_name("WafexPreRAColdControl")))
 uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
   switch (op) {
@@ -750,6 +755,10 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     }
     return pre_ra_flags;
   case 2u:
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+    (void)FEXCore::CPU::Wasm64::GetH3NearbyPairCount(false, true);
+    (void)FEXCore::CPU::Wasm64::GetH3NearbyPairCount(true, true);
+#endif
     pre_ra_export_hits = 0u;
     pre_ra_export_declines = 0u;
     pre_ra_total_ra_runs = 0u;
@@ -770,6 +779,11 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     return portable_jit;
   case 5u:
     return portable_candidate;
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+  // arg == 1 returns and clears the selected counter; case 2 clears both.
+  case 20u: return FEXCore::CPU::Wasm64::GetH3NearbyPairCount(false, arg == 1u);
+  case 21u: return FEXCore::CPU::Wasm64::GetH3NearbyPairCount(true, arg == 1u);
+#endif
   case 10u:
     return binding_outcome;
   case 11u:

@@ -20,6 +20,18 @@
 namespace FEXCore::CPU::Wasm64 {
 using OpPair = std::pair<IR::Ref, const IR::IROp_Header*>;
 
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+// Count code generation, not executions of the generated guest code.
+static thread_local uint64_t H3NearbyPairCandidates = 0;
+static thread_local uint64_t H3NearbyPairWholeSpans = 0;
+uint64_t GetH3NearbyPairCount(bool WholeSpan, bool Reset) {
+  auto& Count = WholeSpan ? H3NearbyPairWholeSpans : H3NearbyPairCandidates;
+  const uint64_t Previous = Count;
+  if (Reset) Count = 0;
+  return Previous;
+}
+#endif
+
 [[nodiscard]] inline bool IsBlockTerminator(IR::IROps Op) noexcept {
   return Op == IR::IROps::OP_JUMP || Op == IR::IROps::OP_CONDJUMP ||
          Op == IR::IROps::OP_EXITFUNCTION || Op == IR::IROps::OP_BREAK ||
@@ -8445,6 +8457,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                                       const WasmSystemImports& SystemImports, IR::OpSize GuestAddressSize,
                                       WasmReadOnlyMemoryReader ReadOnlyMemory) {
   using namespace Wasm64;
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+  uint64_t H3PairCandidates = 0;
+  uint64_t H3PairWholeSpans = 0;
+#endif
   Require(IR.PostRA(), "Wasm64 JIT requires register-allocated IR");
   Require(GuestAddressSize == IR::OpSize::i32Bit || GuestAddressSize == IR::OpSize::i64Bit,
           "Wasm64 JIT requires a 32-bit or 64-bit guest address size");
@@ -20006,6 +20022,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             !PlannedSpan->Stream0.HasWrite && Context.Span.WriteMask == 0 &&
             Context.Span.VectorMask == 0 && Context.Span.Offsets[0] != Context.Span.Offsets[1] &&
             static_cast<int64_t>(PlannedSpan->Stream0.High) - PlannedSpan->Stream0.Low <= 64;
+          if (IsNearbyScalarReadPair) ++H3PairCandidates;
 #else
           constexpr bool IsNearbyScalarReadPair = false;
 #endif
@@ -20446,6 +20463,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               Context.Span.Next = SavedCount;
               Context.Span.ElidedAlignCount = 0;
               Context.Span.LastNode = nullptr;
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+              // Both arms and the whole-range probe have been emitted.
+              if (IsNearbyScalarReadPair) ++H3PairWholeSpans;
+#endif
               Idx = *EndIdx;
               continue;
             }
@@ -21330,6 +21351,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   auto Body = Function.FinishAndTake();
   auto BranchHints = Function.TakeBranchHints();
   Require(!Body.empty(), "Wasm64 IR compilation produced an empty function body");
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+  // Publish only after successful function emission. Failed compilations do
+  // not contribute even if an earlier span was emitted before the failure.
+  H3NearbyPairCandidates += H3PairCandidates;
+  H3NearbyPairWholeSpans += H3PairWholeSpans;
+#endif
   return Wasm64IRCompileResult {
     .FunctionBody = std::move(Body),
     .GuestEntry = GuestEntry,
