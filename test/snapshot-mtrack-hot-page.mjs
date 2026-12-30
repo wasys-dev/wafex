@@ -1382,7 +1382,8 @@ function runStage3RwxFillExecPatch(compilerModule) {
       view.setBigUint64(base + OFF_PCACHE, BigInt(PAGE_CACHE_BASE), true);
       view.setBigUint64(base + OFF_EPOCH, (1n << 32n) | 1n, true);
       view.setUint32(base + OFF_BUDGET, budget, true);
-      view.setUint8(base + OFF_FAULT, 0);
+      for (let offset = 0; offset < 6; ++offset)
+        view.setUint8(base + OFF_FAULT + offset, 0);
       for (let index = 0; index < 16; ++index)
         view.setBigUint64(base + OFF_GPR + index * 8, 0n, true);
     };

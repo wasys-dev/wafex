@@ -406,7 +406,7 @@ static void test_stage3_rwx_cache_reuse(struct WafexExtCache *cache) {
     assert(cache->active == 0u && st.live_count == 0u);
   }
   fprintf(stderr,
-          "MTRACK_STAGE3_PHP_RWX_CACHE_REUSE=PASS widths=w32,w64 initial_compile=1 patch_compile=1 lookups=200+200 active=0\n");
+          "MTRACK_STAGE3_RWX_CACHE_REUSE=PASS widths=w32,w64 initial_compile=1 patch_compile=1 lookups=200+200 active=0\n");
 }
 
 static int mock_poll(void *user_data, struct WafexExtCacheInvEvent *out_events,
@@ -724,13 +724,17 @@ int main(void) {
 #if WAFEX_EXT_CACHE_CHAIN_CAP > 0u
   // Retiring a guarded cross-page target must clear inbound slots while
   // preserving the source and an unrelated guarded page/link.
+  const uint32_t stage3_modes[] = {32u, 64u};
+  for (uint32_t stage3_mode_index = 0u; stage3_mode_index < 2u;
+       ++stage3_mode_index) {
+  st.mode = stage3_modes[stage3_mode_index];
   memset(&mtrack, 0, sizeof(mtrack));
   mtrack.struct_size = sizeof(mtrack);
   mtrack.abi_version = WAFEX_EXTERNALMM_MTRACK_ABI_V1;
   mtrack.page_count = 1u;
   mtrack.effective_writable = 1u;
   mtrack.asid = 1u;
-  mtrack.mode = 3u;
+  mtrack.mode = stage3_modes[stage3_mode_index];
   mtrack.global_code_gen = 2u;
   mtrack.pages[0].asid = 1u;
   mtrack.pages[0].phys_pfn = 7200u;
@@ -832,8 +836,8 @@ int main(void) {
     ++unrelated_tail_hits;
   }
   fprintf(stderr,
-          "MTRACK_STAGE3_CROSS_PAGE_TAIL_SEVER=PASS target=P2 source=P1-survived unrelated=P3-survived inbound=1 p1_p3_tail_hits=%u/200 relink-ready=1 active=2\n",
-          unrelated_tail_hits);
+          "MTRACK_STAGE3_CROSS_PAGE_TAIL_SEVER=PASS width=w%u target=P2-invalidated source=P1-survived unrelated=P3-survived inbound=1 p1_p3_chain_resolves=%u/200 relink-ready=1 active=2\n",
+          stage3_modes[stage3_mode_index], unrelated_tail_hits);
 
   const uint64_t data_epoch_before = cache->epoch;
   const uint64_t data_chain_epoch_before = WafexExtCacheChainGetEpoch(cache);
@@ -884,8 +888,8 @@ int main(void) {
     ++unrelated_tail_hits;
   }
   fprintf(stderr,
-          "MTRACK_STAGE3_UNTRACKED_DATA_ZERO_COLLATERAL=PASS data_notifications=100 guarded_p2_notifications=100 blocks=0 links=unchanged tail_epoch_delta=0 p1_p3_tail_hits=%u/200 active=2\n",
-          unrelated_tail_hits);
+          "MTRACK_STAGE3_UNTRACKED_DATA_ZERO_COLLATERAL=PASS width=w%u data_notifications=100 guarded_p2_notifications=100 blocks=0 links=unchanged tail_epoch_delta=0 p1_p3_chain_resolves=%u/200 active=2\n",
+          stage3_modes[stage3_mode_index], unrelated_tail_hits);
 
   const unsigned char patched_target_bytes[4] = {0x90u, 0x92u, 0x90u, 0xc3u};
   mtrack.pages[0].va_page = 0x631000ull;
@@ -911,6 +915,7 @@ int main(void) {
   assert(cache->active == 0u && st.live_count == 0u);
   assert(WafexExtCacheChainSetEnabled(cache, 0u) == 1);
   assert(WafexExtCacheSetMTrackInvalidationDiagnosticsV1(cache, 0u) == 1);
+  }
   fprintf(stderr,
           "MTRACK_DIRECT_LINK_INVALIDATION=PASS incoming=cleared outgoing=cleared tail_slots=0 active=0\n");
 #endif
