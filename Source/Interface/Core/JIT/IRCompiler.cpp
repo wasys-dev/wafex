@@ -19997,12 +19997,23 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             PlannedSpan->Stream1.Count == 0 && PlannedSpan->Stream0.Count >= 2 &&
             PlannedSpan->Stream0.BaseLocal == Context.StackBaseLocal &&
             PlannedSpan->Stream0.IndexLocal == UINT32_MAX;
+          // Reuse the existing span probe for two nearby scalar reads only in
+          // the H3 experiment. The probe checks the entire [Low, High) range;
+          // a page or permission miss runs the original per-instruction slow arm.
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+          const bool IsNearbyScalarReadPair =
+            PlannedSpan->Stream1.Count == 0 && PlannedSpan->Stream0.Count == 2 &&
+            !PlannedSpan->Stream0.HasWrite && Context.Span.WriteMask == 0 &&
+            Context.Span.VectorMask == 0 && Context.Span.Offsets[0] != Context.Span.Offsets[1] &&
+            static_cast<int64_t>(PlannedSpan->Stream0.High) - PlannedSpan->Stream0.Low <= 64;
+#else
+          constexpr bool IsNearbyScalarReadPair = false;
+#endif
           // C3-w182: Permit acyclic non-stack single-base (>= 3 constant-offset ops) or
-          // dual-base (>= 2 ops on each stream, e.g. dst+src PyObject*) spans via Emit64BitSpanProbe
-          // (each stream preserves its own exact Read/Write permission & HostDelta).
+          // dual-base (>= 2 ops on each stream) spans via Emit64BitSpanProbe.
           const bool IsAcyclicNonStackMultiSpan =
             PlannedSpan->Stream0.IndexLocal == UINT32_MAX &&
-            ((PlannedSpan->Stream1.Count == 0 && PlannedSpan->Stream0.Count >= 3) ||
+            ((PlannedSpan->Stream1.Count == 0 && (PlannedSpan->Stream0.Count >= 3 || IsNearbyScalarReadPair)) ||
              (PlannedSpan->Stream1.Count >= 2 && PlannedSpan->Stream0.Count >= 2 &&
               PlannedSpan->Stream1.IndexLocal == UINT32_MAX));
           const bool AcyclicStackOnly =
