@@ -39,6 +39,17 @@ public:
     NormalizeWasmContextAccesses(IREmit);
   }
 };
+
+class Stage2GprLivenessCleanup final : public IR::Pass {
+public:
+  void Run(IR::IREmitter *IREmit) override {
+    // Stage 2's temporary stores must remain through RA to protect guest
+    // architectural values from later instruction-local allocations. Remove
+    // them after RA for both x86 and non-x86 compiler paths, before Wasm
+    // lowering can turn the sinks into observable guest-memory callbacks.
+    RemoveWasmStage2GprLiveness(IREmit);
+  }
+};
 } // namespace
 
 void ConfigureWasmPasses(IR::PassManager &PassManager) {
@@ -49,6 +60,7 @@ void ConfigureWasmPasses(IR::PassManager &PassManager) {
               fextl::make_unique<ContextAccessNormalization>(), "RA") !=
               nullptr,
           "Wasm context normalization requires the register-allocation pass");
+  PassManager.InsertPass(fextl::make_unique<Stage2GprLivenessCleanup>());
 
   // The shared RA represents allocated registers with a 32-bit mask; keep each
   // set within bits 0..30.
