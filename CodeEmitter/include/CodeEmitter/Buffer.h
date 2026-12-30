@@ -15,6 +15,7 @@ $end_info$
 #include <FEXCore/fextl/vector.h>
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -156,15 +157,7 @@ public:
   }
 
   static size_t ULEB128Size(uint64_t V) noexcept {
-    if (__builtin_expect(V < 0x80, 1)) {
-      return 1;
-    }
-    size_t N = 0;
-    do {
-      V >>= 7;
-      ++N;
-    } while (V != 0);
-    return N;
+    return (70u - static_cast<unsigned>(std::countl_zero(V | uint64_t {1}))) / 7u;
   }
 
   void EmitULEB128(uint64_t V) {

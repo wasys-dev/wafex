@@ -7017,18 +7017,28 @@ void ComputeFlagsLiveIn(
   const IR::IRListView& IR, const BlockVec& Blocks, const FastBlockMap& BlockIndexByNode,
   const fextl::vector<int32_t>& InternalExitTarget, std::span<const OpPair> AllOps,
   fextl::vector<uint8_t>& LiveIn,
-  const fextl::vector<fextl::vector<LoweringContext::EntryPointTarget>>* ReturnTargetsByBlock = nullptr) {
+  const fextl::vector<fextl::vector<LoweringContext::EntryPointTarget>>* ReturnTargetsByBlock = nullptr,
+  fextl::vector<uint8_t>* LiveInIgnoringReturnExit = nullptr) {
   const size_t N = Blocks.size();
   struct FlagsLiveScratch {
     fextl::vector<uint8_t> Gen;
     fextl::vector<uint8_t> Kill;
+    fextl::vector<uint8_t> GenIgn;
+    fextl::vector<uint8_t> KillIgn;
     fextl::vector<uint8_t> FixedLiveOut;
     fextl::vector<std::pair<int32_t, int32_t>> Succs;
     fextl::vector<uint8_t> UseReturnSuccs;
   };
   thread_local FlagsLiveScratch FS;
+  const bool ComputeBoth = (ReturnTargetsByBlock != nullptr && LiveInIgnoringReturnExit != nullptr);
   auto& Gen = FS.Gen; Gen.assign(N, 0);
   auto& Kill = FS.Kill; Kill.assign(N, 0);
+  auto& GenIgn = FS.GenIgn;
+  auto& KillIgn = FS.KillIgn;
+  if (ComputeBoth) {
+    GenIgn.assign(N, 0);
+    KillIgn.assign(N, 0);
+  }
   auto& FixedLiveOut = FS.FixedLiveOut; FixedLiveOut.assign(N, 0);
   auto& Succs = FS.Succs; Succs.assign(N, {-1, -1});
   auto& UseReturnSuccs = FS.UseReturnSuccs;
@@ -7049,11 +7059,14 @@ void ComputeFlagsLiveIn(
     const std::span<const OpPair> Ops = AllOps.subspan(Blocks[Bi].OpStart, Blocks[Bi].OpTermLen);
     uint8_t BlockGen = 0;
     uint8_t BlockKill = 0;
+    uint8_t BlockGenIgn = 0;
+    uint8_t BlockKillIgn = 0;
     bool SawTerminator = false;
     for (size_t Rev = Ops.size(); Rev-- > 0;) {
       const auto [Node, Header] = Ops[Rev];
       uint8_t ReadMask = 0;
       uint8_t DefMask = 0;
+      bool IsRetExitEdge = false;
       switch (Header->Op) {
       case IR::IROps::OP_JUMP: {
         const auto* Jump = IR.GetOp<IR::IROp_Jump>(Node);
@@ -7085,6 +7098,11 @@ void ComputeFlagsLiveIn(
         } else if (ReturnTargetsByBlock != nullptr && !(*ReturnTargetsByBlock)[Bi].empty() &&
                    IR.GetOp<IR::IROp_ExitFunction>(Node)->Hint == IR::BranchHint::Return) {
           UseReturnSuccs[Bi] = 1;
+          if (ComputeBoth) {
+            FixedLiveOut[Bi] = FlagBit_All;
+            ReadMask = FlagBit_All;
+            IsRetExitEdge = true;
+          }
         } else {
           FixedLiveOut[Bi] = FlagBit_All;
           ReadMask = FlagBit_All;
@@ -7205,10 +7223,18 @@ void ComputeFlagsLiveIn(
       if (DefMask) {
         BlockGen = static_cast<uint8_t>(BlockGen & ~DefMask);
         BlockKill = static_cast<uint8_t>(BlockKill | DefMask);
+        if (ComputeBoth) {
+          BlockGenIgn = static_cast<uint8_t>(BlockGenIgn & ~DefMask);
+          BlockKillIgn = static_cast<uint8_t>(BlockKillIgn | DefMask);
+        }
       }
       if (ReadMask) {
         BlockGen = static_cast<uint8_t>(BlockGen | ReadMask);
         BlockKill = static_cast<uint8_t>(BlockKill & ~ReadMask);
+        if (ComputeBoth && !IsRetExitEdge) {
+          BlockGenIgn = static_cast<uint8_t>(BlockGenIgn | ReadMask);
+          BlockKillIgn = static_cast<uint8_t>(BlockKillIgn & ~ReadMask);
+        }
       }
     }
     if (!SawTerminator) {
@@ -7216,6 +7242,10 @@ void ComputeFlagsLiveIn(
     }
     Gen[Bi] = BlockGen;
     Kill[Bi] = BlockKill;
+    if (ComputeBoth) {
+      GenIgn[Bi] = BlockGenIgn;
+      KillIgn[Bi] = BlockKillIgn;
+    }
   }
 
   LiveIn.assign(N, 0);
@@ -7230,7 +7260,7 @@ void ComputeFlagsLiveIn(
       if (Succs[Bi].second >= 0) {
         LiveOut = static_cast<uint8_t>(LiveOut | LiveIn[Succs[Bi].second]);
       }
-      if (!UseReturnSuccs.empty() && UseReturnSuccs[Bi]) {
+      if (!ComputeBoth && !UseReturnSuccs.empty() && UseReturnSuccs[Bi]) {
         for (const auto& T : (*ReturnTargetsByBlock)[Bi]) {
           LiveOut = static_cast<uint8_t>(LiveOut | (T.BlockIndex < N ? LiveIn[T.BlockIndex] : FlagBit_All));
         }
@@ -7239,6 +7269,34 @@ void ComputeFlagsLiveIn(
       if (NewIn != LiveIn[Bi]) {
         LiveIn[Bi] = NewIn;
         Changed = true;
+      }
+    }
+  }
+
+  if (ComputeBoth) {
+    LiveInIgnoringReturnExit->assign(N, 0);
+    auto& IgnIn = *LiveInIgnoringReturnExit;
+    Changed = true;
+    while (Changed) {
+      Changed = false;
+      for (size_t Bi = N; Bi-- > 0;) {
+        uint8_t LiveOut = UseReturnSuccs[Bi] ? 0 : FixedLiveOut[Bi];
+        if (Succs[Bi].first >= 0) {
+          LiveOut = static_cast<uint8_t>(LiveOut | IgnIn[Succs[Bi].first]);
+        }
+        if (Succs[Bi].second >= 0) {
+          LiveOut = static_cast<uint8_t>(LiveOut | IgnIn[Succs[Bi].second]);
+        }
+        if (UseReturnSuccs[Bi]) {
+          for (const auto& T : (*ReturnTargetsByBlock)[Bi]) {
+            LiveOut = static_cast<uint8_t>(LiveOut | (T.BlockIndex < N ? IgnIn[T.BlockIndex] : FlagBit_All));
+          }
+        }
+        const uint8_t NewIn = static_cast<uint8_t>(GenIgn[Bi] | (LiveOut & ~KillIgn[Bi]));
+        if (NewIn != IgnIn[Bi]) {
+          IgnIn[Bi] = NewIn;
+          Changed = true;
+        }
       }
     }
   }
@@ -7386,6 +7444,7 @@ void ComputeTempGPRLiveOut(
     fextl::vector<uint32_t> FixedLiveOut;
     fextl::vector<std::pair<int32_t, int32_t>> Succs;
     fextl::vector<uint8_t> UseReturnSuccs;
+    fextl::vector<uint8_t> IsLiveTarget;
     fextl::vector<uint32_t> LiveIn;
   };
   thread_local TempGPRLiveScratch TS;
@@ -7394,6 +7453,7 @@ void ComputeTempGPRLiveOut(
   auto& FixedLiveOut = TS.FixedLiveOut; FixedLiveOut.assign(N, 0);
   auto& Succs = TS.Succs; Succs.assign(N, {-1, -1});
   auto& UseReturnSuccs = TS.UseReturnSuccs; UseReturnSuccs.assign(N, 0);
+  auto& IsLiveTarget = TS.IsLiveTarget; IsLiveTarget.assign(N, 0);
 
   auto LookupBlock = [&](IR::OrderedNodeWrapper Target) -> int32_t {
     if (Target.IsInvalid()) {
@@ -7402,55 +7462,108 @@ void ComputeTempGPRLiveOut(
     return BlockIndexByNode.Find(Target.ID().Value);
   };
 
+  // Pass 1: O(blocks) CFG terminator discovery to mark which blocks are ever
+  // queried as LiveIn[succ]. Unreferenced sink/exit blocks need no Gen/Kill scan.
+  bool AnyInternalTarget = false;
   for (size_t Bi = 0; Bi < N; ++Bi) {
-    const std::span<const OpPair> Ops = AllOps.subspan(Blocks[Bi].OpStart, Blocks[Bi].OpTermLen);
-    uint32_t BlockGen = 0;
-    uint32_t BlockKill = 0;
-    bool SawTerminator = false;
-    for (size_t Rev = Ops.size(); Rev-- > 0;) {
-      const auto [Node, Header] = Ops[Rev];
-      switch (Header->Op) {
+    const auto& B = Blocks[Bi];
+    if (B.TermNode == nullptr) {
+      bool HasThunk = false;
+      for (const auto& [N, H] : AllOps.subspan(B.OpStart, B.OpFullLen)) {
+        (void)N;
+        if (H->Op == IR::IROps::OP_THUNK) {
+          HasThunk = true;
+          break;
+        }
+      }
+      if (!HasThunk) {
+        FixedLiveOut[Bi] = ~0u;
+      }
+    } else {
+      switch (B.TermOp) {
       case IR::IROps::OP_JUMP: {
-        const auto* Jump = IR.GetOp<IR::IROp_Jump>(Node);
+        const auto* Jump = IR.GetOp<IR::IROp_Jump>(B.TermNode);
         const int32_t Target = LookupBlock(Jump->TargetBlock);
         Succs[Bi] = {Target, -1};
         if (Target < 0) {
           FixedLiveOut[Bi] = ~0u;
+        } else {
+          IsLiveTarget[Target] = 1;
+          AnyInternalTarget = true;
         }
-        SawTerminator = true;
         break;
       }
       case IR::IROps::OP_CONDJUMP: {
-        const auto* Jump = IR.GetOp<IR::IROp_CondJump>(Node);
+        const auto* Jump = IR.GetOp<IR::IROp_CondJump>(B.TermNode);
         const int32_t T = LookupBlock(Jump->TrueBlock);
         const int32_t F = LookupBlock(Jump->FalseBlock);
         Succs[Bi] = {T, F};
         if (T < 0 || F < 0) {
           FixedLiveOut[Bi] = ~0u;
         }
-        SawTerminator = true;
+        if (T >= 0) {
+          IsLiveTarget[T] = 1;
+          AnyInternalTarget = true;
+        }
+        if (F >= 0) {
+          IsLiveTarget[F] = 1;
+          AnyInternalTarget = true;
+        }
         break;
       }
       case IR::IROps::OP_EXITFUNCTION:
         if (InternalExitTarget[Bi] >= 0) {
-          Succs[Bi] = {InternalExitTarget[Bi], -1};
+          const int32_t T = InternalExitTarget[Bi];
+          Succs[Bi] = {T, -1};
+          IsLiveTarget[T] = 1;
+          AnyInternalTarget = true;
         } else if (!ReturnTargetsByBlock[Bi].empty() &&
-                   IR.GetOp<IR::IROp_ExitFunction>(Node)->Hint == IR::BranchHint::Return) {
+                   IR.GetOp<IR::IROp_ExitFunction>(B.TermNode)->Hint == IR::BranchHint::Return) {
           UseReturnSuccs[Bi] = 1;
+          for (const auto& T : ReturnTargetsByBlock[Bi]) {
+            if (T.BlockIndex < N) {
+              IsLiveTarget[T.BlockIndex] = 1;
+              AnyInternalTarget = true;
+            }
+          }
         }
-        SawTerminator = true;
-        break;
-      case IR::IROps::OP_BREAK:
-      case IR::IROps::OP_CPUID:
-      case IR::IROps::OP_CALLBACKRETURN:
-      case IR::IROps::OP_SYSCALL:
-      case IR::IROps::OP_WASMSYSCALL:
-      case IR::IROps::OP_THUNK:
-        SawTerminator = true;
         break;
       default:
         break;
       }
+    }
+    if (DirectJumpTables[Bi].has_value()) {
+      FixedLiveOut[Bi] = ~0u;
+    }
+  }
+
+  if (!AnyInternalTarget) {
+    LiveOut.assign(N, 0);
+    for (size_t Bi = 0; Bi < N; ++Bi) {
+      uint32_t Out = FixedLiveOut[Bi];
+      if (UseReturnSuccs[Bi]) {
+        for (const auto& T : ReturnTargetsByBlock[Bi]) {
+          if (T.BlockIndex >= N) {
+            Out = ~0u;
+            break;
+          }
+        }
+      }
+      LiveOut[Bi] = Out;
+    }
+    return;
+  }
+
+  // Pass 2: compute Gen/Kill strictly for blocks targeted by an internal edge.
+  for (size_t Bi = 0; Bi < N; ++Bi) {
+    if (!IsLiveTarget[Bi]) {
+      continue;
+    }
+    const std::span<const OpPair> Ops = AllOps.subspan(Blocks[Bi].OpStart, Blocks[Bi].OpTermLen);
+    uint32_t BlockGen = 0;
+    uint32_t BlockKill = 0;
+    for (size_t Rev = Ops.size(); Rev-- > 0;) {
+      const auto [Node, Header] = Ops[Rev];
       const uint32_t DefMask = DefTempGPRMask(IR, Node, Header);
       const uint32_t ReadMask = ReadTempGPRMask(IR, Node, Header);
       if (DefMask) {
@@ -7461,9 +7574,6 @@ void ComputeTempGPRLiveOut(
         BlockGen |= ReadMask;
         BlockKill &= ~ReadMask;
       }
-    }
-    if (!SawTerminator || DirectJumpTables[Bi].has_value()) {
-      FixedLiveOut[Bi] = ~0u;
     }
     Gen[Bi] = BlockGen;
     Kill[Bi] = BlockKill;
@@ -8932,7 +9042,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       Locals.resize(kFixedLocalCount);
     }
   }
-  SpillLocalMap SpillLocals;
+  thread_local SpillLocalMap SpillLocals;
+  if (!SpillLocals.empty()) {
+    SpillLocals.clear();
+  }
   uint32_t SHA256LocalBase = 0;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
   uint32_t RmwSavedFlagsBase = 0;
@@ -11779,7 +11892,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   auto& FlagsLiveInIgnoringReturnExit = Scratch.FlagsLiveInIgnoringReturnExit;
   FlagsLiveInIgnoringReturnExit.clear();
   if (!CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit && EntryPointTargets.size() <= 96) {
-    ComputeFlagsLiveIn(IR, Blocks, BlockIndexByNode, InternalExitTarget, Scratch.AllOps, FlagsLiveIn);
     bool AnyReturnTarget = false;
     for (size_t Bi = 0; Bi < Blocks.size(); ++Bi) {
       if (!BlockReturnTargets[Bi].empty() && InternalExitTarget[Bi] < 0) {
@@ -11788,7 +11900,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
     }
     if (AnyReturnTarget) {
-      ComputeFlagsLiveIn(IR, Blocks, BlockIndexByNode, InternalExitTarget, Scratch.AllOps, FlagsLiveInIgnoringReturnExit, &BlockReturnTargets);
+      ComputeFlagsLiveIn(IR, Blocks, BlockIndexByNode, InternalExitTarget, Scratch.AllOps,
+                         FlagsLiveIn, &BlockReturnTargets, &FlagsLiveInIgnoringReturnExit);
+    } else {
+      ComputeFlagsLiveIn(IR, Blocks, BlockIndexByNode, InternalExitTarget, Scratch.AllOps, FlagsLiveIn);
     }
   }
   constexpr uint32_t MaxTableBlocks = 512;

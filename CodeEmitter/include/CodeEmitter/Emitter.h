@@ -208,14 +208,12 @@ private:
       } while (V != 0);
       return true;
     };
-    size_t Runs = Locals.empty() ? 0 : 1;
-    for (size_t I = 1; I < Locals.size(); ++I) {
-      Runs += Locals[I] != Locals[I - 1];
-    }
-    size_t Pos = 0;
-    if (!WriteULEB(Runs, Pos)) {
+    if (DstCap < 1) {
       return UINT32_MAX;
     }
+    // Single-pass fast path when run count fits in 1 ULEB byte (< 128).
+    size_t Runs = 0;
+    size_t Pos = 1;
     for (size_t Begin = 0; Begin < Locals.size();) {
       size_t End = Begin + 1;
       while (End < Locals.size() && Locals[End] == Locals[Begin]) {
@@ -225,9 +223,14 @@ private:
         return UINT32_MAX;
       }
       Dst[Pos++] = static_cast<uint8_t>(Locals[Begin]);
+      ++Runs;
       Begin = End;
     }
-    return static_cast<uint32_t>(Pos);
+    if (__builtin_expect(Runs < 0x80u, 1)) {
+      Dst[0] = static_cast<uint8_t>(Runs);
+      return static_cast<uint32_t>(Pos);
+    }
+    return UINT32_MAX;
   }
   static void EmitLocalDeclarations(CodeBuffer& Out, std::span<const ValType> Locals) {
     // The prefix counts runs, not locals. Coalesce adjacent types only so
@@ -255,7 +258,7 @@ private:
       return Index;
     }
     auto& Local = LocalMap[Index - NumParams];
-    if (Local.Index == UINT32_MAX) {
+    if (__builtin_expect(Local.Index == UINT32_MAX, 0)) {
       Local.Index = NumParams + static_cast<uint32_t>(UsedTypes.size());
       UsedTypes.push_back(Local.Type);
     }
@@ -2650,7 +2653,10 @@ private:
     FoldShrUEnd = SIZE_MAX;
     FoldShrUWrapOff = SIZE_MAX;
   }
-  void ResetDeadTeeTracker() {
+  void ResetDeadTeeTracker() noexcept {
+    if (__builtin_expect(LastDeadTeeOffset == SIZE_MAX, 1)) {
+      return;
+    }
     LastDeadTeeOffset = SIZE_MAX;
     LastDeadTeeEnd = 0;
     LastDeadTeeLocal = UINT32_MAX;
@@ -2658,23 +2664,11 @@ private:
     LastTeePrevGetOff = SIZE_MAX;
   }
   static constexpr size_t SignedLeb64Len(int64_t V) noexcept {
-    size_t N = 0;
-    while (true) {
-      const uint8_t B = static_cast<uint8_t>(V & 0x7f);
-      V >>= 7;
-      ++N;
-      if ((V == 0 && (B & 0x40) == 0) || (V == -1 && (B & 0x40) != 0)) {
-        return N;
-      }
-    }
+    const uint64_t U = V < 0 ? ~static_cast<uint64_t>(V) : static_cast<uint64_t>(V);
+    return (71u - static_cast<unsigned>(std::countl_zero(U | uint64_t {1}))) / 7u;
   }
   static constexpr size_t UnsignedLeb32Len(uint32_t V) noexcept {
-    size_t N = 1;
-    while (V >= 0x80u) {
-      V >>= 7;
-      ++N;
-    }
-    return N;
+    return (38u - static_cast<unsigned>(std::countl_zero(V | uint32_t {1}))) / 7u;
   }
   void RecordConstI64CacheLocal(uint32_t Local, uint64_t Val, uint32_t Depth) noexcept {
     // Only cache multi-byte constants where `local.get` can actually save bytes.
@@ -2699,6 +2693,9 @@ private:
     }
   }
   void InvalidateConstI64CacheLocal(uint32_t Local) noexcept {
+    if (__builtin_expect(ConstI64CacheCount == 0, 1)) {
+      return;
+    }
     size_t Out = 0;
     for (size_t I = 0; I < ConstI64CacheCount; ++I) {
       if (ConstI64Cache[I].Local != Local) {
@@ -2708,6 +2705,9 @@ private:
     ConstI64CacheCount = Out;
   }
   void PruneConstI64CacheDepth(uint32_t MaxDepth) noexcept {
+    if (__builtin_expect(ConstI64CacheCount == 0, 1)) {
+      return;
+    }
     size_t Out = 0;
     for (size_t I = 0; I < ConstI64CacheCount; ++I) {
       if (ConstI64Cache[I].Depth <= MaxDepth) {
@@ -2749,6 +2749,12 @@ private:
     InvalidateCachedI32Touching(Local);
   }
   void ResetConstI64Local() noexcept {
+    if (LastConstI64Local == UINT32_MAX && ConstI64CacheCount == 0) {
+      if constexpr (EnableEagerWrap32Alias) {
+        ClearAllWrap32Aliases();
+      }
+      return;
+    }
     LastConstI64Local = UINT32_MAX;
     LastConstI64LocalVal = 0;
     LastConstI64LocalDepth = UINT32_MAX;
