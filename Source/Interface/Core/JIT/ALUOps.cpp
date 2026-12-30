@@ -1802,7 +1802,7 @@ void LoweringContext::Op_OrShift(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   }
   Require(BitShift < BitWidth, "Wasm64 fused OR shift is outside the selected bit width");
 
-  if (BitWidth == 32) {
+  if (BitWidth <= 32) {
     EmitI32Value(Function, IR, Src1, GuestEntry);
     EmitI32Value(Function, IR, Src2, GuestEntry);
     if (IROp->Op == IR::IROps::OP_ORLSHL) {
@@ -1812,6 +1812,10 @@ void LoweringContext::Op_OrShift(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       }
     } else if (IROp->Op == IR::IROps::OP_ORLSHR) {
       if (BitShift != 0) {
+        if (BitWidth < 32) {
+          Function.I32Const(static_cast<int32_t>(LowBitsMask(BitWidth)));
+          Function.I32And();
+        }
         Function.I32Const(BitShift);
         Function.I32ShrU();
       }
@@ -1824,18 +1828,18 @@ void LoweringContext::Op_OrShift(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       Function.I32Xor();
     }
     Function.I32Or();
+    if (BitWidth < 32) {
+      Function.I32Const(static_cast<int32_t>(LowBitsMask(BitWidth)));
+      Function.I32And();
+    }
     Function.I64ExtendI32U();
     Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
     return;
   }
 
+  // Z2 W627: Keep Src1 on the Wasm operand stack (RA-aliasing safe; drops WasmScratchLocal0 spill).
   EmitValue(Function, IR, Src1, GuestEntry);
-  Function.LocalSet(WasmScratchLocal0);
   EmitValue(Function, IR, Src2, GuestEntry);
-  if (IROp->Op == IR::IROps::OP_ORLSHR && BitShift != 0) {
-    NormalizeIntegerTop(Function, IROp->Size);
-  }
-
   if (IROp->Op == IR::IROps::OP_ORLSHL) {
     if (BitShift != 0) {
       Function.I64Const(BitShift);
@@ -1846,24 +1850,15 @@ void LoweringContext::Op_OrShift(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       Function.I64Const(BitShift);
       Function.I64ShrU();
     }
-  } else if (BitWidth == 64) {
-    Function.I64Const(BitShift);
-    Function.I64Rotr();
+  } else {
+    if (BitShift != 0) {
+      Function.I64Const(BitShift);
+      Function.I64Rotr();
+    }
     Function.I64Const(-1);
     Function.I64Xor();
-  } else {
-    Function.I32WrapI64();
-    if (BitShift != 0) {
-      Function.I32Const(BitShift);
-      Function.I32Rotr();
-    }
-    Function.I32Const(-1);
-    Function.I32Xor();
-    Function.I64ExtendI32U();
   }
-  Function.LocalGet(WasmScratchLocal0);
   Function.I64Or();
-  NormalizeIntegerTop(Function, IROp->Size);
   Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
   return;
 }
@@ -1994,6 +1989,43 @@ void LoweringContext::Op_InsertBits(IR::Ref CodeNode, const IR::IROp_Header* IRO
     const bool HasDestConst = TryResolveConstantValue(Dest, DestConst);
     const uint64_t PreservedDest = DestConst & KeepMask;
     const bool NeedDest = !HasDestConst || PreservedDest != 0;
+    if (BitWidth == 32) {
+      // Z2 W627: Lower 32-bit BFI/BFXIL directly in i32.
+      if (HasDestConst) {
+        if (PreservedDest != 0) {
+          Function.I32Const(std::bit_cast<int32_t>(static_cast<uint32_t>(PreservedDest)));
+        }
+      } else {
+        EmitI32Value(Function, IR, Dest, GuestEntry);
+        Function.I32Const(std::bit_cast<int32_t>(static_cast<uint32_t>(KeepMask)));
+        Function.I32And();
+      }
+      uint64_t SrcConst = 0;
+      if (TryResolveConstantValue(Src, SrcConst)) {
+        const uint32_t ShiftedSrc = static_cast<uint32_t>(((SrcConst >> SourceLSB) & FieldMask) << DestinationLSB);
+        Function.I32Const(std::bit_cast<int32_t>(ShiftedSrc));
+      } else {
+        EmitI32Value(Function, IR, Src, GuestEntry);
+        if (SourceLSB != 0) {
+          Function.I32Const(static_cast<int32_t>(SourceLSB));
+          Function.I32ShrU();
+        }
+        if (!(SourceLSB != 0 && SourceLSB + Width == 32)) {
+          Function.I32Const(std::bit_cast<int32_t>(static_cast<uint32_t>(FieldMask)));
+          Function.I32And();
+        }
+        if (DestinationLSB != 0) {
+          Function.I32Const(static_cast<int32_t>(DestinationLSB));
+          Function.I32Shl();
+        }
+      }
+      if (NeedDest) {
+        Function.I32Or();
+      }
+      Function.I64ExtendI32U();
+      Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+      return;
+    }
     if (HasDestConst) {
       if (PreservedDest != 0) {
         Function.I64Const(std::bit_cast<int64_t>(PreservedDest));
@@ -2092,12 +2124,11 @@ void LoweringContext::Op_ExtractBits(IR::Ref CodeNode, const IR::IROp_Header* IR
 
   if (IROp->Op == IR::IROps::OP_SBFE && Width == 1 && LSB == 0 && Width != BitWidth) {
     if (IROp->Size == IR::OpSize::i32Bit) {
-      Function.I32Const(-1);
-      Function.I32Const(0);
       EmitI32Value(Function, IR, Src, GuestEntry);
-      Function.I32Const(1);
-      Function.I32And();
-      Function.Select();
+      Function.I32Const(31);
+      Function.I32Shl();
+      Function.I32Const(31);
+      Function.I32ShrS();
       Function.I64ExtendI32U();
     } else {
       Function.I64Const(-1);
@@ -2107,6 +2138,33 @@ void LoweringContext::Op_ExtractBits(IR::Ref CodeNode, const IR::IROp_Header* IR
       Function.I32And();
       Function.Select();
     }
+    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    return;
+  }
+
+  if (BitWidth == 32 && Width != BitWidth) {
+    // Z2 W627: Lower 32-bit BFE/SBFE directly in i32 (combines shift + sign-extend
+    // for SBFE and eliminates i64 mask/shift/NormalizeIntegerTop round-trips).
+    EmitI32Value(Function, IR, Src, GuestEntry);
+    if (IROp->Op == IR::IROps::OP_SBFE) {
+      const uint32_t LeftShift = 32u - Width - LSB;
+      if (LeftShift != 0) {
+        Function.I32Const(static_cast<int32_t>(LeftShift));
+        Function.I32Shl();
+      }
+      Function.I32Const(static_cast<int32_t>(32u - Width));
+      Function.I32ShrS();
+    } else {
+      if (LSB != 0) {
+        Function.I32Const(static_cast<int32_t>(LSB));
+        Function.I32ShrU();
+      }
+      if (!(LSB != 0 && LSB + Width == 32)) {
+        Function.I32Const(std::bit_cast<int32_t>(static_cast<uint32_t>(LowBitsMask(Width))));
+        Function.I32And();
+      }
+    }
+    Function.I64ExtendI32U();
     Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
     return;
   }
@@ -2168,39 +2226,31 @@ void LoweringContext::Op_Parity(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
     return;
   }
-  EmitValue(Function, IR, Parity->Raw, GuestEntry);
-  NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
-  Function.LocalSet(WasmScratchLocal0);
+  // Z2 W627: Lower unmasked 32-bit parity xor-fold directly in i32 (smaller
+  // Invert constant -1 vs 0xffffffff, drops two NormalizeIntegerTop pairs).
+  uint32_t TempSlot = UINT32_MAX;
+  const uint32_t TempI32 = Function.AllocI32Scratch(TempSlot);
+  EmitI32Value(Function, IR, Parity->Raw, GuestEntry);
+  Function.LocalSet(TempI32);
 
-  // Match the ARM backend's i32 xor-folding sequence. Invert complements
-  // the result across 32 bits; Mask keeps only the parity bit.
-  for (const uint32_t Shift : {4, 2}) {
-    Function.LocalGet(WasmScratchLocal0);
-    Function.LocalGet(WasmScratchLocal0);
-    Function.I64Const(Shift);
-    Function.I64ShrU();
-    Function.I64Xor();
-    Function.LocalSet(WasmScratchLocal0);
+  for (const uint32_t Shift : {4u, 2u}) {
+    Function.LocalGet(TempI32);
+    Function.LocalGet(TempI32);
+    Function.I32Const(static_cast<int32_t>(Shift));
+    Function.I32ShrU();
+    Function.I32Xor();
+    Function.LocalSet(TempI32);
   }
-  Function.LocalGet(WasmScratchLocal0);
-  Function.LocalGet(WasmScratchLocal0);
-  Function.I64Const(1);
-  Function.I64ShrU();
-  Function.I64Xor();
-  if (Parity->Mask) {
-    Function.I64Const(1);
-    Function.I64And();
-    if (Parity->Invert) {
-      Function.I64Const(1);
-      Function.I64Xor();
-    }
-  } else {
-    if (Parity->Invert) {
-      Function.I64Const(0xffff'ffff);
-      Function.I64Xor();
-    }
-    NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
+  Function.LocalGet(TempI32);
+  Function.LocalGet(TempI32);
+  Function.I32Const(1);
+  Function.I32ShrU();
+  Function.I32Xor();
+  if (Parity->Invert) {
+    Function.I32Const(-1);
+    Function.I32Xor();
   }
+  Function.I64ExtendI32U();
   Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
   return;
 }
