@@ -224,6 +224,16 @@ static bool read_snapshot_guest_byte(uint64_t pc, uint8_t& out) {
 }
 
 bool snapshot_is_rep_cmps_scas_at(uint64_t rip) {
+  // Fast path: 99%+ of x86 instructions do not start with a legacy/REP prefix.
+  if (__builtin_expect(code != nullptr && rip >= base && rip - base < size, 1)) {
+    const uint8_t b0 = code[rip - base];
+    if (__builtin_expect(
+            b0 != 0xf2 && b0 != 0xf3 && b0 != 0x66 && b0 != 0x67 &&
+            b0 != 0x26 && b0 != 0x2e && b0 != 0x36 && b0 != 0x3e &&
+            b0 != 0x64 && b0 != 0x65, 1)) {
+      return false;
+    }
+  }
   // H2-w397: Read across page1 and page2_staged (handles cross-page branch targets
   // and REP instructions straddling page1->page2), capped at 15-byte x86-64 max len.
   constexpr size_t kMaxX86InsnLen = 15;
