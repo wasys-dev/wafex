@@ -151,6 +151,8 @@ function compileModeResult(compilerModule, bytes, mode, limit, address) {
     bytes.toLowerCase() === 'f00fc00fffc0';
   const traceStage2AddGuardExit = stage2 && typeof bytes === 'string' &&
     bytes.toLowerCase() === '0501000000488907ba01000000';
+  const traceStage2MarkerOnly = stage2 && typeof bytes === 'string' &&
+    bytes.toLowerCase() === 'ba01000000';
   const compiler = createSnapshotCompiler(compilerModule, {
     dispatch: true,
     memoryProvider: 'external',
@@ -161,8 +163,8 @@ function compileModeResult(compilerModule, bytes, mode, limit, address) {
     externalMMMTrackCodegen: mode !== 'off',
     externalMMMTrackStage2: stage2,
     multiblock: stage2,
-    collectOperations: traceStage2Xadd8 || traceStage2AddGuardExit,
-    collectOperationSequence: traceStage2AddGuardExit,
+    collectOperations: traceStage2Xadd8 || traceStage2AddGuardExit || traceStage2MarkerOnly,
+    collectOperationSequence: traceStage2AddGuardExit || traceStage2MarkerOnly,
   });
   try {
     const result = compiler.compile(address, Buffer.from(bytes, 'hex'), limit, 128);
@@ -170,7 +172,10 @@ function compileModeResult(compilerModule, bytes, mode, limit, address) {
       console.log(`WAFEX_STAGE2_XADD8_POSTRA_OPS=${result.telemetry.operations.join(',')}`);
     }
     if (traceStage2AddGuardExit) {
-      console.log(`WAFEX_STAGE2_ADD_GUARD_EXIT_POSTRA_OPS=${result.telemetry.operationSequence.join(',')}`);
+      console.log(`WAFEX_STAGE2_ADD_GUARD_EXIT_POSTRA_OPS=${result.telemetry.operationSequence.join(',')} markers=${result.telemetry.markers.join(',')} marker-ops=${result.telemetry.markerOperationPositions.join(',')}`);
+    }
+    if (traceStage2MarkerOnly) {
+      console.log(`WAFEX_STAGE2_MARKER_ONLY_POSTRA_OPS=${result.telemetry.operationSequence.join(',')} markers=${result.telemetry.markers.join(',')} marker-ops=${result.telemetry.markerOperationPositions.join(',')}`);
     }
     return result;
   } finally {
@@ -1145,6 +1150,7 @@ function runStage2MultiWriterFastPath(compilerModule) {
     {name: 'CMPXCHG CF0', operation: '0fb1da', instructions: 1, rax: 0x7fffffffn, rdx: 0x7fffffffn, rbx: 0x42n, expectedRdx: 0x42n, flags: 0x44n},
     {name: 'CMPXCHG CF1', operation: '0fb1da', instructions: 1, rax: 0n, rdx: 2n, rbx: 0x42n, expectedRdx: 2n, flags: 0x91n},
   ];
+  compileModeResult(compilerModule, 'ba01000000', 'stage2', 1, pc + 0x800n);
   const flagTarget = GUEST_PAGE0 + 0x600n;
   for (const [index, testCase] of earlyExitFlagCases.entries()) {
     const casePC = pc + 0x1000n + BigInt(index * 0x20);
@@ -1205,7 +1211,7 @@ function runStage2MultiWriterFastPath(compilerModule) {
       `Stage 2 ${testCase.name}: guard transition must revoke the warmed write grant`);
     instance.exports.run(FRAME);
     if (testCase.name === 'ADD CF0') {
-      console.log(`WAFEX_STAGE2_ADD_CF0_POST_RUN rdx=0x${view.getBigUint64(Number(FRAME) + OFF_GPR + 2 * 8, true).toString(16)} rip=0x${view.getBigUint64(Number(FRAME) + OFF_RIP, true).toString(16)} fault=${view.getUint8(Number(FRAME) + OFF_FAULT)} code=${view.getUint8(Number(FRAME) + OFF_FAULT + 3)} error=0x${view.getUint16(Number(FRAME) + OFF_FAULT + 4, true).toString(16)} begin=${stats.begin} commit=${stats.commit} redispatch=${stats.redispatch}`);
+      console.log(`WAFEX_STAGE2_ADD_CF0_POST_RUN rax=0x${view.getBigUint64(Number(FRAME) + OFF_GPR, true).toString(16)} rdx=0x${view.getBigUint64(Number(FRAME) + OFF_GPR + 2 * 8, true).toString(16)} rip=0x${view.getBigUint64(Number(FRAME) + OFF_RIP, true).toString(16)} fault=${view.getUint8(Number(FRAME) + OFF_FAULT)} code=${view.getUint8(Number(FRAME) + OFF_FAULT + 3)} error=0x${view.getUint16(Number(FRAME) + OFF_FAULT + 4, true).toString(16)} begin=${stats.begin} commit=${stats.commit} redispatch=${stats.redispatch}`);
     }
     const writerPC = casePC + BigInt(testCase.operation.length / 2);
     const writerNextPC = writerPC + 3n;

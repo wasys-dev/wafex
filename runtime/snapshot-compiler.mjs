@@ -86,9 +86,11 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
   assert(typeof checkBlockValid === 'boolean');
   assert(!generalExternal || memoryProvider==='external', 'general externalProfile requires external memoryProvider');
   assert(!hasMemory || dispatch);
-  let markers, accessPositions, rmw, previousAccess;
+  let markers, markerOperationPositions, accessPositions, rmw, previousAccess;
   let pc, input, count, pages, wantTailChain=false, wantMem32=mem32Table32, wantHoistFastMem=hoistFastMem,
     wantElideBudget=elideStraightlineBudgetCheck, wantMultiblock=multiblock, wantInlineTlb=inlineTlb, wantCompat32=compat32, wantBranchPage=branchPage, busy=false, closed=false, requests=0;
+  markers = [];
+  markerOperationPositions = [];
   const operations = new Set();
   const operationSequence = [];
   assert(typeof compilerMem32 === 'boolean');
@@ -164,6 +166,7 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       marker(offset,isolated) {
         if (isolated) rmw=true;
         markers.push(offset);
+        if (collectOperationSequence) markerOperationPositions.push(operationSequence.length);
       },
       operation(ptr,len) {
         if (!trackOperations) return;
@@ -256,6 +259,8 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
       wantMem32=callMem32; wantHoistFastMem=callHoist; wantElideBudget=callElideBudget; wantMultiblock=callMultiblock; wantInlineTlb=callInlineTlb; wantCompat32=callCompat32; wantBranchPage=callBranchPage;
       operations.clear();
       markers=[];
+      markerOperationPositions=[];
+      operationSequence.length=0;
       accessPositions=[];
       previousAccess=undefined;
       rmw=false;
@@ -286,6 +291,7 @@ export function createSnapshotCompiler(module, {dispatch=false,externalMM=false,
           }
           if (collectOperationSequence) {
             result.telemetry.operationSequence=operationSequence.slice();
+            result.telemetry.markerOperationPositions=markerOperationPositions.slice();
           }
           if (hasMemory) {
             if (!wantBranchPage) assert.equal(markers.length,result.telemetry.decoded);
