@@ -295,9 +295,10 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
         ]
         with tempfile.TemporaryDirectory(dir=dest.parent) as scratch:
             trial_objects = list(objects)
-            candidate_units = {"IRCompiler.cpp"}
+            candidate_units = {"IRCompiler.cpp", "MemoryOps.cpp"}
             trial_sources = (
                 core / "JIT/IRCompiler.cpp",
+                core / "JIT/MemoryOps.cpp",
                 core / "GuestIRCompiler.cpp",
                 tool / "main.cpp",
                 core / "Interpreter/ColdIR2BExport.cpp",
@@ -319,6 +320,8 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
                 obj = str(Path(scratch) / src.with_suffix(".o").name)
                 options = (["-DWAFEX_H3_NEARBY_PAIR=1"] if src.name in candidate_units else
                            ["-DWAFEX_ENABLE_COLD_IR3=1", "-DWAFEX_EXPERIMENTAL_CIR_EXPORT=1"])
+                if src == tool / "main.cpp":
+                    options.append("-DWAFEX_H3_NEARBY_PAIR=1")
                 subprocess.run([*compile_jobs[0][:-4], *options, "-c", str(src), "-o", obj],
                                cwd=root, check=True)
                 trial_obj_sha256[Path(obj).name] = _sha256_file(Path(obj))
