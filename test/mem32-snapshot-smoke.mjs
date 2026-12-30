@@ -150,7 +150,11 @@ function inspectMem32Block(blockBytes) {
     } else if (imp.kind === 'table') {
       importObj[imp.module][imp.name] = table32;
     } else if (imp.kind === 'function') {
-      importObj[imp.module][imp.name] = /store|write|release/i.test(imp.name) ? stubVoid : stub;
+      importObj[imp.module][imp.name] = (/store|write|release/i.test(imp.name) ||
+        imp.name === 'ms' || imp.name === 'vs' || imp.name === 'fb' ||
+        (imp.name.length === 2 && imp.name[0] === 'f' && imp.name[1] >= '5' && imp.name[1] <= '9'))
+        ? stubVoid
+        : stub;
     }
   }
   const inst = new WebAssembly.Instance(mod, importObj);

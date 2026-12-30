@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createFastMemHelpers } from '../runtime/fastmem-helpers-wasm.mjs';
+import { createFastMemHelpers, canonicalImportName } from '../runtime/fastmem-helpers-wasm.mjs';
 
 
 
@@ -357,7 +357,7 @@ async function runMovntGpFlagReplayChecks(arch, w32, sc, pages, P1, P2, report) 
     const impObj = {};
     for (const imp of WebAssembly.Module.imports(bm)) {
       impObj[imp.module] ??= {};
-      impObj[imp.module][imp.name] = env[imp.name] ?? (() => 0);
+      impObj[imp.module][imp.name] = env[canonicalImportName(imp.name)] ?? env[imp.name] ?? (() => 0);
     }
     const inst = await WebAssembly.instantiate(bm, impObj);
     inst.exports.run(FRAME);
@@ -503,7 +503,7 @@ async function runZ2W602DualStreamTlbAliasCheck(arch, w32, sc, pages, report) {
     const impObj = {};
     for (const imp of WebAssembly.Module.imports(bm)) {
       impObj[imp.module] ??= {};
-      impObj[imp.module][imp.name] = env[imp.name] ?? (() => 0);
+      impObj[imp.module][imp.name] = env[canonicalImportName(imp.name)] ?? env[imp.name] ?? (() => 0);
     }
     const inst = await WebAssembly.instantiate(bm, impObj);
     inst.exports.run(FRAME);
@@ -677,7 +677,7 @@ async function runGate(pkgDir) {
       const impObj = {};
       for (const imp of WebAssembly.Module.imports(bm)) {
         impObj[imp.module] ??= {};
-        impObj[imp.module][imp.name] = env[imp.name] ?? (() => 0);
+        impObj[imp.module][imp.name] = env[canonicalImportName(imp.name)] ?? env[imp.name] ?? (() => 0);
       }
       const inst = await WebAssembly.instantiate(bm, impObj);
       inst.exports.run(FRAME);

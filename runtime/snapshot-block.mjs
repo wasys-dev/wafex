@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: MIT
-import { createFastMemHelpers, createTailProbeHelper, FASTMEM_HELPER_EXPORTS, TAIL_HELPER_EXPORTS } from './fastmem-helpers-wasm.mjs';
+import {
+  createFastMemHelpers,
+  createTailProbeHelper,
+  canonicalImportName,
+  COMPACT_IMPORT_TO_CANONICAL,
+  FASTMEM_HELPER_EXPORTS,
+  TAIL_HELPER_EXPORTS,
+} from './fastmem-helpers-wasm.mjs';
 // GuestIRCompiler emits a single run(i64)->i64, using a shared
 // memory64 import. This experiment targets unkernel's single-CPU memory64.
 // Match the complete ABI prefix and leave every byte of the code section alone.
@@ -118,11 +125,12 @@ function memoryImports(compiled, {general = false, tailChaining = false, hoistFa
   if (memory?.module !== 'env' || memory.name !== 'memory' || memory.kind !== 'memory' ||
       imports.some(({module,kind,name})=>{
         if (module !== 'env') return true;
+        const canonical = canonicalImportName(name);
         if (allowTail && kind === 'table' && name === '__indirect_function_table') return false;
-        if (allowTail && kind === 'function' && name === 'WafexResolveTailTarget') return false;
-        if (hoistFastMem && kind === 'function' && FASTMEM_HELPER_SET.has(name)) return false;
-        if (allowTail && hoistFastMem && kind === 'function' && TAIL_HELPER_SET.has(name)) return false;
-        return kind !== 'function' || !allowed.has(name);
+        if (allowTail && kind === 'function' && canonical === 'WafexResolveTailTarget') return false;
+        if (hoistFastMem && kind === 'function' && FASTMEM_HELPER_SET.has(canonical)) return false;
+        if (allowTail && hoistFastMem && kind === 'function' && TAIL_HELPER_SET.has(canonical)) return false;
+        return kind !== 'function' || !allowed.has(canonical);
       }))
     throw Error('unexpected memory runtime imports');
   const exports = WebAssembly.Module.exports(compiled);
@@ -154,6 +162,9 @@ export function createMemoryBlockInstantiator(memory, runtime, {general = false,
     const tailProbe = getCachedTailProbeHelper(memory, mem32Table32, runtime);
     for (const name of TAIL_HELPER_EXPORTS) env[name] = tailProbe[name];
   }
+  for (const [shortName, canonical] of Object.entries(COMPACT_IMPORT_TO_CANONICAL)) {
+    if (canonical in env) env[shortName] = env[canonical];
+  }
   const importObject = { env };
   return (compiled) => new WebAssembly.Instance(compiled, importObject);
 }
@@ -180,11 +191,12 @@ export function instantiateMemoryBlock(compiled, memory, runtime, {general = fal
     ? getCachedTailProbeHelper(memory, mem32Table32, runtime)
     : null;
   for (const {name} of memoryImports(compiled, {general, tailChaining, hoistFastMem})) {
-    env[name] = (hoisted && FASTMEM_HELPER_SET.has(name))
-      ? hoisted[name]
-      : (tailProbe && TAIL_HELPER_SET.has(name))
-        ? tailProbe[name]
-        : runtime[name];
+    const canonical = canonicalImportName(name);
+    env[name] = (hoisted && FASTMEM_HELPER_SET.has(canonical))
+      ? hoisted[canonical]
+      : (tailProbe && TAIL_HELPER_SET.has(canonical))
+        ? tailProbe[canonical]
+        : runtime[canonical];
   }
   return new WebAssembly.Instance(compiled,{env});
 }

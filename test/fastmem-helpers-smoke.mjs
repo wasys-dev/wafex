@@ -9,6 +9,8 @@ import {
   createTailProbeHelper,
   FASTMEM_ABI,
   FASTMEM_HELPER_EXPORTS,
+  COMPACT_IMPORT_TO_CANONICAL,
+  canonicalImportName,
   TAIL_PROBE_ABI,
   TAIL_PROBE_EXPORT,
   MIC_REFILL_EPOCH_EXPORT,
@@ -401,10 +403,70 @@ function testTailProbeHelper(mem32) {
   return { mode: mem32 ? 'mem32' : 'mem64', wasmBytes: bytes.length, resolves };
 }
 
+function testCompactImportAliases(mem32) {
+  const memory = mem32
+    ? new WebAssembly.Memory({ initial: 16, maximum: 64, shared: true })
+    : new WebAssembly.Memory({ address: 'i64', shared: true, initial: 16n, maximum: 64n });
+  const v128Bridge = makeV128Bridge(memory, mem32);
+  const enc = (s) => { const b = new TextEncoder().encode(s); return [b.length, ...b]; };
+  const uleb = (v) => {
+    const out = [];
+    do { const b = v & 0x7f; v >>>= 7; out.push(v ? b | 0x80 : b); } while (v);
+    return out;
+  };
+  const sec = (id, payload) => [id, ...uleb(payload.length), ...payload];
+  const memFlags = mem32 ? 0x03 : 0x07;
+  const makeBlock = (fnNames) => {
+    const types = [
+      [0x60, 1, 0x7e, 1, 0x7e], // 0: (i64) -> i64
+    ];
+    const imports = fnNames.map((n) => [...enc('env'), ...enc(n), 0x00, 0]);
+    imports.push([...enc('env'), ...enc('memory'), 0x02, memFlags, 16, 64]);
+    const runBody = [0x00, 0x20, 0x00, 0x0b];
+    return new WebAssembly.Module(new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      ...sec(1, [...uleb(types.length), ...types.flat()]),
+      ...sec(2, [...uleb(imports.length), ...imports.flat()]),
+      ...sec(3, [1, 0]),
+      ...sec(7, [1, ...enc('run'), 0x00, fnNames.length]),
+      ...sec(10, [1, runBody.length, ...runBody]),
+    ]));
+  };
+  const runtime = {
+    WafexMemoryLoad: () => 0n,
+    WafexMemoryStore: () => {},
+    WafexMemoryLoadVector: v128Bridge.ldv,
+    WafexMemoryStoreVector: v128Bridge.stv,
+    WafexResolveTailTarget: () => 0n,
+  };
+  // Compact names accepted on both fast:false and fast:true
+  const compactMod = makeBlock(['me', 'rt']);
+  const opts = { general: true, tailChaining: true, hoistFastMem: true, mem32Table32: mem32 };
+  assert.equal(instantiateMemoryBlock(compactMod, memory, runtime, opts).exports.run(7n), 7n);
+  assert.equal(instantiateMemoryBlock(compactMod, memory, runtime, { ...opts, fast: true }).exports.run(8n), 8n);
+  // Canonical long names still accepted (backwards-compatible)
+  const longMod = makeBlock(['WafexLoadMicRefillEpoch', 'WafexResolveTailTarget']);
+  assert.equal(instantiateMemoryBlock(longMod, memory, runtime, opts).exports.run(9n), 9n);
+  // Unknown names (and Object.prototype keys) must be strictly rejected
+  for (const bad of ['zz', 'WafexBogus', 'toString', 'constructor']) {
+    assert.throws(
+      () => instantiateMemoryBlock(makeBlock([bad]), memory, runtime, opts),
+      /unexpected memory runtime imports/,
+      `import ${bad} must be rejected`,
+    );
+  }
+  assert.equal(Object.keys(COMPACT_IMPORT_TO_CANONICAL).length, 40);
+  assert.equal(canonicalImportName('ml'), 'WafexMemoryLoad');
+  assert.equal(canonicalImportName('toString'), 'toString');
+  return { mode: mem32 ? 'mem32' : 'mem64', compactCount: 40 };
+}
+
 const r64 = runSuite(false);
 const r32 = runSuite(true);
 const b64 = testInstantiateMemoryBlockHoist(false);
 const b32 = testInstantiateMemoryBlockHoist(true);
 const t64 = testTailProbeHelper(false);
 const t32 = testTailProbeHelper(true);
-console.log(JSON.stringify({ status: 'FASTMEM_HELPERS_SMOKE_PASS', results: [r64, r32], hoistBinding: [b64, b32], tailProbe: [t64, t32] }, null, 2));
+const c64 = testCompactImportAliases(false);
+const c32 = testCompactImportAliases(true);
+console.log(JSON.stringify({ status: 'FASTMEM_HELPERS_SMOKE_PASS', results: [r64, r32], hoistBinding: [b64, b32], tailProbe: [t64, t32], compactImports: [c64, c32] }, null, 2));

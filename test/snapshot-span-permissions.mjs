@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { canonicalImportName } from '../runtime/fastmem-helpers-wasm.mjs';
 
 const args = process.argv.slice(2);
 const getArg = (flag, dflt = null) => {
@@ -252,7 +253,7 @@ async function main() {
       const impObj = {};
       for (const imp of WebAssembly.Module.imports(bm)) {
         impObj[imp.module] ??= {};
-        impObj[imp.module][imp.name] = env[imp.name] ?? (() => 0);
+        impObj[imp.module][imp.name] = env[canonicalImportName(imp.name)] ?? env[imp.name] ?? (() => 0);
       }
       const inst = await WebAssembly.instantiate(bm, impObj);
       inst.exports.run(FRAME);
@@ -390,7 +391,7 @@ async function main() {
       const impObj = {};
       for (const imp of WebAssembly.Module.imports(bm)) {
         impObj[imp.module] ??= {};
-        impObj[imp.module][imp.name] = env[imp.name] ?? (() => 0);
+        impObj[imp.module][imp.name] = env[canonicalImportName(imp.name)] ?? env[imp.name] ?? (() => 0);
       }
       const inst = await WebAssembly.instantiate(bm, impObj);
       inst.exports.run(FRAME);
