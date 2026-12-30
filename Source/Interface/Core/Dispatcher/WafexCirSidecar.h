@@ -988,7 +988,7 @@ static inline uint32_t wafex_cir_pick_victim_slot(struct WafexCirSidecar *sc) {
             sc->mru_hand = (sc->mru_hand + 1u) & (win - 1u);
             struct WafexCirSidecarRecord *r = &sc->records[idx];
             if (!r->valid) return idx;
-            if (r->promoted || r->hits > 1u || r->clock_ref) {
+            if (r->promoted || r->clock_ref) {
                 r->clock_ref = 0u;
                 continue;
             }

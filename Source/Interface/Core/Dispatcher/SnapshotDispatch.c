@@ -755,27 +755,6 @@ uint64_t WafexResolveExternalTailTarget(uint64_t frame_address) {
         }
     }
 
-#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
-    // H3 W550: short-circuit guaranteed-miss tail resolves targeting a live,
-    // non-promoted CIR3 block (99.986% miss rate on T=2048 ch=3) before
-    // prepare_block() + lookup_block(). JIT priority stays intact on exit.
-    if (inst->active_cir_sidecar && inst->active_cir_sidecar->enabled &&
-        inst->active_cir_sidecar->chain_enabled >= 3u) {
-        const struct WafexCirSidecar *cir_sc = inst->active_cir_sidecar;
-        const uint32_t eh_idx = wafex_cir_jit_hint_idx(pc);
-        const uint32_t eh = cir_sc->entry_hint[eh_idx];
-        if (eh != 0u && eh <= WAFEX_CIR_SIDECAR_CAP) {
-            const struct WafexCirSidecarRecord *er = &cir_sc->records[eh - 1u];
-            const struct WafexCirJitHint *jh = &cir_sc->jit_hints[eh_idx];
-            if (er->valid && !er->promoted &&
-                er->asid == cir_sc->last_live_asid && er->pc == pc &&
-                !(jh->asid == cir_sc->last_live_asid && jh->epoch == epoch &&
-                  jh->pc == pc && jh->mode == chaining_mode && jh->fn)) {
-                return tail_resolve_miss(hooks);
-            }
-        }
-    }
-#endif
     if (reasons) ++reasons[WafexTailMissSlowLookup];
     return resolve_external_tail_slow(inst, hooks, run, stats, chaining_mode,
                                       lookup_limit, inline_clean, pc);
@@ -870,14 +849,6 @@ static enum WafexStop dispatch(
              WAFEX_SNAPSHOT_DISPATCH_TAIL_MISS_REASONS_SIZE)
             ? snapshot_hooks->tail_miss_reasons
             : 0;
-#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
-    inst->active_cir_sidecar =
-        (snapshot_hooks &&
-         snapshot_hooks->hooks_size >=
-             WAFEX_SNAPSHOT_DISPATCH_CIR_SIDECAR_SIZE)
-            ? snapshot_hooks->cir_sidecar
-            : 0;
-#endif
     unsigned tail_cache_validated = 0;
     for (;;) {
         if (run->irq && *run->irq) { stop = WafexInterrupted; break; }
@@ -1873,9 +1844,6 @@ static enum WafexStop dispatch(
     inst->active_inline_wasm_tail_cache = 0;
     inst->active_inline_tail_epoch_ptr = 0;
     inst->active_tail_miss_reasons = 0;
-#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
-    inst->active_cir_sidecar = 0;
-#endif
     leave_x87(inst, &run->x87);
     __builtin_memcpy(run->gpr, inst->state + SnapshotGpr, 16 * 8);
     if (avx_high)
