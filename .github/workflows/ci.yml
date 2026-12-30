@@ -226,7 +226,21 @@ jobs:
                   raise SystemExit(f'Unexpected FEX host target: {arches}')
           print('FEX host CPUID uses the fixed x86-64-v3 baseline')
           PY
-          cmake --build build-fex-ir -j"$(nproc)" --target TestGuestIR WasmIRProbe WafexGuestELFProbe TestScalarFpHelpersProd
+          cmake --build build-fex-ir -j"$(nproc)" --target TestGuestIR TestPreRAStageSplit TestPreRACir3E2E WasmIRProbe WafexGuestELFProbe TestScalarFpHelpersProd
+
+      - name: Run Pre-RA stage-split test
+        run: |
+          set -euo pipefail
+          test_log="$RUNNER_TEMP/TestPreRAStageSplit.log"
+          build-fex-ir/TestPreRAStageSplit | tee "$test_log"
+          grep -Eq '^PASS \[Z2_W485_PRERA_STAGE_SPLIT\] cases=6$' "$test_log"
+
+      - name: Run Pre-RA CIR3 E2E integration test
+        run: |
+          set -euo pipefail
+          test_log="$RUNNER_TEMP/TestPreRACir3E2E.log"
+          build-fex-ir/TestPreRACir3E2E | tee "$test_log"
+          grep -Eq '^PASS \[Z2_W487_PRERA_CIR3_E2E\]' "$test_log"
 
       - name: Run production scalar FP helper test
         run: |
@@ -493,7 +507,7 @@ jobs:
           echo 'deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main' |
             sudo tee /etc/apt/sources.list.d/llvm22.list
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang-22 lld-22
+          sudo apt-get install -y --no-install-recommends clang-22 lld-22 llvm-22
           clang-22 --version
       - name: Build the snapshot compiler and both execution profiles
         if: needs.plan.outputs.snapshot == 'true'
@@ -501,6 +515,7 @@ jobs:
           WAFEX_FREESTANDING_CC: /usr/bin/clang-22
           WAFEX_SNAPSHOT_JOBS: '3'
           WAFEX_SNAPSHOT_CCACHE: '1'
+          WAFEX_CIR_TRIAL_OUTPUT: ${{ runner.temp }}/cir-compiler.wasm
         run: |
           set -euo pipefail
           cmake --build /tmp/wafex-wasm64-build --parallel 3 --target FEXOfflineCompiler
@@ -508,11 +523,47 @@ jobs:
             --repo-root "$PWD" --sdk-build-dir /tmp/wafex-wasm64-build \
             --output-dir "$RUNNER_TEMP/snapshot"
           ccache -s
+      - name: Execute real post-RA cold IR in a separate Wasm interpreter
+        if: needs.plan.outputs.snapshot == 'true'
+        run: |
+          set -euo pipefail
+          core=Source/Interface/Core
+          bash scripts/snapshot-ci/cir-runtime.sh "$RUNNER_TEMP/cir-linux"
+          clang --target=wasm32 -O2 -ffreestanding -fno-builtin -nostdlib -I"$core" \
+            -Wl,--no-entry,--export-memory,--initial-memory=131072 \
+            "$core/Interpreter/ColdIR2BExecute.c" test/cir-wasm/execute.c -o "$RUNNER_TEMP/cir-execute.wasm"
+          node test/cir-wasm/run.mjs "$RUNNER_TEMP/snapshot/compiler.wasm" \
+            "$RUNNER_TEMP/cir-compiler.wasm" "$RUNNER_TEMP/cir-execute.wasm"
+          mkdir -p "$RUNNER_TEMP/checks"
+          node scripts/snapshot-ci/verify-prera-cir-compiler-wasm.mjs \
+            "$RUNNER_TEMP/snapshot/compiler.wasm" "$RUNNER_TEMP/cir-compiler.wasm" \
+            "$RUNNER_TEMP/cir-execute.wasm" \
+            | tee "$RUNNER_TEMP/checks/prera-cir-wasm-e2e.log"
+          grep -Eq '^PASS \[Z2_W488_PRERA_CIR_WASM_E2E\]' "$RUNNER_TEMP/checks/prera-cir-wasm-e2e.log"
+          node test/cir-wasm/run-flags.mjs "$RUNNER_TEMP/cir-compiler.wasm" \
+            "$RUNNER_TEMP/cir-execute.wasm" | tee "$RUNNER_TEMP/checks/cold-flags.log"
+          node test/cir-wasm/bench.mjs "$RUNNER_TEMP/cir-compiler.wasm" \
+            "$RUNNER_TEMP/snapshot/compiler.wasm" "$RUNNER_TEMP/cir-execute.wasm" \
+            --rounds 12 --steady 128 | tee "$RUNNER_TEMP/checks/cold-pairs.log"
+      - name: Save experimental compiler separately from runtime snapshots
+        if: always() && needs.plan.outputs.snapshot == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: experimental-cir-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/cir-compiler.wasm
+            ${{ runner.temp }}/cir-compiler-manifest.json
+            ${{ runner.temp }}/cir-execute.wasm
+            ${{ runner.temp }}/cir-linux/
+          retention-days: 3
+          if-no-files-found: warn
       - name: Check both memory widths and translation permissions
         if: needs.plan.outputs.snapshot == 'true'
         run: |
           set -euo pipefail
           pkg="$RUNNER_TEMP/snapshot"
+          llvm-nm-22 --defined-only "$pkg/codecache.o" > "$RUNNER_TEMP/codecache-symbols.txt"
+          grep -E '[[:space:]][DR][[:space:]]+WafexExtCacheSupportsMultiBatchDrainV1$' "$RUNNER_TEMP/codecache-symbols.txt"
           # Check actual indirect calls before any memory32/table32 lowering.
           # Old wasm64 objects can contain i32 selectors even in a table64 link.
           /usr/lib/llvm-22/bin/wasm-ld -mwasm64 --no-entry --no-gc-sections --allow-undefined \
