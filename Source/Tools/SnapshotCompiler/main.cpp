@@ -12,6 +12,8 @@
 #include <cstring>
 #if defined(WAFEX_H3_LOOP_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
 extern "C" uint64_t WafexLoopReadCount(uint64_t Reset);
+extern "C" uint64_t WafexLoopReadReason(uint64_t Index);
+extern "C" uint64_t WafexLoopReadTraceControl(uint64_t Mode);
 #endif
 
 static uint64_t base;
@@ -822,6 +824,10 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
 #if defined(WAFEX_H3_LOOP_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
   // Number of successfully emitted loop plans. Passing 1 also resets it.
   case 45u: return WafexLoopReadCount(arg);
+  // 46 selects a first-exit bucket (0..21); out of range returns UINT64_MAX.
+  // 47: 0 disables, 1 enables, 2 clears buckets without changing enablement.
+  case 46u: return WafexLoopReadReason(arg);
+  case 47u: return WafexLoopReadTraceControl(arg);
 #endif
   case 10u:
     return binding_outcome;

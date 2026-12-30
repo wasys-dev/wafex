@@ -8436,10 +8436,32 @@ std::optional<DeferredReturnFlagsPlan> MatchDeferredReturnFlags(
 namespace FEXCore::CPU {
 #if defined(WAFEX_H3_LOOP_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
 static thread_local uint64_t LoopReadPlans = 0;
+// Compile-time diagnostic only. The first rejection wins; Accepted means
+// the plan passed analysis, while control 45 still counts emitted plans.
+enum class LoopReadExit : uint32_t {
+  PageCache = 0, StackPage, NoBackedge, Helper, Guard, NoMemoryLoad, Tracker,
+  Blocks, Entry, SelfEdge, ExitShape, MemoryWrite, Operand, DynamicBase,
+  StackBase, MixedBase, Span, BaseWritten, TooFewReads, SameOffset,
+  Unsupported, Accepted, Count
+};
+static thread_local bool LoopReadTraceEnabled = false;
+static thread_local std::array<uint64_t, static_cast<size_t>(LoopReadExit::Count)> LoopReadExits {};
+static void TraceLoopReadExit(LoopReadExit Reason) {
+  if (LoopReadTraceEnabled) ++LoopReadExits[static_cast<size_t>(Reason)];
+}
 extern "C" uint64_t WafexLoopReadCount(uint64_t Reset) {
   const uint64_t Count = LoopReadPlans;
   if (Reset == 1) LoopReadPlans = 0;
   return Count;
+}
+extern "C" uint64_t WafexLoopReadReason(uint64_t Index) {
+  return Index < LoopReadExits.size() ? LoopReadExits[static_cast<size_t>(Index)] : UINT64_MAX;
+}
+extern "C" uint64_t WafexLoopReadTraceControl(uint64_t Mode) {
+  if (Mode == 0) LoopReadTraceEnabled = false;
+  if (Mode == 1) LoopReadTraceEnabled = true;
+  if (Mode == 2) LoopReadExits.fill(0);
+  return LoopReadTraceEnabled;
 }
 #endif
 #if defined(WAFEX_SNAPSHOT_COMPILER)
@@ -11490,13 +11512,18 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   uint32_t LoopReadReg = UINT32_MAX, LoopReadBaseLocal = UINT32_MAX;
   int64_t LoopReadLow = 0, LoopReadEnd = 0;
   const bool HasHoistedReadPage = [&]() {
-    if (!HasHoistedPageCache || HasHoistedStackPage || !HasExplicitLoopBackEdge ||
-        HasInlineableSyscall || DisableMegaSccMru || CheckTF || WritesCsIdx ||
-        !SystemImports.MemoryLoad.has_value() || FastMem.HoistTracker != nullptr ||
-        Blocks.size() != 2 || EntryBlockIndex != 0 || !BlockInLoop[0] || !Blocks[0].SelfLoopBranch ||
-        Blocks[1].TermOp != IR::IROps::OP_EXITFUNCTION) {
-      return false;
-    }
+    auto Reject = [](LoopReadExit Reason) { TraceLoopReadExit(Reason); return false; };
+    if (!HasHoistedPageCache) return Reject(LoopReadExit::PageCache);
+    if (HasHoistedStackPage) return Reject(LoopReadExit::StackPage);
+    if (!HasExplicitLoopBackEdge) return Reject(LoopReadExit::NoBackedge);
+    if (HasInlineableSyscall) return Reject(LoopReadExit::Helper);
+    if (DisableMegaSccMru || CheckTF || WritesCsIdx) return Reject(LoopReadExit::Guard);
+    if (!SystemImports.MemoryLoad.has_value()) return Reject(LoopReadExit::NoMemoryLoad);
+    if (FastMem.HoistTracker != nullptr) return Reject(LoopReadExit::Tracker);
+    if (Blocks.size() != 2) return Reject(LoopReadExit::Blocks);
+    if (EntryBlockIndex != 0) return Reject(LoopReadExit::Entry);
+    if (!BlockInLoop[0] || !Blocks[0].SelfLoopBranch) return Reject(LoopReadExit::SelfEdge);
+    if (Blocks[1].TermOp != IR::IROps::OP_EXITFUNCTION) return Reject(LoopReadExit::ExitShape);
     // The conditional backedge has a distinct exit block. Never admit
     // secondary entry paths or a successor that can call out and loop back.
     for (const auto& Pair : BlockFullOps(1)) {
@@ -11507,7 +11534,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_INLINECONSTANT:
       case IR::IROps::OP_CONSTANT:
       case IR::IROps::OP_EXITFUNCTION: break;
-      default: return false;
+      default: return Reject(LoopReadExit::ExitShape);
       }
     }
     uint32_t Count = 0, WrittenFixed = BlockDirtyRegisters[0].GPRMask;
@@ -11515,6 +11542,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     // loads and every other temporary definition discard the alias.
     std::array<uint32_t, WasmGPRLocalCount> ReadAliases;
     ReadAliases.fill(UINT32_MAX);
+    LoopReadExit RecordExit = LoopReadExit::Operand;
     auto FixedForReg = [&](IR::PhysicalRegister Reg) -> uint32_t {
       if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < 16) return Reg.Reg;
       if (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < ReadAliases.size()) return ReadAliases[Reg.Reg];
@@ -11523,9 +11551,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     int64_t FirstOffset = 0;
     bool DistinctOffset = false;
     auto Record = [&](const auto* Load, const IR::IROp_Header* H) {
-      if (Load->Class != IR::RegClass::GPR || !Load->Addr.IsImmediate()) return false;
+      RecordExit = LoopReadExit::Operand;
+      if (Load->Class != IR::RegClass::GPR) return false;
+      if (!Load->Addr.IsImmediate()) { RecordExit = LoopReadExit::DynamicBase; return false; }
       const uint32_t Base = FixedForReg(IR::PhysicalRegister {Load->Addr});
-      if (Base >= 16 || Base == FEXCore::X86State::REG_RSP || Base == FEXCore::X86State::REG_RBP) return false;
+      if (Base >= 16) { RecordExit = LoopReadExit::DynamicBase; return false; }
+      if (Base == FEXCore::X86State::REG_RSP || Base == FEXCore::X86State::REG_RBP) {
+        RecordExit = LoopReadExit::StackBase; return false;
+      }
       int64_t Off = 0;
       if (!Load->Offset.IsInvalid()) {
         if (Load->Offset.IsImmediate() || !Load->Offset.IsPointer() ||
@@ -11548,13 +11581,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         LoopReadLow = FirstOffset = Off;
         LoopReadEnd = Off + Width;
       } else {
-        if (LoopReadReg != Base) return false;
+        if (LoopReadReg != Base) { RecordExit = LoopReadExit::MixedBase; return false; }
         DistinctOffset |= Off != FirstOffset;
         LoopReadLow = std::min(LoopReadLow, Off);
         LoopReadEnd = std::max(LoopReadEnd, Off + Width);
       }
       ++Count;
-      return LoopReadEnd - LoopReadLow <= 4096;
+      if (LoopReadEnd - LoopReadLow > 4096) { RecordExit = LoopReadExit::Span; return false; }
+      return true;
     };
     for (const auto [Node, H] : BlockFullOps(0)) {
       bool Okay = true;
@@ -11565,7 +11599,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_WASMLOADMEMTSO: Okay = Record(IR.GetOp<IR::IROp_WasmLoadMemTSO>(Node), H); break;
       case IR::IROps::OP_JUMP:
       case IR::IROps::OP_CONDJUMP:
-        if (H != Blocks[0].SelfLoopBranch) return false;
+        if (H != Blocks[0].SelfLoopBranch) return Reject(LoopReadExit::ExitShape);
         break;
       case IR::IROps::OP_BEGINBLOCK:
       case IR::IROps::OP_ENDBLOCK:
@@ -11596,9 +11630,39 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_CARRYINVERT:
       case IR::IROps::OP_INVALIDATEFLAGS:
         break;
-      default: return false; // Includes writes, atomics, helpers and unknown ops.
+      // Guest memory effects, unlike register/flag stores above, cannot be
+      // hoisted across. Keep unknown operations rejected as before.
+      case IR::IROps::OP_STOREMEM:
+      case IR::IROps::OP_STOREMEMTSO:
+      case IR::IROps::OP_STOREMEMPAIR:
+      case IR::IROps::OP_VSTORENONTEMPORAL:
+      case IR::IROps::OP_VSTORENONTEMPORALPAIR:
+      case IR::IROps::OP_VSTOREVECTORELEMENT:
+      case IR::IROps::OP_VSTOREVECTORMASKED:
+      case IR::IROps::OP_F80BCDSTORE:
+      case IR::IROps::OP_WASMX87INTEGERSTORE:
+      case IR::IROps::OP_MEMCPY:
+      case IR::IROps::OP_MEMSET:
+      case IR::IROps::OP_WASMREPMEMCPY32:
+      case IR::IROps::OP_WASMREPMEMSET32:
+      case IR::IROps::OP_ATOMICFETCHADD:
+      case IR::IROps::OP_ATOMICFETCHAND:
+      case IR::IROps::OP_ATOMICFETCHCLR:
+      case IR::IROps::OP_ATOMICFETCHNEG:
+      case IR::IROps::OP_ATOMICFETCHOR:
+      case IR::IROps::OP_ATOMICFETCHSUB:
+      case IR::IROps::OP_ATOMICFETCHXOR:
+      case IR::IROps::OP_ATOMICSWAP:
+      case IR::IROps::OP_CAS:
+      case IR::IROps::OP_CASPAIR: return Reject(LoopReadExit::MemoryWrite);
+      case IR::IROps::OP_SYSCALL:
+      case IR::IROps::OP_WASMSYSCALL:
+      case IR::IROps::OP_CALLBACKRETURN:
+      case IR::IROps::OP_CPUID:
+      case IR::IROps::OP_BREAK: return Reject(LoopReadExit::Helper);
+      default: return Reject(LoopReadExit::Unsupported);
       }
-      if (!Okay) return false;
+      if (!Okay) return Reject(RecordExit);
       if (H->Op != IR::IROps::OP_INLINECONSTANT &&
           (IR::GetHasDest(H->Op) || H->Op == IR::IROps::OP_STOREREGISTER)) {
         const IR::PhysicalRegister Dest {Node};
@@ -11618,8 +11682,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
       }
     }
-    if (Count < 2 || !DistinctOffset || (WrittenFixed & (1u << LoopReadReg))) return false;
+    if (Count < 2) return Reject(LoopReadExit::TooFewReads);
+    if (!DistinctOffset) return Reject(LoopReadExit::SameOffset);
+    if (WrittenFixed & (1u << LoopReadReg)) return Reject(LoopReadExit::BaseWritten);
     LoopReadBaseLocal = WasmFixedRegisterLocalBase + LoopReadReg;
+    TraceLoopReadExit(LoopReadExit::Accepted);
     return true;
   }();
 #else
