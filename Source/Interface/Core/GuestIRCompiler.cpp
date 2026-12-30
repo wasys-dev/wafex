@@ -15,6 +15,9 @@ bool snapshot_use_frame_entry_binding(bool Multiblock);
 bool snapshot_allow_frame_boundary();
 void snapshot_certify_entry_binding();
 void snapshot_note_binding_outcome(uint32_t outcome);
+#if defined(WAFEX_H3_REGION_MEMBERS)
+bool snapshot_pin_fixed_regions();
+#endif
 void snapshot_mark_cold_declined(const char* RejectReason, const char* RejectOpName);
 #endif
 #include "Runtime/RuntimeImports.h"
@@ -58,6 +61,9 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 
 #include "Interface/IR/WasmPasses.h"
 
+#if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
+#include <algorithm>
+#endif
 #include <cstddef>
 #include <cstring>
 #include <optional>
@@ -98,6 +104,41 @@ void snapshot_reset_batch_region(uint64_t entry_pc);
 namespace Wafex::GuestIR {
 
 namespace {
+#if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
+// Match the entry set used by CompileWasm64IR, not GuestOpcode markers or
+// internal IR control-flow blocks. An incomplete set is never published.
+void CollectRegionMembers(const FEXCore::IR::IRListView& IR, uint64_t EntryPC,
+                          uint32_t Span, std::vector<uint32_t>& Out) {
+  Out.clear();
+  if (!IR.PostRA() || !Span || Span > 4096u - (EntryPC & 4095u)) return;
+  std::vector<uint32_t> Members;
+  for (auto [Node, Header] : IR.GetBlocks()) {
+    (void)Header;
+    const auto* Block = IR.GetOp<FEXCore::IR::IROp_CodeBlock>(Node);
+    if (!Block) return;
+    if (!Block->EntryPoint) continue;
+    const uint64_t Offset = Block->GuestEntryOffset;
+    if (Offset >= Span || Offset > UINT64_MAX - EntryPC || Members.size() == 256u) return;
+    Members.push_back(static_cast<uint32_t>(Offset));
+  }
+  std::sort(Members.begin(), Members.end());
+  if (Members.empty() || Members.front() != 0u ||
+      std::adjacent_find(Members.begin(), Members.end()) != Members.end()) return;
+  Out.swap(Members);
+}
+
+// A frame-bound template takes State.rip as its immutable module base.
+// Entering at an interior RIP would therefore shift every PC-relative value.
+// Emit the ordinary fixed-PC form instead; never certify that form as portable.
+void PinMultiEntryFrameToOriginalPC(const std::vector<uint32_t>& Members,
+                                    FEXCore::CPU::WasmSystemImports& Imports) {
+  if (Imports.EnablePcFrame && Members.size() > 1u && snapshot_pin_fixed_regions()) {
+    Imports.EnablePcFrame = false;
+    Imports.EnablePcRelocCapture = false;
+  }
+}
+#endif
+
 class DummySignalDelegator final : public FEXCore::SignalDelegator {};
 
 class DummySyscallHandler final : public FEXCore::HLE::SyscallHandler {
@@ -657,6 +698,9 @@ struct GuestIRCompiler::Impl {
 #if WAFEX_HAS_PRERA_CIR3_E2E
       , const ColdFrontendReuseKey* ReuseStoreKeyTemplate = nullptr
 #endif
+#if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
+      , std::vector<uint32_t>* OutRegionMembers = nullptr
+#endif
   ) {
     if (OutDecodedBytes) {
       *OutDecodedBytes = 0u;
@@ -948,7 +992,14 @@ struct GuestIRCompiler::Impl {
           if (Count > 1 && Count <= Region.MaxInstructions) {
             auto Prefix = Region;
             Prefix.MaxInstructions = Count - 1;
-            return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes, Compat32, CallSite, OutPreRAPayload);
+            return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes, Compat32, CallSite, OutPreRAPayload
+#if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
+#if WAFEX_HAS_PRERA_CIR3_E2E
+                , nullptr
+#endif
+                , OutRegionMembers
+#endif
+            );
           }
           if (Count == 1 && Region.CodeSize < 15 && Region.CodeSize == 4096 - (Region.EntryPC & 4095)) {
             request_snapshot_page();
@@ -969,7 +1020,14 @@ struct GuestIRCompiler::Impl {
         snapshot_count_early_prefix();
         return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry,
                                      OutCompilation, OutError, EnableMultiblock, OutDecodedBytes,
-                                     Compat32, CallSite, OutPreRAPayload);
+                                     Compat32, CallSite, OutPreRAPayload
+#if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
+#if WAFEX_HAS_PRERA_CIR3_E2E
+                , nullptr
+#endif
+                , OutRegionMembers
+#endif
+        );
       }
 #endif
 #endif
@@ -1039,7 +1097,14 @@ struct GuestIRCompiler::Impl {
           // a fresh Pre-RA chance without carrying a full-region reuse key.
           return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError,
                                        EnableMultiblock, OutDecodedBytes, Compat32, CallSite,
-                                       ProbeCtx.AllowPrefix ? OutPreRAPayload : nullptr);
+                                       ProbeCtx.AllowPrefix ? OutPreRAPayload : nullptr
+#if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
+#if WAFEX_HAS_PRERA_CIR3_E2E
+                , nullptr
+#endif
+                , OutRegionMembers
+#endif
+          );
         }
       }
 #endif
@@ -1176,6 +1241,20 @@ struct GuestIRCompiler::Impl {
           // lowering a caller module that would be discarded on status 5.
           if (snapshot_try_request_branch_page(CallSite->Target)) return false;
         }
+      }
+#endif
+#if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
+      // Only report the exact same-page, x86-64 multiblock module whose
+      // post-RA IR is being lowered below. No staged second page or compat32.
+      if (OutRegionMembers && Arch == FEXCore::GuestArch::X86_64 && !Compat32 &&
+          EnableMultiblock && memory_snapshot() && Region.EntryPC == Region.BasePC &&
+          ProvenSpan && ProvenSpan <= Region.CodeSize &&
+          Region.CodeSize <= 4096u - (Region.EntryPC & 4095u) &&
+          !snapshot_get_page2(nullptr, nullptr)) {
+        CollectRegionMembers(*Generated.IRView, Region.EntryPC, ProvenSpan, *OutRegionMembers);
+      }
+      if (OutRegionMembers) {
+        PinMultiEntryFrameToOriginalPC(*OutRegionMembers, BlockImports);
       }
 #endif
       OutCompilation = FEXCore::CPU::CompileWasm64IR(
@@ -1909,6 +1988,13 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
 #endif
       if (BoundSnapshot) {
         auto RestoredView = Snap.RestoreIRListView();
+#if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
+        if (Arch == FEXCore::GuestArch::X86_64 && EnableMultiblock && !Compat32 &&
+            memory_snapshot() && EntryPC == BasePC && ExactDecodedBytes <= CodeSize &&
+            CodeSize <= 4096u - (EntryPC & 4095u) && !snapshot_get_page2(nullptr, nullptr)) {
+          CollectRegionMembers(RestoredView, EntryPC, ExactDecodedBytes, Result.RegionMemberOffsets);
+        }
+#endif
 #if defined(WAFEX_SNAPSHOT_COMPILER)
         CollectIRTelemetry(RestoredView, Result.Telemetry, true, Snap.DecodedInstructions, true);
 #else
@@ -1918,6 +2004,9 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
         if (Impl_->Thread && Impl_->Thread->CurrentFrame) {
           BlockImports.NamedVectorConstants = Impl_->Thread->CurrentFrame->Pointers.NamedVectorConstants;
         }
+#if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
+        PinMultiEntryFrameToOriginalPC(Result.RegionMemberOffsets, BlockImports);
+#endif
         Compilation = FEXCore::CPU::CompileWasm64IR(
             RestoredView, EntryPC, false, std::nullopt, BlockImports,
             FEXCore::IR::OpSize::i64Bit);
@@ -1941,7 +2030,11 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
             EnableMultiblock && Arch == FEXCore::GuestArch::X86_64, &Result.DecodedBytes, Compat32,
             EnableTailChaining ? &CallSite : nullptr,
             Impl_->PreRAProbe != nullptr ? &PreRAPayload : nullptr,
-            CanUseReuse ? &ReuseKey : nullptr)) {
+            CanUseReuse ? &ReuseKey : nullptr
+#if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
+            , &Result.RegionMemberOffsets
+#endif
+            )) {
       return Result;
     }
     if (!BuiltinCtx.RejectReason.empty()) {
@@ -1969,7 +2062,11 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
           Result.DecodedInstructions, &Result.Telemetry, Compilation, Result.Error,
           EnableMultiblock && Arch == FEXCore::GuestArch::X86_64, &Result.DecodedBytes, Compat32,
           EnableTailChaining ? &CallSite : nullptr,
-          Impl_->PreRAProbe != nullptr ? &PreRAPayload : nullptr)) {
+          Impl_->PreRAProbe != nullptr ? &PreRAPayload : nullptr
+#if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
+          , &Result.RegionMemberOffsets
+#endif
+          )) {
     return Result;
   }
   if (Result.Telemetry.ShortCircuitedBeforeRA) {
@@ -2119,6 +2216,11 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
                             P2Base, static_cast<uint32_t>(TargetPC - P2Base),
                             static_cast<uint32_t>(RetEndOff));
                       }
+#if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
+                      // This synthesized batch is a different module from
+                      // the root IR collected above.
+                      Result.RegionMemberOffsets.clear();
+#endif
                       Result.Success = true;
                       Result.Error.clear();
                       Result.WasmModuleBytes = std::move(Bytes);
@@ -2263,7 +2365,12 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   // certificate. Do not infer safety from an exported module section.
   const bool ExactBoundary = !BoundaryRetry ||
       (Result.DecodedInstructions == 1 && Result.DecodedBytes > BytesLeft);
-  snapshot_note_binding_outcome(!FrameBinding ? 1u : !ExactBoundary ? 8u :
+#if defined(WAFEX_H3_REGION_MEMBERS)
+  const bool FixedRegionFrame = FrameBinding && Result.RegionMemberOffsets.size() > 1u && snapshot_pin_fixed_regions();
+#else
+  constexpr bool FixedRegionFrame = false;
+#endif
+  snapshot_note_binding_outcome(!FrameBinding ? 1u : FixedRegionFrame ? 9u : !ExactBoundary ? 8u :
       CallSite.Instructions ? 2u :
       !Result.Telemetry.PostRA || !Result.Telemetry.PostTotalOps ||
           Result.Telemetry.ShortCircuitedBeforeRA ? 3u :
@@ -2272,7 +2379,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       Compilation.PrivateGlobalCount ? 4u :
       !Compilation.PcRelocs.empty() ? 5u :
       !Result.DecodedBytes || Result.DecodedBytes > CodeSize ? 6u : 7u);
-  if (FrameBinding && ExactBoundary && Result.Telemetry.PostRA && Result.Telemetry.PostTotalOps > 0u &&
+  if (FrameBinding && !FixedRegionFrame && ExactBoundary && Result.Telemetry.PostRA && Result.Telemetry.PostTotalOps > 0u &&
       !Result.Telemetry.ShortCircuitedBeforeRA && !Result.WasmModuleBytes.empty() && !CallSite.Instructions &&
       Compilation.PcRelocDecline == FEXCore::CPU::WasmPcRelocDecline::None &&
       Compilation.PrivateGlobalCount == 0u && Compilation.PcRelocs.empty() &&

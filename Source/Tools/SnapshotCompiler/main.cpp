@@ -119,6 +119,15 @@ void set_isolated_split_store(bool value) { split_store = value; }
 static unsigned markers;
 unsigned snapshot_get_markers() { return markers; }
 static uint32_t last_decoded_bytes = 0u;
+#if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
+#if !defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+#error WAFEX_H3_REGION_MEMBERS requires the existing CI PreRA control export
+#endif
+// Published only for a successful ordinary compile; empty means unavailable.
+static std::vector<uint32_t> last_region_members;
+static bool pin_fixed_regions = false;
+bool snapshot_pin_fixed_regions() { return pin_fixed_regions; }
+#endif
 static uint64_t marker_base;
 static bool in_batch_compile = false;
 static uint32_t offsets[256];
@@ -415,6 +424,9 @@ void snapshot_mark_cold_declined(const char* RejectReason, const char* RejectOpN
 #endif
 
 extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_request(uint32_t marker_mode) {
+#if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
+  last_region_members.clear();
+#endif
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
   cold_header_relocations = 0u;
   cold_expanded_header_relocations = 0u;
@@ -687,6 +699,9 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
                  out.PreRARejectOpName.data(), olen);
   }
 #endif
+#if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
+  last_region_members = out.RegionMemberOffsets;
+#endif
   send_result(out.WasmModuleBytes.data(), out.WasmModuleBytes.size(), out.DecodedInstructions,
               t.PostBlockCount, t.PostTotalOps, reads);
   return 0;
@@ -770,6 +785,16 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     return portable_jit;
   case 5u:
     return portable_candidate;
+#if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
+  // CI-only region-entry metadata. 14 is a capability/version probe;
+  // 13 takes a zero-based index and returns UINT64_MAX when out of range.
+  case 12u: return last_region_members.size();
+  case 13u: return arg < last_region_members.size() ? last_region_members[static_cast<size_t>(arg)] : UINT64_MAX;
+  case 14u: return 0x524d0001ULL;
+  case 15u:
+    pin_fixed_regions = arg == 1u;
+    return pin_fixed_regions;
+#endif
   case 10u:
     return binding_outcome;
   case 11u:
@@ -864,6 +889,9 @@ static void batch_before_region(uint64_t entry_pc) {
 }
 
 extern "C" __attribute__((export_name("WafexCompileRegionBatch"))) int compile_region_batch() {
+#if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
+  last_region_members.clear();
+#endif
   BatchRequest r {};
   receive_batch(&r);
   const uint32_t allowed_mask =

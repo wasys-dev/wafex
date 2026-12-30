@@ -307,9 +307,14 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
             trial_obj_sha256 = {}
             for src in trial_sources:
                 obj = str(Path(scratch) / src.with_suffix(".o").name)
+                # CI-only metadata; the published compiler remains unchanged.
+                # GuestIRCompiler.h is shared by these two trial translation units.
+                region_flags = (["-DWAFEX_H3_REGION_MEMBERS=1"]
+                                if os.environ.get("WAFEX_H3_REGION_MEMBERS") == "1"
+                                and src.name in replace_names else [])
                 subprocess.run([*compile_jobs[0][:-4], "-DWAFEX_ENABLE_COLD_IR3=1",
-                                "-DWAFEX_EXPERIMENTAL_CIR_EXPORT=1", "-c", str(src), "-o", obj],
-                               cwd=root, check=True)
+                                "-DWAFEX_EXPERIMENTAL_CIR_EXPORT=1", *region_flags,
+                                "-c", str(src), "-o", obj], cwd=root, check=True)
                 trial_obj_sha256[Path(obj).name] = _sha256_file(Path(obj))
                 if src.name in replace_names:
                     trial_objects[trial_objects.index(str(output / Path(obj).name))] = obj
