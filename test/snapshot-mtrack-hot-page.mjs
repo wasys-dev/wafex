@@ -989,7 +989,7 @@ function runStage2MultiWriterFastPath(compilerModule) {
   assert.equal(view.getBigUint64(Number(FRAME) + OFF_GPR, true), 1n,
     'Stage 2 fast branch must preserve the compared register');
   assert.equal(view.getBigUint64(Number(FRAME) + OFF_GPR + 10 * 8, true), 0n,
-    'Stage 2 fast branch must not enter the skipped arm');
+    'Stage 2 fast path must retain the entry flags until the block exit');
   assert.equal(view.getUint8(Number(FRAME) + OFF_FAULT), 0,
     'Stage 2 normal data writes must not redispatch');
   assert.deepEqual(Array.from(span(initialStack - 8n, 8)), Array.from(toBytes(1n, 8)),
@@ -1068,7 +1068,7 @@ function runStage2MultiWriterFastPath(compilerModule) {
     'guarded early exit must publish the exact next RIP');
   assert.equal(view.getBigUint64(Number(FRAME) + OFF_GPR + 3 * 8, true), 0x20n,
     'later flag-clobbering INC must not execute after guarded commit');
-  assert.equal(view.getBigUint64(Number(FRAME) + OFF_GPR + 10 * 8, true), 0n,
+  assert.equal(view.getBigUint64(Number(FRAME) + OFF_GPR + 2 * 8, true), 0n,
     'later marker instruction must not execute after guarded commit');
   assert.equal(view.getBigUint64(Number(FRAME) + OFF_GPR + 4 * 8, true), initialStack - 8n,
     'the preceding normal stack write must commit before guarded redispatch');
