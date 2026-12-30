@@ -151,6 +151,8 @@ function compileModeResult(compilerModule, bytes, mode, limit, address) {
     bytes.toLowerCase() === 'f00fc00fffc0';
   const traceStage2AddGuardExit = stage2 && typeof bytes === 'string' &&
     bytes.toLowerCase() === '0501000000488907ba01000000';
+  const traceStage2SbbCf0 = stage2 && typeof bytes === 'string' &&
+    bytes.toLowerCase() === 'f91d00000000488907ba01000000';
   const traceStage2MarkerOnly = stage2 && typeof bytes === 'string' &&
     bytes.toLowerCase() === 'ba01000000';
   const compiler = createSnapshotCompiler(compilerModule, {
@@ -163,8 +165,8 @@ function compileModeResult(compilerModule, bytes, mode, limit, address) {
     externalMMMTrackCodegen: mode !== 'off',
     externalMMMTrackStage2: stage2,
     multiblock: stage2,
-    collectOperations: traceStage2Xadd8 || traceStage2AddGuardExit || traceStage2MarkerOnly,
-    collectOperationSequence: traceStage2AddGuardExit || traceStage2MarkerOnly,
+    collectOperations: traceStage2Xadd8 || traceStage2AddGuardExit || traceStage2SbbCf0 || traceStage2MarkerOnly,
+    collectOperationSequence: traceStage2AddGuardExit || traceStage2SbbCf0 || traceStage2MarkerOnly,
   });
   try {
     const result = compiler.compile(address, Buffer.from(bytes, 'hex'), limit, 128);
@@ -173,6 +175,9 @@ function compileModeResult(compilerModule, bytes, mode, limit, address) {
     }
     if (traceStage2AddGuardExit) {
       console.log(`WAFEX_STAGE2_ADD_GUARD_EXIT_POSTRA_OPS=${result.telemetry.operationSequence.join(',')} markers=${result.telemetry.markers.join(',')} marker-ops=${result.telemetry.markerOperationPositions.join(',')}`);
+    }
+    if (traceStage2SbbCf0) {
+      console.log(`WAFEX_STAGE2_SBB_CF0_POSTRA_OPS=${result.telemetry.operationSequence.join(',')} markers=${result.telemetry.markers.join(',')} marker-ops=${result.telemetry.markerOperationPositions.join(',')}`);
     }
     if (traceStage2MarkerOnly) {
       console.log(`WAFEX_STAGE2_MARKER_ONLY_POSTRA_OPS=${result.telemetry.operationSequence.join(',')} markers=${result.telemetry.markers.join(',')} marker-ops=${result.telemetry.markerOperationPositions.join(',')}`);
@@ -1233,6 +1238,9 @@ function runStage2MultiWriterFastPath(compilerModule) {
       view.setUint8(Number(FRAME) + OFF_FAULT + offset, 0);
     guardState.active = false;
     const committedFlags = captureFlags();
+    if (testCase.name === 'SBB CF0') {
+      console.log(`WAFEX_STAGE2_SBB_CF0_COMMIT_TRACE nzcv=0x${view.getUint32(Number(FRAME) + OFF_NZCV, true).toString(16)} captured=0x${committedFlags.toString(16)} expected=0x${((initialFlags & ~0x8d5n) | testCase.flags).toString(16)}`);
+    }
     assert.equal(committedFlags, (initialFlags & ~0x8d5n) | testCase.flags,
       `Stage 2 ${testCase.name}: committed early exit must preserve exact CF/PF/AF/ZF/SF/OF`);
 
