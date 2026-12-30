@@ -225,6 +225,21 @@ bool snapshot_is_call_at(uint64_t rip) {
   }
   return false;
 }
+// Decode only the exact near CALL form whose single stack push is known.
+// Reject prefixes and indirect/far calls rather than guessing their targets.
+bool snapshot_direct_call_target(uint64_t rip, uint64_t& target) {
+  if (is_arm64_snapshot || !code || rip < base || rip - base >= size) return false;
+  const size_t pos = static_cast<size_t>(rip - base);
+  if (size - pos < 5u || code[pos] != 0xe8u) return false;
+  const uint32_t raw = uint32_t{code[pos + 1u]} |
+                       (uint32_t{code[pos + 2u]} << 8) |
+                       (uint32_t{code[pos + 3u]} << 16) |
+                       (uint32_t{code[pos + 4u]} << 24);
+  const int64_t rel = (raw & 0x80000000u) ? int64_t{raw} - 0x100000000LL : int64_t{raw};
+  target = rip + 5u + static_cast<uint64_t>(rel);
+  return true;
+}
+
 static bool read_snapshot_guest_byte(uint64_t pc, uint8_t& out) {
   if (code && pc >= base && pc - base < size) {
     out = code[pc - base];

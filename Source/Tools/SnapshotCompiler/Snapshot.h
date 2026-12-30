@@ -20,6 +20,9 @@ void set_snapshot_decoded_end(uint32_t end_offset);
 uint64_t snapshot_next_rip(uint64_t rip);
 // True when the guest instruction at `rip` is a CALL (E8 / 9A / FF /2,/3).
 bool snapshot_is_call_at(uint64_t rip);
+// Only an unprefixed E8 rel32 in 64-bit guest mode is certified here.
+// The caller checks the guest mode before using the target.
+bool snapshot_direct_call_target(uint64_t rip, uint64_t& target);
 // H2-w393: True iff decoded guest instruction at `rip` is REPE/REPNE CMPS/SCAS
 // (F2/F3 + optional legacy/segment/REX prefixes + A6/A7/AE/AF; never LOCK).
 bool snapshot_is_rep_cmps_scas_at(uint64_t rip);

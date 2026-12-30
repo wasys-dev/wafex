@@ -366,12 +366,20 @@ void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitPro
   };
   bool HasSmcSelectedRIP = false;
   bool RmwFlagsRestored = false;
+  // A near CALL's stack store can commit before the SMC signal is observed.
+  // Only certify unprefixed E8 rel32 in 64-bit mode: it has one 8-byte
+  // push and a statically known target. Other calls keep their old path.
+  uint64_t DirectCallTarget = 0;
+  const bool HasDirectCallTarget =
+    !EmitProgress && MaterializeGuestState && !isolated_rmw() &&
+    Context.GuestAddressSize == IR::OpSize::i64Bit &&
+    snapshot_direct_call_target(Context.CurrentGuestRIP, DirectCallTarget);
   if (!EmitProgress) {
     // Cold-only post-store Case-B dual-VA SMC redispatch (Grant.present == 2).
     // snapshot_normalize_carry(Completed) above already ran on this cold edge.
     const bool IsCall = snapshot_is_call_at(Context.CurrentGuestRIP);
     const uint64_t NextRIP = IsCall ? 0 : snapshot_next_rip(Context.CurrentGuestRIP);
-    if (IsCall) {
+    if (IsCall && !HasDirectCallTarget) {
       // CALL's stack push already committed: clear synthetic SMC flag and let
       // CALL finish branching to CalleeRIP (cache epoch forces clean re-fetch).
       F.LocalGet(WasmStateParameter);
@@ -481,7 +489,7 @@ void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitPro
     // smaller Wasm on 7-14-block functions). Soundness: IRCompiler.cpp:7041-7085
     // guarantees every register in AllDirtyRegisters is either prologue-loaded
     // or unconditionally defined before the first fault, branch, or memory op.
-    if (!EmitProgress && Context.SharedColdExitDepth != 0 && g_active_rep_entry_flags_base == 0u) {
+    if (!HasDirectCallTarget && !EmitProgress && Context.SharedColdExitDepth != 0 && g_active_rep_entry_flags_base == 0u) {
       if (!HasSmcSelectedRIP) {
         F.I64ConstPcRel(Context.CurrentGuestRIP, Context.GuestEntry);
         F.LocalSet(WasmActiveGuestRIPLocal);
@@ -517,6 +525,50 @@ void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitPro
   }
   if (Context.HasLocalBudget) {
     EmitFlushLocalBudget(F);
+  }
+  if (HasDirectCallTarget) {
+    // The normal fault materialization above still contains the pre-CALL
+    // registers. A synthetic post-store SMC signal means the push succeeded:
+    // commit RSP and the actual target before returning to the dispatcher.
+    // A genuine fault must retain the original RSP and CALL RIP.
+    F.LocalGet(WasmStateParameter);
+    Require(F.I32Load8U(SnapshotFaultCode), "snapshot direct CALL SMC si_code");
+    F.I32Const(SnapshotSmcSiCode);
+    F.I32Eq();
+    F.LocalGet(WasmStateParameter);
+    Require(F.I32Load16U(SnapshotFaultError), "snapshot direct CALL SMC err_code");
+    F.I32Const(SnapshotSmcRedispatch);
+    F.I32Eq();
+    F.I32And();
+    F.LocalGet(WasmStateParameter);
+    Require(F.I32Load8U(SnapshotFaultSignal), "snapshot direct CALL SMC signal");
+    F.I32Eqz();
+    F.I32And();
+    F.LocalGet(WasmStateParameter);
+    Require(F.I32Load8U(SnapshotFaultVector), "snapshot direct CALL SMC trap");
+    F.I32Eqz();
+    F.I32And();
+    F.IfUnlikely();
+    constexpr uint32_t RspOffset = SnapshotGpr + 4u * sizeof(uint64_t);
+    F.LocalGet(WasmStateParameter);
+    F.LocalGet(WasmStateParameter);
+    Require(F.I64Load(RspOffset), "snapshot direct CALL old RSP");
+    F.I64Const(8);
+    F.I64Sub();
+    Require(F.I64Store(RspOffset), "snapshot direct CALL committed RSP");
+    F.LocalGet(WasmStateParameter);
+    F.I64ConstPcRel(DirectCallTarget, Context.GuestEntry);
+    Require(F.I64Store(SnapshotRip), "snapshot direct CALL committed RIP");
+    const uint32_t SmcCompletedInsns =
+      Context.ExactInsnBudgetMode ? Context.CurrentBlockCompletedInsns : Completed;
+    F.LocalGet(WasmStateParameter);
+    F.I64Const(static_cast<int64_t>(SmcCompletedInsns + 1u));
+    Require(F.I64Store(SnapshotCompleted), "snapshot direct CALL completed");
+    // SnapshotDispatch owns clearing the marker and charging Completed.
+    // Returning TranslationMiss without the marker would trap.
+    F.I64Const(SnapshotTranslationMiss);
+    F.Return();
+    F.End();
   }
   F.LocalGet(WasmStateParameter);
   if (HasSmcSelectedRIP) {
