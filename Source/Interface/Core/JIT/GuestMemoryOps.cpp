@@ -458,12 +458,11 @@ void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitPro
       F.I64Const(static_cast<int64_t>(NextRIP));
       F.LocalSet(WasmActiveGuestRIPLocal);
       if (Context.SystemImports != nullptr && Context.SystemImports->ExternalMMMTrackStage2) {
-        // The generic prefix normalization above applies the marker's carry
-        // polarity. A committed Stage 2 exit must then apply the live
-        // post-instruction polarity as well. Using marker != pending here
-        // cancels the marker adjustment and loses one side of the transition
-        // (notably for SBB followed by a non-flag-writing store).
-        if (Context.PendingCarryInvert) {
+        // Bring the committed instruction's live carry encoding to the
+        // post-RA lowering polarity. The generic prefix normalization above
+        // has already applied the marker polarity, so only their difference
+        // is needed here.
+        if (snapshot_normalize_carry(Completed) != Context.PendingCarryInvert) {
           F.LocalGet(WasmNZCVLocal);
           F.I32Const(1 << 29);
           F.I32Xor();

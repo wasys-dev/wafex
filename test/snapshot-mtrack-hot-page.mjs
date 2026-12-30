@@ -1166,9 +1166,7 @@ function runStage2MultiWriterFastPath(compilerModule) {
     const code = testCase.operation + '488907ba01000000';
     const instructionCount = testCase.instructions + 2;
     const compiled = compileModeResult(compilerModule, code, 'stage2', instructionCount, casePC);
-    if (testCase.name === 'SBB CF0') {
-      console.log(`WAFEX_STAGE2_SBB_CF0_CARRY_TRACE=${JSON.stringify(compiled.telemetry.stage2CarryTrace)}`);
-    }
+    console.log(`WAFEX_STAGE2_FLAG_CARRY_TRACE name=${testCase.name} entries=${JSON.stringify(compiled.telemetry.stage2CarryTrace)}`);
     assert.equal(compiled.telemetry.decoded, instructionCount,
       `Stage 2 ${testCase.name}: compilation must retain the flag producer, guarded writer, and marker`);
     const module = new WebAssembly.Module(compiled.block);
