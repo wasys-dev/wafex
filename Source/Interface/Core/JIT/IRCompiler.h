@@ -632,6 +632,7 @@ namespace Wasm64 {
     uint32_t SharedInvalidateExitDepth = 0;
     uint32_t SharedTailDispatchDepth = 0;
     uint32_t SharedTailExitDepth = 0;
+    bool MergeColdIntoTailExit = false;
     GuestRegisterMask CommonTailDirtyRegisters {};
     uint32_t DispatchLoopDepth = 0;
     uint32_t BlockBodyDepth = 0;
