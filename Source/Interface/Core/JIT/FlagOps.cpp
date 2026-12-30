@@ -19,83 +19,94 @@ namespace {
     Function.I64ExtendI32U();
   }
 
+  // Z2 W630: Pack NZCV directly in i32 (drops 4x I64ExtendI32U, I32WrapI64, and 64-bit shifts).
   void EmitPackedCarryArithmeticFlags(CodeEmitter::FunctionEmitter& Function, uint32_t Width, bool Subtract, bool ZeroRight,
                                       uint32_t LeftLocal, uint32_t RightLocal, uint32_t CarryInLocal, uint32_t ResultLocal) {
-    // C3-w232: Drop dead 0 | N (-3 B, -2 ops) and dead & 1 on 64-bit shr_u 63 (-3 B, -2 ops).
-    // N = result[Width - 1].
+    // N = result[Width - 1] in bit 31.
     Function.LocalGet(ResultLocal);
-    Function.I64Const(Width - 1);
-    Function.I64ShrU();
-    if (Width < 64) {
-      Function.I64Const(1);
-      Function.I64And();
+    if (Width == 64) {
+      Function.I64Const(0);
+      Function.I64LtS();
+      Function.I32Const(31);
+      Function.I32Shl();
+    } else if (Width == 32) {
+      Function.I32WrapI64();
+      Function.I32Const(INT32_MIN);
+      Function.I32And();
+    } else {
+      Function.I32WrapI64();
+      Function.I32Const(Width == 8 ? 127 : 32767);
+      Function.I32GtU();
+      Function.I32Const(31);
+      Function.I32Shl();
     }
-    Function.I64Const(31);
-    Function.I64Shl();
 
-    // Z = result == 0. ResultLocal already contains the width-truncated value.
+    // Z = result == 0 in bit 30. ResultLocal already contains the width-truncated value.
     Function.LocalGet(ResultLocal);
     Function.I64Eqz();
-    Function.I64ExtendI32U();
-    Function.I64Const(30);
-    Function.I64Shl();
-    Function.I64Or();
+    Function.I32Const(30);
+    Function.I32Shl();
+    Function.I32Or();
 
-    // C is ARM carry-out for add and ARM no-borrow for subtract. These IR
-    // operations consume ARM NZCV carry directly; the x86 CF inversion is
-    // represented explicitly by CarryInvert/AdcZero in the IR stream.
+    // C is ARM carry-out for add and ARM no-borrow for subtract in bit 29.
     if (Subtract) {
       // Borrow-out = (A < B) || (borrow-in && A == B).
       Function.LocalGet(LeftLocal);
       Function.LocalGet(RightLocal);
       Function.I64LtU();
-      Function.I64ExtendI32U();
       Function.LocalGet(CarryInLocal);
+      Function.I32WrapI64();
       Function.LocalGet(LeftLocal);
       Function.LocalGet(RightLocal);
       Function.I64Eq();
-      Function.I64ExtendI32U();
-      Function.I64And();
-      Function.I64Or();
-      Function.I64Eqz();
-      Function.I64ExtendI32U();
+      Function.I32And();
+      Function.I32Or();
+      Function.I32Eqz();
     } else {
       if (ZeroRight) {
-        Function.I64Const(0);
-      } else if (Width < 64) {
-        // Zero-extended 8/16/32-bit operands sum to at most Width + 1 bits, so
-        // bit Width holds the carry-out of A + B before adding carry-in.
-        Function.LocalGet(LeftLocal);
-        Function.LocalGet(RightLocal);
-        Function.I64Add();
-        Function.I64Const(Width);
-        Function.I64ShrU();
-        Function.I64Const(1);
-        Function.I64And();
+        Function.LocalGet(CarryInLocal);
+        Function.I32WrapI64();
+        Function.LocalGet(ResultLocal);
+        Function.I64Eqz();
+        Function.I32And();
       } else {
-        // Carry from A + B before adding the carry-in.
-        Function.LocalGet(LeftLocal);
-        Function.LocalGet(RightLocal);
-        Function.I64Add();
-        Function.LocalGet(LeftLocal);
-        Function.I64LtU();
-        Function.I64ExtendI32U();
+        if (Width < 64) {
+          Function.LocalGet(LeftLocal);
+          Function.I32WrapI64();
+          Function.LocalGet(RightLocal);
+          Function.I32WrapI64();
+          if (Width == 32) {
+            Function.I32Add();
+            Function.LocalGet(LeftLocal);
+            Function.I32WrapI64();
+            Function.I32LtU();
+          } else {
+            Function.I32Add();
+            Function.I32Const(static_cast<int32_t>(Width));
+            Function.I32ShrU();
+            Function.I32Const(1);
+            Function.I32And();
+          }
+        } else {
+          Function.LocalGet(LeftLocal);
+          Function.LocalGet(RightLocal);
+          Function.I64Add();
+          Function.LocalGet(LeftLocal);
+          Function.I64LtU();
+        }
+        Function.LocalGet(CarryInLocal);
+        Function.I32WrapI64();
+        Function.LocalGet(ResultLocal);
+        Function.I64Eqz();
+        Function.I32And();
+        Function.I32Or();
       }
-
-      // Adding carry-in to an all-ones partial sum creates a second carry.
-      Function.LocalGet(CarryInLocal);
-      Function.LocalGet(ResultLocal);
-      Function.I64Eqz();
-      Function.I64ExtendI32U();
-      Function.I64And();
-      Function.I64Or();
     }
-    Function.I64Const(29);
-    Function.I64Shl();
-    Function.I64Or();
+    Function.I32Const(29);
+    Function.I32Shl();
+    Function.I32Or();
 
-    // V = ((A ^ B) & (A ^ result))[sign] for subtraction. Addition complements
-    // the first term. This remains valid when the carry/borrow input is nonzero.
+    // V = ((A ^ B) & (A ^ result))[sign] for subtraction; addition complements first term.
     Function.LocalGet(LeftLocal);
     Function.LocalGet(RightLocal);
     Function.I64Xor();
@@ -107,15 +118,25 @@ namespace {
     Function.LocalGet(ResultLocal);
     Function.I64Xor();
     Function.I64And();
-    Function.I64Const(Width - 1);
-    Function.I64ShrU();
-    if (Width < 64) {
-      Function.I64Const(1);
-      Function.I64And();
+    if (Width == 64) {
+      Function.I64Const(0);
+      Function.I64LtS();
+      Function.I32Const(28);
+      Function.I32Shl();
+    } else if (Width == 32) {
+      Function.I32WrapI64();
+      Function.I32Const(31);
+      Function.I32ShrU();
+      Function.I32Const(28);
+      Function.I32Shl();
+    } else {
+      Function.I32WrapI64();
+      Function.I32Const(Width == 8 ? 127 : 32767);
+      Function.I32GtU();
+      Function.I32Const(28);
+      Function.I32Shl();
     }
-    Function.I64Const(28);
-    Function.I64Shl();
-    Function.I64Or();
+    Function.I32Or();
   }
 } // namespace
 
@@ -139,30 +160,21 @@ void EmitCmpPairZ(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Hea
   NormalizeIntegerTop(Context.Function, IROp->Size);
   Context.Function.LocalSet(WasmArithmeticResultLocal);
 
-  // CMPXCHG8B/16B update only ZF; preserve every other packed flag bit.
+  // CMPXCHG8B/16B update only ZF; preserve every other packed flag bit (pure i32).
+  Context.Function.LocalGet(WasmNZCVLocal);
+  Context.Function.I32Const(static_cast<int32_t>(0xbfff'ffffu));
+  Context.Function.I32And();
+
   Context.Function.LocalGet(WasmScratchLocal0);
   Context.Function.LocalGet(WasmScratchLocal2);
   Context.Function.I64Eq();
-  Context.Function.I64ExtendI32U();
-  Context.Function.LocalSet(WasmScratchLocal0);
-
   Context.Function.LocalGet(WasmScratchLocal1);
   Context.Function.LocalGet(WasmArithmeticResultLocal);
   Context.Function.I64Eq();
-  Context.Function.I64ExtendI32U();
-  Context.Function.LocalGet(WasmScratchLocal0);
-  Context.Function.I64And();
-  Context.Function.LocalSet(WasmScratchLocal0);
-
-  Context.Function.LocalGet(WasmNZCVLocal);
-  Context.Function.I64ExtendI32U();
-  Context.Function.I64Const(0xbfff'ffff);
-  Context.Function.I64And();
-  Context.Function.LocalGet(WasmScratchLocal0);
-  Context.Function.I64Const(30);
-  Context.Function.I64Shl();
-  Context.Function.I64Or();
-  Context.Function.I32WrapI64();
+  Context.Function.I32And();
+  Context.Function.I32Const(30);
+  Context.Function.I32Shl();
+  Context.Function.I32Or();
   Context.Function.LocalSet(WasmNZCVLocal);
 }
 
@@ -434,7 +446,6 @@ void LoweringContext::Op_CarryArithmetic(IR::Ref CodeNode, const IR::IROp_Header
   if (WriteNZCV) {
     EmitPackedCarryArithmeticFlags(Function, Width, Subtract, ZeroRight, WasmScratchLocal0, WasmScratchLocal1, WasmScratchLocal2,
                                    WasmArithmeticResultLocal);
-    Function.I32WrapI64();
     Function.LocalSet(WasmNZCVLocal);
   }
 
@@ -624,8 +635,11 @@ void LoweringContext::Op_SetSmallNZV(IR::Ref CodeNode, const IR::IROp_Header* IR
   const uint32_t Width = IROp->Size == IR::OpSize::i8Bit ? 8u : 16u;
   const uint32_t LowMask = (1u << Width) - 1u;
 
-  EmitValue(Function, IR, Op->Src, GuestEntry);
-  Function.LocalSet(WasmScratchLocal0);
+  // Z2 W630: Cache Op->Src once as i32 (drops 4x i64 reads + 4x i32.wrap_i64).
+  uint32_t TempSlot = UINT32_MAX;
+  const uint32_t SrcI32 = Function.AllocI32Scratch(TempSlot);
+  EmitI32Value(Function, IR, Op->Src, GuestEntry);
+  Function.LocalSet(SrcI32);
 
   // Preserve C (bit 29).
   Function.LocalGet(WasmNZCVLocal);
@@ -633,8 +647,7 @@ void LoweringContext::Op_SetSmallNZV(IR::Ref CodeNode, const IR::IROp_Header* IR
   Function.I32And();
 
   // N = bit (Width - 1) -> bit 31.
-  Function.LocalGet(WasmScratchLocal0);
-  Function.I32WrapI64();
+  Function.LocalGet(SrcI32);
   Function.I32Const(static_cast<int32_t>(32u - Width));
   Function.I32Shl();
   Function.I32Const(static_cast<int32_t>(0x80000000u));
@@ -642,8 +655,7 @@ void LoweringContext::Op_SetSmallNZV(IR::Ref CodeNode, const IR::IROp_Header* IR
   Function.I32Or();
 
   // Z = ((Src & LowMask) == 0) -> bit 30.
-  Function.LocalGet(WasmScratchLocal0);
-  Function.I32WrapI64();
+  Function.LocalGet(SrcI32);
   Function.I32Const(static_cast<int32_t>(LowMask));
   Function.I32And();
   Function.I32Eqz();
@@ -652,12 +664,10 @@ void LoweringContext::Op_SetSmallNZV(IR::Ref CodeNode, const IR::IROp_Header* IR
   Function.I32Or();
 
   // V = (bit Width ^ bit (Width - 1)) -> bit 28.
-  Function.LocalGet(WasmScratchLocal0);
-  Function.I32WrapI64();
+  Function.LocalGet(SrcI32);
   Function.I32Const(static_cast<int32_t>(Width));
   Function.I32ShrU();
-  Function.LocalGet(WasmScratchLocal0);
-  Function.I32WrapI64();
+  Function.LocalGet(SrcI32);
   Function.I32Const(static_cast<int32_t>(Width - 1u));
   Function.I32ShrU();
   Function.I32Xor();
