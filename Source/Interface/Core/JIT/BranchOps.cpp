@@ -687,35 +687,10 @@ bool EmitIndirectEntryTableDispatch(LoweringContext& Context,
 
   auto& Function = Context.Function;
   Function.Block(); // $Miss
-  const uint32_t MissDepth = Function.CurrentControlDepth();
-  for (size_t t = 0; t < K; ++t) {
-    Function.Block();
-  }
-
-  fextl::vector<uint32_t> TableDepths(ChosenTableSize, static_cast<uint32_t>(K));
-  for (size_t b = 0; b < ChosenTableSize; ++b) {
-    if (BucketToTarget[b] >= 0) {
-      TableDepths[b] = static_cast<uint32_t>(BucketToTarget[b]);
-    }
-  }
-
-  Function.LocalGet(WasmScratchLocal1);
-  if (ChosenMult != 1) {
-    Function.I64Const(std::bit_cast<int64_t>(ChosenMult));
-    Function.I64Mul();
-  }
-  if (ChosenShift != 0) {
-    Function.I64Const(static_cast<int64_t>(ChosenShift));
-    Function.I64ShrU();
-  }
-  Function.I32WrapI64();
-  Function.I32Const(static_cast<int32_t>(ChosenTableSize - 1));
-  Function.I32And();
-  Require(Function.BrTable(std::span<const uint32_t> {TableDepths}, static_cast<uint32_t>(K)),
-          "Wasm64 could not encode indirect entrypoint br_table");
-
   // Z2 W624: Delta-encode GuestRIP comparisons against optimal BaseRIP when
   // wrapping-mod-2^64 SLEB128 encoding strictly saves bytes (matching IRCompiler.cpp).
+  // Compute WasmScratchLocal0 = GuestRIP - DispatchBaseRIP BEFORE BrTable so every
+  // target arm (t = 0..K-1) sees the initialized delta instead of skipping it.
   auto Sleb64Len = [](int64_t V) noexcept -> size_t {
     size_t N = 1;
     for (;;) {
@@ -755,6 +730,33 @@ bool EmitIndirectEntryTableDispatch(LoweringContext& Context,
     Function.I64Sub();
     Function.LocalSet(WasmScratchLocal0);
   }
+
+  const uint32_t MissDepth = Function.CurrentControlDepth();
+  for (size_t t = 0; t < K; ++t) {
+    Function.Block();
+  }
+
+  fextl::vector<uint32_t> TableDepths(ChosenTableSize, static_cast<uint32_t>(K));
+  for (size_t b = 0; b < ChosenTableSize; ++b) {
+    if (BucketToTarget[b] >= 0) {
+      TableDepths[b] = static_cast<uint32_t>(BucketToTarget[b]);
+    }
+  }
+
+  Function.LocalGet(WasmScratchLocal1);
+  if (ChosenMult != 1) {
+    Function.I64Const(std::bit_cast<int64_t>(ChosenMult));
+    Function.I64Mul();
+  }
+  if (ChosenShift != 0) {
+    Function.I64Const(static_cast<int64_t>(ChosenShift));
+    Function.I64ShrU();
+  }
+  Function.I32WrapI64();
+  Function.I32Const(static_cast<int32_t>(ChosenTableSize - 1));
+  Function.I32And();
+  Require(Function.BrTable(std::span<const uint32_t> {TableDepths}, static_cast<uint32_t>(K)),
+          "Wasm64 could not encode indirect entrypoint br_table");
 
   for (size_t t = 0; t < K; ++t) {
     Function.End();
