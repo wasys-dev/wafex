@@ -11553,6 +11553,109 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.End();
   }
   const bool HasMruPageCache = HasHoistedPageCache && HasExplicitLoopBackEdge && !HasInlineableSyscall && !DisableMegaSccMru;
+
+#if defined(WAFEX_H3_READ_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+  // Only a short, single straight-line return leaf. No guest stores, calls,
+  // atomics, vector accesses or control-flow edges may occur between reads.
+  const bool HasReadPair = [&]() {
+    if (!memory_snapshot() || isolated_rmw() || isolated_split_store() ||
+        !HasHoistedPageCache || HasHoistedStackPage || HasExplicitLoopBackEdge ||
+        HasInlineableSyscall || CheckTF || WritesCsIdx || Blocks.size() != 1 ||
+        Blocks[0].TermOp != IR::IROps::OP_EXITFUNCTION ||
+        !SystemImports.MemoryLoad.has_value() || !SystemImports.HoistFastMemHelpers ||
+        !SystemImports.InlineExternalTLB || ReadOnlyMemory.TranslatePage != nullptr) {
+      return false;
+    }
+    unsigned Ops = 0, Loads = 0;
+    bool TailPop = false;
+    for (auto [Node, Op] : IR.GetCode(Blocks[0].Node)) {
+      if (++Ops > 96) return false;
+      if (TailPop && Op->Op != IR::IROps::OP_GUESTOPCODE &&
+          Op->Op != IR::IROps::OP_STOREREGISTER &&
+          Op->Op != IR::IROps::OP_CARRYINVERT &&
+          Op->Op != IR::IROps::OP_EXITFUNCTION && Op->Op != IR::IROps::OP_ENDBLOCK) {
+        return false;
+      }
+      switch (Op->Op) {
+      case IR::IROps::OP_WASMLOADMEM:
+      case IR::IROps::OP_WASMLOADMEMTSO:
+      case IR::IROps::OP_LOADMEM:
+      case IR::IROps::OP_LOADMEMTSO: {
+        const auto Class = Op->Op == IR::IROps::OP_WASMLOADMEM ? IR.GetOp<IR::IROp_WasmLoadMem>(Node)->Class :
+          Op->Op == IR::IROps::OP_WASMLOADMEMTSO ? IR.GetOp<IR::IROp_WasmLoadMemTSO>(Node)->Class :
+          Op->Op == IR::IROps::OP_LOADMEM
+          ? IR.GetOp<IR::IROp_LoadMem>(Node)->Class
+          : IR.GetOp<IR::IROp_LoadMemTSO>(Node)->Class;
+        if (Class != IR::RegClass::GPR ||
+            (Op->Size != IR::OpSize::i8Bit && Op->Size != IR::OpSize::i16Bit &&
+             Op->Size != IR::OpSize::i32Bit && Op->Size != IR::OpSize::i64Bit) ||
+            ++Loads > 8) return false;
+        break;
+      }
+      case IR::IROps::OP_POP:
+        // A return may pop its target after the last tracked load. Do not
+        // retain or consume the pair after this potentially faulting op.
+        if (Loads < 2) return false;
+        TailPop = true;
+        break;
+      case IR::IROps::OP_EXITFUNCTION:
+        TailPop = true;
+        break;
+      case IR::IROps::OP_LOADREGISTER:
+        if (IR.GetOp<IR::IROp_LoadRegister>(Node)->Class == IR::RegClass::FPR) return false;
+        break;
+      case IR::IROps::OP_STOREREGISTER:
+        if (IR::PhysicalRegister(Node).AsRegClass() == IR::RegClass::FPRFixed) return false;
+        break;
+      case IR::IROps::OP_BEGINBLOCK:
+      case IR::IROps::OP_ENDBLOCK:
+      case IR::IROps::OP_LOADCONTEXT:
+      // Indexed address generation and carry normalization around a return
+      // have no memory effects. No load is admitted after the stack pop.
+      case IR::IROps::OP_ADDSHIFT:
+      case IR::IROps::OP_CARRYINVERT:
+      case IR::IROps::OP_ADDWITHFLAGS:
+      case IR::IROps::OP_ADDNZCV:
+      case IR::IROps::OP_GUESTOPCODE:
+      case IR::IROps::OP_CONSTANT:
+      case IR::IROps::OP_INLINECONSTANT:
+      case IR::IROps::OP_ENTRYPOINTOFFSET:
+      case IR::IROps::OP_INLINEENTRYPOINTOFFSET:
+      case IR::IROps::OP_COPY:
+      case IR::IROps::OP_ADD:
+      case IR::IROps::OP_SUB:
+      case IR::IROps::OP_LSHL:
+      case IR::IROps::OP_LSHR:
+      case IR::IROps::OP_ASHR:
+      case IR::IROps::OP_XOR:
+      case IR::IROps::OP_AND:
+      case IR::IROps::OP_OR:
+      case IR::IROps::OP_BFE:
+      case IR::IROps::OP_SBFE:
+      case IR::IROps::OP_INVALIDATEFLAGS:
+      case IR::IROps::OP_LOADPF:
+      case IR::IROps::OP_LOADAF:
+      case IR::IROps::OP_LOADNZCV:
+      case IR::IROps::OP_STOREPF:
+      case IR::IROps::OP_STOREAF:
+      case IR::IROps::OP_STORENZCV:
+      case IR::IROps::OP_RMIFNZCV:
+      case IR::IROps::OP_TESTNZ:
+      case IR::IROps::OP_TESTZ:
+        break;
+      default: return false;
+      }
+    }
+    return Loads >= 2;
+  }();
+  if (HasReadPair) {
+    Function.I64Const(0);
+    Function.LocalTee(WasmMruReadPageLocal);
+    Function.LocalSet(WasmMruRead2PageLocal);
+  }
+#else
+  constexpr bool HasReadPair = false;
+#endif
   auto ResolveRegBaseIn = [&](const std::array<uint32_t, 64>& RegBaseLocals, IR::OrderedNodeWrapper W) noexcept -> uint32_t {
     if (W.IsInvalid()) {
       return UINT32_MAX;
@@ -14346,6 +14449,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.HasHoistedSysFlags = HasHoistedSysFlags;
     Context.HasHoistedStackPage = HasHoistedStackPage;
     Context.StackBaseLocal = StackBaseLocal;
+    Context.HasLeafReadPair = HasReadPair;
     Context.HasMruPageCache = HasMruPageCache && BlockInLoop[BlockIndex];
     Context.HasDualWriteMru = HasDualWriteMru && Context.HasMruPageCache;
     Context.HasMultiPageBucketMru = HasMultiPageBucketMru && Context.HasMruPageCache;
@@ -19823,7 +19927,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     };
 
     auto CanStart64BitSpan = [&](size_t Idx, const IR::IROp_Header* IROp) noexcept -> bool {
-      if (Context.SawTerminator || Context.Span.Next != Context.Span.Count ||
+      if (HasReadPair || Context.SawTerminator || Context.Span.Next != Context.Span.Count ||
           Context.GuestAddressSize != IR::OpSize::i64Bit || !Context.HasHoistedPageCache || Context.FastMem == nullptr ||
           Context.SkipStackPushUntil != nullptr || Context.SkipStackPopOps != 0) {
         return false;

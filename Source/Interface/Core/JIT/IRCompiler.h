@@ -654,6 +654,7 @@ namespace Wasm64 {
     bool HasHoistedSysFlags = false;
     bool HasHoistedStackPage = false;
     bool HasMruPageCache = false;
+    bool HasLeafReadPair = false;
     bool HasDualWriteMru = false;
     // H2-w384: BB-local same-page span verification tracker (strictly separated
     // read vs write permission; cleared on any call, branch, label, or base write).
