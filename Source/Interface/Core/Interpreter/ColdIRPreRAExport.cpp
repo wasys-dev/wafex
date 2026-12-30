@@ -754,7 +754,11 @@ ColdIR2BExportResult ExportPreRAToCIR3(
   uint8_t CondKind = 0u;
   uint64_t FallthroughRIP = 0u;
   uint64_t TakenRIP = 0u;
-  std::optional<uint64_t> PendingStoreRip;
+  struct PendingStoreRipInfo {
+    std::optional<uint64_t> ConstRip;
+    std::optional<uint8_t> RegSlot;
+  };
+  std::optional<PendingStoreRipInfo> PendingStoreRip;
 
   for (auto [CN, IROp] : IR.GetCode(Blocks[0].Node)) {
     if (!IROp) return Reject(Input.EntryRIP, "null_ir_op");
@@ -933,11 +937,18 @@ ColdIR2BExportResult ExportPreRAToCIR3(
       if (IROp->Size == FEXCore::IR::OpSize::i64Bit &&
           P->Class == FEXCore::IR::RegClass::GPR &&
           static_cast<uint64_t>(P->Offset) == kRipOffset) {
-        const auto C = TryResolveConst(IR, P->Value, Input.EntryRIP);
-        if (!C || !IsCanonicalRIP(C->Value)) {
-          return Reject(Input.EntryRIP, "unsupported_store_rip", "StoreContext");
+        if (const auto C = TryResolveConst(IR, P->Value, Input.EntryRIP)) {
+          if (!IsCanonicalRIP(C->Value)) {
+            return Reject(Input.EntryRIP, "unsupported_store_rip", "StoreContext");
+          }
+          PendingStoreRip = PendingStoreRipInfo{C->Value, std::nullopt};
+        } else {
+          const auto RegSlot = ResolveSsaSlot(P->Value);
+          if (!RegSlot) {
+            return Reject(Input.EntryRIP, "unsupported_store_rip", "StoreContext");
+          }
+          PendingStoreRip = PendingStoreRipInfo{std::nullopt, *RegSlot};
         }
-        PendingStoreRip = C->Value;
         break;
       }
       const auto W = AluSizeToWidth(IROp->Size);
@@ -3258,7 +3269,9 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         }
         if (!TailOk) return Reject(Input.EntryRIP, "unsupported_call_exit", "ExitFunction");
         if (PendingStoreRip) {
-          if (*PendingStoreRip != Target->Value) return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
+          if (!PendingStoreRip->ConstRip || *PendingStoreRip->ConstRip != Target->Value) {
+            return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
+          }
           PendingStoreRip.reset();
         }
         DropRecordIndices(Records, DropIdxs, DropCount);
@@ -3309,7 +3322,12 @@ ColdIR2BExportResult ExportPreRAToCIR3(
           break;
         }
         if (!TailOk) return Reject(Input.EntryRIP, "unsupported_ret_exit", "ExitFunction");
-        if (PendingStoreRip) return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
+        if (PendingStoreRip) {
+          if (!PendingStoreRip->RegSlot || *PendingStoreRip->RegSlot != *RipSlot) {
+            return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
+          }
+          PendingStoreRip.reset();
+        }
         DropRecordIndices(Records, DropIdxs, DropCount);
         TermKind = static_cast<uint8_t>(Cir3TermKind::Ret);
         FallthroughRIP = 0u;
@@ -3322,10 +3340,29 @@ ColdIR2BExportResult ExportPreRAToCIR3(
         return Reject(Input.EntryRIP, "unsupported_exit_hint", "ExitFunction");
       }
       const auto Target = TryResolveConst(IR, E->NewRIP, Input.EntryRIP);
-      if (!Target) return Reject(Input.EntryRIP, "indirect_exit_unsupported", "ExitFunction");
+      if (!Target) {
+        const auto TargetSlot = ResolveSsaSlot(E->NewRIP);
+        if (!TargetSlot) {
+          return Reject(Input.EntryRIP, "indirect_exit_unsupported", "ExitFunction");
+        }
+        if (PendingStoreRip) {
+          if (!PendingStoreRip->RegSlot || *PendingStoreRip->RegSlot != *TargetSlot) {
+            return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
+          }
+          PendingStoreRip.reset();
+        }
+        TermKind = static_cast<uint8_t>(Cir3TermKind::IndirectJmp);
+        CondKind = *TargetSlot;
+        FallthroughRIP = 0u;
+        TakenRIP = 0u;
+        SawTerm = true;
+        break;
+      }
       if (!IsCanonicalRIP(Target->Value)) return Reject(Input.EntryRIP, "non_canonical_exit_rip", "ExitFunction");
       if (PendingStoreRip) {
-        if (*PendingStoreRip != Target->Value) return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
+        if (!PendingStoreRip->ConstRip || *PendingStoreRip->ConstRip != Target->Value) {
+          return Reject(Input.EntryRIP, "mismatched_store_rip", "ExitFunction");
+        }
         PendingStoreRip.reset();
       }
       TermKind = static_cast<uint8_t>(Cir3TermKind::DirectJmp);
