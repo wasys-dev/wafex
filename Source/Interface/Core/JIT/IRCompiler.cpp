@@ -12152,8 +12152,89 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   }
   // Multi-exit functions share one materialize + budget-check + tail-resolve
   // epilogue; each Op_ExitFunction stores NewRIP and branches here.
+  // Z2 W611: When sibling exits have different ReachDirtyRegisters, open an
+  // outer SharedTailDispatchDepth landing after the (Dirty \ Common) spill so
+  // hot exits only materialize (ExitDirty \ Common) and reuse the single
+  // Common spill, State.rip store, budget flush, MIC scan, and TailProbeHelper.
+  uint32_t SharedTailDispatchDepth = 0;
+  GuestRegisterMask CommonTailDirtyRegisters {};
   uint32_t SharedTailExitDepth = 0;
   if (ExternalExitFunctionCount >= 2) {
+    if (!CheckTF && !HasDeferredSyscallR11 && !WritesCsIdx &&
+        GuestAddressSize == IR::OpSize::i64Bit && EntryPointTargets.size() <= 64) {
+      bool SafePartialTailSpill = true;
+      bool HaveCommon = false;
+      bool AnyPartialExit = false;
+      for (uint32_t Bi = 0; Bi < Blocks.size(); ++Bi) {
+        const auto& B = Blocks[Bi];
+        if (B.TermOp != IR::IROps::OP_EXITFUNCTION || InternalExitTarget[Bi] >= 0) {
+          continue;
+        }
+        const auto* Exit = IR.GetOp<IR::IROp_ExitFunction>(B.TermNode);
+        if (!B.TermExitHasConstRIP && Exit->Hint == IR::BranchHint::Return &&
+            BlockReturnTargets[Bi].empty() && EntryPointTargets.size() > 8) {
+          SafePartialTailSpill = false;
+          break;
+        }
+        const auto& R = ReachDirtyRegisters[Bi];
+        if (R.GPRMask != DirtyRegisters.GPRMask || R.ExtGPRMask != DirtyRegisters.ExtGPRMask ||
+            R.XMMMask != DirtyRegisters.XMMMask || R.ExtVecMask != DirtyRegisters.ExtVecMask ||
+            R.NZCV != DirtyRegisters.NZCV || R.PF != DirtyRegisters.PF || R.AF != DirtyRegisters.AF) {
+          AnyPartialExit = true;
+        }
+        if (!HaveCommon) {
+          CommonTailDirtyRegisters = R;
+          HaveCommon = true;
+        } else {
+          CommonTailDirtyRegisters.GPRMask &= R.GPRMask;
+          CommonTailDirtyRegisters.ExtGPRMask &= R.ExtGPRMask;
+          CommonTailDirtyRegisters.XMMMask &= R.XMMMask;
+          CommonTailDirtyRegisters.ExtVecMask &= R.ExtVecMask;
+          CommonTailDirtyRegisters.NZCV = CommonTailDirtyRegisters.NZCV && R.NZCV;
+          CommonTailDirtyRegisters.PF = CommonTailDirtyRegisters.PF && R.PF;
+          CommonTailDirtyRegisters.AF = CommonTailDirtyRegisters.AF && R.AF;
+        }
+      }
+      if (SafePartialTailSpill && HaveCommon && AnyPartialExit) {
+        CommonTailDirtyRegisters.GPRMask &= DirtyRegisters.GPRMask;
+        CommonTailDirtyRegisters.ExtGPRMask &= DirtyRegisters.ExtGPRMask;
+        CommonTailDirtyRegisters.XMMMask &= DirtyRegisters.XMMMask;
+        CommonTailDirtyRegisters.ExtVecMask &= DirtyRegisters.ExtVecMask;
+        CommonTailDirtyRegisters.NZCV = CommonTailDirtyRegisters.NZCV && DirtyRegisters.NZCV;
+        CommonTailDirtyRegisters.PF = CommonTailDirtyRegisters.PF && DirtyRegisters.PF;
+        CommonTailDirtyRegisters.AF = CommonTailDirtyRegisters.AF && DirtyRegisters.AF;
+        // Z2 W611b: Only open SharedTailDispatchDepth when at least one external
+        // exit has ExitDirtyRegisters == CommonTailDirtyRegisters (strictly
+        // smaller than DirtyRegisters), so zero extra store instructions and zero
+        // extra block/end bytes are emitted for non-benefiting functions.
+        bool AnyZeroDeltaExit = false;
+        for (uint32_t Bi = 0; Bi < Blocks.size(); ++Bi) {
+          const auto& B = Blocks[Bi];
+          if (B.TermOp != IR::IROps::OP_EXITFUNCTION || InternalExitTarget[Bi] >= 0) {
+            continue;
+          }
+          const auto& R = ReachDirtyRegisters[Bi];
+          if (R.GPRMask == CommonTailDirtyRegisters.GPRMask &&
+              R.ExtGPRMask == CommonTailDirtyRegisters.ExtGPRMask &&
+              R.XMMMask == CommonTailDirtyRegisters.XMMMask &&
+              R.ExtVecMask == CommonTailDirtyRegisters.ExtVecMask &&
+              R.NZCV == CommonTailDirtyRegisters.NZCV &&
+              R.PF == CommonTailDirtyRegisters.PF &&
+              R.AF == CommonTailDirtyRegisters.AF) {
+            AnyZeroDeltaExit = true;
+            break;
+          }
+        }
+        if (AnyZeroDeltaExit) {
+          Function.Block();
+          SharedTailDispatchDepth = Function.CurrentControlDepth();
+        } else {
+          CommonTailDirtyRegisters = GuestRegisterMask {};
+        }
+      } else {
+        CommonTailDirtyRegisters = GuestRegisterMask {};
+      }
+    }
     Function.Block();
     SharedTailExitDepth = Function.CurrentControlDepth();
   }
@@ -14371,7 +14452,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.SharedColdExitDepth = SharedColdExitDepth;
     Context.SharedSmcColdExitDepth = SharedSmcColdExitDepth;
     Context.SharedInvalidateExitDepth = SharedInvalidateExitDepth;
+    Context.SharedTailDispatchDepth = SharedTailDispatchDepth;
     Context.SharedTailExitDepth = SharedTailExitDepth;
+    Context.CommonTailDirtyRegisters = CommonTailDirtyRegisters;
     Context.DispatchLoopDepth = DispatchLoopDepth;
     if (UseBlockLabels && !SelfLoopBranch && !DeferredTail) {
       Context.NextBlockIndex = BlockIndex + 1;
@@ -21289,8 +21372,20 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   }
   if (SharedTailExitDepth != 0) {
     Function.End();
-    // C3-w202: Hoisted State.rip store — BranchOps.cpp:2122 is the sole branch to
-    // SharedTailExitDepth and always leaves TargetRIP in WasmScratchLocal1.
+    if (SharedTailDispatchDepth != 0) {
+      GuestRegisterMask ExtraDirty;
+      ExtraDirty.GPRMask = DirtyRegisters.GPRMask & ~CommonTailDirtyRegisters.GPRMask;
+      ExtraDirty.ExtGPRMask = static_cast<uint16_t>(DirtyRegisters.ExtGPRMask & ~CommonTailDirtyRegisters.ExtGPRMask);
+      ExtraDirty.XMMMask = DirtyRegisters.XMMMask & ~CommonTailDirtyRegisters.XMMMask;
+      ExtraDirty.ExtVecMask = static_cast<uint16_t>(DirtyRegisters.ExtVecMask & ~CommonTailDirtyRegisters.ExtVecMask);
+      ExtraDirty.NZCV = DirtyRegisters.NZCV && !CommonTailDirtyRegisters.NZCV;
+      ExtraDirty.PF = DirtyRegisters.PF && !CommonTailDirtyRegisters.PF;
+      ExtraDirty.AF = DirtyRegisters.AF && !CommonTailDirtyRegisters.AF;
+      EmitMaterializeGuestRegisters(Function, ExtraDirty);
+      Function.End();
+      EmitMaterializeGuestRegisters(Function, CommonTailDirtyRegisters);
+    }
+    // C3-w202: Hoisted State.rip store — shared tail exits always leave TargetRIP in WasmScratchLocal1.
     Function.LocalGet(WasmStateParameter);
     Function.LocalGet(WasmScratchLocal1);
     Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, State.rip), 3), "Wasm64 JIT could not encode the shared guest RIP store");
@@ -21299,7 +21394,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       SharedHasDynamicExit,
     };
     const ScopedSharedConstMICTargets ScopeSharedConst(&SharedConstTargets);
-    EmitTailExitSequence(Function, DirtyRegisters, &SystemImports, &ImportTracker, WritesCsIdx,
+    EmitTailExitSequence(Function, SharedTailDispatchDepth != 0 ? GuestRegisterMask {} : DirtyRegisters,
+                         &SystemImports, &ImportTracker, WritesCsIdx,
                          GuestAddressSize == IR::OpSize::i64Bit, SharedConstExitRIP,
                          GuestEntry, &SelfReturnCallRelocs, HasLocalBudget, HasDeferredSyscallR11, &FastMem, false,
                          &TailProbeRelocs, ActivePrivateGlobalMIC);

@@ -2208,6 +2208,8 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
     }
   }
 
+  const bool ReplayedDeferredFlags =
+    RegionDeferredExtRetFlagKinds != 0 || ActiveDeferredReturnFlags.has_value();
   if (RegionDeferredExtRetFlagKinds != 0) {
     EmitRegionDeferredExtRetFlagsReplay();
   }
@@ -2248,14 +2250,46 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
   const uint32_t TotalDirtyWeight = CountDirtyStores(DirtyRegisters);
   const uint32_t ExitDirtyWeight = CountDirtyStores(ExitDirtyRegisters);
   const uint32_t SavedDirtyWeight = TotalDirtyWeight > ExitDirtyWeight ? (TotalDirtyWeight - ExitDirtyWeight) : 0u;
+  // Z2 W611: When SharedTailDispatchDepth is open, materialize only
+  // (ExitDirtyRegisters \ CommonTailDirtyRegisters) and branch directly past
+  // the shared (Dirty \ Common) spill to reuse the single Common spill,
+  // State.rip store, budget flush, MIC scan, and TailProbeHelper.
+  GuestRegisterMask ExitDeltaDirty {};
+  ExitDeltaDirty.GPRMask = ExitDirtyRegisters.GPRMask & ~CommonTailDirtyRegisters.GPRMask;
+  ExitDeltaDirty.ExtGPRMask = static_cast<uint16_t>(ExitDirtyRegisters.ExtGPRMask & ~CommonTailDirtyRegisters.ExtGPRMask);
+  ExitDeltaDirty.XMMMask = ExitDirtyRegisters.XMMMask & ~CommonTailDirtyRegisters.XMMMask;
+  ExitDeltaDirty.ExtVecMask = static_cast<uint16_t>(ExitDirtyRegisters.ExtVecMask & ~CommonTailDirtyRegisters.ExtVecMask);
+  ExitDeltaDirty.NZCV = ExitDirtyRegisters.NZCV && !CommonTailDirtyRegisters.NZCV;
+  ExitDeltaDirty.PF = ExitDirtyRegisters.PF && !CommonTailDirtyRegisters.PF;
+  ExitDeltaDirty.AF = ExitDirtyRegisters.AF && !CommonTailDirtyRegisters.AF;
+  const uint32_t DeltaDirtyWeight = CountDirtyStores(ExitDeltaDirty);
+  const bool UseSharedPartialSpill =
+    SharedTailDispatchDepth != 0 && !IsSelfCall && !IsDirectModuleTarget &&
+    !HasDirectModuleReturns && !HasDirectModuleIndirects &&
+    !HasDeferredSyscallR11 && !ReplayedDeferredFlags &&
+    GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx &&
+    HasSmallerExitDirty && SavedDirtyWeight >= 1u &&
+    DeltaDirtyWeight == 0u;
+  if (UseSharedPartialSpill) {
+    const auto Depth = Function.CurrentControlDepth();
+    Require(Depth >= SharedTailDispatchDepth, "Wasm64 shared tail dispatch block is not open");
+    Require(Function.Br(Depth - SharedTailDispatchDepth), "Wasm64 could not branch to shared tail dispatch");
+    SawTerminator = true;
+    return;
+  }
   // Rebased H1-w155: route sibling exits through SharedTailExitDepth (one
   // materialized epilogue + one TailProbeHelper call site per function).
   // EmitChargeCurrentBlockBudget(*this) right below still runs BEFORE the
   // branch so every exit arm charges its own exact CurrentBlockGuestInsns.
+  const bool SafeExitDirtyInline =
+    !CheckTF && !HasDeferredSyscallR11 && !WritesCsIdx && !ReplayedDeferredFlags &&
+    GuestAddressSize == IR::OpSize::i64Bit && HasSmallerExitDirty &&
+    EntryPointTargets != nullptr && EntryPointTargets->size() <= 64u &&
+    !(Exit->Hint == IR::BranchHint::Return &&
+      (ReturnTargets == nullptr || ReturnTargets->empty()) &&
+      EntryPointTargets->size() > 8u);
   const bool PreferInlineTailExit =
-    !IsSelfCall && GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx &&
-    HasSmallerExitDirty && ExitDirtyWeight == 0u;
-  (void)SavedDirtyWeight;
+    SharedTailDispatchDepth == 0 && !IsSelfCall && SafeExitDirtyInline && ExitDirtyWeight == 0u;
   if (SharedTailExitDepth != 0 && !IsSelfCall && !IsDirectModuleTarget &&
       !HasDirectModuleReturns && !HasDirectModuleIndirects && !PreferInlineTailExit) {
     // C3-w202: State.rip store is hoisted once at the SharedTailExitDepth landing
@@ -2269,7 +2303,9 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
   Function.LocalGet(WasmStateParameter);
   Function.LocalGet(WasmScratchLocal1);
   Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, State.rip), 3), "Wasm64 JIT could not encode the guest RIP store");
-  EmitTailExitSequence(Function, PreferInlineTailExit ? ExitDirtyRegisters : DirtyRegisters,
+  const GuestRegisterMask InlineMask =
+    (PreferInlineTailExit || SafeExitDirtyInline) ? ExitDirtyRegisters : DirtyRegisters;
+  EmitTailExitSequence(Function, InlineMask,
                        SystemImports, ImportTracker, WritesCsIdx,
                        GuestAddressSize == IR::OpSize::i64Bit,
                        HasConstRIP ? std::optional<uint64_t> {ConstRIP} : std::nullopt,
