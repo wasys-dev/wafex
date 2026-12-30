@@ -812,6 +812,25 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     return aligned_region_origin;
   case 17u:
     return aligned_region_candidate;
+  // Pack up to four offsets, least significant first. 0xffff denotes a
+  // missing or unrepresentable member. Check the remaining count before
+  // adding the lane index, including for an arbitrary UINT64_MAX argument.
+  case 18u: {
+    uint64_t packed = UINT64_MAX;
+    const uint64_t count = last_region_members.size();
+    if (arg >= count) return packed;
+    const uint64_t remaining = count - arg;
+    for (unsigned lane = 0; lane < 4u && lane < remaining; ++lane) {
+      const uint32_t member = last_region_members[static_cast<size_t>(arg + lane)];
+      if (member < UINT16_MAX) {
+        const unsigned shift = lane * 16u;
+        packed = (packed & ~(uint64_t{UINT16_MAX} << shift)) |
+                 (uint64_t{member} << shift);
+      }
+    }
+    return packed;
+  }
+  case 19u: return 0x524d0002ULL; // packed member export capability
 #endif
   case 10u:
     return binding_outcome;
