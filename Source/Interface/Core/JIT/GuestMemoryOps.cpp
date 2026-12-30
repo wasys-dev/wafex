@@ -374,6 +374,29 @@ void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitPro
     if (IsCall) {
       // CALL's stack push already committed: clear synthetic SMC flag and let
       // CALL finish branching to CalleeRIP (cache epoch forces clean re-fetch).
+      // Z2 W604: Route CALL cold exits through SharedSmcColdExit with sentinel
+      // payload 0 (disjoint from InsnLen [1..15] and NextRIP >= 16) so the
+      // SMC check/clear, AccessPC load, and SnapshotTranslationMiss constant
+      // are emitted once per module instead of at every CALL site.
+      if (AccessPCInFrame && MaterializeGuestState && !isolated_rmw() &&
+          Context.SharedSmcColdExitDepth != 0 &&
+          g_active_rmw_saved_flags_base == 0u && g_active_rep_entry_flags_base == 0u) {
+        const auto Depth = F.CurrentControlDepth();
+        Require(Depth >= Context.SharedSmcColdExitDepth, "Wasm64 shared SMC cold exit block is not open");
+        if (Context.ActiveDeferredReturnFlags.has_value()) {
+          Context.EmitDeferredReturnFlagsReplay();
+        } else if (Context.ActiveColdLoadFlagReplay.has_value()) {
+          Context.EmitColdLoadFlagReplay();
+        } else if (Context.EmitColdEdgeFlagReplay) {
+          Context.EmitColdEdgeFlagReplay();
+        }
+        if (Context.EntryColdReloadGPRMask != 0u) {
+          EmitRestoreGuestRegisters(F, GuestRegisterMask {Context.EntryColdReloadGPRMask, false, false, false, 0u});
+        }
+        F.I64Const(0);
+        Require(F.Br(Depth - Context.SharedSmcColdExitDepth), "Wasm64 could not branch to shared CALL SMC cold exit");
+        return;
+      }
       F.LocalGet(WasmStateParameter);
       Require(F.I32Load8U(SnapshotFaultCode), "snapshot CALL SMC si_code");
       F.I32Const(SnapshotSmcSiCode);

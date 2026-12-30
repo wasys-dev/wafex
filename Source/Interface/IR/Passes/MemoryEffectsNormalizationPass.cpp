@@ -67,6 +67,87 @@ bool IsDirectHostContextAddress(const IR::IRListView& CurrentIR, IR::OrderedNode
 
 } // namespace
 
+void NormalizeWasmMemoryEffectsFromSpans(IR::IREmitter* IREmit,
+                                         const IR::Ref* LoadNodes, size_t LoadCount,
+                                         const IR::Ref* VectorElementLoadNodes, size_t VectorElementLoadCount,
+                                         const IR::Ref* VectorBroadcastLoadNodes, size_t VectorBroadcastLoadCount) {
+  if (IREmit == nullptr || (LoadCount == 0 && VectorElementLoadCount == 0 && VectorBroadcastLoadCount == 0)) {
+    return;
+  }
+
+  IR::IRListView CurrentIR = IREmit->ViewIR();
+  if (CurrentIR.PostRA()) {
+    return;
+  }
+
+  IR::Ref RestoredWriteCursor = IREmit->GetWriteCursor();
+  for (size_t I = 0; I < LoadCount; ++I) {
+    const IR::Ref Node = LoadNodes[I];
+    const auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
+    const IR::IROps Op = Header->Op;
+    const bool IsTSO = Op == IR::OP_LOADMEMTSO;
+    const LoadMemoryOperands Load = DecodeLoadMemoryOperands(CurrentIR, Node, Op);
+    const IR::Ref Addr = CurrentIR.GetNode(Load.Addr);
+    const IR::Ref Offset = CurrentIR.GetNode(Load.Offset);
+
+    if (IsDirectHostContextAddress(CurrentIR, Load.Addr)) {
+      continue;
+    }
+
+    IREmit->SetWriteCursorBefore(Node);
+    const IR::Ref Replacement = IsTSO
+      ? IREmit->_WasmLoadMemTSO(Load.Class, Load.Size, Addr, Offset, Load.Align, Load.OffsetType, Load.OffsetScale).Node
+      : IREmit->_WasmLoadMem(Load.Class, Load.Size, Addr, Offset, Load.Align, Load.OffsetType, Load.OffsetScale).Node;
+
+    IREmit->ReplaceUsesWithAfter(Node, Replacement, Node);
+    if (Node->GetUses() != 0) {
+      ERROR_AND_DIE_FMT("Wasm memory-effects normalization left {} uses of the original load", Node->GetUses());
+    }
+    if (RestoredWriteCursor == Node) {
+      RestoredWriteCursor = Replacement;
+    }
+    IREmit->Remove(Node);
+    CurrentIR = IREmit->ViewIR();
+  }
+
+  for (size_t I = 0; I < VectorElementLoadCount; ++I) {
+    const IR::Ref Node = VectorElementLoadNodes[I];
+    const VectorElementLoadOperands Load = DecodeVectorElementLoadOperands(CurrentIR, Node);
+    const IR::Ref DstSrc = CurrentIR.GetNode(Load.DstSrc);
+    const IR::Ref Addr = CurrentIR.GetNode(Load.Addr);
+    IREmit->SetWriteCursorBefore(Node);
+    const IR::Ref Replacement = IREmit->_WasmVLoadVectorElement(Load.RegisterSize, Load.ElementSize, DstSrc, Load.Index, Addr).Node;
+    IREmit->ReplaceUsesWithAfter(Node, Replacement, Node);
+    if (Node->GetUses() != 0) {
+      ERROR_AND_DIE_FMT("Wasm vector-element load normalization left {} uses of the original load", Node->GetUses());
+    }
+    if (RestoredWriteCursor == Node) {
+      RestoredWriteCursor = Replacement;
+    }
+    IREmit->Remove(Node);
+    CurrentIR = IREmit->ViewIR();
+  }
+
+  for (size_t I = 0; I < VectorBroadcastLoadCount; ++I) {
+    const IR::Ref Node = VectorBroadcastLoadNodes[I];
+    const VectorBroadcastLoadOperands Load = DecodeVectorBroadcastLoadOperands(CurrentIR, Node);
+    const IR::Ref Address = CurrentIR.GetNode(Load.Address);
+    IREmit->SetWriteCursorBefore(Node);
+    const IR::Ref Replacement = IREmit->_WasmVBroadcastFromMem(Load.RegisterSize, Load.ElementSize, Address).Node;
+    IREmit->ReplaceUsesWithAfter(Node, Replacement, Node);
+    if (Node->GetUses() != 0) {
+      ERROR_AND_DIE_FMT("Wasm vector-broadcast load normalization left {} uses of the original load", Node->GetUses());
+    }
+    if (RestoredWriteCursor == Node) {
+      RestoredWriteCursor = Replacement;
+    }
+    IREmit->Remove(Node);
+    CurrentIR = IREmit->ViewIR();
+  }
+
+  IREmit->SetWriteCursor(RestoredWriteCursor);
+}
+
 void NormalizeWasmMemoryEffects(IR::IREmitter* IREmit) {
   if (IREmit == nullptr) {
     return;
@@ -98,79 +179,9 @@ void NormalizeWasmMemoryEffects(IR::IREmitter* IREmit) {
     }
   }
 
-  IR::Ref RestoredWriteCursor = IREmit->GetWriteCursor();
-  for (const IR::Ref Node : LoadNodes) {
-    const auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
-    const IR::IROps Op = Header->Op;
-    const bool IsTSO = Op == IR::OP_LOADMEMTSO;
-    const LoadMemoryOperands Load = DecodeLoadMemoryOperands(CurrentIR, Node, Op);
-    // The generated OrderedNodeWrapper overload stores operands but does not
-    // register uses. Snapshot raw refs before construction and use the pointer
-    // overload so the replacement is tracked independently of the old load.
-    const IR::Ref Addr = CurrentIR.GetNode(Load.Addr);
-    const IR::Ref Offset = CurrentIR.GetNode(Load.Offset);
-
-    // Context-indexed memory operations address host CpuState, not guest
-    // memory. Leave direct forms for NormalizeWasmContextAccesses; that pass
-    // also decodes the dedicated Wasm load forms in case optimization folds
-    // an address into FormContextAddress later.
-    if (IsDirectHostContextAddress(CurrentIR, Load.Addr)) {
-      continue;
-    }
-
-    IREmit->SetWriteCursorBefore(Node);
-    const IR::Ref Replacement = IsTSO
-      ? IREmit->_WasmLoadMemTSO(Load.Class, Load.Size, Addr, Offset, Load.Align, Load.OffsetType, Load.OffsetScale).Node
-      : IREmit->_WasmLoadMem(Load.Class, Load.Size, Addr, Offset, Load.Align, Load.OffsetType, Load.OffsetScale).Node;
-
-    IREmit->ReplaceUsesWithAfter(Node, Replacement, Node);
-    if (Node->GetUses() != 0) {
-      ERROR_AND_DIE_FMT("Wasm memory-effects normalization left {} uses of the original load", Node->GetUses());
-    }
-    if (RestoredWriteCursor == Node) {
-      RestoredWriteCursor = Replacement;
-    }
-    IREmit->Remove(Node);
-    CurrentIR = IREmit->ViewIR();
-  }
-
-  for (const IR::Ref Node : VectorElementLoadNodes) {
-    // Copy all operands before insertion: emitting the replacement can grow
-    // the IR arena and invalidate typed pointers into the original node.
-    const VectorElementLoadOperands Load = DecodeVectorElementLoadOperands(CurrentIR, Node);
-    const IR::Ref DstSrc = CurrentIR.GetNode(Load.DstSrc);
-    const IR::Ref Addr = CurrentIR.GetNode(Load.Addr);
-    IREmit->SetWriteCursorBefore(Node);
-    const IR::Ref Replacement = IREmit->_WasmVLoadVectorElement(Load.RegisterSize, Load.ElementSize, DstSrc, Load.Index, Addr).Node;
-    IREmit->ReplaceUsesWithAfter(Node, Replacement, Node);
-    if (Node->GetUses() != 0) {
-      ERROR_AND_DIE_FMT("Wasm vector-element load normalization left {} uses of the original load", Node->GetUses());
-    }
-    if (RestoredWriteCursor == Node) {
-      RestoredWriteCursor = Replacement;
-    }
-    IREmit->Remove(Node);
-    CurrentIR = IREmit->ViewIR();
-  }
-
-  for (const IR::Ref Node : VectorBroadcastLoadNodes) {
-    // Capture the vector shape and source before emitting: insertion may grow
-    // the IR arena and invalidate typed pointers into the original node.
-    const VectorBroadcastLoadOperands Load = DecodeVectorBroadcastLoadOperands(CurrentIR, Node);
-    const IR::Ref Address = CurrentIR.GetNode(Load.Address);
-    IREmit->SetWriteCursorBefore(Node);
-    const IR::Ref Replacement = IREmit->_WasmVBroadcastFromMem(Load.RegisterSize, Load.ElementSize, Address).Node;
-    IREmit->ReplaceUsesWithAfter(Node, Replacement, Node);
-    if (Node->GetUses() != 0) {
-      ERROR_AND_DIE_FMT("Wasm vector-broadcast load normalization left {} uses of the original load", Node->GetUses());
-    }
-    if (RestoredWriteCursor == Node) {
-      RestoredWriteCursor = Replacement;
-    }
-    IREmit->Remove(Node);
-    CurrentIR = IREmit->ViewIR();
-  }
-
-  IREmit->SetWriteCursor(RestoredWriteCursor);
+  NormalizeWasmMemoryEffectsFromSpans(IREmit,
+                                      LoadNodes.data(), LoadNodes.size(),
+                                      VectorElementLoadNodes.data(), VectorElementLoadNodes.size(),
+                                      VectorBroadcastLoadNodes.data(), VectorBroadcastLoadNodes.size());
 }
 } // namespace FEXCore::CPU::Wasm64
