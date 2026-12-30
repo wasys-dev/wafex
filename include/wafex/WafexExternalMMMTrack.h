@@ -74,6 +74,29 @@ enum {
   WAFEX_MTRACK_VALIDATE_BEFORE_ENTRY = 3u,
 };
 
+/* Optional reason-tagged invalidation counters. These live in a separate
+ * size/version-tagged record so existing MTrack wire layouts do not move. */
+#define WAFEX_MTRACK_INVALIDATION_STATS_ABI_V1 1u
+#define WAFEX_MTRACK_INVALIDATION_REASON_COUNT 5u
+typedef uint32_t WafexExternalMMInvalidationReasonV1;
+enum {
+  WAFEX_MTRACK_INVALIDATION_UNKNOWN = 0u,
+  WAFEX_MTRACK_INVALIDATION_RANGE = 1u,
+  WAFEX_MTRACK_INVALIDATION_GUARDED_WRITE = 2u,
+  WAFEX_MTRACK_INVALIDATION_KERNEL_WRITE = 3u,
+  WAFEX_MTRACK_INVALIDATION_MAPPING_CHANGE = 4u,
+};
+
+typedef struct WafexExternalMMInvalidationStatsV1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  uint64_t calls_by_reason[WAFEX_MTRACK_INVALIDATION_REASON_COUNT];
+  uint64_t blocks_by_reason[WAFEX_MTRACK_INVALIDATION_REASON_COUNT];
+  uint64_t skipped_untracked_notifications;
+  uint64_t inbound_tail_links_severed;
+  uint64_t tail_epoch_bumps;
+} WafexExternalMMInvalidationStatsV1;
+
 /* Versioned metadata avoids extending legacy callback buffers. */
 typedef struct WafexExternalMMBlockMetadataV1 {
   uint32_t struct_size;
@@ -165,4 +188,12 @@ WAFEX_MTRACK_ABI_STATIC_ASSERT(WAFEX_MTRACK_ACCESS_VECTOR == 2u, "wire vector ac
 WAFEX_MTRACK_ABI_STATIC_ASSERT(WAFEX_MTRACK_ACCESS_ATOMIC == 3u, "wire atomic access value changed");
 WAFEX_MTRACK_ABI_STATIC_ASSERT(WAFEX_MTRACK_ACCESS_MEMOP == 4u, "wire memop access value changed");
 WAFEX_MTRACK_ABI_STATIC_ASSERT(WAFEX_MTRACK_ACCESS_KERNEL == 5u, "wire kernel access value changed");
+WAFEX_MTRACK_ABI_STATIC_ASSERT(sizeof(WafexExternalMMInvalidationStatsV1) == 112u,
+                               "MTrack invalidation stats v1 size changed");
+WAFEX_MTRACK_ABI_STATIC_ASSERT(offsetof(WafexExternalMMInvalidationStatsV1,
+                                       calls_by_reason) == 8u,
+                               "MTrack invalidation calls offset changed");
+WAFEX_MTRACK_ABI_STATIC_ASSERT(offsetof(WafexExternalMMInvalidationStatsV1,
+                                       blocks_by_reason) == 48u,
+                               "MTrack invalidation blocks offset changed");
 #undef WAFEX_MTRACK_ABI_STATIC_ASSERT

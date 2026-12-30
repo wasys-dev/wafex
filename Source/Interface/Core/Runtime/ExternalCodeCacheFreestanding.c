@@ -468,6 +468,21 @@ static void bump_epoch(struct WafexExtCache *cache) {
   if (cache->glue.bump_tail_epoch != 0) {
     cache->glue.bump_tail_epoch(cache->glue.user_data);
   }
+  if (cache->mtrack_invalidation_diag_enabled != 0u) {
+    ++cache->mtrack_invalidation_stats.tail_epoch_bumps;
+  }
+}
+
+static void record_invalidation_notification(
+    struct WafexExtCache *cache,
+    WafexExternalMMInvalidationReasonV1 reason, uint32_t retired) {
+  if (cache == 0 || cache->mtrack_invalidation_diag_enabled == 0u) return;
+  if (reason >= WAFEX_MTRACK_INVALIDATION_REASON_COUNT)
+    reason = WAFEX_MTRACK_INVALIDATION_UNKNOWN;
+  ++cache->mtrack_invalidation_stats.calls_by_reason[reason];
+  cache->mtrack_invalidation_stats.blocks_by_reason[reason] += retired;
+  if (retired == 0u)
+    ++cache->mtrack_invalidation_stats.skipped_untracked_notifications;
 }
 
 static void flush_pending_releases(struct WafexExtCache *cache) {
@@ -943,19 +958,12 @@ static void clear_all_direct_links(struct WafexExtCache *cache) {
   cache->stats.active_links = 0u;
 }
 
-static void invalidate_direct_links_for_entry(
+static uint32_t invalidate_direct_links_for_entry(
     struct WafexExtCache *cache, uint64_t handle, uint64_t table_slot) {
   uint32_t i = 0u;
-  if (cache->chain_enabled == 0u) {
-    return;
-  }
-  if (!advance_chain_epoch(cache)) {
-    clear_all_direct_links(cache);
-    return;
-  }
-  if (cache->active_links == 0u) {
-    return;
-  }
+  uint32_t matched = 0u;
+  uint32_t inbound = 0u;
+  if (cache->chain_enabled == 0u || cache->active_links == 0u) return 0u;
   for (; i < WAFEX_EXT_CACHE_CHAIN_CAP; ++i) {
     const struct WafexExtCacheDirectLink *link = &cache->direct_links[i];
     if (link->valid != 0u &&
@@ -963,10 +971,31 @@ static void invalidate_direct_links_for_entry(
           link->from_table_slot == (uint32_t)table_slot) ||
          (link->target_handle == handle &&
           link->target_table_slot == (uint32_t)table_slot))) {
-      clear_direct_link(cache, i);
+      ++matched;
+      if (link->target_handle == handle &&
+          link->target_table_slot == (uint32_t)table_slot) ++inbound;
     }
   }
+  if (matched == 0u) return 0u;
+  if (!advance_chain_epoch(cache)) {
+    clear_all_direct_links(cache);
+  } else {
+    i = 0u;
+    for (; i < WAFEX_EXT_CACHE_CHAIN_CAP; ++i) {
+      const struct WafexExtCacheDirectLink *link = &cache->direct_links[i];
+      if (link->valid != 0u &&
+          ((link->from_handle == handle &&
+            link->from_table_slot == (uint32_t)table_slot) ||
+           (link->target_handle == handle &&
+            link->target_table_slot == (uint32_t)table_slot))) {
+        clear_direct_link(cache, i);
+      }
+    }
+  }
+  if (cache->mtrack_invalidation_diag_enabled != 0u)
+    cache->mtrack_invalidation_stats.inbound_tail_links_severed += inbound;
   cache->stats.active_links = cache->active_links;
+  return matched;
 }
 
 static int entry_matches_handle_slot(const struct WafexExtCache *cache,
@@ -2079,12 +2108,12 @@ const struct WafexExtCacheEntry *WafexExtCacheFindPreparedEntry(
   return entry;
 }
 
-static void invalidate_range(struct WafexExtCache *cache, uint64_t as_id,
-                             uint64_t va_start, uint64_t va_end) {
+static uint32_t invalidate_range(struct WafexExtCache *cache, uint64_t as_id,
+                                 uint64_t va_start, uint64_t va_end) {
   uint32_t i = 0u;
   if (cache->active == 0u || !va_presence_maybe_range(cache, va_start, va_end)) {
     cache->stats.va_inval_fast_skips += 1u;
-    return;
+    return 0u;
   }
 #if WAFEX_EXT_CACHE_VA_IDX
   if (va_end > va_start) {
@@ -2138,10 +2167,11 @@ static void invalidate_range(struct WafexExtCache *cache, uint64_t as_id,
       } else {
         cache->stats.va_inval_fast_skips += 1u;
       }
-      return;
+      return retired;
     }
   }
 #endif
+  uint32_t retired = 0u;
   const uint32_t hi =
       cache->active_hi <= WAFEX_EXT_CACHE_CAP ? cache->active_hi
                                               : WAFEX_EXT_CACHE_CAP;
@@ -2158,31 +2188,29 @@ static void invalidate_range(struct WafexExtCache *cache, uint64_t as_id,
       retire_entry(cache, i, 0u, 0);
       cache->stats.invalidations += 1u;
       cache->stats.range_inval_evictions += 1u;
+      ++retired;
     }
   }
   maybe_rebuild_hash(cache);
+  return retired;
 }
 
-static void invalidate_writable_alias(struct WafexExtCache *cache,
-                                      uint64_t as_id, uint64_t va_start,
-                                      uint64_t va_end, uint64_t phys_pfn) {
+static uint32_t invalidate_writable_alias(struct WafexExtCache *cache,
+                                          uint64_t as_id, uint64_t va_start,
+                                          uint64_t va_end, uint64_t phys_pfn) {
   uint32_t i = 0u;
+  uint32_t retired = 0u;
   int may_match_pfn = phys_pfn != ~0ULL &&
                       cache->pfn_presence[presence_index(phys_pfn)] != 0u;
   int may_match_va = va_presence_maybe_range(cache, va_start, va_end);
   if (!may_match_pfn && !may_match_va) {
-    bump_epoch(cache);
     cache->stats.alias_inval_fast_skips += 1u;
-    cache->need_data_cache_flush = 1u;
-    cache->force_single_step = 1u;
-    cache->stats.order_b_flushes += 1u;
-    return;
+    return 0u;
   }
 #if WAFEX_EXT_CACHE_PFN_IDX
   if (may_match_pfn && !may_match_va) {
     const uint32_t bucket = pfn_idx_bucket(phys_pfn);
     uint32_t tok = cache->pfn_idx_head[bucket];
-    uint32_t retired = 0u;
     while (tok != 0u) {
       const uint32_t node = tok - 1u;
       const uint32_t next = cache->pfn_idx_next[node];
@@ -2209,14 +2237,13 @@ static void invalidate_writable_alias(struct WafexExtCache *cache,
     if (retired > 0u) {
       cache->stats.alias_inval_scans += 1u;
       maybe_rebuild_hash(cache);
+      cache->need_data_cache_flush = 1u;
+      cache->force_single_step = 1u;
+      cache->stats.order_b_flushes += 1u;
     } else {
       cache->stats.alias_inval_fast_skips += 1u;
     }
-    bump_epoch(cache);
-    cache->need_data_cache_flush = 1u;
-    cache->force_single_step = 1u;
-    cache->stats.order_b_flushes += 1u;
-    return;
+    return retired;
   }
 #endif
   const uint32_t hi =
@@ -2245,13 +2272,18 @@ static void invalidate_writable_alias(struct WafexExtCache *cache,
     if (hit) {
       retire_entry(cache, i, 0u, 0);
       cache->stats.invalidations += 1u;
+      ++retired;
     }
   }
-  bump_epoch(cache);
-  cache->need_data_cache_flush = 1u;
-  cache->force_single_step = 1u;
-  cache->stats.order_b_flushes += 1u;
-  maybe_rebuild_hash(cache);
+  if (retired > 0u) {
+    cache->need_data_cache_flush = 1u;
+    cache->force_single_step = 1u;
+    cache->stats.order_b_flushes += 1u;
+    maybe_rebuild_hash(cache);
+  } else {
+    cache->stats.alias_inval_fast_skips += 1u;
+  }
+  return retired;
 }
 
 static uint32_t invalidate_phys_pfn(struct WafexExtCache *cache,
@@ -2367,49 +2399,40 @@ static void apply_event(struct WafexExtCache *cache,
          (ev->va_end == ~0ULL || ev->va_end == 0u))) {
       // Unknown / wildcard kernel write: fail closed with flush_all.
 #if WAFEX_EXT_CACHE_CHAIN_CAP > 0u
-      bump_chain_epoch_for_invalidation(cache);
-#endif
-      flush_all_entries(cache, cache->last_code_gen);
-    } else if (ev->phys_pfn != 0u) {
-      // Targeted non-zero physical PFN: skip chain_epoch bump when zero
-      // cached blocks matched (matching C3-w60 FlushRange fast-skip).
-#if WAFEX_EXT_CACHE_CHAIN_CAP > 0u
-      const uint64_t ev_before = cache->stats.phys_inval_evictions;
-#endif
-      (void)invalidate_phys_pfn(cache, ev->phys_pfn);
-#if WAFEX_EXT_CACHE_CHAIN_CAP > 0u
-      if (cache->stats.phys_inval_evictions != ev_before) {
         bump_chain_epoch_for_invalidation(cache);
-      }
 #endif
+      const uint64_t before = cache->stats.flush_all_evictions;
+      flush_all_entries(cache, cache->last_code_gen);
+      record_invalidation_notification(
+          cache, WAFEX_MTRACK_INVALIDATION_KERNEL_WRITE,
+          (uint32_t)(cache->stats.flush_all_evictions - before));
+    } else if (ev->phys_pfn != 0u) {
+      // retire_entry() revokes matching slots and their edges. A non-code PFN
+      // must not advance the shared chain epoch.
+      const uint32_t retired = invalidate_phys_pfn(cache, ev->phys_pfn);
+      record_invalidation_notification(
+          cache, WAFEX_MTRACK_INVALIDATION_KERNEL_WRITE, retired);
     } else {
-      // Finite-range phys_pfn == 0: keep conservative chain_epoch bump.
-#if WAFEX_EXT_CACHE_CHAIN_CAP > 0u
-      bump_chain_epoch_for_invalidation(cache);
-#endif
-      (void)invalidate_phys_pfn(cache, ev->phys_pfn);
+      const uint32_t retired = invalidate_phys_pfn(cache, ev->phys_pfn);
+      record_invalidation_notification(
+          cache, WAFEX_MTRACK_INVALIDATION_KERNEL_WRITE, retired);
     }
     break;
   case WafexExtCacheInvFlushRange: {
-    // Non-exec data FlushRange events that evict 0 entries leave all compiled
-    // blocks and direct links valid; bump chain_epoch only on real eviction.
-#if WAFEX_EXT_CACHE_CHAIN_CAP > 0u
-    const uint64_t ev_before = cache->stats.range_inval_evictions;
-#endif
-    invalidate_range(cache, ev->as_id, ev->va_start, ev->va_end);
-#if WAFEX_EXT_CACHE_CHAIN_CAP > 0u
-    if (cache->stats.range_inval_evictions != ev_before) {
-      bump_chain_epoch_for_invalidation(cache);
-    }
-#endif
+    const uint32_t retired =
+        invalidate_range(cache, ev->as_id, ev->va_start, ev->va_end);
+    record_invalidation_notification(cache, WAFEX_MTRACK_INVALIDATION_RANGE,
+                                     retired);
     break;
   }
   case WafexExtCacheInvWritableAlias:
-#if WAFEX_EXT_CACHE_CHAIN_CAP > 0u
-    bump_chain_epoch_for_invalidation(cache);
-#endif
-    invalidate_writable_alias(cache, ev->as_id, ev->va_start, ev->va_end,
-                              ev->phys_pfn);
+    {
+      const uint32_t retired = invalidate_writable_alias(
+          cache, ev->as_id, ev->va_start, ev->va_end, ev->phys_pfn);
+      record_invalidation_notification(
+          cache, WAFEX_MTRACK_INVALIDATION_MAPPING_CHANGE,
+          retired);
+    }
     break;
   default:
 #if WAFEX_EXT_CACHE_CHAIN_CAP > 0u
@@ -2459,6 +2482,33 @@ void WafexExtCacheSetMTrackEnabled(struct WafexExtCache *cache,
   // This avoids any old entry being interpreted under the new eligibility.
   flush_all_entries(cache, cache->last_code_gen);
   cache->mtrack_enabled = next;
+}
+
+int WafexExtCacheSetMTrackInvalidationDiagnosticsV1(
+    struct WafexExtCache *cache, uint32_t enabled) {
+  if (cache == 0) return 0;
+  cache->mtrack_invalidation_diag_enabled = enabled != 0u ? 1u : 0u;
+  zero_bytes(&cache->mtrack_invalidation_stats,
+             sizeof(cache->mtrack_invalidation_stats));
+  if (cache->mtrack_invalidation_diag_enabled != 0u) {
+    cache->mtrack_invalidation_stats.struct_size =
+        sizeof(cache->mtrack_invalidation_stats);
+    cache->mtrack_invalidation_stats.abi_version =
+        WAFEX_MTRACK_INVALIDATION_STATS_ABI_V1;
+  }
+  return 1;
+}
+
+int WafexExtCacheReadMTrackInvalidationStatsV1(
+    const struct WafexExtCache *cache,
+    WafexExternalMMInvalidationStatsV1 *out_stats) {
+  if (cache == 0 || out_stats == 0 ||
+      out_stats->struct_size < sizeof(*out_stats)) return 0;
+  const uint32_t caller_size = out_stats->struct_size;
+  *out_stats = cache->mtrack_invalidation_stats;
+  out_stats->struct_size = caller_size;
+  out_stats->abi_version = WAFEX_MTRACK_INVALIDATION_STATS_ABI_V1;
+  return 1;
 }
 
 #if WAFEX_EXT_CACHE_CHAIN_CAP > 0u
@@ -4188,9 +4238,9 @@ int WafexExtCacheReleaseAll(void *opaque) {
   return ok;
 }
 
-uint32_t WafexExtCacheInvalidatePhysRange(struct WafexExtCache *cache,
-                                          uint64_t phys_pfn_start,
-                                          uint64_t phys_pfn_end) {
+uint32_t WafexExtCacheInvalidatePhysRangeReasonV1(
+    struct WafexExtCache *cache, uint64_t phys_pfn_start,
+    uint64_t phys_pfn_end, WafexExternalMMInvalidationReasonV1 reason) {
   if (cache == 0 || phys_pfn_end <= phys_pfn_start) {
     return 0u;
   }
@@ -4201,6 +4251,7 @@ uint32_t WafexExtCacheInvalidatePhysRange(struct WafexExtCache *cache,
   if (cache->invalidation_serial == 0u) cache->invalidation_serial = 1u;
   if (!pfn_presence_maybe_range(cache, phys_pfn_start, phys_pfn_end)) {
     cache->stats.phys_inval_fast_skips += 1u;
+    record_invalidation_notification(cache, reason, 0u);
     return 0u;
   }
 #if WAFEX_EXT_CACHE_PFN_IDX
@@ -4224,11 +4275,6 @@ uint32_t WafexExtCacheInvalidatePhysRange(struct WafexExtCache *cache,
               pfn_idx_bucket(e->phys_pfn[0]) == pfn_idx_bucket(e->phys_pfn[1])) {
             restart = 1;
           }
-          if (retired == 0u) {
-#if WAFEX_EXT_CACHE_CHAIN_CAP > 0u
-            bump_chain_epoch_for_invalidation(cache);
-#endif
-          }
           retire_entry(cache, idx, 0u, 0);
           cache->stats.invalidations += 1u;
           cache->stats.phys_inval_evictions += 1u;
@@ -4248,11 +4294,9 @@ uint32_t WafexExtCacheInvalidatePhysRange(struct WafexExtCache *cache,
     } else {
       cache->stats.phys_inval_fast_skips += 1u;
     }
+    record_invalidation_notification(cache, reason, retired);
     return retired;
   }
-#endif
-#if WAFEX_EXT_CACHE_CHAIN_CAP > 0u
-  bump_chain_epoch_for_invalidation(cache);
 #endif
   cache->stats.phys_inval_scans += 1u;
   uint32_t retired = 0u;
@@ -4285,7 +4329,16 @@ uint32_t WafexExtCacheInvalidatePhysRange(struct WafexExtCache *cache,
     maybe_rebuild_hash(cache);
     flush_pending_releases(cache);
   }
+  record_invalidation_notification(cache, reason, retired);
   return retired;
+}
+
+uint32_t WafexExtCacheInvalidatePhysRange(struct WafexExtCache *cache,
+                                          uint64_t phys_pfn_start,
+                                          uint64_t phys_pfn_end) {
+  return WafexExtCacheInvalidatePhysRangeReasonV1(
+      cache, phys_pfn_start, phys_pfn_end,
+      WAFEX_MTRACK_INVALIDATION_UNKNOWN);
 }
 
 #if defined(WAFEX_EXT_CACHE_HAS_DISPATCH_BRIDGE) && \

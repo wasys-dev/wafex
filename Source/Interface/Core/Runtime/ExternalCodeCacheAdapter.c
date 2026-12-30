@@ -331,7 +331,9 @@ static void mtrack_retire_prefetch(
                        i < WAFEX_MTRACK_MAX_PAGES; ++i) {
     const uint64_t pfn = adapter->mtrack_prefetch_pages[i].phys_pfn;
     if (pfn != 0u && pfn != UINT64_MAX)
-      (void)WafexExtCacheInvalidatePhysRange(adapter->cache, pfn, pfn + 1u);
+      (void)WafexExtCacheInvalidatePhysRangeReasonV1(
+          adapter->cache, pfn, pfn + 1u,
+          WAFEX_MTRACK_INVALIDATION_GUARDED_WRITE);
   }
   adapter->cache->prepared.valid = 0u;
   adapter->mtrack_stale = 1u;
@@ -1205,14 +1207,42 @@ int WafexExternalCodeCacheAdapterSyncInvalidation(
 uint32_t WafexExtCacheAdapterInvalidatePhysRange(
     void *opaque, uint64_t phys_pfn_start,
     uint64_t phys_pfn_end) WAFEX_EXT_CACHE_ADAPTER_SOURCE_NOEXCEPT {
+  return WafexExtCacheAdapterInvalidatePhysRangeReasonV1(
+      opaque, phys_pfn_start, phys_pfn_end,
+      WAFEX_MTRACK_INVALIDATION_UNKNOWN);
+}
+
+uint32_t WafexExtCacheAdapterInvalidatePhysRangeReasonV1(
+    void *opaque, uint64_t phys_pfn_start, uint64_t phys_pfn_end,
+    WafexExternalMMInvalidationReasonV1 reason)
+    WAFEX_EXT_CACHE_ADAPTER_SOURCE_NOEXCEPT {
   struct WafexExternalCodeCacheAdapter *adapter =
       (struct WafexExternalCodeCacheAdapter *)opaque;
   uint32_t retired;
   if (adapter == 0 || adapter->cache == 0) return 0u;
-  retired = WafexExtCacheInvalidatePhysRange(adapter->cache, phys_pfn_start,
-                                             phys_pfn_end);
+  retired = WafexExtCacheInvalidatePhysRangeReasonV1(
+      adapter->cache, phys_pfn_start, phys_pfn_end, reason);
   publish_inline_epoch_flags(adapter);
   return retired;
+}
+
+int WafexExternalCodeCacheAdapterSetMTrackInvalidationDiagnosticsV1(
+    struct WafexExternalCodeCacheAdapter *adapter, uint32_t enabled)
+    WAFEX_EXT_CACHE_ADAPTER_SOURCE_NOEXCEPT {
+  return adapter != 0 && adapter->cache != 0
+             ? WafexExtCacheSetMTrackInvalidationDiagnosticsV1(
+                   adapter->cache, enabled)
+             : 0;
+}
+
+int WafexExternalCodeCacheAdapterReadMTrackInvalidationStatsV1(
+    const struct WafexExternalCodeCacheAdapter *adapter,
+    WafexExternalMMInvalidationStatsV1 *out_stats)
+    WAFEX_EXT_CACHE_ADAPTER_SOURCE_NOEXCEPT {
+  return adapter != 0 && adapter->cache != 0
+             ? WafexExtCacheReadMTrackInvalidationStatsV1(adapter->cache,
+                                                         out_stats)
+             : 0;
 }
 
 int WafexExternalCodeCacheAdapterSetInlineEpochFlags(

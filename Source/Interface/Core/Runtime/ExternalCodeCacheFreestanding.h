@@ -662,6 +662,10 @@ struct WafexExtCache {
 #endif
   uint64_t last_reported_evictions;
   uint8_t wasm_buf[WAFEX_EXT_CACHE_WASM_BUF];
+  // Appended opt-in diagnostic state; existing cache members retain offsets.
+  uint32_t mtrack_invalidation_diag_enabled;
+  uint32_t _mtrack_invalidation_diag_pad;
+  WafexExternalMMInvalidationStatsV1 mtrack_invalidation_stats;
 };
 
 #ifdef __cplusplus
@@ -678,6 +682,13 @@ void WafexExtCacheSetEnabled(struct WafexExtCache *cache, uint32_t enabled)
 /* Default-off opt-in for the versioned, exact per-page MTrack descriptors. */
 void WafexExtCacheSetMTrackEnabled(struct WafexExtCache *cache,
                                    uint32_t enabled)
+    WAFEX_EXT_CACHE_NOEXCEPT;
+int WafexExtCacheSetMTrackInvalidationDiagnosticsV1(
+    struct WafexExtCache *cache, uint32_t enabled)
+    WAFEX_EXT_CACHE_NOEXCEPT;
+int WafexExtCacheReadMTrackInvalidationStatsV1(
+    const struct WafexExtCache *cache,
+    WafexExternalMMInvalidationStatsV1 *out_stats)
     WAFEX_EXT_CACHE_NOEXCEPT;
 int WafexExtCachePrepareBlock(
     struct WafexExtCache *cache, uint64_t as_id, uint64_t mode,
@@ -752,11 +763,16 @@ int WafexExtCacheEvictOne(struct WafexExtCache *cache)
     WAFEX_EXT_CACHE_NOEXCEPT;
 
 // Invalidate all live entries whose recorded physical page(s) fall in
-// [phys_pfn_start, phys_pfn_end). Bumps the tail-chaining epoch before
-// retiring any slot and flushes pending batch releases. Returns retired count.
+// [phys_pfn_start, phys_pfn_end). Matched retirements advance the tail epoch
+// before slot release; unmatched ranges are fast-skipped without an epoch
+// change. Flushes pending batch releases and returns the retired count.
 uint32_t WafexExtCacheInvalidatePhysRange(
     struct WafexExtCache *cache, uint64_t phys_pfn_start,
     uint64_t phys_pfn_end) WAFEX_EXT_CACHE_NOEXCEPT;
+uint32_t WafexExtCacheInvalidatePhysRangeReasonV1(
+    struct WafexExtCache *cache, uint64_t phys_pfn_start,
+    uint64_t phys_pfn_end, WafexExternalMMInvalidationReasonV1 reason)
+    WAFEX_EXT_CACHE_NOEXCEPT;
 
 // Unbind all virtual mappings while preserving clean RO PFN-indexed entries
 // (same safety contract as WafexExtCacheInvUnbindAllMappings). Non-RO/writable
