@@ -295,7 +295,9 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
         ]
         with tempfile.TemporaryDirectory(dir=dest.parent) as scratch:
             trial_objects = list(objects)
+            candidate_units = {"IRCompiler.cpp"}
             trial_sources = (
+                core / "JIT/IRCompiler.cpp",
                 core / "GuestIRCompiler.cpp",
                 tool / "main.cpp",
                 core / "Interpreter/ColdIR2BExport.cpp",
@@ -303,12 +305,21 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
                 core / "ColdFrontendReuseCache.cpp",
                 core / "ColdFrontendReuseIRSnapshot.cpp",
             )
-            replace_names = {"GuestIRCompiler.cpp", "main.cpp"}
+            replace_names = {"GuestIRCompiler.cpp", "main.cpp"} | candidate_units
             trial_obj_sha256 = {}
+            # The trial also needs the pre-RA pass that exposes folded load
+            # displacements.  Preserve its original compilation flags and
+            # replace only the trial object, never the baseline object.
+            wgo_obj = str(Path(scratch) / "WasmGuestOptPass.o")
+            subprocess.run([*wgo_flags, "-O2", "-DWAFEX_H3_NEARBY_PAIR=1",
+                            "-c", str(wasm_guest_opt), "-o", wgo_obj], cwd=root, check=True)
+            trial_objects[trial_objects.index(str(output / "WasmGuestOptPass.o"))] = wgo_obj
+            trial_obj_sha256["WasmGuestOptPass.o"] = _sha256_file(Path(wgo_obj))
             for src in trial_sources:
                 obj = str(Path(scratch) / src.with_suffix(".o").name)
-                subprocess.run([*compile_jobs[0][:-4], "-DWAFEX_ENABLE_COLD_IR3=1",
-                                "-DWAFEX_EXPERIMENTAL_CIR_EXPORT=1", "-c", str(src), "-o", obj],
+                options = (["-DWAFEX_H3_NEARBY_PAIR=1"] if src.name in candidate_units else
+                           ["-DWAFEX_ENABLE_COLD_IR3=1", "-DWAFEX_EXPERIMENTAL_CIR_EXPORT=1"])
+                subprocess.run([*compile_jobs[0][:-4], *options, "-c", str(src), "-o", obj],
                                cwd=root, check=True)
                 trial_obj_sha256[Path(obj).name] = _sha256_file(Path(obj))
                 if src.name in replace_names:

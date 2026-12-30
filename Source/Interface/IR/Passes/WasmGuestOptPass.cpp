@@ -1557,6 +1557,36 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       case IR::OP_COPY:
         TryInlineConstArg(Node, 0, CurrentIR.GetOp<IR::IROp_Copy>(Node)->Source);
         break;
+#if defined(WAFEX_H3_NEARBY_PAIR)
+      // The address-folding walk leaves a materialized Constant as the
+      // load's offset.  RA otherwise turns it into a register, hiding the
+      // displacement from Plan64BitSpan.  Keep only small, exact i64 scalar
+      // offsets inline; the ordinary address emitter also handles this form.
+      case IR::OP_LOADMEM:
+      case IR::OP_LOADMEMTSO: {
+        const auto InlineNearbyOffset = [&](const auto* Load) {
+          if (Header->Size != IR::OpSize::i64Bit || Load->Class != IR::RegClass::GPR ||
+              Load->OffsetType != IR::MemOffsetType::SXTX || Load->OffsetScale != 1 ||
+              Load->Offset.IsInvalid() || !Load->Offset.IsPointer()) {
+            return;
+          }
+          const auto* H = CurrentIR.GetOp<IR::IROp_Header>(Load->Offset);
+          if (H->Op != IR::OP_CONSTANT || H->Size != IR::OpSize::i64Bit) {
+            return;
+          }
+          const auto Disp = CurrentIR.GetOp<IR::IROp_Constant>(Load->Offset)->Constant;
+          if (Disp != 0 && Disp <= 56) {
+            TryInlineConstArg(Node, IR::IROp_LoadMem::Offset_Index, Load->Offset);
+          }
+        };
+        if (Header->Op == IR::OP_LOADMEM) {
+          InlineNearbyOffset(CurrentIR.GetOp<IR::IROp_LoadMem>(Node));
+        } else {
+          InlineNearbyOffset(CurrentIR.GetOp<IR::IROp_LoadMemTSO>(Node));
+        }
+        break;
+      }
+#endif
       // Note: OP_STOREREGISTER is intentionally excluded because RegisterAllocationPass
       // (DecodeSRANode/IsTrivial/TryPostRAMerge) expects its Value operand to be an
       // RA-allocated register and coalesces constants into GPRFixed directly.
