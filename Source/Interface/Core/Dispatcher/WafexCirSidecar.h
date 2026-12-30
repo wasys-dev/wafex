@@ -1954,7 +1954,7 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExecFast(
     }
     sc->last_live_asid = live_asid;
     const uint32_t chain_mode = sc->chain_enabled;
-    const int no_fetch_fast = (!fetched_bytes && out_handoff != 0 && chain_mode >= 2u);
+    const int no_fetch_fast = (!fetched_bytes && out_handoff != 0 && chain_mode >= 3u);
     if (!fetched_bytes && !no_fetch_fast) {
         return WAFEX_CIR_STEP_FALLBACK_JIT;
     }
@@ -2013,10 +2013,13 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExecFast(
         (reject_reason == WAFEX_CIR_PREEXEC_AUTH_REJECT_CODE_GEN ||
          reject_reason == WAFEX_CIR_PREEXEC_AUTH_REJECT_LINK_EPOCH)) {
         if (no_fetch_fast) {
-            if (chain_mode >= 3u && rec->has_guest_bytes) {
+            if (rec->has_guest_bytes) {
                 rebound = wafex_cir_try_strict_rebind_inchain(
                     sc, rec, run->pc, live_asid, live_gen, live_epoch, 0);
             }
+            /* Never detach on stale precise epoch when no fetched_bytes snapshot
+             * is present; yield to the full path so strict rebind can recover. */
+            if (!rebound) return WAFEX_CIR_STEP_FALLBACK_JIT;
         } else {
             rebound = wafex_cir_try_strict_rebind(
                 sc, rec, run->pc, live_asid, live_gen, live_epoch,

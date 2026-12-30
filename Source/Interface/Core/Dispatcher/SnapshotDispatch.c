@@ -1748,9 +1748,10 @@ static enum WafexStop dispatch(
                 if (budget_tail_single_steps) force_bypass_next = 1;
             }
 #if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
-            // H3 W548: post-JIT direct CIR fast-loop (chain_mode >= 2 only,
-            // default OFF). Preserves JIT priority via jit_hints check and
-            // runs full live authorize_exec_block() on every JIT->CIR entry.
+            // H3 W548: post-JIT direct CIR fast-loop (chain_mode >= 3 only,
+            // default OFF; requires in-chain strict rebind). Preserves JIT
+            // priority via jit_hints check and runs full live
+            // authorize_exec_block() on every JIT->CIR entry.
             if (direct && hooks && !need_flush && !force_bypass_next &&
                 !budget_tail_single_steps &&
                 !(yield_budget_tail && multiblock_ok &&
@@ -1763,7 +1764,7 @@ static enum WafexStop dispatch(
                 snapshot_hooks->hooks_size >= WAFEX_SNAPSHOT_DISPATCH_CIR_SIDECAR_SIZE &&
                 snapshot_hooks->cir_sidecar &&
                 snapshot_hooks->cir_sidecar->enabled &&
-                snapshot_hooks->cir_sidecar->chain_enabled >= 2u &&
+                snapshot_hooks->cir_sidecar->chain_enabled >= 3u &&
                 inline_epoch_is_clean(inst, run, epoch)) {
                 enum WafexStop cir_stop = WafexSlice;
                 struct WafexCirJitHint cir_handoff = {0};
