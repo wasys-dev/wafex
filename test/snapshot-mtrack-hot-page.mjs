@@ -1166,7 +1166,7 @@ function runStage2MultiWriterFastPath(compilerModule) {
     const code = testCase.operation + '488907ba01000000';
     const instructionCount = testCase.instructions + 2;
     const compiled = compileModeResult(compilerModule, code, 'stage2', instructionCount, casePC);
-    if (traceStage2SbbCf0) {
+    if (testCase.name === 'SBB CF0') {
       console.log(`WAFEX_STAGE2_SBB_CF0_CARRY_TRACE=${JSON.stringify(compiled.telemetry.stage2CarryTrace)}`);
     }
     assert.equal(compiled.telemetry.decoded, instructionCount,
