@@ -2271,6 +2271,12 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
     HasSmallerExitDirty && SavedDirtyWeight >= 1u &&
     DeltaDirtyWeight == 0u;
   if (UseSharedPartialSpill) {
+    if (MergeColdIntoTailExit) {
+      Function.LocalGet(WasmScratchLocal1);
+      Function.LocalSet(WasmActiveGuestRIPLocal);
+      Function.I64Const(-1);
+      Function.LocalSet(WasmForeignGenerationLocal);
+    }
     const auto Depth = Function.CurrentControlDepth();
     Require(Depth >= SharedTailDispatchDepth, "Wasm64 shared tail dispatch block is not open");
     Require(Function.Br(Depth - SharedTailDispatchDepth), "Wasm64 could not branch to shared tail dispatch");

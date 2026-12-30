@@ -12232,9 +12232,22 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // outer SharedTailDispatchDepth landing after the (Dirty \ Common) spill so
   // hot exits only materialize (ExitDirty \ Common) and reuse the single
   // Common spill, State.rip store, budget flush, MIC scan, and TailProbeHelper.
+  auto CountDirtyWeight = [](const GuestRegisterMask& Mask) noexcept -> uint32_t {
+    return static_cast<uint32_t>(std::popcount(Mask.GPRMask)) +
+           static_cast<uint32_t>(std::popcount(Mask.ExtGPRMask)) +
+           2u * (static_cast<uint32_t>(std::popcount(Mask.XMMMask)) +
+                 static_cast<uint32_t>(std::popcount(Mask.ExtVecMask))) +
+           (Mask.NZCV ? 1u : 0u) + (Mask.PF ? 1u : 0u) + (Mask.AF ? 1u : 0u);
+  };
+  const uint32_t TotalDirtyWeight = CountDirtyWeight(DirtyRegisters);
   uint32_t SharedTailDispatchDepth = 0;
   GuestRegisterMask CommonTailDirtyRegisters {};
   uint32_t SharedTailExitDepth = 0;
+  uint32_t SharedSpillEntryDepth = 0;
+  bool MergeColdIntoTailExit = false;
+  bool SingleExitIsReturn = false;
+  bool SingleExitIsCall = false;
+  bool OpenSharedTailExit = false;
   if (ExternalExitFunctionCount >= 2) {
     if (!CheckTF && !HasDeferredSyscallR11 && !WritesCsIdx &&
         GuestAddressSize == IR::OpSize::i64Bit && EntryPointTargets.size() <= 64) {
@@ -12311,6 +12324,58 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         CommonTailDirtyRegisters = GuestRegisterMask {};
       }
     }
+    OpenSharedTailExit = true;
+  } else if (ExternalExitFunctionCount == 1 && !CheckTF && !WritesCsIdx &&
+             !SystemImports.DirectFunctionBaseIndex.has_value() &&
+             !HasSyscallOrThunk && !HasDeferredSyscallR11 && GuestAddressSize == IR::OpSize::i64Bit &&
+             (HasPotentialGuestMem || HasLocalBudget || ExactInsnBudgetMode) &&
+             (TotalDirtyWeight >= 2u || (TotalDirtyWeight >= 1u && HasLocalBudget))) {
+    // Z2 W621: Route eligible single-exit functions through SharedTailExitDepth
+    // so SharedColdExit and the tail exit share one EmitMaterializeGuestRegisters
+    // + EmitFlushLocalBudget + State.rip epilogue.
+    bool EligibleSingleExit = false;
+    for (uint32_t Bi = 0; Bi < Blocks.size(); ++Bi) {
+      const auto& B = Blocks[Bi];
+      if (B.TermOp != IR::IROps::OP_EXITFUNCTION || InternalExitTarget[Bi] >= 0) {
+        continue;
+      }
+      const auto* Exit = IR.GetOp<IR::IROp_ExitFunction>(B.TermNode);
+      if (B.TermExitHasConstRIP && SharedConstExitRIP.has_value() && IsInternalEntryRIP(*SharedConstExitRIP)) {
+        continue;
+      }
+      const bool IsConst = B.TermExitHasConstRIP && SharedConstExitRIP.has_value();
+      const bool IsSelfOrDirect =
+        (B.TermExitHasConstRIP && !SharedConstExitRIP.has_value()) ||
+        (IsConst && (*SharedConstExitRIP == GuestEntry ||
+                     SystemImports.FindDirectModuleTarget(*SharedConstExitRIP).has_value())) ||
+        (!B.TermExitHasConstRIP && (Exit->Hint == IR::BranchHint::Return
+                                      ? !SystemImports.DirectModuleReturnTargets.empty()
+                                      : !SystemImports.DirectModuleIndirectTargets.empty()));
+      if (!IsSelfOrDirect &&
+          !(Exit->Hint == IR::BranchHint::Return &&
+            BlockReturnTargets[Bi].empty() && EntryPointTargets.size() > 8)) {
+        EligibleSingleExit = true;
+        SingleExitIsReturn = (Exit->Hint == IR::BranchHint::Return);
+        SingleExitIsCall = (Exit->Hint == IR::BranchHint::Call);
+      }
+      break;
+    }
+    if (EligibleSingleExit) {
+      OpenSharedTailExit = true;
+    }
+  }
+  // Z2 W621: Merge SharedColdExit (+ SharedInvalidateExit) with SharedTailExit
+  // so every module emits EmitMaterializeGuestRegisters(DirtyRegisters),
+  // EmitFlushLocalBudget, and State.rip ONCE. SharedSpillEntryDepth is opened
+  // OUTSIDE SharedTailExitDepth so cold exits skip the hot tail setup.
+  MergeColdIntoTailExit =
+    OpenSharedTailExit && !CheckTF && !WritesCsIdx && !HasDeferredSyscallR11 &&
+    (TotalDirtyWeight >= 2u || (TotalDirtyWeight >= 1u && HasLocalBudget));
+  if (MergeColdIntoTailExit) {
+    Function.Block();
+    SharedSpillEntryDepth = Function.CurrentControlDepth();
+  }
+  if (OpenSharedTailExit) {
     Function.Block();
     SharedTailExitDepth = Function.CurrentControlDepth();
   }
@@ -14530,6 +14595,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.SharedInvalidateExitDepth = SharedInvalidateExitDepth;
     Context.SharedTailDispatchDepth = SharedTailDispatchDepth;
     Context.SharedTailExitDepth = SharedTailExitDepth;
+    Context.MergeColdIntoTailExit = MergeColdIntoTailExit;
     Context.CommonTailDirtyRegisters = CommonTailDirtyRegisters;
     Context.DispatchLoopDepth = DispatchLoopDepth;
     if (UseBlockLabels && !SelfLoopBranch && !DeferredTail) {
@@ -21445,15 +21511,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   }
 #endif
   Function.End();
-  if (HasDeferredSyscallR11) {
-    EmitFlushDeferredSyscallR11(Function, &FastMem);
-  }
-  if (HasLocalBudget) {
-    EmitFlushLocalBudget(Function);
-  }
-  if (RegionDeferredExtRetFlagKinds != 0) {
-    EmitRegionDeferredExtRetFlagsReplay(Function, RegionDeferredExtRetFlagKinds);
-  }
 #if defined(WAFEX_SNAPSHOT_COMPILER)
   auto EmitSharedSubAssignReplay = [&]() {
     if (!SharedSubAssignReplay.Active) {
@@ -21472,35 +21529,40 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.LocalSet(WasmDeferredRetKindLocal);
     Function.End();
   };
-  EmitSharedSubAssignReplay();
+#else
+  auto EmitSharedSubAssignReplay = [&]() {};
 #endif
-  EmitMaterializeGuestRegisters(Function, DirtyRegisters);
-  EmitPublishGuestRIP(Function);
-  Function.Return();
-  if (SharedInvalidateExitDepth != 0) {
-    Function.End();
-    Function.LocalSet(WasmScratchLocal1);
-    if (HasDeferredSyscallR11) {
-      EmitFlushDeferredSyscallR11(Function, &FastMem);
-    }
-    if (HasLocalBudget) {
-      EmitFlushLocalBudget(Function);
-    }
+  if (MergeColdIntoTailExit) {
+    // Z2 W621: Save cold exit Reason in dead WasmForeignGenerationLocal, replay
+    // deferred flags, and jump to SharedSpillEntryDepth (skipping hot tail setup).
+    Function.LocalSet(WasmForeignGenerationLocal);
     if (RegionDeferredExtRetFlagKinds != 0) {
       EmitRegionDeferredExtRetFlagsReplay(Function, RegionDeferredExtRetFlagKinds);
     }
-#if defined(WAFEX_SNAPSHOT_COMPILER)
     EmitSharedSubAssignReplay();
-#endif
-    EmitMaterializeGuestRegisters(Function, DirtyRegisters);
-    EmitPublishGuestRIP(Function);
-    Function.LocalGet(WasmStateParameter);
+    const auto Depth = Function.CurrentControlDepth();
+    Require(Depth >= SharedSpillEntryDepth, "Wasm64 shared spill entry block is not open");
+    Require(Function.Br(Depth - SharedSpillEntryDepth), "Wasm64 could not branch to shared spill entry");
+    if (SharedInvalidateExitDepth != 0) {
+      Function.End();
+      Function.LocalSet(WasmScratchLocal1);
+      Function.I64Const(-2);
+      Function.LocalSet(WasmForeignGenerationLocal);
+      if (RegionDeferredExtRetFlagKinds != 0) {
+        EmitRegionDeferredExtRetFlagsReplay(Function, RegionDeferredExtRetFlagKinds);
+      }
+      EmitSharedSubAssignReplay();
+      const auto InvDepth = Function.CurrentControlDepth();
+      Require(InvDepth >= SharedSpillEntryDepth, "Wasm64 shared spill entry block is not open for invalidate");
+      Require(Function.Br(InvDepth - SharedSpillEntryDepth), "Wasm64 could not branch to shared spill entry for invalidate");
+    }
+    // Hot full-dirty tail exit lands here (WasmScratchLocal1 = NewRIP).
+    Function.End(); // SharedTailExitDepth
     Function.LocalGet(WasmScratchLocal1);
-    Function.Call(ImportTracker.Map(*SystemImports.InvalidateCode));
-    Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
-    Function.Return();
-  }
-  if (SharedTailExitDepth != 0) {
+    Function.LocalSet(WasmActiveGuestRIPLocal);
+    Function.I64Const(-1);
+    Function.LocalSet(WasmForeignGenerationLocal);
+    // SharedSpillEntryDepth: shared by cold exit, invalidate exit, and hot tail exit.
     Function.End();
     if (SharedTailDispatchDepth != 0) {
       GuestRegisterMask ExtraDirty;
@@ -21512,23 +21574,110 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       ExtraDirty.PF = DirtyRegisters.PF && !CommonTailDirtyRegisters.PF;
       ExtraDirty.AF = DirtyRegisters.AF && !CommonTailDirtyRegisters.AF;
       EmitMaterializeGuestRegisters(Function, ExtraDirty);
-      Function.End();
+      Function.End(); // SharedTailDispatchDepth (zero-delta partial spill exits land here)
       EmitMaterializeGuestRegisters(Function, CommonTailDirtyRegisters);
+    } else {
+      EmitMaterializeGuestRegisters(Function, DirtyRegisters);
     }
-    // C3-w202: Hoisted State.rip store — shared tail exits always leave TargetRIP in WasmScratchLocal1.
-    Function.LocalGet(WasmStateParameter);
-    Function.LocalGet(WasmScratchLocal1);
-    Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, State.rip), 3), "Wasm64 JIT could not encode the shared guest RIP store");
+    if (HasLocalBudget) {
+      EmitFlushLocalBudget(Function);
+    }
+    EmitPublishGuestRIP(Function);
+    Function.LocalGet(WasmForeignGenerationLocal);
+    Function.I64Const(-1);
+    Function.I64Ne();
+    Function.IfUnlikely();
+    if (SharedInvalidateExitDepth != 0) {
+      Function.LocalGet(WasmForeignGenerationLocal);
+      Function.I64Const(-2);
+      Function.I64Eq();
+      Function.If();
+      Function.LocalGet(WasmStateParameter);
+      Function.LocalGet(WasmScratchLocal1);
+      Function.Call(ImportTracker.Map(*SystemImports.InvalidateCode));
+      Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
+      Function.Return();
+      Function.End();
+    }
+    Function.LocalGet(WasmForeignGenerationLocal);
+    Function.Return();
+    Function.End();
     const SharedConstMICTargets SharedConstTargets {
       &SharedDistinctConstRIPs,
       SharedHasDynamicExit,
     };
     const ScopedSharedConstMICTargets ScopeSharedConst(&SharedConstTargets);
-    EmitTailExitSequence(Function, SharedTailDispatchDepth != 0 ? GuestRegisterMask {} : DirtyRegisters,
+    EmitTailExitSequence(Function, GuestRegisterMask {},
                          &SystemImports, &ImportTracker, WritesCsIdx,
                          GuestAddressSize == IR::OpSize::i64Bit, SharedConstExitRIP,
-                         GuestEntry, &SelfReturnCallRelocs, HasLocalBudget, HasDeferredSyscallR11, &FastMem, false,
-                         &TailProbeRelocs, ActivePrivateGlobalMIC);
+                         GuestEntry, &SelfReturnCallRelocs, /*HasLocalBudget=*/false,
+                         /*HasDeferredSyscallR11=*/false, &FastMem, SingleExitIsReturn,
+                         &TailProbeRelocs, ActivePrivateGlobalMIC, SingleExitIsCall);
+  } else {
+    if (HasDeferredSyscallR11) {
+      EmitFlushDeferredSyscallR11(Function, &FastMem);
+    }
+    if (HasLocalBudget) {
+      EmitFlushLocalBudget(Function);
+    }
+    if (RegionDeferredExtRetFlagKinds != 0) {
+      EmitRegionDeferredExtRetFlagsReplay(Function, RegionDeferredExtRetFlagKinds);
+    }
+    EmitSharedSubAssignReplay();
+    EmitMaterializeGuestRegisters(Function, DirtyRegisters);
+    EmitPublishGuestRIP(Function);
+    Function.Return();
+    if (SharedInvalidateExitDepth != 0) {
+      Function.End();
+      Function.LocalSet(WasmScratchLocal1);
+      if (HasDeferredSyscallR11) {
+        EmitFlushDeferredSyscallR11(Function, &FastMem);
+      }
+      if (HasLocalBudget) {
+        EmitFlushLocalBudget(Function);
+      }
+      if (RegionDeferredExtRetFlagKinds != 0) {
+        EmitRegionDeferredExtRetFlagsReplay(Function, RegionDeferredExtRetFlagKinds);
+      }
+      EmitSharedSubAssignReplay();
+      EmitMaterializeGuestRegisters(Function, DirtyRegisters);
+      EmitPublishGuestRIP(Function);
+      Function.LocalGet(WasmStateParameter);
+      Function.LocalGet(WasmScratchLocal1);
+      Function.Call(ImportTracker.Map(*SystemImports.InvalidateCode));
+      Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
+      Function.Return();
+    }
+    if (SharedTailExitDepth != 0) {
+      Function.End();
+      if (SharedTailDispatchDepth != 0) {
+        GuestRegisterMask ExtraDirty;
+        ExtraDirty.GPRMask = DirtyRegisters.GPRMask & ~CommonTailDirtyRegisters.GPRMask;
+        ExtraDirty.ExtGPRMask = static_cast<uint16_t>(DirtyRegisters.ExtGPRMask & ~CommonTailDirtyRegisters.ExtGPRMask);
+        ExtraDirty.XMMMask = DirtyRegisters.XMMMask & ~CommonTailDirtyRegisters.XMMMask;
+        ExtraDirty.ExtVecMask = static_cast<uint16_t>(DirtyRegisters.ExtVecMask & ~CommonTailDirtyRegisters.ExtVecMask);
+        ExtraDirty.NZCV = DirtyRegisters.NZCV && !CommonTailDirtyRegisters.NZCV;
+        ExtraDirty.PF = DirtyRegisters.PF && !CommonTailDirtyRegisters.PF;
+        ExtraDirty.AF = DirtyRegisters.AF && !CommonTailDirtyRegisters.AF;
+        EmitMaterializeGuestRegisters(Function, ExtraDirty);
+        Function.End();
+        EmitMaterializeGuestRegisters(Function, CommonTailDirtyRegisters);
+      }
+      // C3-w202: Hoisted State.rip store — shared tail exits always leave TargetRIP in WasmScratchLocal1.
+      Function.LocalGet(WasmStateParameter);
+      Function.LocalGet(WasmScratchLocal1);
+      Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, State.rip), 3), "Wasm64 JIT could not encode the shared guest RIP store");
+      const SharedConstMICTargets SharedConstTargets {
+        &SharedDistinctConstRIPs,
+        SharedHasDynamicExit,
+      };
+      const ScopedSharedConstMICTargets ScopeSharedConst(&SharedConstTargets);
+      EmitTailExitSequence(Function, SharedTailDispatchDepth != 0 ? GuestRegisterMask {} : DirtyRegisters,
+                           &SystemImports, &ImportTracker, WritesCsIdx,
+                           GuestAddressSize == IR::OpSize::i64Bit, SharedConstExitRIP,
+                           GuestEntry, &SelfReturnCallRelocs, HasLocalBudget, HasDeferredSyscallR11, &FastMem,
+                           SingleExitIsReturn, &TailProbeRelocs, ActivePrivateGlobalMIC, SingleExitIsCall);
+    }
   }
   if (!ColdRetRelocs.empty()) {
     const uint32_t MemLoadImport = ImportTracker.Map(*SystemImports.MemoryLoad);
