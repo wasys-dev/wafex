@@ -182,33 +182,34 @@ void EmitCompareOperand(CodeEmitter::FunctionEmitter& Function, const IR::IRList
     EmitI32Value(Function, IR, Value, GuestEntry);
     return;
   }
+  // Z2 W630: Keep 8/16-bit compare operands in pure i32 (zero i64 shifts/masks/compares).
   if (Width < 32) {
     uint64_t ConstVal = 0;
     if (TryGetIntegerConstant(IR, Value, ConstVal)) {
-      const uint64_t Masked = ConstVal & ((uint64_t {1} << Width) - 1);
+      const uint32_t Masked = static_cast<uint32_t>(ConstVal & ((uint64_t {1} << Width) - 1));
       if (Signed) {
-        const uint32_t Shift = 64 - Width;
-        const int64_t SignedVal = static_cast<int64_t>(Masked << Shift) >> Shift;
-        Function.I64Const(SignedVal);
+        const uint32_t Shift = 32 - Width;
+        const int32_t SignedVal = static_cast<int32_t>(Masked << Shift) >> Shift;
+        Function.I32Const(SignedVal);
       } else {
-        Function.I64Const(static_cast<int64_t>(Masked));
+        Function.I32Const(static_cast<int32_t>(Masked));
       }
       return;
     }
+    EmitI32Value(Function, IR, Value, GuestEntry);
+    if (Signed) {
+      const uint32_t Shift = 32 - Width;
+      Function.I32Const(static_cast<int32_t>(Shift));
+      Function.I32Shl();
+      Function.I32Const(static_cast<int32_t>(Shift));
+      Function.I32ShrS();
+    } else {
+      Function.I32Const(static_cast<int32_t>((uint32_t {1} << Width) - 1));
+      Function.I32And();
+    }
+    return;
   }
   EmitValue(Function, IR, Value, GuestEntry);
-  if (Width < 32) {
-    if (Signed) {
-      const uint32_t Shift = 64 - Width;
-      Function.I64Const(Shift);
-      Function.I64Shl();
-      Function.I64Const(Shift);
-      Function.I64ShrS();
-    } else {
-      Function.I64Const(static_cast<int64_t>((uint64_t {1} << Width) - 1));
-      Function.I64And();
-    }
-  }
 }
 
 void EmitSubtractionSignCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, const IR::IROp_CondJump* CondJump,
@@ -216,10 +217,16 @@ void EmitSubtractionSignCondition(CodeEmitter::FunctionEmitter& Function, const 
   const bool SignSet = SignedOverflow ? Condition == IR::CondClass::VS
                                       : Condition == IR::CondClass::MI;
   const bool Cmp2IsZero = !SignedOverflow && IsZeroConstantForWidth(IR, CondJump->Cmp2, Width);
-  if (Width == 32) {
+  if (Width <= 32) {
     const auto Operand = [&](IR::OrderedNodeWrapper Value) { EmitCompareOperand(Function, IR, Value, Width, GuestEntry); };
     if (Cmp2IsZero) {
-      Operand(CondJump->Cmp1);
+      if (Width == 32) {
+        Operand(CondJump->Cmp1);
+      } else {
+        EmitI32Value(Function, IR, CondJump->Cmp1, GuestEntry);
+        Function.I32Const(static_cast<int32_t>(32 - Width));
+        Function.I32Shl();
+      }
       Function.I32Const(0);
       SignSet ? Function.I32LtS() : Function.I32GeS();
       return;
@@ -238,6 +245,10 @@ void EmitSubtractionSignCondition(CodeEmitter::FunctionEmitter& Function, const 
       Function.I32Xor();
       Function.I32And();
     }
+    if (Width < 32) {
+      Function.I32Const(static_cast<int32_t>(32 - Width));
+      Function.I32Shl();
+    }
     Function.I32Const(0);
     SignSet ? Function.I32LtS() : Function.I32GeS();
     return;
@@ -251,10 +262,6 @@ void EmitSubtractionSignCondition(CodeEmitter::FunctionEmitter& Function, const 
       EmitCompareOperand(Function, IR, CondJump->Cmp1, Width, GuestEntry, false);
       EmitCompareOperand(Function, IR, CondJump->Cmp2, Width, GuestEntry, false);
       Function.I64Sub();
-    }
-    if (Width < 64) {
-      Function.I64Const(64 - Width);
-      Function.I64Shl();
     }
     Function.I64Const(0);
     if (SignSet) {
@@ -270,8 +277,6 @@ void EmitSubtractionSignCondition(CodeEmitter::FunctionEmitter& Function, const 
   EmitCompareOperand(Function, IR, CondJump->Cmp2, Width, GuestEntry, false);
   Function.LocalSet(WasmScratchLocal1);
 
-  // C3-w231: ((a ^ b) & (a ^ (a - b)))[Width - 1] without WasmArithmeticResultLocal
-  // spill (-4 B, -3 ops on all widths) and sign-bit lt_s/ge_s 0 for w64 (-10..-11 B).
   Function.LocalGet(WasmScratchLocal0);
   Function.LocalGet(WasmScratchLocal1);
   Function.I64Xor();
@@ -281,25 +286,8 @@ void EmitSubtractionSignCondition(CodeEmitter::FunctionEmitter& Function, const 
   Function.I64Sub();
   Function.I64Xor();
   Function.I64And();
-  if (Width == 64) {
-    Function.I64Const(0);
-    SignSet ? Function.I64LtS() : Function.I64GeS();
-    return;
-  }
-  if (Width == 16 && SignSet) {
-    Function.I64Const(48);
-    Function.I64Shl();
-    Function.I64Const(0);
-    Function.I64LtS();
-    return;
-  }
-  Function.I64Const(std::bit_cast<int64_t>(uint64_t {1} << (Width - 1)));
-  Function.I64And();
-  Function.I64Eqz();
-  // Eqz is true for no overflow. VS wants overflow; VC wants no overflow.
-  if (SignSet) {
-    Function.I32Eqz();
-  }
+  Function.I64Const(0);
+  SignSet ? Function.I64LtS() : Function.I64GeS();
 }
 
 void EmitCondJumpCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, const IR::IROp_CondJump* CondJump,
@@ -374,7 +362,7 @@ void EmitCondJumpCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRL
       }
       return;
     }
-    if (Width == 32) {
+    if (Width <= 32) {
       Function.I32Const(std::bit_cast<int32_t>(uint32_t {1} << Bit));
       Function.I32And();
       if (Condition == IR::CondClass::TSTNZ && (AllowNonCanonicalTruthy || Bit == 0)) {
@@ -419,19 +407,16 @@ void EmitCondJumpCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRL
   const bool Cmp1IsZero = !Cmp2IsZero && IsZeroConstantForWidth(IR, CondJump->Cmp1, Width);
   if (AllowNonCanonicalTruthy && Width <= 32 && Condition == IR::CondClass::NEQ && (Cmp2IsZero || Cmp1IsZero)) {
     EmitCompareOperand(Function, IR, Cmp2IsZero ? CondJump->Cmp1 : CondJump->Cmp2, Width, GuestEntry, false);
-    if (Width < 32) {
-      Function.I32WrapI64();
-    }
     return;
   }
   if (Condition == IR::CondClass::EQ && (Cmp2IsZero || Cmp1IsZero)) {
     EmitCompareOperand(Function, IR, Cmp2IsZero ? CondJump->Cmp1 : CondJump->Cmp2, Width, GuestEntry, false);
-    Width == 32 ? Function.I32Eqz() : Function.I64Eqz();
+    Width <= 32 ? Function.I32Eqz() : Function.I64Eqz();
     return;
   }
   if (Condition == IR::CondClass::NEQ && (Cmp2IsZero || Cmp1IsZero)) {
     EmitCompareOperand(Function, IR, Cmp2IsZero ? CondJump->Cmp1 : CondJump->Cmp2, Width, GuestEntry, false);
-    Width == 32 ? Function.I32Eqz() : Function.I64Eqz();
+    Width <= 32 ? Function.I32Eqz() : Function.I64Eqz();
     Function.I32Eqz();
     return;
   }
@@ -442,16 +427,13 @@ void EmitCondJumpCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRL
   if (IsZeroUle || IsZeroUgt) {
     EmitCompareOperand(Function, IR, Cmp2IsZero ? CondJump->Cmp1 : CondJump->Cmp2, Width, GuestEntry, false);
     if (IsZeroUle) {
-      Width == 32 ? Function.I32Eqz() : Function.I64Eqz();
+      Width <= 32 ? Function.I32Eqz() : Function.I64Eqz();
       return;
     }
     if (AllowNonCanonicalTruthy && Width <= 32) {
-      if (Width < 32) {
-        Function.I32WrapI64();
-      }
       return;
     }
-    Width == 32 ? Function.I32Eqz() : Function.I64Eqz();
+    Width <= 32 ? Function.I32Eqz() : Function.I64Eqz();
     Function.I32Eqz();
     return;
   }
@@ -459,16 +441,16 @@ void EmitCondJumpCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRL
   EmitCompareOperand(Function, IR, CondJump->Cmp1, Width, GuestEntry, Signed);
   EmitCompareOperand(Function, IR, CondJump->Cmp2, Width, GuestEntry, Signed);
   switch (Condition) {
-  case IR::CondClass::EQ: Width == 32 ? Function.I32Eq() : Function.I64Eq(); break;
-  case IR::CondClass::NEQ: Width == 32 ? Function.I32Ne() : Function.I64Ne(); break;
-  case IR::CondClass::UGE: Width == 32 ? Function.I32GeU() : Function.I64GeU(); break;
-  case IR::CondClass::ULT: Width == 32 ? Function.I32LtU() : Function.I64LtU(); break;
-  case IR::CondClass::UGT: Width == 32 ? Function.I32GtU() : Function.I64GtU(); break;
-  case IR::CondClass::ULE: Width == 32 ? Function.I32LeU() : Function.I64LeU(); break;
-  case IR::CondClass::SGE: Width == 32 ? Function.I32GeS() : Function.I64GeS(); break;
-  case IR::CondClass::SLT: Width == 32 ? Function.I32LtS() : Function.I64LtS(); break;
-  case IR::CondClass::SGT: Width == 32 ? Function.I32GtS() : Function.I64GtS(); break;
-  case IR::CondClass::SLE: Width == 32 ? Function.I32LeS() : Function.I64LeS(); break;
+  case IR::CondClass::EQ: Width <= 32 ? Function.I32Eq() : Function.I64Eq(); break;
+  case IR::CondClass::NEQ: Width <= 32 ? Function.I32Ne() : Function.I64Ne(); break;
+  case IR::CondClass::UGE: Width <= 32 ? Function.I32GeU() : Function.I64GeU(); break;
+  case IR::CondClass::ULT: Width <= 32 ? Function.I32LtU() : Function.I64LtU(); break;
+  case IR::CondClass::UGT: Width <= 32 ? Function.I32GtU() : Function.I64GtU(); break;
+  case IR::CondClass::ULE: Width <= 32 ? Function.I32LeU() : Function.I64LeU(); break;
+  case IR::CondClass::SGE: Width <= 32 ? Function.I32GeS() : Function.I64GeS(); break;
+  case IR::CondClass::SLT: Width <= 32 ? Function.I32LtS() : Function.I64LtS(); break;
+  case IR::CondClass::SGT: Width <= 32 ? Function.I32GtS() : Function.I64GtS(); break;
+  case IR::CondClass::SLE: Width <= 32 ? Function.I32LeS() : Function.I64LeS(); break;
   default: ERROR_AND_DIE_FMT("Wasm64 does not implement non-NZCV branch condition {}", static_cast<uint32_t>(Condition));
   }
 }
