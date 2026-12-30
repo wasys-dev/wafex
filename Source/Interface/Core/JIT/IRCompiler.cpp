@@ -8904,15 +8904,34 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // Local zero is the frame parameter. Size the fixed part once, including
   // the last flag local. Spills are appended below in allocation order.
   using CodeEmitter::ValType;
-  fextl::vector<ValType> Locals(WasmDeferredCondBoolLocal + 1 - WasmGPRLocalBase, ValType::I64);
-  std::fill(Locals.begin() + (WasmFPRLocalBase - WasmGPRLocalBase),
-            Locals.begin() + (WasmMemFastAddrLocal - WasmGPRLocalBase), ValType::V128);
-  Locals[WasmMemFastVecLocal - WasmGPRLocalBase] = ValType::V128;
-  Locals[WasmNZCVLocal - WasmGPRLocalBase] = ValType::I32;
-  Locals[WasmMemFastPtr32Local - WasmGPRLocalBase] = ValType::I32;
-  Locals[WasmDeferredCondBoolLocal - WasmGPRLocalBase] = ValType::I32;
-  std::fill(Locals.begin() + (WasmExtVecLocalBase - WasmGPRLocalBase),
-            Locals.begin() + (WasmExtVecLocalBase + GuestExtVecCount - WasmGPRLocalBase), ValType::V128);
+  constexpr size_t kFixedLocalCount = WasmDeferredCondBoolLocal + 1 - WasmGPRLocalBase;
+  thread_local fextl::vector<ValType> Locals;
+  if (Locals.empty()) {
+    Locals.assign(kFixedLocalCount, ValType::I64);
+    std::fill(Locals.begin() + (WasmFPRLocalBase - WasmGPRLocalBase),
+              Locals.begin() + (WasmMemFastAddrLocal - WasmGPRLocalBase), ValType::V128);
+    Locals[WasmMemFastVecLocal - WasmGPRLocalBase] = ValType::V128;
+    Locals[WasmNZCVLocal - WasmGPRLocalBase] = ValType::I32;
+    Locals[WasmMemFastPtr32Local - WasmGPRLocalBase] = ValType::I32;
+    Locals[WasmDeferredCondBoolLocal - WasmGPRLocalBase] = ValType::I32;
+    std::fill(Locals.begin() + (WasmExtVecLocalBase - WasmGPRLocalBase),
+              Locals.begin() + (WasmExtVecLocalBase + GuestExtVecCount - WasmGPRLocalBase), ValType::V128);
+  } else {
+    if (Locals.capacity() > CompileScratch::kVecCapLimit) {
+      fextl::vector<ValType>().swap(Locals);
+      Locals.assign(kFixedLocalCount, ValType::I64);
+      std::fill(Locals.begin() + (WasmFPRLocalBase - WasmGPRLocalBase),
+                Locals.begin() + (WasmMemFastAddrLocal - WasmGPRLocalBase), ValType::V128);
+      Locals[WasmMemFastVecLocal - WasmGPRLocalBase] = ValType::V128;
+      Locals[WasmNZCVLocal - WasmGPRLocalBase] = ValType::I32;
+      Locals[WasmMemFastPtr32Local - WasmGPRLocalBase] = ValType::I32;
+      Locals[WasmDeferredCondBoolLocal - WasmGPRLocalBase] = ValType::I32;
+      std::fill(Locals.begin() + (WasmExtVecLocalBase - WasmGPRLocalBase),
+                Locals.begin() + (WasmExtVecLocalBase + GuestExtVecCount - WasmGPRLocalBase), ValType::V128);
+    } else {
+      Locals.resize(kFixedLocalCount);
+    }
+  }
   SpillLocalMap SpillLocals;
   uint32_t SHA256LocalBase = 0;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
@@ -10655,9 +10674,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   constexpr uint32_t MaxHelpers = static_cast<uint32_t>(WasmFastMemKind::Count) + 4u;
   const uint32_t DirectBase = SystemImports.DirectFunctionBaseIndex.value_or(0);
   Require(DirectBase <= UINT32_MAX - MaxHelpers, "Wasm function index overflow");
-  CodeEmitter::FunctionEmitter Function {{CodeEmitter::ValType::I64}, std::move(Locals),
-                                         CodeEmitter::FunctionEmitter::LocalLayout::FirstUse,
-                                         DirectBase + MaxHelpers};
+  CodeEmitter::FunctionEmitter LocalFunction;
+  thread_local CodeEmitter::FunctionEmitter TLSFunction;
+  CodeEmitter::FunctionEmitter& Function =
+    SystemImports.AllowBorrowedBody ? TLSFunction : LocalFunction;
+  Function.Reset(1, Locals, CodeEmitter::FunctionEmitter::LocalLayout::FirstUse,
+                 DirectBase + MaxHelpers);
   if (SystemImports.UseMem32Table32) {
     Function.SetAddressMode(CodeEmitter::ModuleConfig {
         CodeEmitter::TableIndexWidth::I32,
@@ -13431,7 +13453,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 
   auto& SelfReturnCallRelocs = Scratch.SelfReturnCallRelocs;
   SelfReturnCallRelocs.clear();
-  fextl::vector<size_t> ColdRetRelocs;
+  thread_local fextl::vector<size_t> ColdRetRelocs;
+  if (ColdRetRelocs.capacity() > CompileScratch::kVecCapLimit) {
+    fextl::vector<size_t>().swap(ColdRetRelocs);
+  }
+  ColdRetRelocs.clear();
   auto& TailProbeRelocs = Scratch.TailProbeRelocs;
   TailProbeRelocs.clear();
   WasmPrivateGlobalMICTracker PrivateGlobalMIC {};
@@ -13651,7 +13677,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     size_t B1LoadIdx = 0;
     size_t B2LoadIdx = 0;
   };
-  fextl::vector<std::optional<ZeroCallMruRoDiamondPlan>> MruRoDiamondPlans(Blocks.size());
+  thread_local fextl::vector<std::optional<ZeroCallMruRoDiamondPlan>> MruRoDiamondPlans;
+  if (MruRoDiamondPlans.capacity() > CompileScratch::kVecCapLimit) {
+    fextl::vector<std::optional<ZeroCallMruRoDiamondPlan>>().swap(MruRoDiamondPlans);
+  }
+  MruRoDiamondPlans.resize(Blocks.size());
+  for (auto& E : MruRoDiamondPlans) {
+    E.reset();
+  }
   auto IsReadOnlyBlockIdempotent = [&](IR::Ref BlockNode, size_t LoadIdx) -> bool {
     size_t Idx = 0;
     bool LiveInOverflow = false;
@@ -13710,7 +13743,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     return true;
   };
 #endif
-  fextl::vector<std::optional<ZeroCallMruLoopPlan>> MruPlans(Blocks.size());
+  thread_local fextl::vector<std::optional<ZeroCallMruLoopPlan>> MruPlans;
+  if (MruPlans.capacity() > CompileScratch::kVecCapLimit) {
+    fextl::vector<std::optional<ZeroCallMruLoopPlan>>().swap(MruPlans);
+  }
+  MruPlans.resize(Blocks.size());
+  for (auto& E : MruPlans) {
+    E.reset();
+  }
   if (UseBlockLabels && HasMruPageCache && HasHoistedPageCache &&
       !CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit &&
       !HasDeferredSyscallR11 && !SystemImports.DirectFlatGuestMemory &&
@@ -13933,25 +13973,59 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   bool MruB0SnapSeenMarker = false;
   bool MruB0SnapPendingCarryInvert = false;
   std::array<uint32_t, 64> MruB0SnapRegBaseLocals {};
-  auto MruB0SnapReadAliases = Function.SaveLocalReadAliases();
-  fextl::vector<std::pair<IR::Ref, const IR::IROp_Header*>> MruB0SavedOps;
-  fextl::vector<uint8_t> MruB0SavedDeadFlagSkip;
-  fextl::vector<uint8_t> MruB1SavedDeadFlagSkip;
+  CodeEmitter::FunctionEmitter::LocalReadAliasSnapshot MruB0SnapReadAliases {};
+  struct MruEmitScratch {
+    fextl::vector<std::pair<IR::Ref, const IR::IROp_Header*>> B0SavedOps;
+    fextl::vector<uint8_t> B0SavedDeadFlagSkip;
+    fextl::vector<uint8_t> B1SavedDeadFlagSkip;
+#ifdef WAFEX_ENABLE_RO_DIAMOND_MRU
+    fextl::vector<uint8_t> DiamondB1SavedDeadFlagSkip;
+    fextl::vector<uint8_t> DiamondB2SavedDeadFlagSkip;
+    fextl::vector<uint8_t> DiamondB3SavedDeadFlagSkip;
+#endif
+    fextl::vector<uint8_t> B0SavedDeadFlagDowngrade;
+    std::vector<std::optional<Wasm64::LoweringContext::ColdLoadFlagReplayState>> B0SavedColdLoadFlagReplays;
+    std::vector<uint8_t> B0SavedColdEdgeReplayMasks;
+    fextl::vector<int8_t> B0SavedElideExtLoad;
+    fextl::vector<std::optional<Wasm64::LoweringContext::FusedNZCVSelectInfo>> B0SavedFusedNZCVSelects;
+    fextl::vector<uint32_t> B0SavedLiveAfterGpr;
+    void Clear() {
+      B0SavedOps.clear();
+      B0SavedDeadFlagSkip.clear();
+      B1SavedDeadFlagSkip.clear();
+#ifdef WAFEX_ENABLE_RO_DIAMOND_MRU
+      DiamondB1SavedDeadFlagSkip.clear();
+      DiamondB2SavedDeadFlagSkip.clear();
+      DiamondB3SavedDeadFlagSkip.clear();
+#endif
+      B0SavedDeadFlagDowngrade.clear();
+      B0SavedColdLoadFlagReplays.clear();
+      B0SavedColdEdgeReplayMasks.clear();
+      B0SavedElideExtLoad.clear();
+      B0SavedFusedNZCVSelects.clear();
+      B0SavedLiveAfterGpr.clear();
+    }
+  };
+  thread_local MruEmitScratch MruScratch;
+  MruScratch.Clear();
+  auto& MruB0SavedOps = MruScratch.B0SavedOps;
+  auto& MruB0SavedDeadFlagSkip = MruScratch.B0SavedDeadFlagSkip;
+  auto& MruB1SavedDeadFlagSkip = MruScratch.B1SavedDeadFlagSkip;
 #ifdef WAFEX_ENABLE_RO_DIAMOND_MRU
   // C3-w163 / H2-w332 Gap 2: immutable pre-hot DeadFlagSkip snapshots for
   // diamond interior blocks H+1, H+2, H+3 (plus H2-w326 reset/restore contract).
   std::optional<ZeroCallMruRoDiamondPlan> ActiveMruRoDiamondPlan;
-  fextl::vector<uint8_t> MruDiamondB1SavedDeadFlagSkip;
-  fextl::vector<uint8_t> MruDiamondB2SavedDeadFlagSkip;
-  fextl::vector<uint8_t> MruDiamondB3SavedDeadFlagSkip;
+  auto& MruDiamondB1SavedDeadFlagSkip = MruScratch.DiamondB1SavedDeadFlagSkip;
+  auto& MruDiamondB2SavedDeadFlagSkip = MruScratch.DiamondB2SavedDeadFlagSkip;
+  auto& MruDiamondB3SavedDeadFlagSkip = MruScratch.DiamondB3SavedDeadFlagSkip;
 #endif
-  fextl::vector<uint8_t> MruB0SavedDeadFlagDowngrade;
+  auto& MruB0SavedDeadFlagDowngrade = MruScratch.B0SavedDeadFlagDowngrade;
   std::optional<DeferredCondJumpTail> MruB0SavedDeferredCondTail;
-  std::vector<std::optional<Wasm64::LoweringContext::ColdLoadFlagReplayState>> MruB0SavedColdLoadFlagReplays;
-  std::vector<uint8_t> MruB0SavedColdEdgeReplayMasks;
-  fextl::vector<int8_t> MruB0SavedElideExtLoad;
-  fextl::vector<std::optional<Wasm64::LoweringContext::FusedNZCVSelectInfo>> MruB0SavedFusedNZCVSelects;
-  fextl::vector<uint32_t> MruB0SavedLiveAfterGpr;
+  auto& MruB0SavedColdLoadFlagReplays = MruScratch.B0SavedColdLoadFlagReplays;
+  auto& MruB0SavedColdEdgeReplayMasks = MruScratch.B0SavedColdEdgeReplayMasks;
+  auto& MruB0SavedElideExtLoad = MruScratch.B0SavedElideExtLoad;
+  auto& MruB0SavedFusedNZCVSelects = MruScratch.B0SavedFusedNZCVSelects;
+  auto& MruB0SavedLiveAfterGpr = MruScratch.B0SavedLiveAfterGpr;
   uint32_t ActiveMruLoadBlockIndex = UINT32_MAX;
   uint64_t MruB1StartGuestRIP = 0;
   bool MruB1StartPendingRIP = false;
@@ -13964,7 +14038,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   bool MruB1SnapSeenMarker = false;
   bool MruB1SnapPendingCarryInvert = false;
   std::array<uint32_t, 64> MruB1SnapRegBaseLocals {};
-  auto MruB1SnapReadAliases = Function.SaveLocalReadAliases();
+  CodeEmitter::FunctionEmitter::LocalReadAliasSnapshot MruB1SnapReadAliases {};
 
   if (RegionDeferredExtRetFlagKinds == 0 && SharedSmcColdExitDepth != 0) {
     uint32_t SubAssignCount = 0;
@@ -20862,9 +20936,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 #if defined(WAFEX_SNAPSHOT_COMPILER)
   if (SharedSmcColdExitDepth != 0) {
     // Shared cold-only Case-B dual-VA SMC redispatch epilogue (H1 W244/W259).
-    // Stack carries either InsnLen in [1, 15] (SnapshotAccessPC holds CurrentGuestRIP)
-    // or full NextRIP (>= 16, WasmActiveGuestRIPLocal already set). Falls directly
-    // into SharedColdExit with SnapshotTranslationMiss.
+    // Stack carries 0 (Z2 W604: CALL cold exit, clear synthetic SMC flag only),
+    // InsnLen in [1, 15] (SnapshotAccessPC holds CurrentGuestRIP), or full
+    // NextRIP (>= 16, WasmActiveGuestRIPLocal already set). Falls directly into
+    // SharedColdExit with SnapshotTranslationMiss.
     Function.End();
     if (!HasPotentialGuestStore) {
       // H3-w281c: Read-only regions (e.g. qsort_cmp_u32, strcmp, strlen) contain
@@ -20879,15 +20954,24 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       Function.End();
     } else {
       Function.LocalTee(WasmScratchLocal0);
-      Function.I64Const(16);
-      Function.I64LtU();
+      Function.I64Eqz();
       Function.If();
+        // CALL cold exit: restart at AccessPC (do not bump SnapshotCompleted).
         Function.LocalGet(WasmStateParameter);
-        Require(Function.I64Load(SnapshotAccessPC), "shared snapshot SMC load access PC");
-        Function.LocalTee(WasmActiveGuestRIPLocal);
+        Require(Function.I64Load(SnapshotAccessPC), "shared snapshot CALL load access PC");
+        Function.LocalSet(WasmActiveGuestRIPLocal);
+      Function.Else();
         Function.LocalGet(WasmScratchLocal0);
-        Function.I64Add();
-        Function.LocalSet(WasmScratchLocal0);
+        Function.I64Const(16);
+        Function.I64LtU();
+        Function.If();
+          Function.LocalGet(WasmStateParameter);
+          Require(Function.I64Load(SnapshotAccessPC), "shared snapshot SMC load access PC");
+          Function.LocalTee(WasmActiveGuestRIPLocal);
+          Function.LocalGet(WasmScratchLocal0);
+          Function.I64Add();
+          Function.LocalSet(WasmScratchLocal0);
+        Function.End();
       Function.End();
       Function.LocalGet(WasmStateParameter);
       Require(Function.I32Load8U(SnapshotFaultCode), "shared snapshot SMC si_code");
@@ -20899,14 +20983,22 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       Function.I32Eq();
       Function.I32And();
       Function.IfUnlikely();
-        Function.LocalGet(WasmStateParameter);
-        Function.LocalGet(WasmStateParameter);
-        Require(Function.I64Load(SnapshotCompleted), "shared snapshot SMC load completed");
-        Function.I64Const(1);
-        Function.I64Add();
-        Require(Function.I64Store(SnapshotCompleted), "shared snapshot SMC store completed+1");
         Function.LocalGet(WasmScratchLocal0);
-        Function.LocalSet(WasmActiveGuestRIPLocal);
+        Function.I64Eqz();
+        Function.If();
+          Function.LocalGet(WasmStateParameter);
+          Function.I32Const(0);
+          Require(Function.I32Store8(SnapshotFaultFlag), "shared snapshot clear CALL SMC flag");
+        Function.Else();
+          Function.LocalGet(WasmStateParameter);
+          Function.LocalGet(WasmStateParameter);
+          Require(Function.I64Load(SnapshotCompleted), "shared snapshot SMC load completed");
+          Function.I64Const(1);
+          Function.I64Add();
+          Require(Function.I64Store(SnapshotCompleted), "shared snapshot SMC store completed+1");
+          Function.LocalGet(WasmScratchLocal0);
+          Function.LocalSet(WasmActiveGuestRIPLocal);
+        Function.End();
       Function.End();
     }
     Function.I64Const(static_cast<int64_t>(SnapshotTranslationMiss));
@@ -21138,11 +21230,21 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       ColdTailProbeIdx, ColdResolveImport, SystemImports.TailBlockType,
       SystemImports.UseMem32Table32));
   }
-  auto Body = Function.FinishAndTake();
-  auto BranchHints = Function.TakeBranchHints();
-  Require(!Body.empty(), "Wasm64 IR compilation produced an empty function body");
+  fextl::vector<uint8_t> Body;
+  fextl::vector<CodeEmitter::BranchHint> BranchHints;
+  CodeEmitter::WasmFunctionBody BorrowedBody {};
+  if (SystemImports.AllowBorrowedBody) {
+    BorrowedBody = Function.FinishView();
+    Require(BorrowedBody.Data != nullptr && BorrowedBody.Size != 0,
+            "Wasm64 IR compilation produced an empty function body");
+  } else {
+    Body = Function.FinishAndTake();
+    BranchHints = Function.TakeBranchHints();
+    Require(!Body.empty(), "Wasm64 IR compilation produced an empty function body");
+  }
   return Wasm64IRCompileResult {
     .FunctionBody = std::move(Body),
+    .BorrowedFunctionBody = BorrowedBody,
     .GuestEntry = GuestEntry,
     .GuestEntries = std::move(GuestEntries),
     .UsedImports = std::move(ImportTracker.UsedImports),
