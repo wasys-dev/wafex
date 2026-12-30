@@ -715,6 +715,18 @@ void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size, GuestMemoryF
       F.LocalGet(WasmStateParameter);
       Require(EmitFastMemMemoryCallMaybeSinkLoc(Context, Kind, Import), "inline TLB miss requires FastMem load");
       EmitMemoryFaultIfOnStack(Context, true, EmitFaultState, true);
+#if defined(WAFEX_H3_READ_PAIR)
+      if (Context.HasLeafReadPair) {
+        // Any successful slow return can carry a new page authorization.
+        F.I64Const(0);
+        F.LocalTee(WasmMruReadPageLocal);
+        F.LocalSet(WasmMruRead2PageLocal);
+        F.LocalGet(WasmStateParameter);
+        Require(F.I64Load(offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTopEnterECFillSRA)),
+                "read pair reload sequence tag");
+        F.LocalSet(WasmMemorySeqReadTagLocal);
+      }
+#endif
     F.End(); // $done
     return;
   }

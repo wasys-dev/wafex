@@ -1781,6 +1781,21 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   }
   Require(Class == IR::RegClass::GPR || Class == IR::RegClass::FPR, "Wasm64 guest load supports only GPR and FPR register classes");
   const std::optional<uint32_t> Destination = MemoryLoadDestinationLocal(CodeNode, Class);
+#if defined(WAFEX_H3_READ_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+  if (HasLeafReadPair && Class == IR::RegClass::GPR && FastMem) {
+    EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
+    // Keep loop hints off. Only the scalar load emitter uses the read pair.
+    HasMruPageCache = true;
+    EmitGuestMemoryLoad(*this, IROp->Size);
+    HasMruPageCache = false;
+    if (Destination) {
+      Function.LocalSet(*Destination);
+    } else {
+      Function.Drop();
+    }
+    return;
+  }
+#endif
   if (Span.Next == Span.Count && FastMem && Addr.IsImmediate() &&
       GuestAddressSize != IR::OpSize::i64Bit && Class == IR::RegClass::GPR && Destination &&
       (IROp->Op == IR::OP_WASMLOADMEM || IROp->Op == IR::OP_WASMLOADMEMTSO) &&
