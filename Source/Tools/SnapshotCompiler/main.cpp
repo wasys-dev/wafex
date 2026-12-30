@@ -131,6 +131,25 @@ bool snapshot_pin_fixed_regions() { return pin_fixed_regions; }
 // lookup, install, and rebind. A legacy frame consumer must not accept it.
 static bool aligned_region_origin = false;
 static bool aligned_region_candidate = false;
+// Trial-only, one-shot decode hints. No page authority, IR, or Wasm state is
+// imported. FEX fetches every selected block from the current snapshot.
+static uint64_t warm_pending, warm_active, warm_root;
+static unsigned warm_queried;
+extern "C" unsigned WafexWarmTargets(uint64_t root, uint64_t *out, unsigned capacity) {
+  if (!warm_active || !code || !out || !capacity || root != warm_root ||
+      root != base || size > 4096u - (root & 4095u))
+    return 0;
+  unsigned count = 0;
+  const auto packed = warm_active;
+  warm_active = 0; // never leak hints to a prefix retry or a nested decode
+  for (unsigned i = 0; i < 4 && count < capacity; ++i) {
+    const auto offset = (packed >> (i * 16u)) & 65535u;
+    if (!offset || offset >= size) continue;
+    out[count++] = root + offset;
+  }
+  warm_queried = count;
+  return count;
+}
 bool snapshot_aligned_region_origin() { return aligned_region_origin; }
 void snapshot_certify_aligned_region_binding() { aligned_region_candidate = true; }
 #endif
@@ -431,6 +450,9 @@ void snapshot_mark_cold_declined(const char* RejectReason, const char* RejectOpN
 
 extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_request(uint32_t marker_mode) {
 #if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
+  const uint64_t warm_request = warm_pending;
+  warm_pending = warm_active = 0;
+  warm_queried = 0;
   last_region_members.clear();
 #endif
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
@@ -572,7 +594,19 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
       (compat32 ? 8ULL : 0ULL) |
       (page2_staged ? 16ULL : 0ULL);
   const bool run_prera_export = (cold_destination != nullptr) && ((pre_ra_flags & 1u) != 0u);
-  const bool run_reuse_session = (pre_ra_flags & 2u) != 0u;
+  bool use_warm = false;
+#if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
+  use_warm = warm_request && aligned_region_origin && multiblock && mode == 2u &&
+      !compat32 && isa == WafexGuestIsaX86_64 && !cold_destination && !in_batch_compile &&
+      !page2_staged && !want_branch_page && !report_operations && r.count > 1 &&
+      r.length <= 4096u - (r.pc & 4095u);
+  if (use_warm) {
+    warm_root = r.pc;
+    warm_active = warm_request;
+  }
+#endif
+  // Unseeded frontend IR cannot describe the additional entry points.
+  const bool run_reuse_session = !use_warm && (pre_ra_flags & 2u) != 0u;
   pre_ra_reuse_session.SetStoreOnlyBudgetProofEligible(true);
   compiler->SetPreRACir3Mode({run_prera_export, false, cold_read_only, false});
   compiler->SetColdFrontendReuseSession(
@@ -582,6 +616,9 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   const auto out = compiler->CompileRegion(guest_arch, r.bytes, r.length, r.pc,
                                           r.pc, r.count, false, r.pages, tail_chaining, {}, addr_mode, hoist_fastmem, elide_straightline_budget, multiblock, inline_tlb, compat32);
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+#if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
+  warm_active = 0;
+#endif
   pre_ra_total_ra_runs += out.Telemetry.RARunCount;
   pre_ra_total_frontend_decodes += out.Telemetry.FrontendDecodeCount;
   if (out.Telemetry.ShortCircuitedBeforeRA) {
@@ -812,6 +849,11 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     return aligned_region_origin;
   case 17u:
     return aligned_region_candidate;
+  case 40u: return 0x574d0001u;
+  case 41u:
+    warm_pending = arg;
+    return warm_pending;
+  case 42u: return warm_queried;
 #endif
   case 10u:
     return binding_outcome;

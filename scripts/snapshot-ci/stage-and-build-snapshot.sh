@@ -83,7 +83,7 @@ command -v ninja >/dev/null || fail "ninja is required"
 command -v python3 >/dev/null || fail "python3 is required"
 command -v patch >/dev/null || fail "patch is required"
 
-expected_fex=444eae0cadcc6784154dbb12ea311bf42b0ae467
+expected_fex=49f444fa35a274215232f091f05853db304ab987
 repo_fex=$(git -C "$repo" ls-tree HEAD External/FEX | awk '$2 == "commit" { print $3 }') || \
   fail "could not read the External/FEX pin from the repository"
 [[ $repo_fex == "$expected_fex" ]] || \

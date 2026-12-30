@@ -127,6 +127,14 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
     }
     jit_sources = sorted(p for p in (core / "JIT").glob("*.cpp") if not cc_jit_names or p.name in cc_jit_names)
     sources = [core / "GuestIRCompiler.cpp", *jit_sources, tool / "main.cpp"]
+    # Override the SDK archive's decoder with this fork's optional region hints.
+    frontend = source.parent / "External/FEX/FEXCore/Source/Interface/Core/Frontend.cpp"
+    frontend_row = next(x for x in commands if x["file"].endswith("/Interface/Core/Frontend.cpp"))
+    cc = shlex.split(frontend_row["command"])
+    frontend_flags = [a for a in cc[:cc.index("-o")] if not a.startswith("-flto")]
+    frontend_obj = str(output / "Frontend.o")
+    subprocess.run([*frontend_flags, "-O2", "-c", str(frontend), "-o", frontend_obj], cwd=root, check=True)
+    objects.append(frontend_obj)
     # Recompile Arm64 OpcodeDispatcher.cpp directly so NEON MLA/etc. patches
     # in External/FEX override libFEXCore.a without rebuilding the full SDK.
     arm64_disp = source.parent / "External/FEX/FEXCore/Source/Interface/Core/Frontends/Arm64/OpcodeDispatcher.cpp"
