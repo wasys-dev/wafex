@@ -1181,7 +1181,7 @@ function runStage2MultiWriterFastPath(compilerModule) {
     instance.exports.run(FRAME);
     assert.equal(view.getBigUint64(Number(FRAME) + OFF_RIP, true), casePC + BigInt(code.length / 2),
       `Stage 2 ${testCase.name}: writable control must complete the full block`);
-    assert.equal(view.getBigUint32(Number(FRAME) + OFF_GPR + 8 * 8, true), 1,
+    assert.equal(view.getUint32(Number(FRAME) + OFF_GPR + 8 * 8, true), 1,
       `Stage 2 ${testCase.name}: writable control must execute its trailing marker`);
     assert.equal(stats.storeHelpers, 0,
       `Stage 2 ${testCase.name}: writable control must keep its store inline`);
@@ -1205,7 +1205,7 @@ function runStage2MultiWriterFastPath(compilerModule) {
       `Stage 2 ${testCase.name}: guarded store must redispatch at its committed boundary`);
     assert.equal(view.getBigUint64(Number(FRAME) + OFF_RIP, true), writerNextPC,
       `Stage 2 ${testCase.name}: committed exit must publish the exact next RIP`);
-    assert.equal(view.getBigUint32(Number(FRAME) + OFF_GPR + 8 * 8, true), 0,
+    assert.equal(view.getUint32(Number(FRAME) + OFF_GPR + 8 * 8, true), 0,
       `Stage 2 ${testCase.name}: trailing marker must not execute after commit`);
     const committedValue = view.getBigUint64(Number(FRAME) + OFF_GPR, true);
     assert.deepEqual(Array.from(span(flagTarget, 8)), Array.from(toBytes(committedValue, 8)),
@@ -1237,7 +1237,7 @@ function runStage2MultiWriterFastPath(compilerModule) {
       `Stage 2 ${testCase.name}: rejected store must preserve the exact fault trap`);
     assert.equal(view.getUint16(Number(FRAME) + OFF_FAULT + 4, true), 2,
       `Stage 2 ${testCase.name}: rejected store must preserve the exact page-fault error bits`);
-    assert.equal(view.getBigUint32(Number(FRAME) + OFF_GPR + 8 * 8, true), 0,
+    assert.equal(view.getUint32(Number(FRAME) + OFF_GPR + 8 * 8, true), 0,
       `Stage 2 ${testCase.name}: trailing marker must not execute after reject`);
     assert.deepEqual(Array.from(span(flagTarget, 8)),
       Array.from(guardedBaseline.subarray(Number(flagTarget - GUEST_PAGE0), Number(flagTarget - GUEST_PAGE0) + 8)),
