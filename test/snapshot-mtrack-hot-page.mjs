@@ -903,7 +903,14 @@ function runStage2MultiWriterFastPath(compilerModule) {
   };
   const writeHelpers = new Set(['WafexMemoryStore']);
   const makeRuntime = (module, stats, guardState) => {
-    const runtime = {};
+    // hoistFastMem instantiates the complete helper module, which imports all
+    // four scalar/vector fallbacks even when this block only writes scalars.
+    // Keep unused fallbacks callable so helper construction reaches the block.
+    const runtime = {
+      WafexMemoryLoad: () => 0n,
+      WafexMemoryLoadVector: () => 0n,
+      WafexMemoryStoreVector: () => 0n,
+    };
     for (const {name, kind} of WebAssembly.Module.imports(module)) {
       if (kind !== 'function') continue;
       if (writeHelpers.has(name)) {
