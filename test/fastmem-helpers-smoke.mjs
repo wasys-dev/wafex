@@ -5,8 +5,10 @@ import assert from 'node:assert/strict';
 import {
   buildFastMemHelpersWasm,
   buildTailProbeWasm,
+  buildColdRetWasm,
   createFastMemHelpers,
   createTailProbeHelper,
+  createColdRetHelper,
   FASTMEM_ABI,
   FASTMEM_HELPER_EXPORTS,
   COMPACT_IMPORT_TO_CANONICAL,
@@ -15,6 +17,7 @@ import {
   TAIL_PROBE_EXPORT,
   MIC_REFILL_EPOCH_EXPORT,
   SMC_EXIT_EXPORT,
+  COLD_RET_EXPORT,
 } from '../runtime/fastmem-helpers-wasm.mjs';
 import { instantiateMemoryBlock } from '../runtime/snapshot-block.mjs';
 
@@ -455,10 +458,123 @@ function testCompactImportAliases(mem32) {
       `import ${bad} must be rejected`,
     );
   }
-  assert.equal(Object.keys(COMPACT_IMPORT_TO_CANONICAL).length, 40);
+  assert.equal(Object.keys(COMPACT_IMPORT_TO_CANONICAL).length, 41);
+  assert.equal(canonicalImportName('cr'), 'WafexColdRet');
   assert.equal(canonicalImportName('ml'), 'WafexMemoryLoad');
   assert.equal(canonicalImportName('toString'), 'toString');
-  return { mode: mem32 ? 'mem32' : 'mem64', compactCount: 40 };
+  return { mode: mem32 ? 'mem32' : 'mem64', compactCount: 41 };
+}
+
+function testColdRetHelper(mem32) {
+  const memory = mem32
+    ? new WebAssembly.Memory({ initial: 48, maximum: 64, shared: true })
+    : new WebAssembly.Memory({ address: 'i64', shared: true, initial: 48n, maximum: 64n });
+  const table = mem32
+    ? new WebAssembly.Table({ element: 'anyfunc', initial: 4 })
+    : new WebAssembly.Table({ element: 'anyfunc', address: 'i64', initial: 4n });
+  // Target block returning 0x1234n (exercises return_call_indirect through __indirect_function_table)
+  const targetMod = new WebAssembly.Module(new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x06, 0x01, 0x60, 0x01, 0x7e, 0x01, 0x7e,
+    0x03, 0x02, 0x01, 0x00,
+    0x07, 0x05, 0x01, 0x01, 0x74, 0x00, 0x00,
+    0x0a, 0x06, 0x01, 0x04, 0x00, 0x42, 0xb4, 0x24, 0x0b, // i64.const 0x1234
+  ]));
+  const targetFn = new WebAssembly.Instance(targetMod).exports.t;
+  table.set(mem32 ? 2 : 2n, targetFn);
+
+  const dv = new DataView(memory.buffer);
+  const framePtr = 0x1000n;
+  const cachePtr = 0x10000n;
+  const epochPtr = 0x20000n;
+  const tailCachePtr = 0x100000n;
+  const guestStackPage = 0x700000n;
+  const hostStackPage = 0x30000n;
+  const epoch = 5n;
+  const seqReadTag = (epoch << 32n) | 1n;
+  const poppedRip = 0x501234n;
+  const faultRip = 0x401000n;
+  const idx = Number(((guestStackPage >> 7n) ^ (guestStackPage >> 21n)) & BigInt(FASTMEM_ABI.INDEX_MASK));
+  dv.setBigUint64(Number(cachePtr) + idx + FASTMEM_ABI.ENTRY_GUEST_PAGE, guestStackPage, true);
+  dv.setBigUint64(Number(cachePtr) + idx + FASTMEM_ABI.ENTRY_PERMS, (epoch << 32n) | 1n, true);
+  dv.setBigUint64(Number(cachePtr) + idx + FASTMEM_ABI.ENTRY_HOST_DELTA, hostStackPage - guestStackPage, true);
+  dv.setBigUint64(Number(hostStackPage) + 0x10, poppedRip, true);
+
+  const fBase = Number(framePtr);
+  dv.setBigUint64(fBase + 64, guestStackPage + 0x10n, true); // RSP
+  dv.setBigUint64(fBase + 3256, cachePtr, true); // PageCache
+  dv.setBigUint64(fBase + 3264, seqReadTag, true); // SeqReadTag
+  dv.setUint32(fBase + 4112, 100, true); // Budget
+  dv.setUint32(fBase + 1008, 0, true); // NZCV
+  dv.setBigUint64(fBase + 3344, tailCachePtr, true); // TailCache
+  dv.setBigUint64(fBase + 1920, epochPtr, true); // EpochPtr
+  dv.setBigUint64(Number(epochPtr), epoch, true);
+  const hashMul = 0x9e3779b97f4a7c15n;
+  const setOff = Number(((BigInt.asUintN(64, poppedRip * hashMul)) >> 44n) & BigInt(TAIL_PROBE_ABI.TAIL_CACHE_SET_BYTE_MASK));
+  dv.setBigUint64(Number(tailCachePtr) + setOff + TAIL_PROBE_ABI.TAIL_CACHE_ENTRIES, poppedRip, true);
+  dv.setBigUint64(Number(tailCachePtr) + setOff + TAIL_PROBE_ABI.TAIL_CACHE_ENTRIES + 8, (epoch << 32n) | 2n, true);
+
+  let nextResolve = 0n;
+  const v128Bridge = makeV128Bridge(memory, mem32);
+  const fm = createFastMemHelpers({
+    memory,
+    mem32Table32: mem32,
+    minPages: 48,
+    maxPages: 64,
+    fallbackImports: {
+      WafexMemoryLoad: () => { dv.setUint8(fBase + FASTMEM_ABI.FAULT_FLAG_OFFSET, 1); return 0n; },
+      WafexMemoryStore: () => {},
+      WafexMemoryLoadVector: v128Bridge.ldv,
+      WafexMemoryStoreVector: v128Bridge.stv,
+    },
+  });
+  const tp = createTailProbeHelper({
+    memory,
+    mem32Table32: mem32,
+    minPages: 48,
+    maxPages: 64,
+    resolveTailTarget: () => nextResolve,
+  });
+  const bytes = buildColdRetWasm({ mem32Table32: mem32, sharedMemory: true, minPages: 48, maxPages: 64 });
+  assert.equal(WebAssembly.validate(bytes), true, `ColdRet wasm invalid (${mem32 ? 'mem32' : 'mem64'})`);
+  const cr = createColdRetHelper({
+    memory,
+    table,
+    fastMemLoad64: fm.WafexFastMemLoad64,
+    tailProbe: tp.WafexTailProbe,
+    mem32Table32: mem32,
+    minPages: 48,
+    maxPages: 64,
+  })[COLD_RET_EXPORT];
+
+  // 1. Hit + TailProbe hit -> return_call_indirect into table[2] returning 0x1234n
+  assert.equal(cr(framePtr, faultRip, (7n << 33n) | 3n), 0x1234n);
+  assert.equal(dv.getBigUint64(fBase + 64, true), guestStackPage + 0x18n);
+  assert.equal(dv.getBigUint64(fBase + 24, true), poppedRip);
+  assert.equal(dv.getUint32(fBase + 4112, true), 97);
+
+  // 2. Hit + TailProbe miss -> returns Continue (0n)
+  dv.setBigUint64(fBase + 64, guestStackPage + 0x10n, true);
+  dv.setBigUint64(Number(tailCachePtr) + setOff + TAIL_PROBE_ABI.TAIL_CACHE_ENTRIES, 0n, true);
+  nextResolve = 0n;
+  assert.equal(cr(framePtr, faultRip, (5n << 33n) | 0n), 0n);
+  assert.equal(dv.getUint32(fBase + 4112, true), 97);
+
+  // 3. Fault with normalizeCarry=0 -> stores faultRip, does not flip CF, returns SnapshotTranslationMiss
+  dv.setBigUint64(fBase + 64, 0x999000n, true);
+  dv.setUint32(fBase + 1008, 0, true);
+  dv.setUint8(fBase + FASTMEM_ABI.FAULT_FLAG_OFFSET, 0);
+  assert.equal(cr(framePtr, faultRip, (9n << 33n) | 4n), 0x57465801n);
+  assert.equal(dv.getBigUint64(fBase + 24, true), faultRip);
+  assert.equal(dv.getUint32(fBase + 1008, true), 0);
+  assert.equal(dv.getBigUint64(fBase + 64, true), 0x999000n);
+  assert.equal(dv.getUint32(fBase + 4112, true), 97);
+
+  // 4. Fault with normalizeCarry=1 -> flips bit 29 of NZCV, returns SnapshotTranslationMiss
+  dv.setUint8(fBase + FASTMEM_ABI.FAULT_FLAG_OFFSET, 0);
+  assert.equal(cr(framePtr, faultRip, (9n << 33n) | (1n << 32n) | 4n), 0x57465801n);
+  assert.equal(dv.getUint32(fBase + 1008, true), 1 << 29);
+  return { mode: mem32 ? 'mem32' : 'mem64', wasmBytes: bytes.length };
 }
 
 const r64 = runSuite(false);
@@ -469,4 +585,6 @@ const t64 = testTailProbeHelper(false);
 const t32 = testTailProbeHelper(true);
 const c64 = testCompactImportAliases(false);
 const c32 = testCompactImportAliases(true);
-console.log(JSON.stringify({ status: 'FASTMEM_HELPERS_SMOKE_PASS', results: [r64, r32], hoistBinding: [b64, b32], tailProbe: [t64, t32], compactImports: [c64, c32] }, null, 2));
+const cr64 = testColdRetHelper(false);
+const cr32 = testColdRetHelper(true);
+console.log(JSON.stringify({ status: 'FASTMEM_HELPERS_SMOKE_PASS', results: [r64, r32], hoistBinding: [b64, b32], tailProbe: [t64, t32], compactImports: [c64, c32], coldRet: [cr64, cr32] }, null, 2));

@@ -250,6 +250,9 @@ struct WasmSystemImports {
   // ((frame: i64) -> ep: i64) and cold SMC redispatch ((frame: i64, payload: i64) -> rip: i64).
   std::optional<uint32_t> HoistMicRefillEpochImport;
   std::optional<uint32_t> HoistSmcExitImport;
+  // Z2-W619: Disjoint sentinel import ID for hoisted WafexColdRet helper
+  // ((frame: i64, faultRip: i64, flagsAndBudget: i64) -> exitReason: i64).
+  std::optional<uint32_t> HoistColdRetImport;
   // Static AOT mode: skip SMC TailCache epoch checks on cross-region direct calls/returns.
   bool OmitDirectModuleEpochCheck = false;
   // When set, CompileWasm64IR keeps global function indices unremapped and

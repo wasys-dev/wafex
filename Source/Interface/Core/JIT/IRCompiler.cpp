@@ -21506,11 +21506,20 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                          GuestEntry, &SelfReturnCallRelocs, HasLocalBudget, HasDeferredSyscallR11, &FastMem, false,
                          &TailProbeRelocs, ActivePrivateGlobalMIC);
   }
+  const bool UseHoistedColdRet =
+    SystemImports.HoistColdRetImport.has_value() &&
+    SystemImports.TailBlockType.has_value() &&
+    GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx;
+  uint32_t HoistedColdRetImportIdx = 0;
   if (!ColdRetRelocs.empty()) {
-    const uint32_t MemLoadImport = ImportTracker.Map(*SystemImports.MemoryLoad);
-    (void)FastMem.Register(WasmFastMemKind::Load64, MemLoadImport);
-    if (SystemImports.ResolveTailTarget.has_value() && SystemImports.TailBlockType.has_value()) {
-      (void)ImportTracker.Map(*SystemImports.ResolveTailTarget);
+    if (UseHoistedColdRet) {
+      HoistedColdRetImportIdx = ImportTracker.Map(*SystemImports.HoistColdRetImport);
+    } else {
+      const uint32_t MemLoadImport = ImportTracker.Map(*SystemImports.MemoryLoad);
+      (void)FastMem.Register(WasmFastMemKind::Load64, MemLoadImport);
+      if (SystemImports.ResolveTailTarget.has_value() && SystemImports.TailBlockType.has_value()) {
+        (void)ImportTracker.Map(*SystemImports.ResolveTailTarget);
+      }
     }
   }
   uint32_t TailResolveImport = 0;
@@ -21519,7 +21528,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     SystemImports.HoistTailProbeImport.has_value() &&
     GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx;
   const bool NeedTailProbeHelper =
-    (!TailProbeRelocs.empty() || (!ColdRetRelocs.empty() && SystemImports.TailBlockType.has_value())) &&
+    (!TailProbeRelocs.empty() || (!ColdRetRelocs.empty() && !UseHoistedColdRet && SystemImports.TailBlockType.has_value())) &&
     (UseHoistedTailProbe || SystemImports.ResolveTailTarget.has_value());
   if (NeedTailProbeHelper) {
     if (UseHoistedTailProbe) {
@@ -21643,38 +21652,45 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
   }
   if (!ColdRetRelocs.empty()) {
-    const uint8_t Load64Slot = static_cast<uint8_t>(FastMem.Slots[static_cast<size_t>(WasmFastMemKind::Load64)]);
-    std::optional<uint32_t> ColdTailProbeIdx;
-    std::optional<uint32_t> ColdResolveImport;
-    if (SystemImports.ResolveTailTarget.has_value() && SystemImports.TailBlockType.has_value()) {
-      ColdResolveImport = ImportTracker.Map(*SystemImports.ResolveTailTarget);
-      if (NeedTailProbeHelper) {
-        // TailProbeHelper is appended immediately after FastMem + optional shared TLB helpers.
-        ColdTailProbeIdx = UseHoistedTailProbe
-          ? HoistedTailProbeImportIdx
-          : (BlockFuncIdx + 1u + static_cast<uint32_t>(InternalHelpers.size()) - 1u);
+    if (UseHoistedColdRet) {
+      for (size_t PatchOffset : ColdRetRelocs) {
+        Require(Function.PatchCall(PatchOffset, HoistedColdRetImportIdx),
+                "Wasm64 could not patch hoisted WafexColdRet return_call at offset {}", PatchOffset);
       }
-    }
-    const uint32_t ColdRetFuncIdx = BlockFuncIdx + 1u + static_cast<uint32_t>(InternalHelpers.size());
-    for (size_t PatchOffset : ColdRetRelocs) {
-      Require(Function.PatchCall(PatchOffset, ColdRetFuncIdx),
-              "Wasm64 could not patch ColdRet return_call at offset {}", PatchOffset);
-    }
-    const uint32_t Load64FuncIdx = BlockFuncIdx + 1u + static_cast<uint32_t>(Load64Slot);
+    } else {
+      const uint8_t Load64Slot = static_cast<uint8_t>(FastMem.Slots[static_cast<size_t>(WasmFastMemKind::Load64)]);
+      std::optional<uint32_t> ColdTailProbeIdx;
+      std::optional<uint32_t> ColdResolveImport;
+      if (SystemImports.ResolveTailTarget.has_value() && SystemImports.TailBlockType.has_value()) {
+        ColdResolveImport = ImportTracker.Map(*SystemImports.ResolveTailTarget);
+        if (NeedTailProbeHelper) {
+          // TailProbeHelper is appended immediately after FastMem + optional shared TLB helpers.
+          ColdTailProbeIdx = UseHoistedTailProbe
+            ? HoistedTailProbeImportIdx
+            : (BlockFuncIdx + 1u + static_cast<uint32_t>(InternalHelpers.size()) - 1u);
+        }
+      }
+      const uint32_t ColdRetFuncIdx = BlockFuncIdx + 1u + static_cast<uint32_t>(InternalHelpers.size());
+      for (size_t PatchOffset : ColdRetRelocs) {
+        Require(Function.PatchCall(PatchOffset, ColdRetFuncIdx),
+                "Wasm64 could not patch ColdRet return_call at offset {}", PatchOffset);
+      }
+      const uint32_t Load64FuncIdx = BlockFuncIdx + 1u + static_cast<uint32_t>(Load64Slot);
 #if defined(WAFEX_SNAPSHOT_COMPILER)
-    const bool SinkLoc =
-      memory_snapshot() && FastMem.HoistTracker == nullptr &&
-      !SystemImports.DirectFlatGuestMemory && HasHoistedPageCache &&
-      GuestAddressSize == IR::OpSize::i64Bit;
-    const bool SnapMode = memory_snapshot();
+      const bool SinkLoc =
+        memory_snapshot() && FastMem.HoistTracker == nullptr &&
+        !SystemImports.DirectFlatGuestMemory && HasHoistedPageCache &&
+        GuestAddressSize == IR::OpSize::i64Bit;
+      const bool SnapMode = memory_snapshot();
 #else
-    constexpr bool SinkLoc = false;
-    constexpr bool SnapMode = false;
+      constexpr bool SinkLoc = false;
+      constexpr bool SnapMode = false;
 #endif
-    InternalHelpers.push_back(GetCachedColdRetHelper(
-      Load64FuncIdx, SinkLoc, SnapMode, ExactInsnBudgetMode,
-      ColdTailProbeIdx, ColdResolveImport, SystemImports.TailBlockType,
-      SystemImports.UseMem32Table32));
+      InternalHelpers.push_back(GetCachedColdRetHelper(
+        Load64FuncIdx, SinkLoc, SnapMode, ExactInsnBudgetMode,
+        ColdTailProbeIdx, ColdResolveImport, SystemImports.TailBlockType,
+        SystemImports.UseMem32Table32));
+    }
   }
   auto Body = Function.FinishAndTake();
   auto BranchHints = Function.TakeBranchHints();
