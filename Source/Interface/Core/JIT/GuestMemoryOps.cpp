@@ -452,20 +452,11 @@ void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitPro
       F.I64Const(static_cast<int64_t>(NextRIP));
       F.LocalSet(WasmActiveGuestRIPLocal);
       if (Context.SystemImports != nullptr && Context.SystemImports->ExternalMMMTrackStage2) {
-        // This exit commits the current guest instruction. Its carry encoding
-        // therefore follows the post-instruction completed count, while the
-        // generic fault path above is intentionally normalized at the
-        // pre-instruction prefix.
-        // The deferred atomic check is emitted while visiting the following
-        // guest marker, but the marker table is snapshot metadata and can lag
-        // the post-RA/lowering flag state. Use the live polarity captured by
-        // the lowering at this exact boundary for the committed instruction.
-        if (snapshot_normalize_carry(Completed) != Context.PendingCarryInvert) {
-          F.LocalGet(WasmNZCVLocal);
-          F.I32Const(1 << 29);
-          F.I32Xor();
-          F.LocalSet(WasmNZCVLocal);
-        }
+        // The committed Stage 2 exit must publish the live NZCV value that
+        // the uninterrupted lowering produced. Re-normalizing it against
+        // marker metadata can invert CF for carry-chain instructions such as
+        // SBB even though the live value already matches the next dispatch's
+        // frame convention.
         // The shared cold-exit mask is derived from the uninterrupted CFG.
         // A Stage 2 write may exit at this guest boundary before a later flag
         // writer, so publish the completed instruction's full flag state here.
