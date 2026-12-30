@@ -184,6 +184,129 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
     }
   };
 
+  thread_local std::vector<IR::Ref> Walk3Nodes;
+  if (Walk3Nodes.capacity() > 16384U) std::vector<IR::Ref>().swap(Walk3Nodes); else Walk3Nodes.clear();
+  thread_local std::vector<IR::Ref> Walk4Cands;
+  if (Walk4Cands.capacity() > 16384U) std::vector<IR::Ref>().swap(Walk4Cands); else Walk4Cands.clear();
+  thread_local std::vector<IR::Ref> BfeConsumerCands;
+  if (BfeConsumerCands.capacity() > 4096U) std::vector<IR::Ref>().swap(BfeConsumerCands); else BfeConsumerCands.clear();
+  thread_local std::vector<IR::Ref> Walk1Removed;
+  if (Walk1Removed.capacity() > 4096U) std::vector<IR::Ref>().swap(Walk1Removed); else Walk1Removed.clear();
+  bool Walk1Mutated = false;
+
+  auto IsConstArg = [&](IR::OrderedNodeWrapper Arg) noexcept -> bool {
+    return !Arg.IsInvalid() && Arg.IsPointer() &&
+           CurrentIR.GetOp<IR::IROp_Header>(CurrentIR.GetNode(Arg))->Op == IR::OP_CONSTANT;
+  };
+  auto IsWalk4ConstCand = [&](IR::Ref N, const IR::IROp_Header* H) noexcept -> bool {
+    switch (H->Op) {
+    case IR::OP_ADD:
+    case IR::OP_SUB:
+    case IR::OP_AND:
+    case IR::OP_OR:
+    case IR::OP_XOR:
+    case IR::OP_MUL:
+    case IR::OP_SUBNZCV:
+    case IR::OP_ADDNZCV:
+      return IsConstArg(H->Args[0]) || IsConstArg(H->Args[1]);
+    case IR::OP_LSHL:
+    case IR::OP_LSHR:
+    case IR::OP_ASHR:
+    case IR::OP_ROR:
+    case IR::OP_SUBWITHFLAGS:
+    case IR::OP_ADDWITHFLAGS:
+    case IR::OP_TESTNZ:
+      return IsConstArg(H->Args[1]);
+    case IR::OP_CONDJUMP: {
+      const auto* CJ = CurrentIR.GetOp<IR::IROp_CondJump>(N);
+      return IsConstArg(CJ->Cmp1) || IsConstArg(CJ->Cmp2);
+    }
+    case IR::OP_NZCVSELECT: {
+      const auto* Sel = CurrentIR.GetOp<IR::IROp_NZCVSelect>(N);
+      return IsConstArg(Sel->TrueVal) || IsConstArg(Sel->FalseVal);
+    }
+    case IR::OP_NZCVSELECTINCREMENT: {
+      const auto* Sel = CurrentIR.GetOp<IR::IROp_NZCVSelectIncrement>(N);
+      return IsConstArg(Sel->TrueVal) || IsConstArg(Sel->FalseVal);
+    }
+    case IR::OP_SELECT: {
+      const auto* Sel = CurrentIR.GetOp<IR::IROp_Select>(N);
+      return IsConstArg(Sel->Cmp2) || IsConstArg(Sel->TrueVal) || IsConstArg(Sel->FalseVal);
+    }
+    case IR::OP_COPY:
+      return IsConstArg(CurrentIR.GetOp<IR::IROp_Copy>(N)->Source);
+    case IR::OP_STORECONTEXT: {
+      const auto* SC = CurrentIR.GetOp<IR::IROp_StoreContext>(N);
+      return SC->Class == IR::RegClass::GPR && IsConstArg(SC->Value);
+    }
+    case IR::OP_STOREMEM: {
+      const auto* SM = CurrentIR.GetOp<IR::IROp_StoreMem>(N);
+      return SM->Class == IR::RegClass::GPR && IsConstArg(SM->Value);
+    }
+    case IR::OP_STOREMEMTSO: {
+      const auto* SM = CurrentIR.GetOp<IR::IROp_StoreMemTSO>(N);
+      return SM->Class == IR::RegClass::GPR && IsConstArg(SM->Value);
+    }
+    case IR::OP_EXITFUNCTION:
+      return IsConstArg(CurrentIR.GetOp<IR::IROp_ExitFunction>(N)->NewRIP);
+    default:
+      return false;
+    }
+  };
+  auto BfeCheckArgs = [&](IR::Ref N, const IR::IROp_Header* H) noexcept -> uint8_t {
+    switch (H->Op) {
+    case IR::OP_ADD:
+    case IR::OP_SUB:
+    case IR::OP_MUL:
+    case IR::OP_AND:
+    case IR::OP_OR:
+    case IR::OP_XOR:
+    case IR::OP_LSHL:
+    case IR::OP_LSHR:
+    case IR::OP_ASHR:
+    case IR::OP_ROR:
+    case IR::OP_ANDN:
+    case IR::OP_ADDSHIFT:
+    case IR::OP_SUBSHIFT:
+    case IR::OP_ORLSHL:
+    case IR::OP_ORLSHR:
+    case IR::OP_ORNROR:
+    case IR::OP_ADDWITHFLAGS:
+    case IR::OP_SUBWITHFLAGS:
+    case IR::OP_ADDNZCV:
+    case IR::OP_SUBNZCV:
+      return H->Size == IR::OpSize::i32Bit ? 2 : 0;
+    case IR::OP_CONDJUMP: {
+      const auto* CJ = CurrentIR.GetOp<IR::IROp_CondJump>(N);
+      return (!CJ->FromNZCV && CJ->CompareSize == IR::OpSize::i32Bit) ? 2 : 0;
+    }
+    case IR::OP_SELECT: {
+      const auto* Sel = CurrentIR.GetOp<IR::IROp_Select>(N);
+      return (Sel->Cond != IR::CondClass::AL && Sel->CompareSize == IR::OpSize::i32Bit) ? 2 : 0;
+    }
+    case IR::OP_STOREMEM:
+    case IR::OP_STOREMEMTSO:
+      return H->Size <= IR::OpSize::i32Bit ? 1 : 0;
+    case IR::OP_WASMMADD:
+    case IR::OP_WASMBITSELECT:
+    case IR::OP_WASMXORMUL:
+      return H->Size == IR::OpSize::i32Bit ? 3 : 0;
+    case IR::OP_WASMADDRSCALEADD:
+    case IR::OP_WASMROTXOR:
+    case IR::OP_WASMMASKALU:
+    case IR::OP_WASMSHIFTALU:
+    case IR::OP_WASMMINMAX:
+      return H->Size == IR::OpSize::i32Bit ? 2 : 0;
+    case IR::OP_WASMTHREEWAYCMP:
+      return CurrentIR.GetOp<IR::IROp_WasmThreeWayCmp>(N)->CompareSize == IR::OpSize::i32Bit ? 2 : 0;
+    case IR::OP_WASMBITFIELDANDSHIFT:
+    case IR::OP_WASMABS:
+      return H->Size == IR::OpSize::i32Bit ? 1 : 0;
+    default:
+      return 0;
+    }
+  };
+
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     Nodes.clear();
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
@@ -203,6 +326,25 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       }
       if (IsWalk3Op(Op)) {
         RegionMask |= RegHasWalk3;
+        Walk3Nodes.push_back(Node);
+      }
+      if (const uint8_t CArgs = BfeCheckArgs(Node, Header)) {
+        for (uint8_t AI = 0; AI < CArgs; ++AI) {
+          const auto Arg = Header->Args[AI];
+          if (!Arg.IsInvalid() && Arg.IsPointer()) {
+            const IR::Ref AN = CurrentIR.GetNode(Arg);
+            if (CurrentIR.GetOp<IR::IROp_Header>(AN)->Op == IR::OP_BFE) {
+              const auto* Bfe = CurrentIR.GetOp<IR::IROp_Bfe>(AN);
+              if (Bfe->Width == 32 && Bfe->lsb == 0 && Bfe->Src.IsPointer()) {
+                BfeConsumerCands.push_back(Node);
+                break;
+              }
+            }
+          }
+        }
+      }
+      if (IsWalk4ConstCand(Node, Header)) {
+        Walk4Cands.push_back(Node);
       }
       if ((Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit) && IsWalk1Op(Op)) {
         Nodes.push_back(Node);
@@ -504,93 +646,51 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
     }
   }
 
+  if (!ToRemove.empty()) {
+    Walk1Mutated = true;
+    Walk1Removed = ToRemove;
+    std::sort(Walk1Removed.begin(), Walk1Removed.end());
+  }
   for (IR::Ref Node : ToRemove) {
     IREmit->Remove(Node);
   }
   ToRemove.clear();
 
+  bool Walk23Mutated = false;
   // Strip redundant OP_BFE(32, 0, Src) from 32-bit operand consumers.
   // Walk #1 never emits OP_BFE, so skipping when RegHasBfe==0 is exact BIT_IDENTICAL.
   if (RegionMask & RegHasBfe) {
   CurrentIR = IREmit->ViewIR();
   thread_local std::vector<IR::Ref> CandidateBFEs;
   CandidateBFEs.clear();
-  for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
-    for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
-      uint8_t CheckArgs = 0;
-      switch (Header->Op) {
-      case IR::OP_ADD:
-      case IR::OP_SUB:
-      case IR::OP_MUL:
-      case IR::OP_AND:
-      case IR::OP_OR:
-      case IR::OP_XOR:
-      case IR::OP_LSHL:
-      case IR::OP_LSHR:
-      case IR::OP_ASHR:
-      case IR::OP_ROR:
-      case IR::OP_ANDN:
-      case IR::OP_ADDSHIFT:
-      case IR::OP_SUBSHIFT:
-      case IR::OP_ORLSHL:
-      case IR::OP_ORLSHR:
-      case IR::OP_ORNROR:
-      case IR::OP_ADDWITHFLAGS:
-      case IR::OP_SUBWITHFLAGS:
-      case IR::OP_ADDNZCV:
-      case IR::OP_SUBNZCV:
-        if (Header->Size == IR::OpSize::i32Bit) CheckArgs = 2;
-        break;
-      case IR::OP_CONDJUMP: {
-        const auto* CJ = CurrentIR.GetOp<IR::IROp_CondJump>(Node);
-        if (!CJ->FromNZCV && CJ->CompareSize == IR::OpSize::i32Bit) CheckArgs = 2;
-        break;
-      }
-      case IR::OP_SELECT: {
-        const auto* Sel = CurrentIR.GetOp<IR::IROp_Select>(Node);
-        if (Sel->Cond != IR::CondClass::AL && Sel->CompareSize == IR::OpSize::i32Bit) CheckArgs = 2;
-        break;
-      }
-      case IR::OP_STOREMEM:
-      case IR::OP_STOREMEMTSO:
-        if (Header->Size <= IR::OpSize::i32Bit) CheckArgs = 1;
-        break;
-      case IR::OP_WASMMADD:
-      case IR::OP_WASMBITSELECT:
-      case IR::OP_WASMXORMUL:
-        if (Header->Size == IR::OpSize::i32Bit) CheckArgs = 3;
-        break;
-      case IR::OP_WASMADDRSCALEADD:
-      case IR::OP_WASMROTXOR:
-      case IR::OP_WASMMASKALU:
-      case IR::OP_WASMSHIFTALU:
-      case IR::OP_WASMMINMAX:
-        if (Header->Size == IR::OpSize::i32Bit) CheckArgs = 2;
-        break;
-      case IR::OP_WASMTHREEWAYCMP:
-        if (CurrentIR.GetOp<IR::IROp_WasmThreeWayCmp>(Node)->CompareSize == IR::OpSize::i32Bit) {
-          CheckArgs = 2;
+  auto ProcessBfeConsumer = [&](IR::Ref Node) {
+    const auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
+    const uint8_t CheckArgs = BfeCheckArgs(Node, Header);
+    for (uint8_t ArgIdx = 0; ArgIdx < CheckArgs; ++ArgIdx) {
+      const auto Arg = Header->Args[ArgIdx];
+      if (Arg.IsInvalid() || !Arg.IsPointer()) continue;
+      IR::Ref ArgNode = CurrentIR.GetNode(Arg);
+      const auto* ArgHeader = CurrentIR.GetOp<IR::IROp_Header>(ArgNode);
+      if (ArgHeader->Op == IR::OP_BFE) {
+        const auto* Bfe = CurrentIR.GetOp<IR::IROp_Bfe>(ArgNode);
+        if (Bfe->Width == 32 && Bfe->lsb == 0 && Bfe->Src.IsPointer()) {
+          IREmit->ReplaceNodeArgument(Node, ArgIdx, CurrentIR.GetNode(Bfe->Src));
+          CandidateBFEs.push_back(ArgNode);
+          Walk23Mutated = true;
         }
-        break;
-      case IR::OP_WASMBITFIELDANDSHIFT:
-      case IR::OP_WASMABS:
-        if (Header->Size == IR::OpSize::i32Bit) CheckArgs = 1;
-        break;
-      default:
-        break;
       }
-      for (uint8_t ArgIdx = 0; ArgIdx < CheckArgs; ++ArgIdx) {
-        const auto Arg = Header->Args[ArgIdx];
-        if (Arg.IsInvalid() || !Arg.IsPointer()) continue;
-        IR::Ref ArgNode = CurrentIR.GetNode(Arg);
-        const auto* ArgHeader = CurrentIR.GetOp<IR::IROp_Header>(ArgNode);
-        if (ArgHeader->Op == IR::OP_BFE) {
-          const auto* Bfe = CurrentIR.GetOp<IR::IROp_Bfe>(ArgNode);
-          if (Bfe->Width == 32 && Bfe->lsb == 0 && Bfe->Src.IsPointer()) {
-            IREmit->ReplaceNodeArgument(Node, ArgIdx, CurrentIR.GetNode(Bfe->Src));
-            CandidateBFEs.push_back(ArgNode);
-          }
-        }
+    }
+  };
+  if (!Walk1Mutated) {
+    for (IR::Ref Node : BfeConsumerCands) {
+      ProcessBfeConsumer(Node);
+    }
+  } else {
+    for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
+      (void)BlockHeader;
+      for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
+        (void)Header;
+        ProcessBfeConsumer(Node);
       }
     }
   }
@@ -607,14 +707,18 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
   // Cross-arch Wasm IR fusion:
   // 1) Add(Mul(a, b), c) / Add(c, Mul(a, b)) / Sub(c, Mul(a, b)) -> WasmMAdd
   // 2) Add(AddShift(Base, Index, LSL, Shift), Const(Disp)) -> WasmAddrScaleAdd
-  // Walk #1 and Walk #2 never emit any Walk #3 root op, so skipping when RegHasWalk3==0 is exact BIT_IDENTICAL.
+  // Walk #1 and Walk #2 never emit any Walk #3 root op, so reusing Walk3Nodes is exact BIT_IDENTICAL.
   if (RegionMask & RegHasWalk3) {
   CurrentIR = IREmit->ViewIR();
-  for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
+  {
     Nodes.clear();
-    for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
-      if (IsWalk3Op(Header->Op)) {
-        Nodes.push_back(Node);
+    if (Walk1Removed.empty()) {
+      Nodes = Walk3Nodes;
+    } else {
+      for (IR::Ref N : Walk3Nodes) {
+        if (!std::binary_search(Walk1Removed.begin(), Walk1Removed.end(), N)) {
+          Nodes.push_back(N);
+        }
       }
     }
     for (IR::Ref Node : Nodes) {
@@ -1488,6 +1592,9 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
       }
     }
   }
+  if (!ToRemove.empty()) {
+    Walk23Mutated = true;
+  }
   for (IR::Ref Node : ToRemove) {
     if (Node->GetUses() == 0) {
       IREmit->Remove(Node);
@@ -1513,91 +1620,102 @@ void NormalizeWasmAlgebraic(IR::IREmitter* IREmit) {
     IREmit->ReplaceNodeArgument(TargetNode, ArgIdx, Inline.Node);
     CurrentIR = IREmit->ViewIR();
   };
+  auto ProcessWalk4Node = [&](IR::Ref Node) {
+    const auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
+    switch (Header->Op) {
+    case IR::OP_ADD:
+    case IR::OP_SUB:
+    case IR::OP_AND:
+    case IR::OP_OR:
+    case IR::OP_XOR:
+    case IR::OP_MUL:
+    case IR::OP_SUBNZCV:
+    case IR::OP_ADDNZCV:
+      TryInlineConstArg(Node, 0, Header->Args[0]);
+      TryInlineConstArg(Node, 1, Header->Args[1]);
+      break;
+    case IR::OP_LSHL:
+    case IR::OP_LSHR:
+    case IR::OP_ASHR:
+    case IR::OP_ROR:
+    case IR::OP_SUBWITHFLAGS:
+    case IR::OP_ADDWITHFLAGS:
+    case IR::OP_TESTNZ:
+      TryInlineConstArg(Node, 1, Header->Args[1]);
+      break;
+    case IR::OP_CONDJUMP: {
+      const auto* CJ = CurrentIR.GetOp<IR::IROp_CondJump>(Node);
+      TryInlineConstArg(Node, 0, CJ->Cmp1);
+      TryInlineConstArg(Node, 1, CJ->Cmp2);
+      break;
+    }
+    case IR::OP_NZCVSELECT: {
+      const auto* Sel = CurrentIR.GetOp<IR::IROp_NZCVSelect>(Node);
+      TryInlineConstArg(Node, 0, Sel->TrueVal);
+      TryInlineConstArg(Node, 1, Sel->FalseVal);
+      break;
+    }
+    case IR::OP_NZCVSELECTINCREMENT: {
+      const auto* Sel = CurrentIR.GetOp<IR::IROp_NZCVSelectIncrement>(Node);
+      TryInlineConstArg(Node, 0, Sel->TrueVal);
+      TryInlineConstArg(Node, 1, Sel->FalseVal);
+      break;
+    }
+    case IR::OP_SELECT: {
+      const auto* Sel = CurrentIR.GetOp<IR::IROp_Select>(Node);
+      TryInlineConstArg(Node, 1, Sel->Cmp2);
+      TryInlineConstArg(Node, 2, Sel->TrueVal);
+      TryInlineConstArg(Node, 3, Sel->FalseVal);
+      break;
+    }
+    case IR::OP_COPY:
+      TryInlineConstArg(Node, 0, CurrentIR.GetOp<IR::IROp_Copy>(Node)->Source);
+      break;
+    // Note: OP_STOREREGISTER is intentionally excluded because RegisterAllocationPass
+    // (DecodeSRANode/IsTrivial/TryPostRAMerge) expects its Value operand to be an
+    // RA-allocated register and coalesces constants into GPRFixed directly.
+    case IR::OP_STORECONTEXT: {
+      const auto* SC = CurrentIR.GetOp<IR::IROp_StoreContext>(Node);
+      if (SC->Class == IR::RegClass::GPR) {
+        TryInlineConstArg(Node, 0, SC->Value);
+      }
+      break;
+    }
+    case IR::OP_STOREMEM: {
+      const auto* SM = CurrentIR.GetOp<IR::IROp_StoreMem>(Node);
+      if (SM->Class == IR::RegClass::GPR) {
+        TryInlineConstArg(Node, 0, SM->Value);
+      }
+      break;
+    }
+    case IR::OP_STOREMEMTSO: {
+      const auto* SM = CurrentIR.GetOp<IR::IROp_StoreMemTSO>(Node);
+      if (SM->Class == IR::RegClass::GPR) {
+        TryInlineConstArg(Node, 0, SM->Value);
+      }
+      break;
+    }
+    case IR::OP_EXITFUNCTION:
+      TryInlineConstArg(Node, 0, CurrentIR.GetOp<IR::IROp_ExitFunction>(Node)->NewRIP);
+      break;
+    default:
+      break;
+    }
+  };
   if ((RegionMask & RegHasConst) && HasLiveConstCand) {
-  for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
-    (void)BlockHeader;
-    for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
-      switch (Header->Op) {
-      case IR::OP_ADD:
-      case IR::OP_SUB:
-      case IR::OP_AND:
-      case IR::OP_OR:
-      case IR::OP_XOR:
-      case IR::OP_MUL:
-      case IR::OP_SUBNZCV:
-      case IR::OP_ADDNZCV:
-        TryInlineConstArg(Node, 0, Header->Args[0]);
-        TryInlineConstArg(Node, 1, Header->Args[1]);
-        break;
-      case IR::OP_LSHL:
-      case IR::OP_LSHR:
-      case IR::OP_ASHR:
-      case IR::OP_ROR:
-      case IR::OP_SUBWITHFLAGS:
-      case IR::OP_ADDWITHFLAGS:
-      case IR::OP_TESTNZ:
-        TryInlineConstArg(Node, 1, Header->Args[1]);
-        break;
-      case IR::OP_CONDJUMP: {
-        const auto* CJ = CurrentIR.GetOp<IR::IROp_CondJump>(Node);
-        TryInlineConstArg(Node, 0, CJ->Cmp1);
-        TryInlineConstArg(Node, 1, CJ->Cmp2);
-        break;
+    if (!Walk1Mutated && !Walk23Mutated) {
+      for (IR::Ref Node : Walk4Cands) {
+        ProcessWalk4Node(Node);
       }
-      case IR::OP_NZCVSELECT: {
-        const auto* Sel = CurrentIR.GetOp<IR::IROp_NZCVSelect>(Node);
-        TryInlineConstArg(Node, 0, Sel->TrueVal);
-        TryInlineConstArg(Node, 1, Sel->FalseVal);
-        break;
-      }
-      case IR::OP_NZCVSELECTINCREMENT: {
-        const auto* Sel = CurrentIR.GetOp<IR::IROp_NZCVSelectIncrement>(Node);
-        TryInlineConstArg(Node, 0, Sel->TrueVal);
-        TryInlineConstArg(Node, 1, Sel->FalseVal);
-        break;
-      }
-      case IR::OP_SELECT: {
-        const auto* Sel = CurrentIR.GetOp<IR::IROp_Select>(Node);
-        TryInlineConstArg(Node, 1, Sel->Cmp2);
-        TryInlineConstArg(Node, 2, Sel->TrueVal);
-        TryInlineConstArg(Node, 3, Sel->FalseVal);
-        break;
-      }
-      case IR::OP_COPY:
-        TryInlineConstArg(Node, 0, CurrentIR.GetOp<IR::IROp_Copy>(Node)->Source);
-        break;
-      // Note: OP_STOREREGISTER is intentionally excluded because RegisterAllocationPass
-      // (DecodeSRANode/IsTrivial/TryPostRAMerge) expects its Value operand to be an
-      // RA-allocated register and coalesces constants into GPRFixed directly.
-      case IR::OP_STORECONTEXT: {
-        const auto* SC = CurrentIR.GetOp<IR::IROp_StoreContext>(Node);
-        if (SC->Class == IR::RegClass::GPR) {
-          TryInlineConstArg(Node, 0, SC->Value);
+    } else {
+      for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
+        (void)BlockHeader;
+        for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
+          (void)Header;
+          ProcessWalk4Node(Node);
         }
-        break;
-      }
-      case IR::OP_STOREMEM: {
-        const auto* SM = CurrentIR.GetOp<IR::IROp_StoreMem>(Node);
-        if (SM->Class == IR::RegClass::GPR) {
-          TryInlineConstArg(Node, 0, SM->Value);
-        }
-        break;
-      }
-      case IR::OP_STOREMEMTSO: {
-        const auto* SM = CurrentIR.GetOp<IR::IROp_StoreMemTSO>(Node);
-        if (SM->Class == IR::RegClass::GPR) {
-          TryInlineConstArg(Node, 0, SM->Value);
-        }
-        break;
-      }
-      case IR::OP_EXITFUNCTION:
-        TryInlineConstArg(Node, 0, CurrentIR.GetOp<IR::IROp_ExitFunction>(Node)->NewRIP);
-        break;
-      default:
-        break;
       }
     }
-  }
   } // if ((RegionMask & RegHasConst) && HasLiveConstCand)
   // Walk #5 eliminated: DeadConsts was collected directly during Walk #1 + EmitFoldedConst!
   for (IR::Ref Node : DeadConsts) {

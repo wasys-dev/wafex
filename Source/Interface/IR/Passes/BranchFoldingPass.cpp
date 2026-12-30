@@ -421,17 +421,20 @@ struct SMCIncomingIndex {
     IR::Ref FalseSource = nullptr;
   };
   IR::Ref FirstBlock = nullptr;
-  static inline thread_local std::unordered_map<IR::Ref, Incoming> Edges;
+  IR::IRListView *View = nullptr;
+  static inline thread_local std::vector<Incoming> Edges;
 
-  explicit SMCIncomingIndex(IR::IRListView &CurrentIR) {
-    if (Edges.bucket_count() > 4096U) {
-      std::unordered_map<IR::Ref, Incoming>().swap(Edges);
-    } else {
-      Edges.clear();
+  explicit SMCIncomingIndex(IR::IRListView &CurrentIR) : View(&CurrentIR) {
+    const uint32_t BlockCount = CurrentIR.GetHeader()->BlockCount;
+    if (Edges.capacity() > 16384U) {
+      std::vector<Incoming>().swap(Edges);
     }
+    Edges.assign(BlockCount, Incoming{});
     const auto Add = [&](IR::OrderedNodeWrapper Target, IR::Ref Source, bool FalseEdge) {
       if (Target.IsInvalid()) return;
-      auto &Edge = Edges[CurrentIR.GetNode(Target)];
+      const uint32_t TargetID = View->GetOp<IR::IROp_CodeBlock>(Target)->ID;
+      if (TargetID >= Edges.size()) return;
+      auto &Edge = Edges[TargetID];
       if (Edge.Count == 0) {
         Edge.Count = 1;
         Edge.FalseSource = FalseEdge ? Source : nullptr;
@@ -460,8 +463,10 @@ struct SMCIncomingIndex {
   IR::Ref UniqueFalseSource(IR::Ref Target) const {
     // The first block also has an implicit entry edge.
     if (Target == FirstBlock) return nullptr;
-    const auto It = Edges.find(Target);
-    return It != Edges.end() && It->second.Count == 1 ? It->second.FalseSource : nullptr;
+    const uint32_t TargetID = View->GetOp<IR::IROp_CodeBlock>(Target)->ID;
+    if (TargetID >= Edges.size()) return nullptr;
+    const auto &Edge = Edges[TargetID];
+    return Edge.Count == 1 ? Edge.FalseSource : nullptr;
   }
 };
 
@@ -1030,31 +1035,31 @@ bool IsUnconditionalNZCVWriterOp(IR::IROps Op) {
 
 void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
   auto CurrentIR = IREmit->ViewIR();
-  thread_local std::vector<IR::Ref> Nodes;
-  Nodes.clear();
   thread_local std::vector<IR::Ref> ToRemove;
   ToRemove.clear();
 
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
-    Nodes.clear();
     bool BlockHasDeadCand = false;
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
-      Nodes.push_back(Node);
+      (void)Node;
       if (Header->Op == IR::OP_ADDWITHFLAGS || Header->Op == IR::OP_SUBWITHFLAGS ||
           Header->Op == IR::OP_ANDWITHFLAGS || Header->Op == IR::OP_SUBNZCV ||
           Header->Op == IR::OP_ADDNZCV || Header->Op == IR::OP_TESTNZ ||
           Header->Op == IR::OP_TESTZ || Header->Op == IR::OP_CARRYINVERT) {
         BlockHasDeadCand = true;
+        break;
       }
     }
     if (!BlockHasDeadCand) {
       continue;
     }
+    const auto* BlockIROp = BlockHeader->C<IR::IROp_CodeBlock>();
+    auto CodeBegin = CurrentIR.at(BlockIROp->Begin);
+    auto CodeLast = CurrentIR.at(BlockIROp->Last);
     bool NZCVDeadAfter = false;
     bool SawStoreMemTSOInInsn = false;
-    for (size_t I = Nodes.size(); I-- > 0;) {
-      IR::Ref Node = Nodes[I];
-      auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
+    while (true) {
+      auto [Node, Header] = CodeLast();
       if (Header->Op == IR::OP_GUESTOPCODE) {
         if (SawStoreMemTSOInInsn) {
           // H2-w356: Standalone OP_STOREMEMTSO (not paired with an
@@ -1063,62 +1068,45 @@ void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
           SawStoreMemTSOInInsn = false;
           NZCVDeadAfter = false;
         }
-        continue;
-      }
-      if (Header->Op == IR::OP_STOREMEMTSO) {
+      } else if (Header->Op == IR::OP_STOREMEMTSO) {
         SawStoreMemTSOInInsn = true;
-        continue;
-      }
-      if (Header->Op == IR::OP_WASMLOADMEMTSO && SawStoreMemTSOInInsn) {
+      } else if (Header->Op == IR::OP_WASMLOADMEMTSO && SawStoreMemTSOInInsn) {
         SawStoreMemTSOInInsn = false;
         NZCVDeadAfter = false;
-        continue;
-      }
-      if (Header->Op == IR::OP_CONDJUMP) {
+      } else if (Header->Op == IR::OP_CONDJUMP) {
         const auto* CJ = CurrentIR.GetOp<IR::IROp_CondJump>(Node);
         if (CJ->FromNZCV) {
           NZCVDeadAfter = false;
         }
-        continue;
-      }
-      if (NZCVDeadAfter && Header->Op == IR::OP_CARRYINVERT && Node->GetUses() == 0) {
+      } else if (NZCVDeadAfter && Header->Op == IR::OP_CARRYINVERT && Node->GetUses() == 0) {
         ToRemove.push_back(Node);
-        continue;
-      }
-      if (IsNZCVReaderOp(CurrentIR, Header)) {
+      } else if (IsNZCVReaderOp(CurrentIR, Header)) {
         NZCVDeadAfter = false;
-        continue;
-      }
-      if (NZCVDeadAfter) {
-        if (Header->Op == IR::OP_ADDWITHFLAGS &&
-            (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) {
-          Header->Op = IR::OP_ADD;
-          continue;
-        }
-        if (Header->Op == IR::OP_SUBWITHFLAGS &&
-            (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) {
-          Header->Op = IR::OP_SUB;
-          continue;
-        }
-        if (Header->Op == IR::OP_ANDWITHFLAGS &&
-            (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) {
-          static_assert(sizeof(IR::IROp_AndWithFlags) == sizeof(IR::IROp_And));
-          static_assert(offsetof(IR::IROp_AndWithFlags, Src1) == offsetof(IR::IROp_And, Src1));
-          static_assert(offsetof(IR::IROp_AndWithFlags, Src2) == offsetof(IR::IROp_And, Src2));
-          Header->Op = IR::OP_AND;
-          continue;
-        }
-        if ((Header->Op == IR::OP_SUBNZCV || Header->Op == IR::OP_ADDNZCV ||
-             Header->Op == IR::OP_TESTNZ || Header->Op == IR::OP_TESTZ ||
-             Header->Op == IR::OP_CARRYINVERT) &&
-            Node->GetUses() == 0) {
-          ToRemove.push_back(Node);
-          continue;
-        }
-      }
-      if (IsUnconditionalNZCVWriterOp(Header->Op)) {
+      } else if (NZCVDeadAfter && Header->Op == IR::OP_ADDWITHFLAGS &&
+                 (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) {
+        Header->Op = IR::OP_ADD;
+      } else if (NZCVDeadAfter && Header->Op == IR::OP_SUBWITHFLAGS &&
+                 (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) {
+        Header->Op = IR::OP_SUB;
+      } else if (NZCVDeadAfter && Header->Op == IR::OP_ANDWITHFLAGS &&
+                 (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) {
+        static_assert(sizeof(IR::IROp_AndWithFlags) == sizeof(IR::IROp_And));
+        static_assert(offsetof(IR::IROp_AndWithFlags, Src1) == offsetof(IR::IROp_And, Src1));
+        static_assert(offsetof(IR::IROp_AndWithFlags, Src2) == offsetof(IR::IROp_And, Src2));
+        Header->Op = IR::OP_AND;
+      } else if (NZCVDeadAfter &&
+                 (Header->Op == IR::OP_SUBNZCV || Header->Op == IR::OP_ADDNZCV ||
+                  Header->Op == IR::OP_TESTNZ || Header->Op == IR::OP_TESTZ ||
+                  Header->Op == IR::OP_CARRYINVERT) &&
+                 Node->GetUses() == 0) {
+        ToRemove.push_back(Node);
+      } else if (IsUnconditionalNZCVWriterOp(Header->Op)) {
         NZCVDeadAfter = true;
       }
+      if (CodeLast == CodeBegin) {
+        break;
+      }
+      --CodeLast;
     }
   }
 
@@ -1149,16 +1137,21 @@ void NormalizeWasmFlagSelectsWithHints(IR::IREmitter* IREmit, uint32_t CtxHints)
   Nodes.clear();
 
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
-    Nodes.clear();
     bool BlockHasNZCVSel = false;
     bool BlockHasSub = false;
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
-      Nodes.push_back(Node);
+      (void)Node;
       if (Header->Op == IR::OP_NZCVSELECT) BlockHasNZCVSel = true;
       else if (Header->Op == IR::OP_SUBNZCV || Header->Op == IR::OP_SUBWITHFLAGS) BlockHasSub = true;
+      if (BlockHasNZCVSel && BlockHasSub) break;
     }
     if (!BlockHasNZCVSel || !BlockHasSub) {
       continue;
+    }
+    Nodes.clear();
+    for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
+      (void)Header;
+      Nodes.push_back(Node);
     }
     for (size_t I = 0; I < Nodes.size(); ++I) {
       IR::Ref SubNode = Nodes[I];
