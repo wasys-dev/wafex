@@ -5,6 +5,10 @@
 #include <stdint.h>
 #include "ExternalCodeCacheFreestanding.h"
 
+#if defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#endif
+
 // Private, caller-owned hints. Keep one index per VM/CPU ownership domain.
 // The caller must serialize accesses and clear it when that domain is reset.
 // Nothing in this index authorizes execution: the adapter must revalidate the
@@ -236,6 +240,46 @@ static inline void WafexRememberResident(
   ++r->installed;
 }
 
+// Compare only the authorized range. Both inputs may be unaligned; the
+// fixed-size copies avoid alignment and aliasing assumptions without libc.
+static inline int WafexResidentBytesEqual(
+    const unsigned char *left, const unsigned char *right, unsigned length) {
+#if defined(__wasm_simd128__)
+  while (length >= 64u) {
+    const v128_t d0 = wasm_v128_xor(wasm_v128_load(left), wasm_v128_load(right));
+    const v128_t d1 = wasm_v128_xor(wasm_v128_load(left + 16), wasm_v128_load(right + 16));
+    const v128_t d2 = wasm_v128_xor(wasm_v128_load(left + 32), wasm_v128_load(right + 32));
+    const v128_t d3 = wasm_v128_xor(wasm_v128_load(left + 48), wasm_v128_load(right + 48));
+    if (wasm_v128_any_true(wasm_v128_or(wasm_v128_or(d0, d1), wasm_v128_or(d2, d3))))
+      return 0;
+    left += 64;
+    right += 64;
+    length -= 64;
+  }
+  while (length >= 16u) {
+    if (wasm_v128_any_true(wasm_v128_xor(wasm_v128_load(left), wasm_v128_load(right))))
+      return 0;
+    left += 16;
+    right += 16;
+    length -= 16;
+  }
+#endif
+  while (length >= sizeof(uint64_t)) {
+    uint64_t a, b;
+    __builtin_memcpy(&a, left, sizeof(a));
+    __builtin_memcpy(&b, right, sizeof(b));
+    if (a != b) return 0;
+    left += sizeof(a);
+    right += sizeof(b);
+    length -= sizeof(a);
+  }
+  while (length) {
+    if (*left++ != *right++) return 0;
+    --length;
+  }
+  return 1;
+}
+
 // Called only after an ordinary miss and a fresh immutable execute grant.
 // The entire root range fits the very same grant. Only the VA key changes
 // temporarily, never the generation, access mode or page identity. Restore the
@@ -268,8 +312,7 @@ static inline int WafexLookupResident(
       !root->source_hash_valid || root->source_len != proof->length ||
       root->count != proof->decoded || !root->fn) return 0;
   const unsigned char *current = page + (hint.root_pc & 4095u);
-  for (unsigned i = 0; i < proof->length; ++i)
-    if (current[i] != proof->bytes[i]) return 0;
+  if (!WafexResidentBytesEqual(current, proof->bytes, proof->length)) return 0;
   uint64_t active_slot = 0;
   WafexSnapshotBlock active_fn = 0;
   const uint64_t epoch = cache->epoch, serial = cache->invalidation_serial;
