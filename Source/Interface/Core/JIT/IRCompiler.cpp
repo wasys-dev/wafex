@@ -10787,34 +10787,24 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   const bool IsShortRetLeaf =
     HasReturnExit && !AnyBlockHasComplexExit &&
     TotalLeafGuestInsns <= 16u && TotalLeafMemOps >= 2u;
-  // C3-w119 / Z2-W609: Keep FastMem helpers module-internal on hot/loop blocks
-  // (HasExplicitLoopBackEdge, IsShortRetLeaf, IsExtBackwardLoopLocal). Cold
-  // straight-line blocks use hoisted runtime imports to avoid duplicating
-  // ~120-150 B local helpers per module.
-  const bool IsExtBackwardLoopLocal =
-    HasExternalBackwardLoopEdge && !AnyBlockHasComplexExit &&
-    !CheckTF && !WritesCsIdx && Blocks.size() <= 8 && GuestMemOpCount <= 8;
-  const bool PreferLocalFastMemHelpers =
-    (HasExplicitLoopBackEdge || IsShortRetLeaf || IsExtBackwardLoopLocal) &&
-    !DisableMegaSccMru;
-  uint32_t SelectiveLocalFastMemMask = 0;
+  // C3-w119 / Z2-W609 / Z2-W615: Now that Z2-W613 (#203) sinks (+4160/+4168)
+  // into hoisted WafexFastMemLoad/Store* imports, hoisted calls carry zero
+  // call-site size penalty vs module-internal helpers. Keep FastMem helpers
+  // module-internal only inside tight internal loops (HasExplicitLoopBackEdge);
+  // hoist IsShortRetLeaf, IsExtBackwardLoopLocal, and non-loop >=12-use kinds
+  // to reclaim the remaining per-module helper bloat and speed up module build.
+  (void)IsShortRetLeaf;
+  (void)HasExternalBackwardLoopEdge;
+  (void)GuestMemOpCount;
+  (void)FastMemKindUseCount;
+  const bool PreferLocalFastMemHelpers = HasExplicitLoopBackEdge && !DisableMegaSccMru;
+  const uint32_t SelectiveLocalFastMemMask = 0;
   if (SystemImports.HoistFastMemHelpers && SystemImports.HoistFastMemImportBase &&
       GuestAddressSize != IR::OpSize::i32Bit && !PreferLocalFastMemHelpers) {
     // Only hoist 64-bit page-cache FastMem helpers in compact import mode
     // (matching the 12 static exports of runtime/fastmem-helpers-wasm.mjs).
     FastMem.HoistTracker = &ImportTracker;
     FastMem.HoistImportBase = *SystemImports.HoistFastMemImportBase;
-    // H1-w301 / Z2-W609: In non-loop blocks that miss PreferLocalFastMemHelpers,
-    // only keep a scalar/128-bit Load/Store kind module-internal once it hits
-    // byte break-even (>= 12 uses), leaving cold 1..11-use kinds and Probe*
-    // helpers on the hoisted runtime imports.
-    if (!DisableMegaSccMru && !CheckTF && !WritesCsIdx) {
-      for (uint32_t K = 0; K < FastMemKindUseCount.size(); ++K) {
-        if (FastMemKindUseCount[K] >= 12u) {
-          SelectiveLocalFastMemMask |= (1u << K);
-        }
-      }
-    }
   }
   ScopedSelectiveLocalFastMemMask SelectiveFastMemScope(SelectiveLocalFastMemMask);
   // A region can follow a large import table or earlier regions. Each
