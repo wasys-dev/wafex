@@ -1109,22 +1109,27 @@ void PrepareWasmStage2FlagLiveness(IR::IREmitter* IREmit) {
       Stage2BoundaryLivenessNodes.push_back(SinkAddress.Node);
       Stage2BoundaryLivenessNodes.push_back(Value);
     };
-    auto AddGprSink = [&](uint32_t Register) {
+    auto AddGuestGprSink = [&](uint32_t Register) {
       auto SinkAddress = IREmit->_Constant(0);
       SinkAddress.first->Header.Size = IR::OpSize::i64Bit;
-      const IR::Ref Value = IREmit->_LoadRegister(Register, IR::RegClass::GPR, IR::OpSize::i64Bit).Node;
+      // Guest architectural registers live in GPRFixed. A GPR sink only
+      // keeps an allocator temporary live and does not prevent a later
+      // StoreRegister value from being coalesced into a guest register before
+      // a Stage 2 early-exit boundary.
+      const IR::Ref Value = IREmit->_LoadRegister(Register, IR::RegClass::GPRFixed, IR::OpSize::i64Bit).Node;
       const IR::Ref Sink = IREmit->_StoreMemGPR(
         IR::OpSize::i64Bit, SinkAddress.Node, Value, IR::OpSize::i8Bit).Node;
       Stage2BoundaryLivenessNodes.push_back(Sink);
       Stage2BoundaryLivenessNodes.push_back(SinkAddress.Node);
       Stage2BoundaryLivenessNodes.push_back(Value);
     };
-    // Keep the pre-boundary versions of all guest GPRs live through RA. A
-    // guarded write can leave before later instructions execute, and RA may
-    // otherwise coalesce a later constant into a fixed guest register before
-    // this writer (e.g. `mov edx,1` appearing before an earlier guarded store).
+    // Keep architectural GPR values live through RA. A guarded write can
+    // leave before later instructions execute, and RA may otherwise coalesce
+    // a later constant into a fixed guest register before this writer (for
+    // example, an immediate needed by ADD being assigned to RDX before a
+    // guarded store, ahead of a later `mov edx,1`).
     for (uint32_t Register = 0; Register < 16; ++Register) {
-      AddGprSink(Register);
+      AddGuestGprSink(Register);
     }
     AddFlagSink(IREmit->_LoadNZCV().Node);
     AddFlagSink(IREmit->_LoadPF(IR::OpSize::i64Bit).Node);
