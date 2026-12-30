@@ -138,6 +138,12 @@ function pageIndex(guestPage) {
 function runSuite(mem32) {
   const bytes = buildFastMemHelpersWasm({ mem32Table32: mem32, minPages: 16, maxPages: 64 });
   assert(WebAssembly.validate(bytes), `helpers module failed validate for mem32=${mem32}`);
+  const hintSections = WebAssembly.Module.customSections(
+    new WebAssembly.Module(bytes),
+    'metadata.code.branch_hint',
+  );
+  assert.equal(hintSections.length, 1, `expected metadata.code.branch_hint section for mem32=${mem32}`);
+  assert(hintSections[0].byteLength > 0, `empty metadata.code.branch_hint section for mem32=${mem32}`);
 
   const memory = mem32
     ? new WebAssembly.Memory({ initial: 16, maximum: 64, shared: true })
