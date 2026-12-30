@@ -1194,15 +1194,19 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   struct CachedSnapshotRuntime {
     FEXCore::CPU::BatchModuleCodeManager::Config Runtime {};
     FEXCore::CPU::WasmSystemImports TemplateImports {};
+    std::vector<const char*> CompactImportNames {};
     bool Valid = false;
   };
   static const CachedSnapshotRuntime CachedRuntime = []() {
     CachedSnapshotRuntime C {};
     FEXCore::CPU::AddWasmRuntimeImports(C.Runtime);
+    C.CompactImportNames.resize(C.Runtime.FunctionImports.size(), nullptr);
     auto& T = C.TemplateImports;
     for (uint32_t i = 0; i < C.Runtime.FunctionImports.size(); ++i) {
       const auto& Import = C.Runtime.FunctionImports[i];
       const std::string_view Name {Import.Field.Buf, Import.Field.Len};
+      const char* ShortName = CompactSnapshotImportName(Name);
+      C.CompactImportNames[i] = ShortName ? ShortName : Import.Field.Buf;
       if (Name == "WafexMemoryLoad") T.MemoryLoad = i;
       else if (Name == "WafexMemoryStore") T.MemoryStore = i;
       else if (Name == "WafexMemoryAtomic") T.MemoryAtomic = i;
@@ -1580,8 +1584,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
         return Result;
       }
       const auto& Import = Runtime.FunctionImports[i];
-      const char* ShortName = CompactSnapshotImportName({Import.Field.Buf, Import.Field.Len});
-      if (!Builder.TryImportFunction(Import.Module.Buf, ShortName ? ShortName : Import.Field.Buf,
+      if (!Builder.TryImportFunction(Import.Module.Buf, CachedRuntime.CompactImportNames[i],
                                      Builder.GetOrAddType(Import.Type))) {
         Result.Error = "Cannot import memory runtime helper";
         return Result;
@@ -2071,10 +2074,18 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
   auto MapField = [&](const std::optional<uint32_t>& Src, std::optional<uint32_t>& Dst, uint32_t OrigIdx, uint32_t MappedIdx) {
     if (Src && *Src == OrigIdx) Dst = MappedIdx;
   };
+  static const std::vector<const char*> BatchCompactImportNames = [&]() {
+    std::vector<const char*> Names(Runtime.FunctionImports.size(), nullptr);
+    for (uint32_t i = 0; i < Runtime.FunctionImports.size(); ++i) {
+      const auto& Import = Runtime.FunctionImports[i];
+      const char* ShortName = CompactSnapshotImportName({Import.Field.Buf, Import.Field.Len});
+      Names[i] = ShortName ? ShortName : Import.Field.Buf;
+    }
+    return Names;
+  }();
   for (uint32_t OrigIdx : UsedRuntimeImports) {
     const auto& Import = Runtime.FunctionImports[OrigIdx];
-    const char* ShortName = CompactSnapshotImportName({Import.Field.Buf, Import.Field.Len});
-    const auto Added = Builder.TryImportFunction(Import.Module.Buf, ShortName ? ShortName : Import.Field.Buf,
+    const auto Added = Builder.TryImportFunction(Import.Module.Buf, BatchCompactImportNames[OrigIdx],
                                                  Builder.GetOrAddType(Import.Type));
     if (!Added || *Added != NextImport) {
       Result.Error = "Failed to import batch runtime helper";

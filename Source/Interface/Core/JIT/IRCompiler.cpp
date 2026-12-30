@@ -9492,13 +9492,24 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   bool AnyBlockHasComplexExit = false;
   bool HasExternalBackwardLoopEdge = false;
   std::array<uint16_t, 10> FastMemKindUseCount {};
-  auto RecordFastMemKind = [&](bool IsStore, IR::OpSize Size) noexcept {
+  thread_local fextl::vector<uint16_t> BlockFastMemKindMasks;
+  BlockFastMemKindMasks.assign(Blocks.size(), 0);
+  uint16_t LoopInteriorFastMemMask = 0;
+  auto RecordLoopInterval = [&](uint32_t HeaderIdx, uint32_t BackIdx) noexcept {
+    for (uint32_t B = HeaderIdx; B <= BackIdx && B < BlockFastMemKindMasks.size(); ++B) {
+      LoopInteriorFastMemMask |= BlockFastMemKindMasks[B];
+    }
+  };
+  auto RecordFastMemKind = [&](uint32_t CurBlockIdx, bool IsStore, IR::OpSize Size) noexcept {
     const uint32_t W = static_cast<uint32_t>(Size);
     const uint32_t Shift = (W == 1u ? 0u : W == 2u ? 1u : W == 4u ? 2u : W == 8u ? 3u : W == 16u ? 4u : 5u);
     if (Shift < 5u) {
       const uint32_t EnumIdx = (IsStore ? 5u : 0u) + Shift; // matches WasmFastMemKind::Load8..Store128
       if (FastMemKindUseCount[EnumIdx] < UINT16_MAX) {
         ++FastMemKindUseCount[EnumIdx];
+      }
+      if (CurBlockIdx < BlockFastMemKindMasks.size()) {
+        BlockFastMemKindMasks[CurBlockIdx] |= static_cast<uint16_t>(1u << EnumIdx);
       }
     }
   };
@@ -9600,12 +9611,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_PUSHTWO:
       case IR::IROps::OP_POPTWO:
         IsStackPageOp = true;
-        RecordFastMemKind(IROp->Op == IR::IROps::OP_PUSHTWO, IR::OpSize::i64Bit);
+        RecordFastMemKind(BlockIdx, IROp->Op == IR::IROps::OP_PUSHTWO, IR::OpSize::i64Bit);
         break;
       case IR::IROps::OP_LOADMEM: {
         ++GuestMemOpCount;
         ++BlockMemOpCount[BlockIdx];
-        RecordFastMemKind(false, IROp->Size);
+        RecordFastMemKind(BlockIdx, false, IROp->Size);
         const auto* Load = IR.GetOp<IR::IROp_LoadMem>(CodeNode);
         if (Load->Class == IR::RegClass::GPR || Load->Class == IR::RegClass::FPR) {
           if (IsX86StackBase(Load->Addr)) {
@@ -9619,7 +9630,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_WASMLOADMEM: {
         ++GuestMemOpCount;
         ++BlockMemOpCount[BlockIdx];
-        RecordFastMemKind(false, IROp->Size);
+        RecordFastMemKind(BlockIdx, false, IROp->Size);
         const auto* Load = IR.GetOp<IR::IROp_WasmLoadMem>(CodeNode);
         if ((Load->Class == IR::RegClass::GPR || Load->Class == IR::RegClass::FPR) && IsX86StackBase(Load->Addr)) {
           IsStackPageOp = true;
@@ -9630,7 +9641,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         ++GuestMemOpCount;
         ++BlockMemOpCount[BlockIdx];
         ++BlockStoreOpCount[BlockIdx];
-        RecordFastMemKind(true, IROp->Size);
+        RecordFastMemKind(BlockIdx, true, IROp->Size);
         const auto* Store = IR.GetOp<IR::IROp_StoreMem>(CodeNode);
         if (Store->Class == IR::RegClass::GPR || Store->Class == IR::RegClass::FPR) {
           if (IsX86StackBase(Store->Addr)) {
@@ -9644,19 +9655,19 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_LOADMEMTSO:
         ++GuestMemOpCount;
         ++BlockMemOpCount[BlockIdx];
-        RecordFastMemKind(false, IROp->Size);
+        RecordFastMemKind(BlockIdx, false, IROp->Size);
         break;
       case IR::IROps::OP_WASMLOADMEMTSO:
         ++GuestMemOpCount;
         ++BlockMemOpCount[BlockIdx];
         BlockHasTsoLoadStore[BlockIdx] |= 1u;
-        RecordFastMemKind(false, IROp->Size);
+        RecordFastMemKind(BlockIdx, false, IROp->Size);
         break;
       case IR::IROps::OP_STOREMEMTSO:
         ++GuestMemOpCount;
         ++BlockMemOpCount[BlockIdx];
         BlockHasTsoLoadStore[BlockIdx] |= 2u;
-        RecordFastMemKind(true, IROp->Size);
+        RecordFastMemKind(BlockIdx, true, IROp->Size);
         break;
       case IR::IROps::OP_STOREMEMPAIR:
         ++BlockStoreOpCount[BlockIdx];
@@ -9823,6 +9834,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               if (Target.BlockIndex <= BlockIdx) {
                 NeedsLoopBudgetCheck[Target.BlockIndex] = true;
                 HasExplicitLoopBackEdge = true;
+                RecordLoopInterval(Target.BlockIndex, BlockIdx);
               }
               if (!HasComplexExitOrString && !CheckTF && !WritesCsIdx && Target.BlockIndex != BlockIdx) {
                 UncondSucc[BlockIdx] = Target.BlockIndex;
@@ -9856,6 +9868,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           if (TargetIdx <= BlockIdx) {
             NeedsLoopBudgetCheck[TargetIdx] = true;
             HasExplicitLoopBackEdge = true;
+            RecordLoopInterval(TargetIdx, BlockIdx);
           }
           if (!HasComplexExitOrString && TargetIdx != BlockIdx) {
             UncondSucc[BlockIdx] = TargetIdx;
@@ -9875,11 +9888,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             Target >= 0 && static_cast<uint32_t>(Target) <= BlockIdx) {
           NeedsLoopBudgetCheck[Target] = true;
           HasExplicitLoopBackEdge = true;
+          RecordLoopInterval(static_cast<uint32_t>(Target), BlockIdx);
         }
         if (const int32_t Target = BlockIndexByNode.Find(Jump->FalseBlock.ID().Value);
             Target >= 0 && static_cast<uint32_t>(Target) <= BlockIdx) {
           NeedsLoopBudgetCheck[Target] = true;
           HasExplicitLoopBackEdge = true;
+          RecordLoopInterval(static_cast<uint32_t>(Target), BlockIdx);
         }
       }
       if (IR::GetHasDest(IROp->Op)) {
@@ -10819,14 +10834,23 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   (void)HasExternalBackwardLoopEdge;
   (void)GuestMemOpCount;
   (void)FastMemKindUseCount;
+  // Z2-W620: Inside explicit-loop regions, keep local ONLY the FastMem
+  // Load8..Store128 kinds actually used inside loop intervals [Header..Back];
+  // hoist cold/non-loop kinds (and ProbeReadSpan/ProbeWriteSpan) to shared
+  // env.f0..fb to reclaim remaining per-module helper bloat without hurting
+  // hot in-loop memory accesses.
   const bool PreferLocalFastMemHelpers = HasExplicitLoopBackEdge && !DisableMegaSccMru;
-  const uint32_t SelectiveLocalFastMemMask = 0;
-  if (SystemImports.HoistFastMemHelpers && SystemImports.HoistFastMemImportBase &&
-      GuestAddressSize != IR::OpSize::i32Bit && !PreferLocalFastMemHelpers) {
-    // Only hoist 64-bit page-cache FastMem helpers in compact import mode
-    // (matching the 12 static exports of runtime/fastmem-helpers-wasm.mjs).
+  const bool CanHoistFastMem =
+    SystemImports.HoistFastMemHelpers && SystemImports.HoistFastMemImportBase &&
+    GuestAddressSize != IR::OpSize::i32Bit;
+  const uint32_t SelectiveLocalFastMemMask =
+    (CanHoistFastMem && PreferLocalFastMemHelpers)
+      ? static_cast<uint32_t>(LoopInteriorFastMemMask)
+      : 0u;
+  if (CanHoistFastMem) {
     FastMem.HoistTracker = &ImportTracker;
     FastMem.HoistImportBase = *SystemImports.HoistFastMemImportBase;
+    FastMem.SelectiveLocalMask = SelectiveLocalFastMemMask;
   }
   ScopedSelectiveLocalFastMemMask SelectiveFastMemScope(SelectiveLocalFastMemMask);
   // A region can follow a large import table or earlier regions. Each
@@ -21663,7 +21687,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     const uint32_t Load64FuncIdx = BlockFuncIdx + 1u + static_cast<uint32_t>(Load64Slot);
 #if defined(WAFEX_SNAPSHOT_COMPILER)
     const bool SinkLoc =
-      memory_snapshot() && FastMem.HoistTracker == nullptr &&
+      memory_snapshot() && (FastMem.HoistTracker == nullptr || SelectiveLocalFastMemMask != 0u) &&
       !SystemImports.DirectFlatGuestMemory && HasHoistedPageCache &&
       GuestAddressSize == IR::OpSize::i64Bit;
     const bool SnapMode = memory_snapshot();

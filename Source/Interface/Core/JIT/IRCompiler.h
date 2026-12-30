@@ -566,6 +566,7 @@ namespace Wasm64 {
     static constexpr uint32_t HoistableFastMemCount = 12u;
     WasmImportTracker* HoistTracker = nullptr;
     uint32_t HoistImportBase = 0;
+    uint32_t SelectiveLocalMask = 0;
 
     static constexpr bool IsHoistableKind(WasmFastMemKind Kind) noexcept {
       return static_cast<uint32_t>(Kind) < HoistableFastMemCount;
@@ -587,8 +588,10 @@ namespace Wasm64 {
     }
 
     void EmitCall(CodeEmitter::FunctionEmitter& Function, WasmFastMemKind Kind, uint32_t FallbackLocalImport) {
-      if (HoistTracker && IsHoistableKind(Kind)) {
-        Function.Call(HoistTracker->Map(HoistImportBase + static_cast<uint32_t>(Kind)));
+      const uint32_t KindIdx = static_cast<uint32_t>(Kind);
+      if (HoistTracker && IsHoistableKind(Kind) &&
+          (KindIdx >= 10u || (SelectiveLocalMask & (1u << KindIdx)) == 0u)) {
+        Function.Call(HoistTracker->Map(HoistImportBase + KindIdx));
         return;
       }
       const uint8_t Slot = Register(Kind, FallbackLocalImport);
