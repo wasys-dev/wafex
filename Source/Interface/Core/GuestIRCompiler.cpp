@@ -3,6 +3,17 @@
 #if defined(WAFEX_SNAPSHOT_COMPILER)
 #include "Snapshot.h"
 #include "Runtime/RuntimeImports.h"
+#include <ctime>
+namespace Z3W511Prof {
+inline uint64_t NowNs() noexcept {
+  struct timespec ts {};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return uint64_t(ts.tv_sec) * 1000000000ULL + uint64_t(ts.tv_nsec);
+}
+extern uint64_t t_gen, t_snaplim, t_telem, t_compile_ir;
+extern uint64_t t_leaf, t_modbuild, t_finalize, t_vecassign;
+extern uint64_t n_mod_bytes, n_leaf_hits, n_snap_retry;
+}
 #if defined(WAFEX_SOFTWARE_PROBE)
 #include <FEXCore/Core/CoreState.h>
 void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
@@ -655,7 +666,13 @@ struct GuestIRCompiler::Impl {
       } ModeGuard(CtxImpl, GDT[FEXCore::Core::CPUState::DEFAULT_USER_CS], Compat32);
       Thread->CurrentFrame->State.rip = Region.EntryPC;
       Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, Region.EntryPC, Region.MaxInstructions);
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+      const uint64_t _zgen0 = Z3W511Prof::NowNs();
+#endif
       auto Generated = CtxImpl->GenerateIR(Thread, Region.EntryPC, false, Region.MaxInstructions);
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+      Z3W511Prof::t_gen += (Z3W511Prof::NowNs() - _zgen0);
+#endif
 #if defined(WAFEX_SNAPSHOT_COMPILER)
       if (snapshot_has_branch_page_request()) {
         return false;
@@ -750,13 +767,16 @@ struct GuestIRCompiler::Impl {
         set_snapshot_decoded_end(*OutDecodedBytes);
       }
       if (memory_snapshot()) {
+        const uint64_t _zsl0 = Z3W511Prof::NowNs();
         const uint32_t Limit = SnapshotLimit(*Generated.IRView, OutDecodedInsns,
                                              EnableMultiblock && Arch == FEXCore::GuestArch::X86_64);
+        Z3W511Prof::t_snaplim += (Z3W511Prof::NowNs() - _zsl0);
         if (!Limit || OutDecodedInsns > Region.MaxInstructions) {
           OutError = "Unsupported snapshot operand or instruction boundary";
           return false;
         }
         if (Limit < OutDecodedInsns) {
+          ++Z3W511Prof::n_snap_retry;
           auto Prefix = Region;
           Prefix.MaxInstructions = Limit;
           return CompileSingleRegionIR(Arch, Prefix, Imports, OutDecodedInsns, OutTelemetry, OutCompilation, OutError, EnableMultiblock, OutDecodedBytes, Compat32, CallSite);
@@ -764,8 +784,14 @@ struct GuestIRCompiler::Impl {
       }
 #endif
       if (OutTelemetry) {
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+        const uint64_t _ztl0 = Z3W511Prof::NowNs();
+#endif
         CollectIRTelemetry(*Generated.IRView, *OutTelemetry, true, OutDecodedInsns,
                            Arch == FEXCore::GuestArch::X86_64);
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+        Z3W511Prof::t_telem += (Z3W511Prof::NowNs() - _ztl0);
+#endif
       }
       auto BlockImports = Imports;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
@@ -783,8 +809,14 @@ struct GuestIRCompiler::Impl {
         }
       }
 #endif
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+      const uint64_t _zcir0 = Z3W511Prof::NowNs();
+#endif
       OutCompilation = FEXCore::CPU::CompileWasm64IR(
           *Generated.IRView, Region.EntryPC, false, std::nullopt, BlockImports, FEXCore::IR::OpSize::i64Bit);
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+      Z3W511Prof::t_compile_ir += (Z3W511Prof::NowNs() - _zcir0);
+#endif
       return true;
     }
 
@@ -1301,6 +1333,11 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       !snapshot_has_branch_page_request() &&
       Impl_->Thread && Impl_->Thread->FrontendDecoder) {
     if (CallSite.Instructions) {
+      const uint64_t _zlf0 = Z3W511Prof::NowNs();
+      struct LeafTimerGuard {
+        uint64_t T0;
+        ~LeafTimerGuard() { Z3W511Prof::t_leaf += (Z3W511Prof::NowNs() - T0); }
+      } _zlfg {_zlf0};
       const uint32_t CallerInsns = CallSite.Instructions;
       const uint32_t CallerBytes = CallSite.Bytes;
       const uint64_t FallthroughPC = EntryPC + CallerBytes;
@@ -1430,6 +1467,8 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
                       Result.DecodedInstructions =
                           CallerInsns + LeafMod.DecodedInstructions[1] + LeafMod.DecodedInstructions[2];
                       Result.DecodedBytes = CallerBytes + LeafMod.DecodedBytes[2];
+                      ++Z3W511Prof::n_leaf_hits;
+                      Z3W511Prof::n_mod_bytes += Result.WasmModuleBytes.size();
                       return Result;
                     }
                   }
@@ -1516,6 +1555,9 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     }
   }
 #endif
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  const uint64_t _zmb0 = Z3W511Prof::NowNs();
+#endif
   const uint32_t FuncIdx = Builder.AddFunction(BlockTypeIdx);
   if (!Builder.ExportFunction(FuncIdx, CodeEmitter::WasmName {"run"})) {
     Result.Error = "Failed to export run function";
@@ -1542,10 +1584,22 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   // and TailCache.h, so hot MIC hit paths can drop the redundant `i64.eqz; br_if` epoch check.
   std::vector<CodeEmitter::ModuleBuilder::GlobalDef> PrivateGlobals(
       Compilation.PrivateGlobalCount, {CodeEmitter::ValType::I64, UINT64_C(0x100000000)});
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  const uint64_t _zfn0 = Z3W511Prof::NowNs();
+  Z3W511Prof::t_modbuild += (_zfn0 - _zmb0);
+#endif
   const auto ModuleVec = PrivateGlobals.empty()
       ? Builder.Finalize()
       : Builder.FinalizeWithGlobals(PrivateGlobals);
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  const uint64_t _zvc0 = Z3W511Prof::NowNs();
+  Z3W511Prof::t_finalize += (_zvc0 - _zfn0);
+#endif
   Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  Z3W511Prof::t_vecassign += (Z3W511Prof::NowNs() - _zvc0);
+  Z3W511Prof::n_mod_bytes += Result.WasmModuleBytes.size();
+#endif
   if (CacheActive) {
     (void)BlockCache.Store(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(Arch), Result.WasmModuleBytes);
   }
