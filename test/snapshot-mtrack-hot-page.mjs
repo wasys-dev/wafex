@@ -484,7 +484,29 @@ function runHotPageCase(compilerModule, testCase) {
   console.log(`MTRACK_HOT_PAGE_${testCase.marker}=PASS address=0x${testCase.address.toString(16)} warmed=1 revoked=1 pages=${spanPages} begin=${stats.begin - beginBefore} commit=${stats.commit - commitBefore} reject=${rejected ? 1 : 0} transition=${guardMode} bytes_before_begin=unchanged`);
 }
 
-function runXaddWidthCase(compilerModule, width, mode) {
+function xaddStatusFlags(left, right, width) {
+  const mask = (1n << BigInt(width)) - 1n;
+  left &= mask;
+  right &= mask;
+  const wide = left + right;
+  const result = wide & mask;
+  const sign = 1n << BigInt(width - 1);
+  let lowByte = Number(result & 0xffn);
+  let parity = 0;
+  while (lowByte !== 0) {
+    parity ^= lowByte & 1;
+    lowByte >>>= 1;
+  }
+  let flags = wide > mask ? 1 : 0;
+  if (parity === 0) flags |= 0x4;
+  if (((left ^ right ^ result) & 0x10n) !== 0n) flags |= 0x10;
+  if (result === 0n) flags |= 0x40;
+  if ((result & sign) !== 0n) flags |= 0x80;
+  if (((~(left ^ right) & (left ^ result)) & sign) !== 0n) flags |= 0x800;
+  return BigInt(flags);
+}
+
+function runXaddWidthCase(compilerModule, width, mode, forceCarry = false) {
   const encoding = {
     8: {bytes: 'f00fc00f', high: 0x1122334455667700n, old: 0x7fn, next: 0x80n},
     16: {bytes: '66f00fc10f', high: 0x1122334455660000n, old: 0x7fffn, next: 0x8000n},
@@ -505,11 +527,16 @@ function runXaddWidthCase(compilerModule, width, mode) {
   const frameGuarded = FRAME + 0x10000n;
   const byteWidth = width / 8;
   const valueMask = (1n << BigInt(width)) - 1n;
-  const input = width === 32 ? 3n : (encoding.high | 1n);
+  const old = forceCarry ? valueMask : encoding.old;
+  const input = forceCarry
+    ? (encoding.high | 1n)
+    : (width === 32 ? 3n : (encoding.high | 1n));
+  const next = (old + (input & valueMask)) & valueMask;
   const expectedRegister = width === 32
-    ? encoding.old
-    : (input & ~valueMask) | encoding.old;
-  const expectedStatusFlags = width === 8 ? 0x890n : (width === 32 ? 0n : 0x894n);
+    ? old
+    : (input & ~valueMask) | old;
+  const expectedStatusFlags = xaddStatusFlags(old, input, width);
+  const caseName = forceCarry ? 'carry-out-1' : 'carry-out-0';
   const stage2 = mode === 'stage2';
   const instructionBytes = encoding.bytes + (stage2 ? 'ffc0' : '');
   const instructionCount = stage2 ? 2 : 1;
@@ -630,8 +657,8 @@ function runXaddWidthCase(compilerModule, width, mode) {
     view.setBigUint64(Number(frame) + OFF_GPR, 0x1234n, true);
   };
 
-  const initializeTarget = () => readBytes(target, byteWidth).set(toBytes(encoding.old, byteWidth));
-  const expectedTarget = encoding.next;
+  const initializeTarget = () => readBytes(target, byteWidth).set(toBytes(old, byteWidth));
+  const expectedTarget = next;
   setPageEntry(view, GUEST_PAGE0, DATA_BASE, 3);
   setPageEntry(view, GUEST_PAGE1, DATA_BASE + 0x1000, 3);
   initializeFrame(frameWarm, pc);
@@ -710,7 +737,7 @@ function runXaddWidthCase(compilerModule, width, mode) {
 
   let stage2ExitFlagBytes = '';
   if (stage2) {
-    console.log(`WAFEX_XADD_STAGE2_RAW_FLAGS width=${width} nzcv=0x${committedNzcv.toString(16)} cf=${(committedNzcv >>> 29) & 1}`);
+    console.log(`WAFEX_XADD_STAGE2_RAW_FLAGS width=${width} case=${caseName} nzcv=0x${committedNzcv.toString(16)} cf=${(committedNzcv >>> 29) & 1}`);
     assert.equal(view.getBigUint64(Number(frameGuarded) + OFF_GPR, true), 0x1234n,
       `XADD${width} ${mode}: following instruction must not run after guarded commit`);
     assert.equal(view.getUint16(Number(frameGuarded) + OFF_FAULT + 4, true), 0x5802,
@@ -726,12 +753,12 @@ function runXaddWidthCase(compilerModule, width, mode) {
   const actualFlags = view.getBigUint64(Number(frameGuarded) + OFF_GPR + 10 * 8, true);
   const expectedFlags = (initialFlags & ~0x8d5n) | expectedStatusFlags;
   if (stage2) {
-    console.log(`WAFEX_XADD_STAGE2_FLAG_TRACE width=${width} initial=0x${initialFlags.toString(16)} exit_frame=${stage2ExitFlagBytes} observed=0x${actualFlags.toString(16)} expected=0x${expectedFlags.toString(16)}`);
+    console.log(`WAFEX_XADD_STAGE2_FLAG_TRACE width=${width} case=${caseName} initial=0x${initialFlags.toString(16)} exit_frame=${stage2ExitFlagBytes} observed=0x${actualFlags.toString(16)} expected=0x${expectedFlags.toString(16)}`);
   }
   assert.equal(actualFlags, expectedFlags,
     `XADD${width} ${mode}: full RFLAGS must match x86 ADD semantics`);
-  const exactOperands = width === 32 ? ' input=3 old=10 memory=13' : '';
-  console.log(`WAFEX_XADD_WIDTH_${width}_${mode.toUpperCase()}=PASS${exactOperands} old=exact memory=exact flags=0x${actualFlags.toString(16)} rip=exact begin=1 commit=1`);
+  const exactOperands = width === 32 && !forceCarry ? ' input=3 old=10 memory=13' : '';
+  console.log(`WAFEX_XADD_WIDTH_${width}_${mode.toUpperCase()}${forceCarry ? '_CF1' : ''}=PASS${exactOperands} old=exact memory=exact flags=0x${actualFlags.toString(16)} rip=exact begin=1 commit=1`);
 }
 
 function runStage2CrossPageStore(compilerModule, reject) {
@@ -1319,6 +1346,7 @@ export async function runMTrackHotPageChecks(compilerModule) {
   for (const mode of ['off', 'stage1', 'stage2']) {
     for (const width of [8, 16, 32, 64]) {
       runXaddWidthCase(compilerModule, width, mode);
+      runXaddWidthCase(compilerModule, width, mode, true);
     }
   }
   runStage2CrossPageStore(compilerModule, false);
