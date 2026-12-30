@@ -10,6 +10,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { createFastMemHelpers } from '../runtime/fastmem-helpers-wasm.mjs';
 
 
 
@@ -334,7 +335,7 @@ async function runMovntGpFlagReplayChecks(arch, w32, sc, pages, P1, P2, report) 
       (addr) => { calls.push(`VST(0x${addr.toString(16)})`); },
       w32
     );
-    const env = {
+    const baseEnv = {
       memory: mem,
       WafexMemoryLoad: (addr) => { calls.push(`LD(0x${addr.toString(16)})`); dv.setUint8(frameBase + OFF_FAULT, 1); return 0n; },
       WafexMemoryStore: (addr) => { calls.push(`ST(0x${addr.toString(16)})`); dv.setUint8(frameBase + OFF_FAULT, 1); return 0; },
@@ -344,6 +345,15 @@ async function runMovntGpFlagReplayChecks(arch, w32, sc, pages, P1, P2, report) 
       WafexFastMemProbeReadSpan: () => { calls.push('PR_R'); return 0n; },
       WafexFastMemProbeWriteSpan: () => { calls.push('PR_W'); return 0n; },
     };
+    const helpers = createFastMemHelpers({
+      memory: mem,
+      mem32Table32: w32,
+      sharedMemory: w32,
+      minPages: w32 ? 65536 : 128,
+      maxPages: w32 ? 65536 : 128,
+      fallbackImports: baseEnv,
+    });
+    const env = { ...helpers, ...baseEnv };
     const impObj = {};
     for (const imp of WebAssembly.Module.imports(bm)) {
       impObj[imp.module] ??= {};
@@ -470,14 +480,26 @@ async function runZ2W602DualStreamTlbAliasCheck(arch, w32, sc, pages, report) {
     dv.setUint32(frameBase + OFF_BUDGET, 50000, true);
 
     const calls = [];
-    const env = {
+    const vecBridge = buildVecBridge(mem, () => null, () => {}, w32);
+    const baseEnv = {
       memory: mem,
       WafexMemoryLoad: (addr) => { calls.push(`LD(0x${addr.toString(16)})`); return 0n; },
       WafexMemoryStore: (addr, val) => { calls.push(`ST(0x${addr.toString(16)}=0x${val.toString(16)})`); },
       WafexMemoryAtomic: () => 0n,
+      WafexMemoryLoadVector: vecBridge.load_vec,
+      WafexMemoryStoreVector: vecBridge.store_vec,
       WafexFastMemProbeReadSpan: () => { calls.push('PR_R'); return 0n; },
       WafexFastMemProbeWriteSpan: () => { calls.push('PR_W'); return 0n; },
     };
+    const helpers = createFastMemHelpers({
+      memory: mem,
+      mem32Table32: w32,
+      sharedMemory: w32,
+      minPages: w32 ? 65536 : 128,
+      maxPages: w32 ? 65536 : 128,
+      fallbackImports: baseEnv,
+    });
+    const env = { ...helpers, ...baseEnv };
     const impObj = {};
     for (const imp of WebAssembly.Module.imports(bm)) {
       impObj[imp.module] ??= {};
@@ -623,7 +645,7 @@ async function runGate(pkgDir) {
         () => { calls.push('VST'); },
         w32
       );
-      const env = {
+      const baseEnv = {
         memory: mem,
         WafexMemoryLoad: (addr) => {
           // Trailing `ret` reads from rsp=0; only treat >= P1 loads as guest data faults.
@@ -643,6 +665,15 @@ async function runGate(pkgDir) {
         WafexFastMemProbeReadSpan: () => { calls.push('PR_R'); return 0n; },
         WafexFastMemProbeWriteSpan: () => { calls.push('PR_W'); return 0n; },
       };
+      const helpers = createFastMemHelpers({
+        memory: mem,
+        mem32Table32: w32,
+        sharedMemory: w32,
+        minPages: w32 ? 65536 : 128,
+        maxPages: w32 ? 65536 : 128,
+        fallbackImports: baseEnv,
+      });
+      const env = { ...helpers, ...baseEnv };
       const impObj = {};
       for (const imp of WebAssembly.Module.imports(bm)) {
         impObj[imp.module] ??= {};

@@ -1462,16 +1462,16 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     auto MakeHoistableFastMemType = [](uint32_t Slot) -> CodeEmitter::FunctionType {
       using VT = CodeEmitter::ValType;
       if (Slot <= 3u) {
-        return {{VT::I64, VT::I64, VT::I64, VT::I64}, {VT::I64, VT::I32}};
+        return {{VT::I64, VT::I64, VT::I64, VT::I64, VT::I64, VT::I64}, {VT::I64, VT::I32}};
       }
       if (Slot == 4u) {
-        return {{VT::I64, VT::I64, VT::I64, VT::I64}, {VT::V128, VT::I32}};
+        return {{VT::I64, VT::I64, VT::I64, VT::I64, VT::I64, VT::I64}, {VT::V128, VT::I32}};
       }
       if (Slot <= 8u) {
-        return {{VT::I64, VT::I64, VT::I64, VT::I64, VT::I64}, {VT::I32}};
+        return {{VT::I64, VT::I64, VT::I64, VT::I64, VT::I64, VT::I64, VT::I64}, {VT::I32}};
       }
       if (Slot == 9u) {
-        return {{VT::I64, VT::V128, VT::I64, VT::I64, VT::I64}, {VT::I32}};
+        return {{VT::I64, VT::V128, VT::I64, VT::I64, VT::I64, VT::I64, VT::I64}, {VT::I32}};
       }
       return {{VT::I64, VT::I64, VT::I64, VT::I64}, {VT::I64}};
     };
@@ -2027,10 +2027,10 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
     };
     auto MakeHoistableFastMemType = [](uint32_t Slot) -> CodeEmitter::FunctionType {
       using VT = CodeEmitter::ValType;
-      if (Slot <= 3u) return {{VT::I64, VT::I64, VT::I64, VT::I64}, {VT::I64, VT::I32}};
-      if (Slot == 4u) return {{VT::I64, VT::I64, VT::I64, VT::I64}, {VT::V128, VT::I32}};
-      if (Slot <= 8u) return {{VT::I64, VT::I64, VT::I64, VT::I64, VT::I64}, {VT::I32}};
-      if (Slot == 9u) return {{VT::I64, VT::V128, VT::I64, VT::I64, VT::I64}, {VT::I32}};
+      if (Slot <= 3u) return {{VT::I64, VT::I64, VT::I64, VT::I64, VT::I64, VT::I64}, {VT::I64, VT::I32}};
+      if (Slot == 4u) return {{VT::I64, VT::I64, VT::I64, VT::I64, VT::I64, VT::I64}, {VT::V128, VT::I32}};
+      if (Slot <= 8u) return {{VT::I64, VT::I64, VT::I64, VT::I64, VT::I64, VT::I64, VT::I64}, {VT::I32}};
+      if (Slot == 9u) return {{VT::I64, VT::V128, VT::I64, VT::I64, VT::I64, VT::I64, VT::I64}, {VT::I32}};
       return {{VT::I64, VT::I64, VT::I64, VT::I64}, {VT::I64}};
     };
     const uint32_t HoistBase = NextImport;
