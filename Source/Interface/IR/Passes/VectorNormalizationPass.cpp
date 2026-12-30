@@ -91,71 +91,83 @@ namespace {
     default: return false;
     }
   }
+} // namespace
 
-  void NormalizeVectorExtracts(IR::IREmitter* IREmit, IR::IRListView& CurrentIR) {
-    thread_local fextl::vector<IR::Ref> ExtractNodes;
-    ExtractNodes.clear();
-    for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
-      (void)BlockHeader;
-      for (auto [CodeNode, Op] : CurrentIR.GetCode(BlockNode)) {
-        if (Op->Op == IR::OP_VEXTRACTTOGPR) {
-          ExtractNodes.push_back(CodeNode);
-        }
-      }
+void NormalizeWasmVectorExtractsFromSpan(IR::IREmitter* IREmit, const IR::Ref* ExtractNodes, size_t Count) {
+  if (IREmit == nullptr || Count == 0) {
+    return;
+  }
+  IR::IRListView CurrentIR = IREmit->ViewIR();
+  if (CurrentIR.PostRA()) {
+    return;
+  }
+
+  IR::Ref RestoredWriteCursor = IREmit->GetWriteCursor();
+  for (size_t I = 0; I < Count; ++I) {
+    const IR::Ref Node = ExtractNodes[I];
+    const auto* Extract = CurrentIR.GetOp<IR::IROp_VExtractToGPR>(Node);
+    const IR::OpSize ElementSize = CurrentIR.GetOp<IR::IROp_Header>(Node)->ElementSize;
+    const IR::OrderedNodeWrapper Vector = Extract->Vector;
+    const uint8_t Index = Extract->Index;
+
+    if (Vector.IsInvalid()) {
+      ERROR_AND_DIE_FMT("Wasm vector extraction received an invalid vector operand");
     }
 
-    IR::Ref RestoredWriteCursor = IREmit->GetWriteCursor();
-    for (const IR::Ref Node : ExtractNodes) {
-      const auto* Extract = CurrentIR.GetOp<IR::IROp_VExtractToGPR>(Node);
-      const IR::OpSize ElementSize = CurrentIR.GetOp<IR::IROp_Header>(Node)->ElementSize;
-      const IR::OrderedNodeWrapper Vector = Extract->Vector;
-      const uint8_t Index = Extract->Index;
-
-      if (Vector.IsInvalid()) {
-        ERROR_AND_DIE_FMT("Wasm vector extraction received an invalid vector operand");
+    IR::OpSize VectorSize;
+    IR::Ref VectorNode = nullptr;
+    if (Vector.IsImmediate()) {
+      const IR::PhysicalRegister Register(Vector);
+      if (Register.AsRegClass() != IR::RegClass::FPRFixed) {
+        ERROR_AND_DIE_FMT("Wasm vector extraction has an untyped physical FPR source");
       }
-
-      IR::OpSize VectorSize;
-      IR::Ref VectorNode = nullptr;
-      if (Vector.IsImmediate()) {
-        // Before RA, immediate FPR references identify fixed XMM registers.
-        // Their architectural source width is 128 bits; the original
-        // VExtractToGPR schema does not retain its RegisterSize parameter.
-        const IR::PhysicalRegister Register(Vector);
-        if (Register.AsRegClass() != IR::RegClass::FPRFixed) {
-          ERROR_AND_DIE_FMT("Wasm vector extraction has an untyped physical FPR source");
-        }
-        VectorSize = IR::OpSize::i128Bit;
-      } else {
-        VectorNode = CurrentIR.GetNode(Vector);
-        VectorSize = CurrentIR.GetOp<IR::IROp_Header>(Vector)->Size;
-      }
-
-      if (!IsSupportedVectorSize(VectorSize) || !IsSupportedLaneSize(ElementSize) ||
-          Index >= (IR::OpSizeAsBits(VectorSize) / IR::OpSizeAsBits(ElementSize))) {
-        ERROR_AND_DIE_FMT("Wasm vector extraction has invalid sizes/index (source={} element={} index={} immediate={})",
-                          IR::OpSizeAsBits(VectorSize), IR::OpSizeAsBits(ElementSize), Index, Vector.IsImmediate());
-      }
-
-      IREmit->SetWriteCursorBefore(Node);
-      const IR::Ref Replacement = Vector.IsImmediate()
-        ? IREmit->_WasmVExtractToGPR(VectorSize, ElementSize, Vector, Index).Node
-        : IREmit->_WasmVExtractToGPR(VectorSize, ElementSize, VectorNode, Index).Node;
-      IREmit->ReplaceUsesWithAfter(Node, Replacement, Node);
-      if (Node->GetUses() != 0) {
-        ERROR_AND_DIE_FMT("Wasm vector-extract normalization left {} uses of the original op", Node->GetUses());
-      }
-      if (RestoredWriteCursor == Node) {
-        RestoredWriteCursor = Replacement;
-      }
-      IREmit->Remove(Node);
-      CurrentIR = IREmit->ViewIR();
+      VectorSize = IR::OpSize::i128Bit;
+    } else {
+      VectorNode = CurrentIR.GetNode(Vector);
+      VectorSize = CurrentIR.GetOp<IR::IROp_Header>(Vector)->Size;
     }
 
-    IREmit->SetWriteCursor(RestoredWriteCursor);
+    if (!IsSupportedVectorSize(VectorSize) || !IsSupportedLaneSize(ElementSize) ||
+        Index >= (IR::OpSizeAsBits(VectorSize) / IR::OpSizeAsBits(ElementSize))) {
+      ERROR_AND_DIE_FMT("Wasm vector extraction has invalid sizes/index (source={} element={} index={} immediate={})",
+                        IR::OpSizeAsBits(VectorSize), IR::OpSizeAsBits(ElementSize), Index, Vector.IsImmediate());
+    }
+
+    IREmit->SetWriteCursorBefore(Node);
+    const IR::Ref Replacement = Vector.IsImmediate()
+      ? IREmit->_WasmVExtractToGPR(VectorSize, ElementSize, Vector, Index).Node
+      : IREmit->_WasmVExtractToGPR(VectorSize, ElementSize, VectorNode, Index).Node;
+    IREmit->ReplaceUsesWithAfter(Node, Replacement, Node);
+    if (Node->GetUses() != 0) {
+      ERROR_AND_DIE_FMT("Wasm vector-extract normalization left {} uses of the original op", Node->GetUses());
+    }
+    if (RestoredWriteCursor == Node) {
+      RestoredWriteCursor = Replacement;
+    }
+    IREmit->Remove(Node);
     CurrentIR = IREmit->ViewIR();
   }
-} // namespace
+
+  IREmit->SetWriteCursor(RestoredWriteCursor);
+}
+
+void NormalizeWasmVectorSignControlFromSpan(IR::IREmitter* IREmit, const IR::Ref* ShiftRightNodes, size_t Count) {
+  if (IREmit == nullptr || Count == 0) {
+    return;
+  }
+  IR::IRListView CurrentIR = IREmit->ViewIR();
+  if (CurrentIR.PostRA()) {
+    return;
+  }
+
+  IR::Ref RestoredWriteCursor = IREmit->GetWriteCursor();
+  for (size_t I = 0; I < Count; ++I) {
+    if (NormalizeSignControl(IREmit, CurrentIR, ShiftRightNodes[I], RestoredWriteCursor)) {
+      CurrentIR = IREmit->ViewIR();
+    }
+  }
+  IREmit->SetWriteCursor(RestoredWriteCursor);
+}
 
 void NormalizeWasmVectors(IR::IREmitter* IREmit) {
   if (IREmit == nullptr) {
@@ -167,26 +179,22 @@ void NormalizeWasmVectors(IR::IREmitter* IREmit) {
     return;
   }
 
-  NormalizeVectorExtracts(IREmit, CurrentIR);
-
-  // Keep a stable work list since matching nodes are removed while rewriting.
+  thread_local fextl::vector<IR::Ref> ExtractNodes;
   thread_local fextl::vector<IR::Ref> ShiftRightNodes;
+  ExtractNodes.clear();
   ShiftRightNodes.clear();
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     (void)BlockHeader;
     for (auto [CodeNode, Op] : CurrentIR.GetCode(BlockNode)) {
-      if (Op->Op == IR::OP_VSRSHR) {
+      if (Op->Op == IR::OP_VEXTRACTTOGPR) {
+        ExtractNodes.push_back(CodeNode);
+      } else if (Op->Op == IR::OP_VSRSHR) {
         ShiftRightNodes.push_back(CodeNode);
       }
     }
   }
 
-  IR::Ref RestoredWriteCursor = IREmit->GetWriteCursor();
-  for (const IR::Ref Node : ShiftRightNodes) {
-    if (NormalizeSignControl(IREmit, CurrentIR, Node, RestoredWriteCursor)) {
-      CurrentIR = IREmit->ViewIR();
-    }
-  }
-  IREmit->SetWriteCursor(RestoredWriteCursor);
+  NormalizeWasmVectorExtractsFromSpan(IREmit, ExtractNodes.data(), ExtractNodes.size());
+  NormalizeWasmVectorSignControlFromSpan(IREmit, ShiftRightNodes.data(), ShiftRightNodes.size());
 }
 } // namespace FEXCore::CPU::Wasm64
