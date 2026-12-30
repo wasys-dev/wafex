@@ -347,9 +347,8 @@ struct WafexCirSidecar {
     uint32_t chain_hint2[WAFEX_CIR_SIDECAR_CAP];
     /* H3 W547: epoch-stamped direct-mapped ready-JIT handoff hints (.bss, 0 B stack). */
     struct WafexCirJitHint jit_hints[WAFEX_CIR_JIT_HINT_CAP];
-    /* H3 W550: L1-resident direct-mapped CIR entry slot hint + MRU tail eviction hand. */
+    /* H3 W550: L1-resident direct-mapped CIR entry slot hint (.bss, 0 B stack). */
     uint32_t entry_hint[WAFEX_CIR_JIT_HINT_CAP];
-    uint32_t mru_hand;
 };
 
 static inline uint32_t wafex_cir_jit_hint_idx_early(uint64_t pc) {
@@ -800,7 +799,6 @@ static inline void WafexCirSidecarFlush(struct WafexCirSidecar *sc) {
     __builtin_memset(sc->churn_seen, 0, sizeof(sc->churn_seen));
     __builtin_memset(sc->jit_hints, 0, sizeof(sc->jit_hints));
     __builtin_memset(sc->entry_hint, 0, sizeof(sc->entry_hint));
-    sc->mru_hand = 0u;
     ++sc->stats.table_flushes;
 }
 
@@ -975,26 +973,8 @@ static inline int WafexCirSidecarSetExecRangeStats(
 static inline void WafexCirSidecarDiscardDraft(struct WafexCirSidecar *sc);
 
 /* Bounded second-chance clock eviction: scans at most 2 * CAP slots so hot
- * (recently hit or promoted) entries survive cold-block bursts.
- * H3 W550: in chain_mode>=3 on large caches (CAP>=4096), protects the first
- * 31/32 of slots from cyclic 1.05x-cap domino eviction (e.g., py_r1 -> py_r2)
- * by running second-chance CLOCK inside the tail 1/32 window first. */
+ * (recently hit or promoted) entries survive cold-block bursts. */
 static inline uint32_t wafex_cir_pick_victim_slot(struct WafexCirSidecar *sc) {
-    if (sc->chain_enabled >= 3u && WAFEX_CIR_SIDECAR_CAP >= 4096u) {
-        const uint32_t win = WAFEX_CIR_SIDECAR_CAP >> 5u; /* 1024 for CAP=32768 */
-        const uint32_t base = WAFEX_CIR_SIDECAR_CAP - win;
-        for (uint32_t probe = 0u; probe < win * 2u; ++probe) {
-            const uint32_t idx = base + (sc->mru_hand & (win - 1u));
-            sc->mru_hand = (sc->mru_hand + 1u) & (win - 1u);
-            struct WafexCirSidecarRecord *r = &sc->records[idx];
-            if (!r->valid) return idx;
-            if (r->promoted || r->clock_ref) {
-                r->clock_ref = 0u;
-                continue;
-            }
-            return idx;
-        }
-    }
     uint32_t victim = sc->clock & (WAFEX_CIR_SIDECAR_CAP - 1u);
     for (uint32_t probe = 0u; probe < (WAFEX_CIR_SIDECAR_CAP * 2u); ++probe) {
         const uint32_t idx = sc->clock & (WAFEX_CIR_SIDECAR_CAP - 1u);
