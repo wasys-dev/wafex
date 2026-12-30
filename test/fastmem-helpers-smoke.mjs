@@ -11,6 +11,8 @@ import {
   FASTMEM_HELPER_EXPORTS,
   TAIL_PROBE_ABI,
   TAIL_PROBE_EXPORT,
+  MIC_REFILL_EPOCH_EXPORT,
+  SMC_EXIT_EXPORT,
 } from '../runtime/fastmem-helpers-wasm.mjs';
 import { instantiateMemoryBlock } from '../runtime/snapshot-block.mjs';
 
@@ -364,6 +366,38 @@ function testTailProbeHelper(mem32) {
   dv.setBigUint64(Number(framePtr) + TAIL_PROBE_ABI.TAIL_CACHE_PTR_OFFSET, 0n, true);
   assert.equal(fn(framePtr, rip0), mem32 ? 999 : 999n, 'null cache must fall back');
   assert.equal(resolves, 2);
+
+  // WafexLoadMicRefillEpoch checks: unbound, epoch mismatch, low-32==0, match
+  const epFn = mod[MIC_REFILL_EPOCH_EXPORT];
+  assert.equal(epFn(framePtr), 0n, 'unbound cache must return 0');
+  dv.setBigUint64(Number(framePtr) + TAIL_PROBE_ABI.TAIL_CACHE_PTR_OFFSET, cachePtr, true);
+  dv.setBigUint64(Number(cachePtr), epoch, true);
+  dv.setBigUint64(Number(epochPtr), epoch, true);
+  assert.equal(epFn(framePtr), epoch, 'matching epoch must be returned');
+  dv.setBigUint64(Number(epochPtr), 0x100000000n, true);
+  dv.setBigUint64(Number(cachePtr), 0x100000000n, true);
+  assert.equal(epFn(framePtr), 0n, 'cold sentinel low-32==0 must return 0');
+
+  // WafexResolveSmcExit checks: non-SMC short payload, CALL SMC clears flag, InsnLen SMC bumps completed
+  const smcFn = mod[SMC_EXIT_EXPORT];
+  const fBase = Number(framePtr);
+  dv.setBigUint64(fBase + FASTMEM_ABI.ACCESS_PC_OFFSET, 0x501000n, true);
+  dv.setBigUint64(fBase + FASTMEM_ABI.COMPLETED_OFFSET, 42n, true);
+  dv.setUint8(fBase + FASTMEM_ABI.FAULT_FLAG_OFFSET, 1);
+  dv.setUint8(fBase + 1811, 0x00);
+  dv.setUint16(fBase + 1812, 0x0000, true);
+  assert.equal(smcFn(framePtr, 0x13n), 0x501000n, 'non-SMC short payload returns AccessPC');
+  assert.equal(dv.getBigUint64(fBase + FASTMEM_ABI.COMPLETED_OFFSET, true), 42n);
+  assert.equal(smcFn(framePtr, 0x600000n), 0n, 'non-SMC full RIP keeps ActiveRIP');
+  // SMC CALL (low=0): clears FaultFlag, keeps AccessPC, leaves Completed unchanged
+  dv.setUint8(fBase + 1811, 0x53);
+  dv.setUint16(fBase + 1812, 0x5802, true);
+  assert.equal(smcFn(framePtr, 0x10n), 0x501000n, 'SMC CALL returns AccessPC');
+  assert.equal(dv.getUint8(fBase + FASTMEM_ABI.FAULT_FLAG_OFFSET), 0, 'SMC CALL clears FaultFlag');
+  assert.equal(dv.getBigUint64(fBase + FASTMEM_ABI.COMPLETED_OFFSET, true), 42n);
+  // SMC InsnLen=5 (payload=0x15): bumps Completed to 43, returns AccessPC+5
+  assert.equal(smcFn(framePtr, 0x15n), 0x501005n, 'SMC InsnLen returns AccessPC+5');
+  assert.equal(dv.getBigUint64(fBase + FASTMEM_ABI.COMPLETED_OFFSET, true), 43n);
   return { mode: mem32 ? 'mem32' : 'mem64', wasmBytes: bytes.length, resolves };
 }
 
