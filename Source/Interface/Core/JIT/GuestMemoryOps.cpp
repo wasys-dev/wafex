@@ -157,7 +157,10 @@ bool CanUseInlineExternalTLB(const LoweringContext& Context, GuestMemoryFaultEmi
   // H3-w268: Skip redundant InlineTlbProbe wrapper when L0 register MRU is off
   // and the access already lowers to a module-internal local FastMem helper
   // (prevents duplicate hash-TLB check + bloat on libz deflate_b2f8/slide_*).
-  if (!Context.HasMruPageCache && CanSinkSnapshotLocationToLocalFastMem(Context, Kind)) {
+  // Between the two selected loads we must see the actual fallback edge.
+  // A local helper hides it, forcing unconditional eviction of the pinned page.
+  if (!Context.HasMruPageCache && Context.StickyReadSlot != 3 &&
+      CanSinkSnapshotLocationToLocalFastMem(Context, Kind)) {
     return false;
   }
   return memory_snapshot() &&
@@ -180,12 +183,18 @@ bool EmitInlineTLBCheckToMiss(LoweringContext& Context, uint32_t Width, bool IsL
   constexpr uint32_t EntryPerms = 144;     // Entries + Perms (Perms:u32 | EntryEpoch:u32)
   constexpr uint32_t EntryHostDelta = 152;
   constexpr uint32_t IndexMask = 524256;   // (16384 - 1) * 32
-  const bool UseL0Mru = Context.HasMruPageCache;
+  bool PinFill = false, PinHit = false;
+#if defined(WAFEX_H3_STICKY_BASE) && defined(WAFEX_SNAPSHOT_COMPILER)
+  PinFill = IsLoad && Context.StickyReadSlot == 1;
+  PinHit = IsLoad && Context.StickyReadSlot == 2;
+#endif
+  const bool UseL0Mru = Context.HasMruPageCache && !PinFill;
+  const bool UpdateL0Mru = Context.HasMruPageCache && !PinHit;
   // H3-w272: 2-slot alternating-base L0 MRU using already-allocated
   // WasmMru{Read,Write}2{Page,Delta}Local (strictly perm-separated: Read
   // never satisfies Write; skips QuadReadMru/MultiPageBucketMru loops).
   const bool UseL0Mru2 =
-    UseL0Mru && !Context.HasMultiPageBucketMru &&
+    UseL0Mru && !PinHit && !Context.HasMultiPageBucketMru &&
     (IsLoad ? !Context.HasQuadReadMru : Context.HasDualWriteMru);
   const bool IsW32 = Context.SystemImports->UseMem32Table32;
   const uint32_t MruPageLocal = IsLoad ? WasmMruReadPageLocal : WasmMruWritePageLocal;
@@ -248,7 +257,7 @@ bool EmitInlineTLBCheckToMiss(LoweringContext& Context, uint32_t Width, bool IsL
     F.I64Xor();
   }
   F.I64Const(static_cast<int64_t>(4096u - Width));
-  if (IsW32 && !UseL0Mru) {
+  if (IsW32 && !UseL0Mru && !UpdateL0Mru) {
     // w32 fast path: probe returns i32 hostPtr (0 on miss / safe fallthrough),
     // eliminating both entry-ptr and host-ptr i32.wrap_i64 ops at every caller.
     Context.FastMem->EmitCall(F, WasmFastMemKind::InlineTlbProbeAddr32, 0);
@@ -273,24 +282,23 @@ bool EmitInlineTLBCheckToMiss(LoweringContext& Context, uint32_t Width, bool IsL
       F.LocalGet(MruDeltaLocal);
       F.LocalSet(MruDelta2Local);
     }
-    // H3-w308: Compute aligned GuestPage directly from addr & ~4095 (avoids
-    // dependent memory load from EntryGuestPage on every hash-TLB refill).
-    (void)EntryGuestPage;
-    F.LocalGet(WasmMemFastAddrLocal);
-    F.I64Const(std::bit_cast<int64_t>(~UINT64_C(4095)));
-    F.I64And();
-    F.LocalSet(MruPageLocal);
+    if (UpdateL0Mru) {
+      F.LocalGet(WasmMemFastAddrLocal);
+      F.I64Const(std::bit_cast<int64_t>(~UINT64_C(4095)));
+      F.I64And();
+      F.LocalSet(MruPageLocal);
+    }
     F.LocalGet(WasmMemFastPtr32Local);
     Require(F.I64Load(EntryHostDelta, 3), "inline TLB load HostDelta");
-    F.LocalTee(MruDeltaLocal);
-    Context.InvalidateVerifiedSpansForDelta(MruDeltaLocal);
-    if (UseL0Mru2) {
-      Context.InvalidateVerifiedSpansForDelta(MruDelta2Local);
+    if (UpdateL0Mru) {
+      F.LocalTee(MruDeltaLocal);
+      Context.InvalidateVerifiedSpansForDelta(MruDeltaLocal);
+      if (UseL0Mru2) Context.InvalidateVerifiedSpansForDelta(MruDelta2Local);
     }
     F.SetAddressMode(CodeEmitter::ModuleConfig {
         CodeEmitter::TableIndexWidth::I32,
         CodeEmitter::MemoryAddressWidth::I32});
-    F.End(); // $tlb_ready
+    if (UseL0Mru) F.End(); // $tlb_ready
     F.LocalGet(WasmMemFastAddrLocal);
     F.I64Add();
     F.I32WrapI64();
@@ -306,22 +314,21 @@ bool EmitInlineTLBCheckToMiss(LoweringContext& Context, uint32_t Width, bool IsL
     F.LocalGet(MruDeltaLocal);
     F.LocalSet(MruDelta2Local);
   }
-  if (UseL0Mru) {
-    // H3-w308: Compute aligned GuestPage directly from addr & ~4095 (avoids
-    // dependent memory load from EntryGuestPage on every hash-TLB refill).
-    (void)EntryGuestPage;
-    F.LocalGet(WasmMemFastAddrLocal);
-    F.I64Const(std::bit_cast<int64_t>(~UINT64_C(4095)));
-    F.I64And();
-    F.LocalSet(MruPageLocal);
+  if (UseL0Mru || UpdateL0Mru) {
+    if (UpdateL0Mru) {
+      F.LocalGet(WasmMemFastAddrLocal);
+      F.I64Const(std::bit_cast<int64_t>(~UINT64_C(4095)));
+      F.I64And();
+      F.LocalSet(MruPageLocal);
+    }
     F.LocalGet(WasmMemFastPtrLocal);
     Require(F.I64Load(EntryHostDelta, 3), "inline TLB load HostDelta");
-    F.LocalTee(MruDeltaLocal);
-    Context.InvalidateVerifiedSpansForDelta(MruDeltaLocal);
-    if (UseL0Mru2) {
-      Context.InvalidateVerifiedSpansForDelta(MruDelta2Local);
+    if (UpdateL0Mru) {
+      F.LocalTee(MruDeltaLocal);
+      Context.InvalidateVerifiedSpansForDelta(MruDeltaLocal);
+      if (UseL0Mru2) Context.InvalidateVerifiedSpansForDelta(MruDelta2Local);
     }
-    F.End(); // $tlb_ready
+    if (UseL0Mru) F.End(); // $tlb_ready
     F.LocalGet(WasmMemFastAddrLocal);
     F.I64Add();
   } else {
@@ -649,9 +656,28 @@ bool TryExtractFlatConstOffset(const LoweringContext& Ctx, IR::OrderedNodeWrappe
 
 void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState, uint32_t FlatOffset, bool AllowInlineTLB) {
   // H2-w398: Unconditionally consume single-use coalesced hint so fallback paths never leak it.
+#if defined(WAFEX_H3_STICKY_BASE) && defined(WAFEX_SNAPSHOT_COMPILER)
+  if (Context.StickyReadSlot) Context.ActiveCoalescedSpan.Clear();
+#endif
   const auto SpanHint = Context.ActiveCoalescedSpan;
   Context.ActiveCoalescedSpan.Clear();
   (void)SpanHint;
+#if defined(WAFEX_H3_STICKY_BASE) && defined(WAFEX_SNAPSHOT_COMPILER)
+  auto ForgetStickyRead = [&]() {
+    if (!Context.StickyReadSlot) return;
+    auto& F = Context.Function;
+    F.I64Const(0);
+    F.LocalSet(WasmMruReadPageLocal);
+  };
+  auto RefreshStickyRead = [&]() {
+    if (!Context.StickyReadSlot) return;
+    auto& F = Context.Function;
+    F.LocalGet(WasmStateParameter);
+    Require(F.I64Load(offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTopEnterECFillSRA)),
+            "sticky read reload sequence tag");
+    F.LocalSet(WasmMemorySeqReadTagLocal);
+  };
+#endif
   const uint32_t Width = ScalarSize(Size);
 #if defined(WAFEX_SNAPSHOT_COMPILER)
   WasmFastMemKind Kind = WasmFastMemKind::Load64;
@@ -708,6 +734,9 @@ void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size, GuestMemoryF
         }
         Require(F.Br(1), "inline TLB load done");
       F.End(); // $miss
+#if defined(WAFEX_H3_STICKY_BASE) && defined(WAFEX_SNAPSHOT_COMPILER)
+      ForgetStickyRead();
+#endif
       if (!CanSinkSnapshotLocationToLocalFastMem(Context, Kind)) {
         EmitSnapshotLocation(Context, false);
       }
@@ -715,12 +744,18 @@ void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size, GuestMemoryF
       F.LocalGet(WasmStateParameter);
       Require(EmitFastMemMemoryCallMaybeSinkLoc(Context, Kind, Import), "inline TLB miss requires FastMem load");
       EmitMemoryFaultIfOnStack(Context, true, EmitFaultState, true);
+#if defined(WAFEX_H3_STICKY_BASE) && defined(WAFEX_SNAPSHOT_COMPILER)
+      RefreshStickyRead();
+#endif
     F.End(); // $done
     return;
   }
   if (!CanSinkSnapshotLocationToLocalFastMem(Context, Kind)) {
     EmitSnapshotLocation(Context);
   }
+#endif
+#if defined(WAFEX_H3_STICKY_BASE) && defined(WAFEX_SNAPSHOT_COMPILER)
+  ForgetStickyRead();
 #endif
   if (Context.SystemImports != nullptr && Context.SystemImports->DirectFlatGuestMemory) {
     // Direct flat Wasm64 linear memory load (address i64 is already on the stack).
@@ -767,6 +802,9 @@ void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size, GuestMemoryF
     // FastMem load helpers return (val: i64, fault: i32) with fault=0 on hits,
     // avoiding both a frame FaultFlag load and a local spill on every guest load.
     EmitMemoryFaultIfOnStack(Context, true, EmitFaultState, true);
+#if defined(WAFEX_H3_STICKY_BASE) && defined(WAFEX_SNAPSHOT_COMPILER)
+    RefreshStickyRead();
+#endif
     return;
   }
   Context.Function.I32Const(static_cast<int32_t>(Width));
@@ -774,6 +812,9 @@ void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size, GuestMemoryF
   Context.Function.LocalSet(WasmMemoryResultLocal);
   EmitMemoryFaultCheck(Context, true, EmitFaultState, true);
   Context.Function.LocalGet(WasmMemoryResultLocal);
+#if defined(WAFEX_H3_STICKY_BASE) && defined(WAFEX_SNAPSHOT_COMPILER)
+  RefreshStickyRead();
+#endif
 }
 
 void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState, uint32_t FlatOffset, bool AllowInlineTLB) {

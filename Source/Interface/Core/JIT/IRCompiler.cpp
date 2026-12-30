@@ -11636,6 +11636,135 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       break;
     }
   };
+
+#if defined(WAFEX_H3_STICKY_BASE) && defined(WAFEX_SNAPSHOT_COMPILER)
+  struct StickyReadPlan {
+    std::array<IR::Ref, 8> Nodes {};
+    uint32_t Count = 0;
+  };
+  const StickyReadPlan StickyPlan = [&]() -> StickyReadPlan {
+    StickyReadPlan Plan {};
+    // Only one straight-line return leaf. Any guest write, call, atomic,
+    // vector access or internal edge rejects the whole plan.
+    if (!memory_snapshot() || isolated_rmw() || isolated_split_store() ||
+        !HasHoistedPageCache || HasHoistedStackPage || HasExplicitLoopBackEdge ||
+        HasInlineableSyscall || CheckTF || WritesCsIdx || Blocks.size() != 1 ||
+        Blocks[0].TermOp != IR::IROps::OP_EXITFUNCTION ||
+        !SystemImports.MemoryLoad.has_value() || !SystemImports.HoistFastMemHelpers ||
+        !SystemImports.InlineExternalTLB || ReadOnlyMemory.TranslatePage != nullptr) return Plan;
+
+    std::array<uint32_t, 8> Bases {};
+    std::array<IR::Ref, 8> Loads {};
+    std::array<uint32_t, 64> RegBases {};
+    RegBases.fill(UINT32_MAX);
+    unsigned Ops = 0, Count = 0;
+    bool Tail = false;
+    for (auto [Node, Op] : IR.GetCode(Blocks[0].Node)) {
+      if (++Ops > 96) return {};
+      if (Tail && Op->Op != IR::IROps::OP_GUESTOPCODE && Op->Op != IR::IROps::OP_STOREREGISTER &&
+          Op->Op != IR::IROps::OP_CARRYINVERT && Op->Op != IR::IROps::OP_EXITFUNCTION &&
+          Op->Op != IR::IROps::OP_ENDBLOCK) return {};
+      switch (Op->Op) {
+      case IR::IROps::OP_WASMLOADMEM:
+      case IR::IROps::OP_WASMLOADMEMTSO:
+      case IR::IROps::OP_LOADMEM:
+      case IR::IROps::OP_LOADMEMTSO: {
+        const auto Class = Op->Op == IR::IROps::OP_WASMLOADMEM ? IR.GetOp<IR::IROp_WasmLoadMem>(Node)->Class :
+          Op->Op == IR::IROps::OP_WASMLOADMEMTSO ? IR.GetOp<IR::IROp_WasmLoadMemTSO>(Node)->Class :
+          Op->Op == IR::IROps::OP_LOADMEM ? IR.GetOp<IR::IROp_LoadMem>(Node)->Class :
+                                           IR.GetOp<IR::IROp_LoadMemTSO>(Node)->Class;
+        if (Class != IR::RegClass::GPR || Count == Loads.size() ||
+            (Op->Size != IR::OpSize::i8Bit && Op->Size != IR::OpSize::i16Bit &&
+             Op->Size != IR::OpSize::i32Bit && Op->Size != IR::OpSize::i64Bit)) return {};
+        const auto Addr = Op->Op == IR::IROps::OP_WASMLOADMEM ? IR.GetOp<IR::IROp_WasmLoadMem>(Node)->Addr :
+          Op->Op == IR::IROps::OP_WASMLOADMEMTSO ? IR.GetOp<IR::IROp_WasmLoadMemTSO>(Node)->Addr :
+          Op->Op == IR::IROps::OP_LOADMEM ? IR.GetOp<IR::IROp_LoadMem>(Node)->Addr :
+                                           IR.GetOp<IR::IROp_LoadMemTSO>(Node)->Addr;
+        Bases[Count] = ResolveRegBaseIn(RegBases, Addr);
+        Loads[Count++] = Node;
+        break;
+      }
+      case IR::IROps::OP_LOADCONTEXT: {
+        const auto* Load = IR.GetOp<IR::IROp_LoadContext>(Node);
+        if (Load->Class != IR::RegClass::GPR || Op->Size != IR::OpSize::i64Bit ||
+            (Load->Offset != SnapshotFsBase && Load->Offset != SnapshotGsBase)) return {};
+        break;
+      }
+      case IR::IROps::OP_POP:
+        Tail = true;
+        break;
+      case IR::IROps::OP_EXITFUNCTION:
+        Tail = true;
+        break;
+      case IR::IROps::OP_LOADREGISTER:
+        if (IR.GetOp<IR::IROp_LoadRegister>(Node)->Class == IR::RegClass::FPR) return {};
+        break;
+      case IR::IROps::OP_STOREREGISTER:
+        if (IR::PhysicalRegister(Node).AsRegClass() == IR::RegClass::FPRFixed) return {};
+        break;
+      case IR::IROps::OP_BEGINBLOCK:
+      case IR::IROps::OP_ENDBLOCK:
+      case IR::IROps::OP_GUESTOPCODE:
+      case IR::IROps::OP_CONSTANT:
+      case IR::IROps::OP_INLINECONSTANT:
+      case IR::IROps::OP_ENTRYPOINTOFFSET:
+      case IR::IROps::OP_INLINEENTRYPOINTOFFSET:
+      case IR::IROps::OP_COPY:
+      case IR::IROps::OP_ADD:
+      case IR::IROps::OP_SUB:
+      case IR::IROps::OP_ADDSHIFT:
+      case IR::IROps::OP_WASMADDRSCALEADD:
+      case IR::IROps::OP_ADDWITHFLAGS:
+      case IR::IROps::OP_ADDNZCV:
+      case IR::IROps::OP_LSHL:
+      case IR::IROps::OP_LSHR:
+      case IR::IROps::OP_ASHR:
+      case IR::IROps::OP_XOR:
+      case IR::IROps::OP_AND:
+      case IR::IROps::OP_OR:
+      case IR::IROps::OP_BFE:
+      case IR::IROps::OP_SBFE:
+      case IR::IROps::OP_CARRYINVERT:
+      case IR::IROps::OP_INVALIDATEFLAGS:
+      case IR::IROps::OP_LOADPF:
+      case IR::IROps::OP_LOADAF:
+      case IR::IROps::OP_LOADNZCV:
+      case IR::IROps::OP_STOREPF:
+      case IR::IROps::OP_STOREAF:
+      case IR::IROps::OP_STORENZCV:
+      case IR::IROps::OP_RMIFNZCV:
+      case IR::IROps::OP_TESTNZ:
+      case IR::IROps::OP_TESTZ:
+        break;
+      default: return {};
+      }
+      if (Op->Op == IR::IROps::OP_ADDWITHFLAGS && Op->Size == IR::OpSize::i64Bit) {
+        const auto* Add = IR.GetOp<IR::IROp_AddWithFlags>(Node);
+        if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(IR::PhysicalRegister(Node))) {
+          uint32_t Base = ResolveRegBaseIn(RegBases, Add->Src1);
+          if (Base == UINT32_MAX) Base = ResolveRegBaseIn(RegBases, Add->Src2);
+          RegBases[*Slot] = Base;
+        }
+      } else {
+        UpdateRegBaseLocal(RegBases, Node, Op);
+      }
+    }
+    // Pin one repeated base only when another base intervenes. This is a
+    // placement hint: each hit still checks the actual address and width.
+    for (unsigned I = 2; I < Count; ++I) {
+      if (Bases[I] == UINT32_MAX || Bases[I] != Bases[I - 2] ||
+          Bases[I - 1] == UINT32_MAX || Bases[I - 1] == Bases[I]) continue;
+      for (unsigned J = 0; J < Count; ++J) {
+        if (Bases[J] == Bases[I]) Plan.Nodes[Plan.Count++] = Loads[J];
+      }
+      break;
+    }
+    return Plan;
+  }();
+  const bool HasStickyBase = StickyPlan.Count != 0;
+#else
+  constexpr bool HasStickyBase = false;
+#endif
   auto AnalyzeBlockMruHints = [&](uint32_t Bi,
                                   std::array<uint32_t, 8>& StoreBaseLocals, uint32_t& StoreBaseCount,
                                   std::array<uint32_t, 8>& WriteSlot1Locals, uint32_t& WriteSlot1Count) {
@@ -14351,6 +14480,15 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.HasMultiPageBucketMru = HasMultiPageBucketMru && Context.HasMruPageCache;
     Context.HasQuadReadMru = HasQuadReadMru && Context.HasMruPageCache && !Context.HasMultiPageBucketMru;
     Context.QuadReadMruBases = QuadReadMruBases;
+#if defined(WAFEX_H3_STICKY_BASE) && defined(WAFEX_SNAPSHOT_COMPILER)
+    Context.StickyReadPinnedNodes = StickyPlan.Nodes;
+    Context.StickyReadPinnedCount = StickyPlan.Count;
+    if (HasStickyBase && BlockIndex == 0) {
+      Context.StickyReadSlot = 0;
+      Function.I64Const(0);
+      Function.LocalSet(WasmMruReadPageLocal);
+    }
+#endif
     if (Context.HasMruPageCache && !HasMultiPageBucketMru && LoopStoreBaseCount > 0) {
       Context.BlockStoreBaseLocals = LoopStoreBaseLocals;
       Context.BlockStoreBaseCount = LoopStoreBaseCount;
@@ -19823,7 +19961,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     };
 
     auto CanStart64BitSpan = [&](size_t Idx, const IR::IROp_Header* IROp) noexcept -> bool {
-      if (Context.SawTerminator || Context.Span.Next != Context.Span.Count ||
+      if (HasStickyBase || Context.SawTerminator || Context.Span.Next != Context.Span.Count ||
           Context.GuestAddressSize != IR::OpSize::i64Bit || !Context.HasHoistedPageCache || Context.FastMem == nullptr ||
           Context.SkipStackPushUntil != nullptr || Context.SkipStackPopOps != 0) {
         return false;

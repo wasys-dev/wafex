@@ -654,6 +654,9 @@ namespace Wasm64 {
     bool HasHoistedSysFlags = false;
     bool HasHoistedStackPage = false;
     bool HasMruPageCache = false;
+    std::array<IR::Ref, 8> StickyReadPinnedNodes {};
+    uint32_t StickyReadPinnedCount = 0;
+    uint8_t StickyReadSlot = 0; // Code generation only: 1 = fill, 2 = probe, 3 = slow-path observer.
     bool HasDualWriteMru = false;
     // H2-w384: BB-local same-page span verification tracker (strictly separated
     // read vs write permission; cleared on any call, branch, label, or base write).
