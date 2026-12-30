@@ -19,6 +19,10 @@
 
 namespace FEXCore::CPU::Wasm64 {
 using OpPair = std::pair<IR::Ref, const IR::IROp_Header*>;
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+bool H3SpanTraceActive();
+void H3SpanTraceSkipped(LoweringContext& Context, IR::Ref First, uint64_t Gates);
+#endif
 
 #if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
 // Count code generation, not executions of the generated guest code.
@@ -19993,6 +19997,30 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
         }
       }
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+      if (H3SpanTraceActive() &&
+          (IROp->Op == IR::OP_LOADMEM || IROp->Op == IR::OP_LOADMEMTSO ||
+           IROp->Op == IR::OP_WASMLOADMEM || IROp->Op == IR::OP_WASMLOADMEMTSO)) {
+        const bool Outer = !Context.MruMissBreakDepth.has_value() &&
+            (BlockInLoop[BlockIndex] || Context.HasHoistedStackPage || Context.HasHoistedPageCache);
+        if (!Outer || !CanStart64BitSpan(Idx, IROp)) {
+          uint64_t Gates = 0;
+          if (Context.MruMissBreakDepth.has_value()) Gates |= 1u << 0;
+          if (!(BlockInLoop[BlockIndex] || Context.HasHoistedStackPage || Context.HasHoistedPageCache)) Gates |= 1u << 1;
+          if (Context.SawTerminator) Gates |= 1u << 2;
+          if (Context.Span.Next != Context.Span.Count) Gates |= 1u << 3;
+          if (Context.GuestAddressSize != IR::OpSize::i64Bit) Gates |= 1u << 4;
+          if (!Context.HasHoistedPageCache) Gates |= 1u << 5;
+          if (Context.FastMem == nullptr) Gates |= 1u << 6;
+          if (Context.SkipStackPushUntil != nullptr || Context.SkipStackPopOps != 0) Gates |= 1u << 7;
+          if (OverlapsSpecialControl(Idx)) Gates |= 1u << 8;
+          if (Idx < DeadFlagSkip.size() && DeadFlagSkip[Idx]) Gates |= 1u << 9;
+          if (Idx < IsRmwPairedLoad.size() && IsRmwPairedLoad[Idx]) Gates |= 1u << 10;
+          if (!Gates) Gates |= 1u << 11; // load/address type rejected by CanStart
+          H3SpanTraceSkipped(Context, CodeNode, Gates);
+        }
+      }
+#endif
       if (!Context.MruMissBreakDepth.has_value() &&
           (BlockInLoop[BlockIndex] || Context.HasHoistedStackPage || Context.HasHoistedPageCache) &&
           CanStart64BitSpan(Idx, IROp)) {

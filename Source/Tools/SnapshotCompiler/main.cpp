@@ -10,6 +10,11 @@
 #include <FEXCore/Core/X86Enums.h>
 #include <cstdio>
 #include <cstring>
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+namespace FEXCore::CPU::Wasm64 {
+uint64_t H3SpanTraceControl(uint32_t Op, uint64_t Arg);
+}
+#endif
 
 static uint64_t base;
 static const uint8_t* code;
@@ -738,6 +743,9 @@ uint64_t GetH3NearbyPairCount(bool WholeSpan, bool Reset);
 #endif
 extern "C" __attribute__((export_name("WafexPreRAColdControl")))
 uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+  if (op >= 22 && op <= 27) return FEXCore::CPU::Wasm64::H3SpanTraceControl(op, arg);
+#endif
   switch (op) {
   case 0u:
     return pre_ra_flags;

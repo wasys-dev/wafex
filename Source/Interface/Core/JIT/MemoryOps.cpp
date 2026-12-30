@@ -11,6 +11,118 @@
 
 namespace FEXCore::CPU::Wasm64 {
 
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+// CI trace: 42 u64 words per pair. Header: stop, last op, steps, memory
+// count, outcome, stream0 base/index/shift/low/high/count, stream1 count,
+// current guest RIP, start-gate mask. Each of the two 14-word load records:
+// op, size, class, offset type, scale, base descriptor/value, offset
+// descriptor/value, state, resolved base/index/shift/displacement.
+// Operand descriptors: 0 absent, 1<<56 | class<<32 | reg, or
+// 2<<56 | op for an IR node. Values are constants only for constant nodes.
+static constexpr size_t H3TraceWords = 42;
+static constexpr size_t H3TraceCapacity = 64;
+static thread_local bool H3TraceEnabled = false;
+static thread_local uint64_t H3TracePC = 0, H3TraceDropped = 0;
+static thread_local size_t H3TraceCount = 0;
+static thread_local std::array<std::array<uint64_t, H3TraceWords>, H3TraceCapacity> H3TraceRecords {};
+
+uint64_t H3SpanTraceControl(uint32_t Op, uint64_t Arg) {
+  switch (Op) {
+  case 22:
+    if (Arg == 1) {
+      H3TraceCount = 0;
+      H3TraceDropped = 0;
+      H3TraceEnabled = true;
+    } else if (Arg == 0) {
+      H3TraceEnabled = false;
+    }
+    return H3TraceEnabled;
+  case 23: return H3TraceCount;
+  case 24: {
+    const uint64_t Index = Arg >> 8, Word = Arg & 255;
+    return Index < H3TraceCount && Word < H3TraceWords ? H3TraceRecords[Index][Word] : UINT64_MAX;
+  }
+  case 25: H3TracePC = Arg; return H3TracePC; // zero means any emitter RIP
+  case 26: return H3TraceDropped;
+  case 27: return 0x48535001ULL; // trace schema version
+  default: return 0;
+  }
+}
+bool H3SpanTraceActive() { return H3TraceEnabled; }
+
+struct H3SpanTraceHandle {
+  uint64_t* Words = nullptr;
+  IR::Ref First = nullptr, Second = nullptr;
+};
+
+static H3SpanTraceHandle H3SpanTraceBegin(LoweringContext& Context, IR::Ref First) {
+  if (!H3TraceEnabled || (H3TracePC && Context.CurrentGuestRIP != H3TracePC)) return {};
+  const auto& IR = Context.IR;
+  std::array<uint64_t, H3TraceWords> Words {};
+  auto Operand = [&](IR::OrderedNodeWrapper W, uint64_t& Value) -> uint64_t {
+    Value = 0;
+    if (W.IsInvalid()) return 0;
+    if (W.IsImmediate()) {
+      const IR::PhysicalRegister R {W};
+      return (uint64_t{1} << 56) | (uint64_t{static_cast<uint32_t>(R.AsRegClass())} << 32) | R.Reg;
+    }
+    if (!W.IsPointer()) return 0;
+    const IR::Ref N = IR.GetNode(W);
+    const auto* H = IR.GetOp<IR::IROp_Header>(N);
+    if (H->Op == IR::OP_CONSTANT) Value = IR.GetOp<IR::IROp_Constant>(N)->Constant;
+    if (H->Op == IR::OP_INLINECONSTANT) Value = IR.GetOp<IR::IROp_InlineConstant>(N)->Constant;
+    return (uint64_t{2} << 56) | static_cast<uint64_t>(H->Op);
+  };
+  auto Describe = [&](IR::Ref N, const IR::IROp_Header* H, uint64_t* Out) -> bool {
+    if (H->Size != IR::OpSize::i8Bit && H->Size != IR::OpSize::i16Bit &&
+        H->Size != IR::OpSize::i32Bit && H->Size != IR::OpSize::i64Bit) return false;
+    auto Fill = [&](const auto* L) -> bool {
+      if (L->Class != IR::RegClass::GPR) return false;
+      Out[0] = static_cast<uint64_t>(H->Op);
+      Out[1] = static_cast<uint64_t>(H->Size);
+      Out[2] = static_cast<uint64_t>(L->Class);
+      Out[3] = static_cast<uint64_t>(L->OffsetType);
+      Out[4] = L->OffsetScale;
+      Out[5] = Operand(L->Addr, Out[6]);
+      Out[7] = Operand(L->Offset, Out[8]);
+      return true;
+    };
+    switch (H->Op) {
+    case IR::OP_LOADMEM: return Fill(IR.GetOp<IR::IROp_LoadMem>(N));
+    case IR::OP_LOADMEMTSO: return Fill(IR.GetOp<IR::IROp_LoadMemTSO>(N));
+    case IR::OP_WASMLOADMEM: return Fill(IR.GetOp<IR::IROp_WasmLoadMem>(N));
+    case IR::OP_WASMLOADMEMTSO: return Fill(IR.GetOp<IR::IROp_WasmLoadMemTSO>(N));
+    default: return false;
+    }
+  };
+  auto It = IR.at(First);
+  if (It == IR.end()) return {};
+  const auto [N0, H0] = *It;
+  if (!Describe(N0, H0, Words.data() + 14)) return {};
+  ++It;
+  for (unsigned Steps = 0; Steps < 96 && It != IR.end(); ++Steps, ++It) {
+    const auto [N, H] = *It;
+    if (H->Op == IR::OP_BEGINBLOCK || H->Op == IR::OP_ENDBLOCK ||
+        H->Op == IR::OP_EXITFUNCTION || H->Op == IR::OP_JUMP || H->Op == IR::OP_CONDJUMP) break;
+    if (!Describe(N, H, Words.data() + 28)) continue;
+    if (H3TraceCount == H3TraceCapacity) { ++H3TraceDropped; return {}; }
+    Words[12] = Context.CurrentGuestRIP;
+    auto& Record = H3TraceRecords[H3TraceCount++];
+    Record = Words;
+    return {Record.data(), First, N};
+  }
+  return {};
+}
+void H3SpanTraceSkipped(LoweringContext& Context, IR::Ref First, uint64_t Gates) {
+  const auto Trace = H3SpanTraceBegin(Context, First);
+  if (!Trace.Words) return;
+  Trace.Words[0] = 7; // rejected before planning
+  Trace.Words[1] = Trace.Words[14];
+  Trace.Words[4] = 4;
+  Trace.Words[13] = Gates;
+}
+#endif
+
 uint32_t ScalarSize(IR::OpSize Size) {
   switch (Size) {
   case IR::OpSize::i8Bit: return 1;
@@ -372,6 +484,9 @@ std::optional<int32_t> ReadSpanDisplacement(const IR::IRListView& IR, IR::Ordere
 std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref First) {
   const auto& IR = Context.IR;
   auto& Span = Context.Span;
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+  const auto H3Trace = H3SpanTraceBegin(Context, First);
+#endif
 
   constexpr size_t FixedSlots = 16;
   constexpr size_t ExtSlotStart = FixedSlots + WasmGPRLocalCount;
@@ -751,6 +866,22 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
   std::array<PendingAlignItem, 16> PendingAligns {};
   uint32_t PendingAlignCount = 0;
   uint32_t Count = 0;
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+  auto H3Stop = [&](uint64_t Reason) { if (H3Trace.Words) H3Trace.Words[0] = Reason; };
+  auto H3Finish = [&](uint64_t Outcome) {
+    if (!H3Trace.Words) return;
+    auto* W = H3Trace.Words;
+    W[3] = Count;
+    W[4] = Outcome;
+    W[5] = Stream0.BaseLocal;
+    W[6] = Stream0.IndexLocal;
+    W[7] = Stream0.Shift;
+    W[8] = static_cast<uint64_t>(static_cast<int64_t>(Stream0.Low));
+    W[9] = static_cast<uint64_t>(static_cast<int64_t>(Stream0.High));
+    W[10] = Stream0.Count;
+    W[11] = Stream1.Count;
+  };
+#endif
   uint32_t WriteMask = 0;
   uint32_t StreamMask = 0;
   uint32_t VectorMask = 0;
@@ -791,6 +922,13 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
   auto It = IR.at(First);
   for (unsigned Steps = 0; Steps < 96 && It != IR.end() && Count < Span.Offsets.size(); ++Steps, ++It) {
     const auto [Node, Op] = *It;
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+    if (H3Trace.Words) {
+      H3Trace.Words[0] = 6; // last visited operation, unless a specific stop follows
+      H3Trace.Words[1] = static_cast<uint64_t>(Op->Op);
+      H3Trace.Words[2] = Steps + 1;
+    }
+#endif
     if (Op->Op == IR::OP_GUESTOPCODE || Op->Op == IR::OP_INLINECONSTANT || Op->Op == IR::OP_INVALIDATEFLAGS ||
         Op->Op == IR::OP_STOREPF || Op->Op == IR::OP_STOREAF || Op->Op == IR::OP_STORENZCV ||
         Op->Op == IR::OP_CARRYINVERT || Op->Op == IR::OP_PREFETCH) {
@@ -800,6 +938,9 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
       const auto* AlignOp = IR.GetOp<IR::IROp_WasmCheckAlignment>(Node);
       if (AlignOp->Alignment == 0 || !std::has_single_bit(AlignOp->Alignment) ||
           AlignOp->Alignment > 64 || AlignOp->Addr.IsInvalid()) {
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+        H3Stop(1);
+#endif
         break;
       }
       if (AlignOp->Alignment == 1) {
@@ -807,6 +948,9 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
       }
       const auto Expr = ResolveMemExpr(AlignOp->Addr, IR::OrderedNodeWrapper {}, IR::MemOffsetType::SXTX, 1);
       if (!Expr || PendingAlignCount >= PendingAligns.size()) {
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+        H3Stop(2);
+#endif
         break;
       }
       PendingAligns[PendingAlignCount++] = {*Expr, AlignOp->Alignment, Node, Count};
@@ -814,8 +958,26 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     }
 
     auto HandleLoad = [&](const auto* Load, bool AllowVector128) -> bool {
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+      auto TraceLoad = [&](uint64_t State, const AddrExpr* E = nullptr) {
+        if (!H3Trace.Words) return;
+        const size_t Offset = Node == H3Trace.First ? 14 : Node == H3Trace.Second ? 28 : H3TraceWords;
+        if (Offset == H3TraceWords) return;
+        auto* W = H3Trace.Words + Offset;
+        W[9] = State;
+        if (E) {
+          W[10] = E->BaseLocal;
+          W[11] = E->IndexLocal;
+          W[12] = E->Shift;
+          W[13] = static_cast<uint64_t>(static_cast<int64_t>(E->Offset));
+        }
+      };
+#endif
       const IR::PhysicalRegister Dest {Node};
       if (Dest.IsInvalid()) {
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+        TraceLoad(1);
+#endif
         return false;
       }
       uint32_t Width = 0;
@@ -823,6 +985,9 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
       if (Load->Class == IR::RegClass::GPR) {
         if (Op->Size != IR::OpSize::i8Bit && Op->Size != IR::OpSize::i16Bit &&
             Op->Size != IR::OpSize::i32Bit && Op->Size != IR::OpSize::i64Bit) {
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+          TraceLoad(2);
+#endif
           return false;
         }
         Width = ScalarSize(Op->Size);
@@ -830,12 +995,27 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
         Width = 16;
         IsVector = true;
       } else {
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+        TraceLoad(2);
+#endif
         return false;
       }
       const auto Expr = ResolveMemExpr(Load->Addr, Load->Offset, Load->OffsetType, Load->OffsetScale);
-      if (!Expr || !AddMemOp(*Expr, Width, false, IsVector)) {
+      if (!Expr) {
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+        TraceLoad(3);
+#endif
         return false;
       }
+      if (!AddMemOp(*Expr, Width, false, IsVector)) {
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+        TraceLoad(4, &*Expr);
+#endif
+        return false;
+      }
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+      TraceLoad(5, &*Expr);
+#endif
       if (!IsVector) {
         if (const int DestSlot = SlotForReg(Dest); DestSlot >= 0) {
           Exprs[DestSlot] = {};
@@ -864,32 +1044,62 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     };
 
     if (Op->Op == IR::OP_WASMLOADMEM) {
-      if (!HandleLoad(IR.GetOp<IR::IROp_WasmLoadMem>(Node), true)) break;
+      if (!HandleLoad(IR.GetOp<IR::IROp_WasmLoadMem>(Node), true)) {
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+        H3Stop(3);
+#endif
+        break;
+      }
       LastMemNode = Node;
       continue;
     }
     if (Op->Op == IR::OP_WASMLOADMEMTSO) {
-      if (!HandleLoad(IR.GetOp<IR::IROp_WasmLoadMemTSO>(Node), false)) break;
+      if (!HandleLoad(IR.GetOp<IR::IROp_WasmLoadMemTSO>(Node), false)) {
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+        H3Stop(3);
+#endif
+        break;
+      }
       LastMemNode = Node;
       continue;
     }
     if (Op->Op == IR::OP_LOADMEM) {
-      if (!HandleLoad(IR.GetOp<IR::IROp_LoadMem>(Node), true)) break;
+      if (!HandleLoad(IR.GetOp<IR::IROp_LoadMem>(Node), true)) {
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+        H3Stop(3);
+#endif
+        break;
+      }
       LastMemNode = Node;
       continue;
     }
     if (Op->Op == IR::OP_LOADMEMTSO) {
-      if (!HandleLoad(IR.GetOp<IR::IROp_LoadMemTSO>(Node), false)) break;
+      if (!HandleLoad(IR.GetOp<IR::IROp_LoadMemTSO>(Node), false)) {
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+        H3Stop(3);
+#endif
+        break;
+      }
       LastMemNode = Node;
       continue;
     }
     if (Op->Op == IR::OP_STOREMEM) {
-      if (!HandleStore(IR.GetOp<IR::IROp_StoreMem>(Node), true)) break;
+      if (!HandleStore(IR.GetOp<IR::IROp_StoreMem>(Node), true)) {
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+        H3Stop(4);
+#endif
+        break;
+      }
       LastMemNode = Node;
       continue;
     }
     if (Op->Op == IR::OP_STOREMEMTSO) {
-      if (!HandleStore(IR.GetOp<IR::IROp_StoreMemTSO>(Node), false)) break;
+      if (!HandleStore(IR.GetOp<IR::IROp_StoreMemTSO>(Node), false)) {
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+        H3Stop(4);
+#endif
+        break;
+      }
       LastMemNode = Node;
       continue;
     }
@@ -901,6 +1111,9 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
       if (Op->Op == IR::OP_LOADCONTEXT &&
           !(Context.CacheExtGPR && IR.GetOp<IR::IROp_LoadContext>(Node)->Class == IR::RegClass::GPR &&
             TryGetExtGPRIndex(IR.GetOp<IR::IROp_LoadContext>(Node)->Offset, Op->Size).has_value())) {
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+        H3Stop(5);
+#endif
         break;
       }
       const int DestSlot = SlotForReg(IR::PhysicalRegister {Node});
@@ -1042,6 +1255,9 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     default:
       break;
     }
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+    H3Stop(6);
+#endif
     break;
   }
 
@@ -1062,6 +1278,9 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
   }
   if (Stream1.Count == 0 ? (Stream0.Count < 2u)
                          : (Stream0.Count < 2 || (Stream1.Count < 2 && !(Stream0.HasWrite && Stream1.Count == 1)))) {
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+    H3Finish(1); // insufficient compatible streams
+#endif
     return std::nullopt;
   }
 
@@ -1081,11 +1300,17 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     }
     if (TargetStream == nullptr) {
       Span.ElidedAlignCount = 0;
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+      H3Finish(2); // alignment cannot be assigned to a stream
+#endif
       return std::nullopt;
     }
     const uint32_t AlignMask = PA.Align - 1u;
     if ((static_cast<uint32_t>(PA.Expr.Offset - TargetStream->Low) & AlignMask) != 0) {
       Span.ElidedAlignCount = 0;
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+      H3Finish(2); // alignment displacement mismatch
+#endif
       return std::nullopt;
     }
     TargetStream->RequiredAlign = std::max(TargetStream->RequiredAlign, PA.Align);
@@ -1126,6 +1351,9 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
   for (uint32_t I = 0; I < Count; ++I) {
     Span.Offsets[I] -= (StreamMask & (1U << I)) ? Stream1.Low : Stream0.Low;
   }
+#if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
+  H3Finish(3); // plan accepted
+#endif
   return Planned64BitSpan {Stream0, Stream1};
 }
 
