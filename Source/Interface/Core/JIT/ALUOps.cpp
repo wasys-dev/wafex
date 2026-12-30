@@ -1493,7 +1493,7 @@ void LoweringContext::Op_AddSubNoFlags(IR::Ref CodeNode, const IR::IROp_Header* 
 void LoweringContext::EmitAddSubFlags(IR::OrderedNodeWrapper Left, IR::OrderedNodeWrapper Right, uint32_t Width, bool Subtract,
                                       std::optional<uint32_t> Destination) {
   uint64_t RightConst = 0;
-  if (Subtract && (Width == 32 || Width == 64) && TryGetIntegerConstant(IR, Right, RightConst) &&
+  if ((Width == 32 || Width == 64) && TryGetIntegerConstant(IR, Right, RightConst) &&
       (RightConst & LowBitsMask(Width)) == 0) {
     EmitValue(Function, IR, Left, GuestEntry);
     if (Width == 32) {
@@ -1511,8 +1511,10 @@ void LoweringContext::EmitAddSubFlags(IR::OrderedNodeWrapper Left, IR::OrderedNo
       Function.I32Const(30);
       Function.I32Shl();
       Function.I32Or();
-      Function.I32Const(1 << 29);
-      Function.I32Or();
+      if (Subtract) {
+        Function.I32Const(1 << 29);
+        Function.I32Or();
+      }
       Function.LocalSet(WasmNZCVLocal);
     } else {
       Function.LocalTee(WasmArithmeticResultLocal);
@@ -1531,11 +1533,64 @@ void LoweringContext::EmitAddSubFlags(IR::OrderedNodeWrapper Left, IR::OrderedNo
       Function.I32Const(30);
       Function.I32Shl();
       Function.I32Or();
-      Function.I32Const(1 << 29);
-      Function.I32Or();
+      if (Subtract) {
+        Function.I32Const(1 << 29);
+        Function.I32Or();
+      }
       Function.LocalSet(WasmNZCVLocal);
     }
     return;
+  }
+  if (Width == 64 && TryGetIntegerConstant(IR, Right, RightConst)) {
+    const bool IsDec1 = (!Subtract && RightConst == UINT64_MAX) || (Subtract && RightConst == 1u);
+    const bool IsInc1 = (!Subtract && RightConst == 1u) || (Subtract && RightConst == UINT64_MAX);
+    if (IsDec1 || IsInc1) {
+      // Z2 W624: 64-bit inc/dec / add -1 / sub 1 fast path matching 32-bit
+      // (drops Scratch0/1 spills and ~14 ops / ~28 B per 64-bit refcount/loop step).
+      EmitValue(Function, IR, Left, GuestEntry);
+      Function.I64Const(IsDec1 ? -1 : 1);
+      Function.I64Add();
+      Function.LocalTee(WasmArithmeticResultLocal);
+      if (Destination) {
+        Function.LocalSet(*Destination);
+        Function.LocalGet(WasmArithmeticResultLocal);
+      }
+      Function.I64Const(0);
+      Function.I64LtS();
+      Function.I32Const(31);
+      Function.I32Shl();
+      if (IsDec1) {
+        Function.LocalGet(WasmArithmeticResultLocal);
+        Function.I64Eqz();
+        Function.I32Const(30);
+        Function.I32Shl();
+        Function.I32Or();
+        Function.LocalGet(WasmArithmeticResultLocal);
+        Function.I64Const(-1);
+        Function.I64Ne();
+        Function.I32Const(29);
+        Function.I32Shl();
+        Function.I32Or();
+        Function.LocalGet(WasmArithmeticResultLocal);
+        Function.I64Const(INT64_MAX);
+        Function.I64Eq();
+      } else {
+        Function.I32Const((1 << 30) | (1 << 29));
+        Function.I32Const(0);
+        Function.LocalGet(WasmArithmeticResultLocal);
+        Function.I64Eqz();
+        Function.Select();
+        Function.I32Or();
+        Function.LocalGet(WasmArithmeticResultLocal);
+        Function.I64Const(INT64_MIN);
+        Function.I64Eq();
+      }
+      Function.I32Const(28);
+      Function.I32Shl();
+      Function.I32Or();
+      Function.LocalSet(WasmNZCVLocal);
+      return;
+    }
   }
   if (Width == 32 && TryGetIntegerConstant(IR, Right, RightConst)) {
     const uint32_t C32 = static_cast<uint32_t>(RightConst);
@@ -1750,7 +1805,7 @@ void LoweringContext::Op_Bitwise(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     return;
   }
 
-  if (BitWidth == 32) {
+  if (BitWidth <= 32) {
     EmitI32Value(Function, IR, Src1, GuestEntry);
     EmitI32Value(Function, IR, Src2, GuestEntry);
     if (IROp->Op == IR::IROps::OP_AND) {
@@ -1759,6 +1814,10 @@ void LoweringContext::Op_Bitwise(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       Function.I32Or();
     } else {
       Function.I32Xor();
+    }
+    if (BitWidth < 32) {
+      Function.I32Const(static_cast<int32_t>(LowBitsMask(BitWidth)));
+      Function.I32And();
     }
     Function.I64ExtendI32U();
     Function.LocalSet(DestLocal);
