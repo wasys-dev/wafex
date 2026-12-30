@@ -1530,7 +1530,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     return Result;
   }
   if (!Compilation.BorrowedInternalHelpers.empty()) {
-    for (const WasmCompiledInternalHelper* HelperPtr : Compilation.BorrowedInternalHelpers) {
+    for (const auto* HelperPtr : Compilation.BorrowedInternalHelpers) {
       const auto& Helper = *HelperPtr;
       const uint32_t HelperTypeIdx = Builder.GetOrAddType(Helper.Type);
       const uint32_t HelperIdx = Builder.AddFunction(HelperTypeIdx);
