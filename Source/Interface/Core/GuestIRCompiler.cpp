@@ -1529,13 +1529,26 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     Result.Error = "Failed to set compiled Wasm64 body";
     return Result;
   }
-  for (const auto& Helper : Compilation.InternalHelpers) {
-    const uint32_t HelperTypeIdx = Builder.GetOrAddType(Helper.Type);
-    const uint32_t HelperIdx = Builder.AddFunction(HelperTypeIdx);
-    const CodeEmitter::WasmFunctionBody HelperBody {Helper.Body.data(), Helper.Body.size()};
-    if (!Builder.SetCodeBodyRef(HelperIdx, HelperBody)) {
-      Result.Error = "Failed to set compiled Wasm64 internal helper body";
-      return Result;
+  if (!Compilation.BorrowedInternalHelpers.empty()) {
+    for (const WasmCompiledInternalHelper* HelperPtr : Compilation.BorrowedInternalHelpers) {
+      const auto& Helper = *HelperPtr;
+      const uint32_t HelperTypeIdx = Builder.GetOrAddType(Helper.Type);
+      const uint32_t HelperIdx = Builder.AddFunction(HelperTypeIdx);
+      const CodeEmitter::WasmFunctionBody HelperBody {Helper.Body.data(), Helper.Body.size()};
+      if (!Builder.SetCodeBodyRef(HelperIdx, HelperBody)) {
+        Result.Error = "Failed to set compiled Wasm64 internal helper body";
+        return Result;
+      }
+    }
+  } else {
+    for (const auto& Helper : Compilation.InternalHelpers) {
+      const uint32_t HelperTypeIdx = Builder.GetOrAddType(Helper.Type);
+      const uint32_t HelperIdx = Builder.AddFunction(HelperTypeIdx);
+      const CodeEmitter::WasmFunctionBody HelperBody {Helper.Body.data(), Helper.Body.size()};
+      if (!Builder.SetCodeBodyRef(HelperIdx, HelperBody)) {
+        Result.Error = "Failed to set compiled Wasm64 internal helper body";
+        return Result;
+      }
     }
   }
 

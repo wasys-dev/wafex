@@ -107,6 +107,7 @@ struct Wasm64IRCompileResult {
   fextl::vector<uint64_t> GuestEntries;
   fextl::vector<uint32_t> UsedImports;
   fextl::vector<WasmCompiledInternalHelper> InternalHelpers;
+  std::span<const WasmCompiledInternalHelper* const> BorrowedInternalHelpers {};
   fextl::vector<CodeEmitter::BranchHint> BranchHints {};
   fextl::vector<uint64_t> ExtraCodePages;
   uint32_t PrivateGlobalCount = 0;

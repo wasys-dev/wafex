@@ -14,8 +14,10 @@
 #include "Interface/Core/TailCache.h"
 
 #include <algorithm>
+#include <deque>
 #include <signal.h>
 #include <span>
+#include <unordered_map>
 
 namespace FEXCore::CPU::Wasm64 {
 using OpPair = std::pair<IR::Ref, const IR::IROp_Header*>;
@@ -21260,14 +21262,45 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               "Wasm64 could not patch self return_call at offset {}", PatchOffset);
     }
   }
+  const bool UseBorrowedHelpers = SystemImports.AllowBorrowedBody;
   fextl::vector<WasmCompiledInternalHelper> InternalHelpers;
+  thread_local fextl::vector<const WasmCompiledInternalHelper*> TLSBorrowedHelpers;
+  thread_local std::deque<WasmCompiledInternalHelper> TLSUncachedHelpers;
+  if (UseBorrowedHelpers) {
+    TLSBorrowedHelpers.clear();
+    TLSUncachedHelpers.clear();
+    if (TLSBorrowedHelpers.capacity() < FastMem.Specs.size() + 4u) {
+      TLSBorrowedHelpers.reserve(FastMem.Specs.size() + 4u);
+    }
+  }
+  auto HelperCount = [&]() noexcept -> size_t {
+    return UseBorrowedHelpers ? TLSBorrowedHelpers.size() : InternalHelpers.size();
+  };
+  auto AppendCachedHelper = [&](const WasmCompiledInternalHelper& H) {
+    if (UseBorrowedHelpers) {
+      TLSBorrowedHelpers.push_back(&H);
+    } else {
+      InternalHelpers.push_back(H);
+    }
+  };
+  auto AppendOwnedHelper = [&](WasmCompiledInternalHelper&& H) {
+    if (UseBorrowedHelpers) {
+      TLSUncachedHelpers.push_back(std::move(H));
+      TLSBorrowedHelpers.push_back(&TLSUncachedHelpers.back());
+    } else {
+      InternalHelpers.push_back(std::move(H));
+    }
+  };
+  constexpr size_t kMaxHelperCache = 4096;
   if (!FastMem.Specs.empty()) {
     const uint32_t BaseHelperIdx = BlockFuncIdx + 1u;
     for (const auto& Reloc : FastMem.Relocs) {
       Require(Function.PatchCall(Reloc.PatchOffset, BaseHelperIdx + Reloc.HelperSlot),
               "Wasm64 could not patch FastMem call at offset {}", Reloc.PatchOffset);
     }
-    InternalHelpers.reserve(FastMem.Specs.size());
+    if (!UseBorrowedHelpers) {
+      InternalHelpers.reserve(FastMem.Specs.size());
+    }
 #if defined(WAFEX_SNAPSHOT_COMPILER)
     const bool SinkLocalFastMemLoc =
       memory_snapshot() && (FastMem.HoistTracker == nullptr || SelectiveLocalFastMemMask != 0u) &&
@@ -21315,6 +21348,29 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
       }
     }
+    struct SharedProbeHelperKey {
+      uint32_t FallbackLocalImport;
+      uint32_t SharedProbeFuncIdx;
+      uint8_t Kind;
+      uint8_t Flags;
+      bool operator==(const SharedProbeHelperKey& O) const noexcept {
+        return FallbackLocalImport == O.FallbackLocalImport &&
+               SharedProbeFuncIdx == O.SharedProbeFuncIdx &&
+               Kind == O.Kind && Flags == O.Flags;
+      }
+    };
+    struct SharedProbeHelperKeyHash {
+      size_t operator()(const SharedProbeHelperKey& K) const noexcept {
+        const uint64_t A = (static_cast<uint64_t>(K.FallbackLocalImport) << 32) | K.SharedProbeFuncIdx;
+        const uint64_t B = (static_cast<uint64_t>(K.Kind) << 8) | K.Flags;
+        uint64_t H = A ^ (B * UINT64_C(0x9E3779B97F4A7C15));
+        H ^= H >> 30;
+        H *= UINT64_C(0xBF58476D1CE4E5B9);
+        H ^= H >> 27;
+        return static_cast<size_t>(H);
+      }
+    };
+    thread_local std::unordered_map<SharedProbeHelperKey, WasmCompiledInternalHelper, SharedProbeHelperKeyHash> SharedProbeHelperCache;
 #endif
     for (const auto& Spec : FastMem.Specs) {
       const bool SinkSpec =
@@ -21327,36 +21383,62 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         const std::optional<uint32_t> ProbeIdx =
           (SystemImports.UseMem32Table32 && !IsProbeSpan) ? SharedProbeAddr32Idx : SharedProbeEntryIdx;
         if (ProbeIdx.has_value()) {
-          InternalHelpers.push_back(BuildFastMemHelperWithSharedProbe(
-            Spec.Kind, Spec.FallbackLocalImport, false, SystemImports.UseMem32Table32, SinkSpec, *ProbeIdx));
+          const SharedProbeHelperKey Key {
+            Spec.FallbackLocalImport, *ProbeIdx, static_cast<uint8_t>(Spec.Kind),
+            static_cast<uint8_t>((SystemImports.UseMem32Table32 ? 1u : 0u) | (SinkSpec ? 2u : 0u))};
+          if (auto It = SharedProbeHelperCache.find(Key); It != SharedProbeHelperCache.end()) {
+            AppendCachedHelper(It->second);
+          } else if (SharedProbeHelperCache.size() < kMaxHelperCache) {
+            auto [NewIt, Inserted] = SharedProbeHelperCache.emplace(
+              Key, BuildFastMemHelperWithSharedProbe(
+                     Spec.Kind, Spec.FallbackLocalImport, false, SystemImports.UseMem32Table32, SinkSpec, *ProbeIdx));
+            (void)Inserted;
+            AppendCachedHelper(NewIt->second);
+          } else {
+            AppendOwnedHelper(BuildFastMemHelperWithSharedProbe(
+              Spec.Kind, Spec.FallbackLocalImport, false, SystemImports.UseMem32Table32, SinkSpec, *ProbeIdx));
+          }
           continue;
         }
       }
 #endif
-      InternalHelpers.push_back(GetCachedFastMemHelper(
+      AppendCachedHelper(GetCachedFastMemHelper(
         Spec.Kind, Spec.FallbackLocalImport, GuestAddressSize == IR::OpSize::i32Bit, SystemImports.UseMem32Table32, SinkSpec));
     }
 #ifdef WAFEX_ENABLE_FAST_MEM_TLB_DEDUP
     if (AppendSharedProbeAddr32) {
-      InternalHelpers.push_back(GetCachedFastMemHelper(
+      AppendCachedHelper(GetCachedFastMemHelper(
         WasmFastMemKind::InlineTlbProbeAddr32, 0, false, true, false));
     }
     if (AppendSharedProbeEntry) {
-      InternalHelpers.push_back(GetCachedFastMemHelper(
+      AppendCachedHelper(GetCachedFastMemHelper(
         WasmFastMemKind::InlineTlbProbe, 0, false, SystemImports.UseMem32Table32, false));
     }
 #endif
   }
   if (NeedTailProbeHelper) {
-    const uint32_t TailProbeFuncIdx = BlockFuncIdx + 1u + static_cast<uint32_t>(InternalHelpers.size());
+    const uint32_t TailProbeFuncIdx = BlockFuncIdx + 1u + static_cast<uint32_t>(HelperCount());
     for (size_t PatchOffset : TailProbeRelocs) {
       Require(Function.PatchCall(PatchOffset, TailProbeFuncIdx),
               "Wasm64 could not patch TailProbeHelper call at offset {}", PatchOffset);
     }
     const uint32_t ResolveImport = TailResolveImport;
-    InternalHelpers.push_back(BuildTailProbeHelper(
-      ResolveImport, WritesCsIdx, GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx,
-      SystemImports.UseMem32Table32));
+    const bool Pure64Bit = GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx;
+    thread_local std::unordered_map<uint64_t, WasmCompiledInternalHelper> TailProbeHelperCache;
+    const uint64_t TailKey = (static_cast<uint64_t>(ResolveImport) << 3) |
+                             (WritesCsIdx ? 4ULL : 0ULL) |
+                             (Pure64Bit ? 2ULL : 0ULL) |
+                             (SystemImports.UseMem32Table32 ? 1ULL : 0ULL);
+    if (auto It = TailProbeHelperCache.find(TailKey); It != TailProbeHelperCache.end()) {
+      AppendCachedHelper(It->second);
+    } else if (TailProbeHelperCache.size() < kMaxHelperCache) {
+      auto [NewIt, Inserted] = TailProbeHelperCache.emplace(
+        TailKey, BuildTailProbeHelper(ResolveImport, WritesCsIdx, Pure64Bit, SystemImports.UseMem32Table32));
+      (void)Inserted;
+      AppendCachedHelper(NewIt->second);
+    } else {
+      AppendOwnedHelper(BuildTailProbeHelper(ResolveImport, WritesCsIdx, Pure64Bit, SystemImports.UseMem32Table32));
+    }
   }
   if (!ColdRetRelocs.empty()) {
     const uint8_t Load64Slot = static_cast<uint8_t>(FastMem.Slots[static_cast<size_t>(WasmFastMemKind::Load64)]);
@@ -21366,10 +21448,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       ColdResolveImport = ImportTracker.Map(*SystemImports.ResolveTailTarget);
       if (NeedTailProbeHelper) {
         // TailProbeHelper is appended immediately after FastMem + optional shared TLB helpers.
-        ColdTailProbeIdx = BlockFuncIdx + 1u + static_cast<uint32_t>(InternalHelpers.size()) - 1u;
+        ColdTailProbeIdx = BlockFuncIdx + 1u + static_cast<uint32_t>(HelperCount()) - 1u;
       }
     }
-    const uint32_t ColdRetFuncIdx = BlockFuncIdx + 1u + static_cast<uint32_t>(InternalHelpers.size());
+    const uint32_t ColdRetFuncIdx = BlockFuncIdx + 1u + static_cast<uint32_t>(HelperCount());
     for (size_t PatchOffset : ColdRetRelocs) {
       Require(Function.PatchCall(PatchOffset, ColdRetFuncIdx),
               "Wasm64 could not patch ColdRet return_call at offset {}", PatchOffset);
@@ -21385,10 +21467,57 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     constexpr bool SinkLoc = false;
     constexpr bool SnapMode = false;
 #endif
-    InternalHelpers.push_back(BuildColdRetHelper(
-      Load64FuncIdx, SinkLoc, SnapMode, ExactInsnBudgetMode,
-      ColdTailProbeIdx, ColdResolveImport, SystemImports.TailBlockType,
-      SystemImports.UseMem32Table32));
+    struct ColdRetHelperKey {
+      uint32_t Load64FuncIdx;
+      uint32_t TailProbeIdx;
+      uint32_t ResolveImport;
+      uint32_t TailBlockType;
+      uint8_t Flags;
+      bool operator==(const ColdRetHelperKey& O) const noexcept {
+        return Load64FuncIdx == O.Load64FuncIdx && TailProbeIdx == O.TailProbeIdx &&
+               ResolveImport == O.ResolveImport && TailBlockType == O.TailBlockType &&
+               Flags == O.Flags;
+      }
+    };
+    struct ColdRetHelperKeyHash {
+      size_t operator()(const ColdRetHelperKey& K) const noexcept {
+        uint64_t H = (static_cast<uint64_t>(K.Load64FuncIdx) << 32) | K.TailProbeIdx;
+        H ^= ((static_cast<uint64_t>(K.ResolveImport) << 32) | K.TailBlockType) * UINT64_C(0x9E3779B97F4A7C15);
+        H ^= static_cast<uint64_t>(K.Flags) * UINT64_C(0xBF58476D1CE4E5B9);
+        H ^= H >> 30;
+        H *= UINT64_C(0x94D049BB133111EB);
+        H ^= H >> 27;
+        return static_cast<size_t>(H);
+      }
+    };
+    thread_local std::unordered_map<ColdRetHelperKey, WasmCompiledInternalHelper, ColdRetHelperKeyHash> ColdRetHelperCache;
+    const uint8_t Flags = static_cast<uint8_t>(
+      (SinkLoc ? 1u : 0u) |
+      (SnapMode ? 2u : 0u) |
+      (ExactInsnBudgetMode ? 4u : 0u) |
+      (SystemImports.UseMem32Table32 ? 8u : 0u) |
+      (ColdTailProbeIdx.has_value() ? 16u : 0u) |
+      (ColdResolveImport.has_value() ? 32u : 0u) |
+      (SystemImports.TailBlockType.has_value() ? 64u : 0u));
+    const ColdRetHelperKey ColdKey {
+      Load64FuncIdx, ColdTailProbeIdx.value_or(0u), ColdResolveImport.value_or(0u),
+      SystemImports.TailBlockType.value_or(0u), Flags};
+    if (auto It = ColdRetHelperCache.find(ColdKey); It != ColdRetHelperCache.end()) {
+      AppendCachedHelper(It->second);
+    } else if (ColdRetHelperCache.size() < kMaxHelperCache) {
+      auto [NewIt, Inserted] = ColdRetHelperCache.emplace(
+        ColdKey, BuildColdRetHelper(
+                   Load64FuncIdx, SinkLoc, SnapMode, ExactInsnBudgetMode,
+                   ColdTailProbeIdx, ColdResolveImport, SystemImports.TailBlockType,
+                   SystemImports.UseMem32Table32));
+      (void)Inserted;
+      AppendCachedHelper(NewIt->second);
+    } else {
+      AppendOwnedHelper(BuildColdRetHelper(
+        Load64FuncIdx, SinkLoc, SnapMode, ExactInsnBudgetMode,
+        ColdTailProbeIdx, ColdResolveImport, SystemImports.TailBlockType,
+        SystemImports.UseMem32Table32));
+    }
   }
   fextl::vector<uint8_t> Body;
   fextl::vector<CodeEmitter::BranchHint> BranchHints;
@@ -21409,6 +21538,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     .GuestEntries = std::move(GuestEntries),
     .UsedImports = std::move(ImportTracker.UsedImports),
     .InternalHelpers = std::move(InternalHelpers),
+    .BorrowedInternalHelpers = UseBorrowedHelpers
+      ? std::span<const WasmCompiledInternalHelper* const>(TLSBorrowedHelpers.data(), TLSBorrowedHelpers.size())
+      : std::span<const WasmCompiledInternalHelper* const> {},
     .BranchHints = std::move(BranchHints),
     .ExtraCodePages = std::move(ExtraCodePages),
     .PrivateGlobalCount = PrivateGlobalMIC.Allocated,
