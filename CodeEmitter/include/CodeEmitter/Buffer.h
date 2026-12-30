@@ -3,8 +3,10 @@
 $info$
 tags: backend|wasm64
 desc: Growable byte buffer with inline LEB128 emission. Hot path is append-only
-writes into a reserved vector, matching the low-branch/low-overhead philosophy
-of FEX's CodeEmitter Buffer.
+raw-pointer writes into a reserved heap buffer, matching the low-branch /
+low-overhead philosophy of FEX's CodeEmitter Buffer. Supports optional front
+headroom so FunctionEmitter::Finish can prepend local declarations in O(prefix)
+with zero body copy.
 $end_info$
 */
 
@@ -12,118 +14,219 @@ $end_info$
 
 #include <FEXCore/fextl/vector.h>
 
+#include <algorithm>
+#include <bit>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <utility>
 
 namespace CodeEmitter {
 
 class CodeBuffer {
 public:
-  void Reserve(size_t Size) {
-    const size_t CurrentSize = Data.size();
-    const size_t MaxSize = Data.max_size();
-    if (Size > MaxSize - CurrentSize) {
-      Data.reserve(MaxSize);
-      return;
+  CodeBuffer() noexcept = default;
+
+  ~CodeBuffer() {
+    if (Buf_ != nullptr) {
+      std::free(Buf_);
     }
-    Data.reserve(CurrentSize + Size);
+  }
+
+  CodeBuffer(const CodeBuffer& Other) {
+    const size_t N = Other.Size();
+    if (N != 0) {
+      Buf_ = static_cast<uint8_t*>(std::malloc(N));
+      if (Buf_ == nullptr) {
+        std::abort();
+      }
+      std::memcpy(Buf_, Other.Ptr(), N);
+      Size_ = N;
+      Cap_ = N;
+    }
+  }
+
+  CodeBuffer& operator=(const CodeBuffer& Other) {
+    if (this == &Other) {
+      return *this;
+    }
+    const size_t N = Other.Size();
+    Head_ = 0;
+    Size_ = 0;
+    if (N > Cap_) {
+      GrowTo(N);
+    }
+    if (N != 0) {
+      std::memcpy(Buf_, Other.Ptr(), N);
+      Size_ = N;
+    }
+    return *this;
+  }
+
+  CodeBuffer(CodeBuffer&& Other) noexcept
+    : Buf_(Other.Buf_), Size_(Other.Size_), Cap_(Other.Cap_), Head_(Other.Head_) {
+    Other.Buf_ = nullptr;
+    Other.Size_ = 0;
+    Other.Cap_ = 0;
+    Other.Head_ = 0;
+  }
+
+  CodeBuffer& operator=(CodeBuffer&& Other) noexcept {
+    if (this != &Other) {
+      if (Buf_ != nullptr) {
+        std::free(Buf_);
+      }
+      Buf_ = Other.Buf_;
+      Size_ = Other.Size_;
+      Cap_ = Other.Cap_;
+      Head_ = Other.Head_;
+      Other.Buf_ = nullptr;
+      Other.Size_ = 0;
+      Other.Cap_ = 0;
+      Other.Head_ = 0;
+    }
+    return *this;
+  }
+
+  void Reserve(size_t Size) {
+    const size_t MaxSize = std::numeric_limits<size_t>::max();
+    const size_t Target = Size > MaxSize - Size_ ? MaxSize : Size_ + Size;
+    if (Target > Cap_) {
+      GrowTo(Target);
+    }
+  }
+
+  // Reserve front headroom (only valid on an empty buffer) so Prepend() can
+  // write a small prefix immediately before the payload with zero copy.
+  void ReserveHead(size_t HeadSize, size_t BodyReserve) {
+    const size_t MaxSize = std::numeric_limits<size_t>::max();
+    const size_t Total = HeadSize > MaxSize - BodyReserve ? MaxSize : HeadSize + BodyReserve;
+    if (Total > Cap_) {
+      GrowTo(Total);
+    }
+    if (Size_ == Head_) {
+      Head_ = HeadSize;
+      Size_ = HeadSize;
+    }
+  }
+
+  // Attempt zero-copy prepend into reserved front headroom. Returns false if
+  // insufficient headroom remains (caller falls back to building a new buffer).
+  bool Prepend(void const* Ptr, size_t Size) noexcept {
+    if (Size == 0) {
+      return true;
+    }
+    if (Ptr == nullptr || Size > Head_) {
+      return false;
+    }
+    Head_ -= Size;
+    std::memcpy(Buf_ + Head_, Ptr, Size);
+    return true;
   }
 
   void Emit8(uint8_t V) {
-    Data.push_back(V);
+    if (__builtin_expect(Size_ == Cap_, 0)) {
+      Grow(1);
+    }
+    Buf_[Size_++] = V;
   }
 
   void Emit16(uint16_t V) {
-    Data.resize(Data.size() + 2);
-    memcpy(&Data[Data.size() - 2], &V, 2);
+    if (__builtin_expect(Cap_ - Size_ < 2, 0)) {
+      Grow(2);
+    }
+    std::memcpy(Buf_ + Size_, &V, 2);
+    Size_ += 2;
   }
 
   void Emit32(uint32_t V) {
-    Data.resize(Data.size() + 4);
-    memcpy(&Data[Data.size() - 4], &V, 4);
+    if (__builtin_expect(Cap_ - Size_ < 4, 0)) {
+      Grow(4);
+    }
+    std::memcpy(Buf_ + Size_, &V, 4);
+    Size_ += 4;
   }
 
   void Emit64(uint64_t V) {
-    Data.resize(Data.size() + 8);
-    memcpy(&Data[Data.size() - 8], &V, 8);
+    if (__builtin_expect(Cap_ - Size_ < 8, 0)) {
+      Grow(8);
+    }
+    std::memcpy(Buf_ + Size_, &V, 8);
+    Size_ += 8;
   }
 
   static size_t ULEB128Size(uint64_t V) noexcept {
-    if (__builtin_expect(V < 0x80, 1)) {
-      return 1;
-    }
-    size_t N = 0;
-    do {
-      V >>= 7;
-      ++N;
-    } while (V != 0);
-    return N;
+    return (70u - static_cast<unsigned>(std::countl_zero(V | uint64_t {1}))) / 7u;
   }
 
   void EmitULEB128(uint64_t V) {
     if (__builtin_expect(V < 0x80, 1)) {
-      Data.push_back(static_cast<uint8_t>(V));
+      Emit8(static_cast<uint8_t>(V));
       return;
     }
-    uint8_t Tmp[10];
-    size_t N = 0;
+    if (__builtin_expect(Cap_ - Size_ < 10, 0)) {
+      Grow(10);
+    }
+    uint8_t* P = Buf_ + Size_;
     do {
-      uint8_t Byte = V & 0x7F;
+      uint8_t Byte = static_cast<uint8_t>(V & 0x7F);
       V >>= 7;
       if (V != 0) {
         Byte |= 0x80;
       }
-      Tmp[N++] = Byte;
+      *P++ = Byte;
     } while (V != 0);
-    Append(Tmp, N);
+    Size_ = static_cast<size_t>(P - Buf_);
   }
 
   void EmitOpcodeAndULEB128(uint8_t Op, uint64_t V) {
     if (__builtin_expect(V < 0x80, 1)) {
-      const size_t Old = Data.size();
-      if (__builtin_expect(Old + 2 <= Data.capacity(), 1)) {
-        Data.resize(Old + 2);
-        Data[Old] = Op;
-        Data[Old + 1] = static_cast<uint8_t>(V);
-      } else {
-        const uint8_t Pair[2] = {Op, static_cast<uint8_t>(V)};
-        Append(Pair, 2);
+      if (__builtin_expect(Cap_ - Size_ < 2, 0)) {
+        Grow(2);
       }
+      uint8_t* P = Buf_ + Size_;
+      P[0] = Op;
+      P[1] = static_cast<uint8_t>(V);
+      Size_ += 2;
       return;
     }
-    uint8_t Tmp[11];
-    Tmp[0] = Op;
-    size_t N = 1;
+    if (__builtin_expect(Cap_ - Size_ < 11, 0)) {
+      Grow(11);
+    }
+    uint8_t* P = Buf_ + Size_;
+    *P++ = Op;
     do {
-      uint8_t Byte = V & 0x7F;
+      uint8_t Byte = static_cast<uint8_t>(V & 0x7F);
       V >>= 7;
       if (V != 0) {
         Byte |= 0x80;
       }
-      Tmp[N++] = Byte;
+      *P++ = Byte;
     } while (V != 0);
-    Append(Tmp, N);
+    Size_ = static_cast<size_t>(P - Buf_);
   }
 
   void EmitSLEB128(int64_t V) {
     if (__builtin_expect(V >= -64 && V <= 63, 1)) {
-      Data.push_back(static_cast<uint8_t>(V & 0x7F));
+      Emit8(static_cast<uint8_t>(V & 0x7F));
       return;
     }
-    uint8_t Tmp[10];
-    size_t N = 0;
+    if (__builtin_expect(Cap_ - Size_ < 10, 0)) {
+      Grow(10);
+    }
+    uint8_t* P = Buf_ + Size_;
     // Canonical signed LEB128 (fits in 64 bits, loop terminates on sign bits).
     for (;;) {
-      uint8_t Byte = V & 0x7F;
+      uint8_t Byte = static_cast<uint8_t>(V & 0x7F);
       V >>= 7; // Arithmetic shift; implementation-defined pre-C++20 but fine on our targets.
-      bool SignBitSet = (Byte & 0x40) != 0;
+      const bool SignBitSet = (Byte & 0x40) != 0;
       if ((V == 0 && !SignBitSet) || (V == -1 && SignBitSet)) {
-        Tmp[N++] = Byte;
-        Append(Tmp, N);
+        *P++ = Byte;
+        Size_ = static_cast<size_t>(P - Buf_);
         return;
       }
-      Tmp[N++] = Byte | 0x80;
+      *P++ = static_cast<uint8_t>(Byte | 0x80);
     }
   }
 
@@ -131,45 +234,80 @@ public:
     if (Size == 0 || Ptr == nullptr) {
       return;
     }
-    const size_t Old = Data.size();
-    Data.resize(Old + Size);
-    memcpy(Data.data() + Old, Ptr, Size);
+    if (__builtin_expect(Cap_ - Size_ < Size, 0)) {
+      Grow(Size);
+    }
+    std::memcpy(Buf_ + Size_, Ptr, Size);
+    Size_ += Size;
   }
 
   void Append(CodeBuffer const& Other) {
-    Append(Other.Data.data(), Other.Data.size());
+    Append(Other.Ptr(), Other.Size());
   }
 
-  size_t Size() const {
-    return Data.size();
+  size_t Size() const noexcept {
+    return Size_ - Head_;
   }
 
-  uint8_t const* Ptr() const {
-    return Data.data();
+  uint8_t const* Ptr() const noexcept {
+    return Buf_ + Head_;
   }
 
-  void PatchByte(size_t Offset, uint8_t V) {
-    if (Offset < Data.size()) {
-      Data[Offset] = V;
+  void PatchByte(size_t Offset, uint8_t V) noexcept {
+    const size_t Cur = Size_ - Head_;
+    if (Offset < Cur) {
+      Buf_[Head_ + Offset] = V;
     }
   }
 
-  void Truncate(size_t NewSize) {
-    if (NewSize < Data.size()) {
-      Data.resize(NewSize);
+  void Truncate(size_t NewSize) noexcept {
+    const size_t Cur = Size_ - Head_;
+    if (NewSize < Cur) {
+      Size_ = Head_ + NewSize;
     }
   }
 
-  void Clear() {
-    Data.clear();
+  void Clear() noexcept {
+    Head_ = 0;
+    Size_ = 0;
   }
 
   fextl::vector<uint8_t> TakeData() {
-    return std::move(Data);
+    const size_t N = Size_ - Head_;
+    fextl::vector<uint8_t> Out;
+    if (N != 0) {
+      Out.resize(N);
+      std::memcpy(Out.data(), Buf_ + Head_, N);
+    }
+    Head_ = 0;
+    Size_ = 0;
+    return Out;
   }
 
 private:
-  fextl::vector<uint8_t> Data;
+  __attribute__((noinline)) void Grow(size_t Need) {
+    const size_t MaxSize = std::numeric_limits<size_t>::max();
+    if (Need > MaxSize - Size_) {
+      std::abort();
+    }
+    const size_t MinCap = Size_ + Need;
+    const size_t Doubled = Cap_ > MaxSize / 2 ? MaxSize : (Cap_ == 0 ? 256 : Cap_ * 2);
+    GrowTo(Doubled > MinCap ? Doubled : MinCap);
+  }
+
+  __attribute__((noinline)) void GrowTo(size_t NewCap) {
+    uint8_t* NewBuf = static_cast<uint8_t*>(std::realloc(Buf_, NewCap));
+    if (NewBuf == nullptr) {
+      std::abort();
+    }
+    Buf_ = NewBuf;
+    Cap_ = NewCap;
+  }
+
+  uint8_t* Buf_ = nullptr;
+  size_t Size_ = 0;
+  size_t Cap_ = 0;
+  size_t Head_ = 0;
 };
 
 } // namespace CodeEmitter

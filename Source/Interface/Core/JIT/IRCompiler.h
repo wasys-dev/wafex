@@ -102,6 +102,7 @@ struct WasmReadOnlyMemoryReader {
 
 struct Wasm64IRCompileResult {
   fextl::vector<uint8_t> FunctionBody;
+  CodeEmitter::WasmFunctionBody BorrowedFunctionBody {};
   uint64_t GuestEntry {};
   fextl::vector<uint64_t> GuestEntries;
   fextl::vector<uint32_t> UsedImports;
@@ -109,6 +110,13 @@ struct Wasm64IRCompileResult {
   fextl::vector<CodeEmitter::BranchHint> BranchHints {};
   fextl::vector<uint64_t> ExtraCodePages;
   uint32_t PrivateGlobalCount = 0;
+
+  [[nodiscard]] CodeEmitter::WasmFunctionBody FunctionBodyView() const noexcept {
+    if (BorrowedFunctionBody.Data != nullptr) {
+      return BorrowedFunctionBody;
+    }
+    return CodeEmitter::WasmFunctionBody {FunctionBody.data(), FunctionBody.size()};
+  }
 };
 
 struct WasmImportTracker {
@@ -245,6 +253,9 @@ struct WasmSystemImports {
   std::optional<uint32_t> HoistFastMemImportBase;
   // Static AOT mode: skip SMC TailCache epoch checks on cross-region direct calls/returns.
   bool OmitDirectModuleEpochCheck = false;
+  // Opt-in zero-copy fast path: caller consumes BorrowedFunctionBody before the
+  // next single-region CompileWasm64IR call on the same thread (skips TakeData copy).
+  bool AllowBorrowedBody = false;
   // When set, CompileWasm64IR keeps global function indices unremapped and
   // places the block function at *DirectFunctionBaseIndex (with InternalHelpers
   // at *DirectFunctionBaseIndex + 1 + i).
