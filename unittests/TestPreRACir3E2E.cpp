@@ -45,6 +45,7 @@ struct MemState {
   uint64_t Base {0};
   std::vector<uint8_t> Data;
   bool AllowRead {true};
+  bool AllowWrite {false};
 };
 
 int MemRead(void* Ctx, uint64_t Addr, uint8_t Width, uint64_t* OutVal) {
@@ -57,8 +58,20 @@ int MemRead(void* Ctx, uint64_t Addr, uint8_t Width, uint64_t* OutVal) {
   *OutVal = V;
   return 0;
 }
-int MemProbeWrite(void*, uint64_t, uint8_t) { return -1; }
-int MemWrite(void*, uint64_t, uint8_t, uint64_t) { return -1; }
+int MemProbeWrite(void* Ctx, uint64_t Addr, uint8_t Width) {
+  auto* M = static_cast<MemState*>(Ctx);
+  if (!M || !M->AllowWrite || Addr < M->Base) return -1;
+  const uint64_t Off = Addr - M->Base;
+  return (Off + Width <= M->Data.size()) ? 0 : -1;
+}
+int MemWrite(void* Ctx, uint64_t Addr, uint8_t Width, uint64_t Val) {
+  auto* M = static_cast<MemState*>(Ctx);
+  if (!M || !M->AllowWrite || Addr < M->Base) return -1;
+  const uint64_t Off = Addr - M->Base;
+  if (Off + Width > M->Data.size()) return -1;
+  std::memcpy(M->Data.data() + Off, &Val, Width);
+  return 0;
+}
 
 WafexColdIR2BResult ExecCir3(const std::vector<uint8_t>& Bytes,
                              uint64_t EntryRIP,
@@ -539,6 +552,155 @@ int main() {
     CHECK(Session.SessionStats().ConsumerRejects > RejBeforeCut);
 
     Compiler.SetColdFrontendReuseSession(nullptr);
+  }
+
+  // Part 6 (H3 W555): real FEX-decoded differential E2E for indirect call
+  // (call rax, call [rsp], call rsp), AtomicRmw (lock xadd), and CAS (lock cmpxchg),
+  // including unwritable-page fault rollback and full memory/GPR/RIP parity vs Post-RA.
+  {
+    auto RunRwDiff = [&](const char* Name, const uint8_t* Code, size_t Len,
+                         uint64_t EntryPC, const std::array<uint64_t, 16>& InGpr,
+                         const MemState& InitMem, uint32_t ExpStatus,
+                         uint64_t ExpNextRip, bool CheckMemMatch,
+                         std::array<uint64_t, 16>& OutPreGpr,
+                         std::vector<uint8_t>& OutPreMem) {
+      std::fprintf(stderr, "[STEP] w555 %s\n", Name);
+      std::fflush(stderr);
+      Compiler.SetPreRACir3Mode({true, false, false, false});
+      const auto Res = Compiler.CompileRegion(
+          FEXCore::GuestArch::X86_64, Code, Len, EntryPC, EntryPC, 16u);
+      CHECK(Res.Success && Res.ShortCircuitedBeforeRA && Res.Telemetry.RARunCount == 0u);
+      MemState PreMem = InitMem;
+      MemState PostMem = InitMem;
+      int PreRc = -1, PostRc = -1;
+      std::array<uint64_t, 16> PostGpr {};
+      const auto PreRes = ExecCir3(Res.PreRAPayloadBytes, EntryPC, InGpr, &PreMem, &PreRc, OutPreGpr);
+      const auto PostCir = Oracle.ExportPostRA(EntryPC, static_cast<uint32_t>(Len), 16u);
+      if (PostCir.empty()) {
+        std::fprintf(stderr, "ORACLE EMPTY on %s (skipping oracle diff, checking Pre-RA directly)\n", Name);
+      } else {
+        const auto PostRes = ExecCir3(PostCir, EntryPC, InGpr, &PostMem, &PostRc, PostGpr);
+        CHECK(PreRc == PostRc);
+        CHECK(PreRes.status == PostRes.status);
+        CHECK(PreRes.next_rip == PostRes.next_rip);
+        CHECK(OutPreGpr == PostGpr);
+        if (CheckMemMatch) CHECK(PreMem.Data == PostMem.Data);
+      }
+      CHECK(PreRes.status == ExpStatus);
+      if (ExpStatus == WAFEX_CIR3_OK) {
+        CHECK(PreRc == 1);
+        CHECK(PreRes.next_rip == ExpNextRip);
+      } else {
+        CHECK(PreMem.Data == InitMem.Data);
+        CHECK(OutPreGpr == InGpr);
+      }
+      OutPreMem = PreMem.Data;
+    };
+
+    // 1. `call rax` (ff d0): canonical, non-canonical, unwritable stack fault
+    static constexpr uint8_t kCallRax[] = {0xffu, 0xd0u};
+    {
+      MemState Stack {0x70000000ULL, std::vector<uint8_t>(64u, 0xaa), true, true};
+      std::array<uint64_t, 16> In{}, Out{};
+      std::vector<uint8_t> OutMem;
+      In[0] = 0x51015555ULL;
+      In[4] = 0x70000020ULL;
+      RunRwDiff("CallRaxOk", kCallRax, sizeof(kCallRax), 0x51010000ULL, In, Stack,
+                WAFEX_CIR3_OK, 0x51015555ULL, true, Out, OutMem);
+      uint64_t Pushed = 0;
+      std::memcpy(&Pushed, OutMem.data() + 0x18, 8);
+      CHECK(Out[4] == 0x70000018ULL && Pushed == 0x51010002ULL);
+
+      In[0] = 0x0001000000000000ULL;
+      RunRwDiff("CallRaxNonCanon", kCallRax, sizeof(kCallRax), 0x51010000ULL, In, Stack,
+                WAFEX_CIR3_ERR_BAD_RET_RIP, 0u, true, Out, OutMem);
+
+      In[0] = 0x51015555ULL;
+      Stack.AllowWrite = false;
+      RunRwDiff("CallRaxStackFault", kCallRax, sizeof(kCallRax), 0x51010000ULL, In, Stack,
+                WAFEX_CIR3_ERR_MEM_WRITE_FAULT, 0u, true, Out, OutMem);
+    }
+
+    // 2. `call [rsp]` (ff 14 24): reads target from original RSP, pushes RetAddr at RSP-8
+    static constexpr uint8_t kCallMemRsp[] = {0xffu, 0x14u, 0x24u};
+    {
+      MemState Stack {0x70000000ULL, std::vector<uint8_t>(64u, 0xbb), true, true};
+      const uint64_t Target = 0x51017777ULL;
+      std::memcpy(Stack.Data.data() + 0x20, &Target, 8);
+      std::array<uint64_t, 16> In{}, Out{};
+      std::vector<uint8_t> OutMem;
+      In[4] = 0x70000020ULL;
+      RunRwDiff("CallMemRspOk", kCallMemRsp, sizeof(kCallMemRsp), 0x51011000ULL, In, Stack,
+                WAFEX_CIR3_OK, Target, true, Out, OutMem);
+      uint64_t Pushed = 0;
+      std::memcpy(&Pushed, OutMem.data() + 0x18, 8);
+      CHECK(Out[4] == 0x70000018ULL && Pushed == 0x51011003ULL);
+
+      Stack.AllowWrite = false;
+      RunRwDiff("CallMemRspFault", kCallMemRsp, sizeof(kCallMemRsp), 0x51011000ULL, In, Stack,
+                WAFEX_CIR3_ERR_MEM_WRITE_FAULT, 0u, true, Out, OutMem);
+    }
+
+    // 3. `call rsp` (ff d4): pushes RetAddr at RSP-8, jumps to old RSP
+    static constexpr uint8_t kCallRsp[] = {0xffu, 0xd4u};
+    {
+      MemState Stack {0x70000000ULL, std::vector<uint8_t>(64u, 0xcc), true, true};
+      std::array<uint64_t, 16> In{}, Out{};
+      std::vector<uint8_t> OutMem;
+      In[4] = 0x70000020ULL;
+      RunRwDiff("CallRspOk", kCallRsp, sizeof(kCallRsp), 0x51012000ULL, In, Stack,
+                WAFEX_CIR3_OK, 0x70000020ULL, true, Out, OutMem);
+      uint64_t Pushed = 0;
+      std::memcpy(&Pushed, OutMem.data() + 0x18, 8);
+      CHECK(Out[4] == 0x70000018ULL && Pushed == 0x51012002ULL);
+    }
+
+    // 4. `lock xadd [rdi], rax; jmp +0x20` (f0 48 0f c1 07 eb 20)
+    static constexpr uint8_t kLockXadd[] = {0xf0u, 0x48u, 0x0fu, 0xc1u, 0x07u, 0xebu, 0x20u};
+    {
+      MemState Mem {0x60000000ULL, std::vector<uint8_t>(16u, 0), true, true};
+      const uint64_t Init = 100ULL;
+      std::memcpy(Mem.Data.data(), &Init, 8);
+      std::array<uint64_t, 16> In{}, Out{};
+      std::vector<uint8_t> OutMem;
+      In[7] = 0x60000000ULL; In[0] = 23ULL;
+      RunRwDiff("LockXaddOk", kLockXadd, sizeof(kLockXadd), 0x51013000ULL, In, Mem,
+                WAFEX_CIR3_OK, 0x51013000ULL + sizeof(kLockXadd) + 0x20ULL, true, Out, OutMem);
+      uint64_t After = 0;
+      std::memcpy(&After, OutMem.data(), 8);
+      CHECK(Out[0] == 100ULL && After == 123ULL);
+
+      Mem.AllowWrite = false;
+      RunRwDiff("LockXaddFault", kLockXadd, sizeof(kLockXadd), 0x51013000ULL, In, Mem,
+                WAFEX_CIR3_ERR_MEM_WRITE_FAULT, 0u, true, Out, OutMem);
+    }
+
+    // 5. `lock cmpxchg [rdi], rdx; jmp +0x20` (f0 48 0f b1 17 eb 20)
+    static constexpr uint8_t kLockCmpxchg[] = {0xf0u, 0x48u, 0x0fu, 0xb1u, 0x17u, 0xebu, 0x20u};
+    {
+      MemState Mem {0x60000000ULL, std::vector<uint8_t>(16u, 0), true, true};
+      const uint64_t Init = 42ULL;
+      std::memcpy(Mem.Data.data(), &Init, 8);
+      std::array<uint64_t, 16> In{}, Out{};
+      std::vector<uint8_t> OutMem;
+      In[7] = 0x60000000ULL; In[0] = 42ULL; In[2] = 99ULL;
+      RunRwDiff("LockCmpxchgHit", kLockCmpxchg, sizeof(kLockCmpxchg), 0x51014000ULL, In, Mem,
+                WAFEX_CIR3_OK, 0x51014000ULL + sizeof(kLockCmpxchg) + 0x20ULL, true, Out, OutMem);
+      uint64_t After = 0;
+      std::memcpy(&After, OutMem.data(), 8);
+      CHECK(Out[0] == 42ULL && After == 99ULL);
+
+      In[0] = 7ULL;
+      RunRwDiff("LockCmpxchgMiss", kLockCmpxchg, sizeof(kLockCmpxchg), 0x51014000ULL, In, Mem,
+                WAFEX_CIR3_OK, 0x51014000ULL + sizeof(kLockCmpxchg) + 0x20ULL, true, Out, OutMem);
+      std::memcpy(&After, OutMem.data(), 8);
+      CHECK(Out[0] == 42ULL && After == 42ULL);
+
+      Mem.AllowWrite = false;
+      In[0] = 42ULL;
+      RunRwDiff("LockCmpxchgFault", kLockCmpxchg, sizeof(kLockCmpxchg), 0x51014000ULL, In, Mem,
+                WAFEX_CIR3_ERR_MEM_WRITE_FAULT, 0u, true, Out, OutMem);
+    }
   }
 
   std::puts("PASS [Z2_W487_PRERA_CIR3_E2E] hits=6 declines=4 reuse=1 common_frontend=1 budget_32_to_64=1");
