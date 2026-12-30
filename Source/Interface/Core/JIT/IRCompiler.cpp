@@ -11240,7 +11240,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           BestSucc = MaxPathFrom[TargetIdx];
         }
       };
-      for (auto [CodeNode, IROp] : Scratch.AllOps.subspan(Blocks[I].OpStart, Blocks[I].OpFullLen)) {
+      for (auto [CodeNode, IROp] : std::span<const OpPair>(Scratch.AllOps).subspan(Blocks[I].OpStart, Blocks[I].OpFullLen)) {
         if (IROp->Op == IR::IROps::OP_JUMP) {
           HasExplicitTerm = true;
           const auto* Jump = IR.GetOp<IR::IROp_Jump>(CodeNode);
@@ -11353,7 +11353,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           BestSucc = MaxPathFromHeader[TargetIdx];
         }
       };
-      for (auto [CodeNode, IROp] : Scratch.AllOps.subspan(Blocks[I].OpStart, Blocks[I].OpFullLen)) {
+      for (auto [CodeNode, IROp] : std::span<const OpPair>(Scratch.AllOps).subspan(Blocks[I].OpStart, Blocks[I].OpFullLen)) {
         if (IROp->Op == IR::IROps::OP_JUMP) {
           HasExplicitTerm = true;
           const auto* Jump = IR.GetOp<IR::IROp_Jump>(CodeNode);
@@ -11720,7 +11720,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       if (!BlockInLoop[Bi]) {
         continue;
       }
-      for (auto [Node, Op] : Scratch.AllOps.subspan(Blocks[Bi].OpStart, Blocks[Bi].OpFullLen)) {
+      for (auto [Node, Op] : std::span<const OpPair>(Scratch.AllOps).subspan(Blocks[Bi].OpStart, Blocks[Bi].OpFullLen)) {
         if (Op->Op == IR::IROps::OP_VSTORENONTEMPORAL || Op->Op == IR::IROps::OP_VSTORENONTEMPORALPAIR) {
           HasMultiPageBucketMru = true;
           break;
@@ -13736,7 +13736,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       IR::OrderedNodeWrapper MaskSrc {};
       bool HasXStateBv512 = false;
       bool HasAvx576 = false;
-      for (auto [ScanNode, ScanOp] : Scratch.AllOps.subspan(Blocks[BI].OpStart, Blocks[BI].OpFullLen)) {
+      for (auto [ScanNode, ScanOp] : std::span<const OpPair>(Scratch.AllOps).subspan(Blocks[BI].OpStart, Blocks[BI].OpFullLen)) {
         if (ScanOp->Op == IR::IROps::OP_GUESTOPCODE && SawAlign64) {
           break;
         }
@@ -13788,7 +13788,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           break;
         }
         bool Stop = false;
-        for (auto [ScanNode, ScanOp] : Scratch.AllOps.subspan(Blocks[BJ].OpStart, Blocks[BJ].OpFullLen)) {
+        for (auto [ScanNode, ScanOp] : std::span<const OpPair>(Scratch.AllOps).subspan(Blocks[BJ].OpStart, Blocks[BJ].OpFullLen)) {
           if (ScanOp->Op == IR::IROps::OP_GUESTOPCODE ||
               ScanOp->Op == IR::IROps::OP_WASMCHECKXSTATE ||
               ScanOp->Op == IR::IROps::OP_WASMCHECKALIGNMENT) {
