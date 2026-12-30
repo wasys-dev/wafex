@@ -14,12 +14,6 @@ namespace {
   constexpr uint32_t MXCSRIEBit = 0;
   constexpr uint32_t MXCSRDEBit = 1;
 
-  enum class FloatPredicate {
-    Less,
-    Equal,
-    Unordered,
-  };
-
   void EmitScalarBits(LoweringContext& Context, IR::OrderedNodeWrapper Scalar, uint32_t ElementBytes, uint32_t DestinationLocal) {
     auto& Function = Context.Function;
     EmitFPRValue(Function, Context.IR, Scalar);
@@ -38,43 +32,6 @@ namespace {
       Function.F32ReinterpretI32();
     } else {
       Function.F64ReinterpretI64();
-    }
-  }
-
-  void EmitScalarFloatPredicate(CodeEmitter::FunctionEmitter& Function, uint32_t Scalar1Local, uint32_t Scalar2Local, uint32_t ElementBytes,
-                                FloatPredicate Predicate) {
-    if (Predicate == FloatPredicate::Unordered) {
-      // Wasm ne is true for NaN. A pair is unordered if either input is NaN.
-      EmitScalarFloatValue(Function, Scalar1Local, ElementBytes);
-      EmitScalarFloatValue(Function, Scalar1Local, ElementBytes);
-      if (ElementBytes == sizeof(float)) {
-        Function.F32Ne();
-      } else {
-        Function.F64Ne();
-      }
-      EmitScalarFloatValue(Function, Scalar2Local, ElementBytes);
-      EmitScalarFloatValue(Function, Scalar2Local, ElementBytes);
-      if (ElementBytes == sizeof(float)) {
-        Function.F32Ne();
-      } else {
-        Function.F64Ne();
-      }
-      Function.I32Or();
-      return;
-    }
-
-    EmitScalarFloatValue(Function, Scalar1Local, ElementBytes);
-    EmitScalarFloatValue(Function, Scalar2Local, ElementBytes);
-    if (ElementBytes == sizeof(float)) {
-      if (Predicate == FloatPredicate::Less) {
-        Function.F32Lt();
-      } else {
-        Function.F32Eq();
-      }
-    } else if (Predicate == FloatPredicate::Less) {
-      Function.F64Lt();
-    } else {
-      Function.F64Eq();
     }
   }
 
@@ -294,7 +251,8 @@ namespace {
     // compatibility field. SSE exception handling runs before this store so
     // an unmasked #XM leaves the prior compare flags intact.
     if (SameOperand) {
-      // For x == x: Less=0, C=not-less=1; Unordered=(x != x), Equal=!Unordered.
+      Function.I32Const(INT32_C(0x30000000));
+      Function.I32Const(INT32_C(0x60000000));
       EmitScalarFloatValue(Function, WasmScratchLocal0, ElementBytes);
       EmitScalarFloatValue(Function, WasmScratchLocal0, ElementBytes);
       if (ElementBytes == sizeof(float)) {
@@ -302,93 +260,66 @@ namespace {
       } else {
         Function.F64Ne();
       }
-      Function.I64ExtendI32U();
-      Function.LocalSet(WasmScratchLocal2);
-
-      // Equal = (Unordered == 0) << 30
-      Function.LocalGet(WasmScratchLocal2);
-      Function.I64Eqz();
-      Function.I64ExtendI32U();
-      Function.I64Const(30);
-      Function.I64Shl();
-
-      // C = 1 << 29
-      Function.I64Const(INT64_C(1) << 29);
-      Function.I64Or();
-
-      // V = Unordered << 28
-      Function.LocalGet(WasmScratchLocal2);
-      Function.I64Const(28);
-      Function.I64Shl();
-      Function.I64Or();
+      Function.Select();
     } else {
-      EmitScalarFloatPredicate(Function, WasmScratchLocal0, WasmScratchLocal1, ElementBytes, FloatPredicate::Less);
-      Function.I64ExtendI32U();
-      Function.LocalSet(WasmScratchLocal2);
-
-      // N = Less << 31
-      Function.LocalGet(WasmScratchLocal2);
-      Function.I64Const(31);
-      Function.I64Shl();
-
-      // Z = Equal << 30
-      EmitScalarFloatPredicate(Function, WasmScratchLocal0, WasmScratchLocal1, ElementBytes, FloatPredicate::Equal);
-      Function.I64ExtendI32U();
-      Function.I64Const(30);
-      Function.I64Shl();
-      Function.I64Or();
-
-      // C = (!Less) << 29
-      Function.LocalGet(WasmScratchLocal2);
-      Function.I64Eqz();
-      Function.I64ExtendI32U();
-      Function.I64Const(29);
-      Function.I64Shl();
-      Function.I64Or();
-
-      // V = Unordered << 28
-      EmitScalarFloatPredicate(Function, WasmScratchLocal0, WasmScratchLocal1, ElementBytes, FloatPredicate::Unordered);
-      Function.I64ExtendI32U();
-      Function.I64Const(28);
-      Function.I64Shl();
-      Function.I64Or();
+      Function.I32Const(static_cast<int32_t>(UINT32_C(0x80000000)));
+      Function.I32Const(INT32_C(0x60000000));
+      Function.I32Const(INT32_C(0x20000000));
+      Function.I32Const(INT32_C(0x30000000));
+      EmitScalarFloatValue(Function, WasmScratchLocal0, ElementBytes);
+      EmitScalarFloatValue(Function, WasmScratchLocal1, ElementBytes);
+      if (ElementBytes == sizeof(float)) {
+        Function.F32Gt();
+      } else {
+        Function.F64Gt();
+      }
+      Function.Select();
+      EmitScalarFloatValue(Function, WasmScratchLocal0, ElementBytes);
+      EmitScalarFloatValue(Function, WasmScratchLocal1, ElementBytes);
+      if (ElementBytes == sizeof(float)) {
+        Function.F32Eq();
+      } else {
+        Function.F64Eq();
+      }
+      Function.Select();
+      EmitScalarFloatValue(Function, WasmScratchLocal0, ElementBytes);
+      EmitScalarFloatValue(Function, WasmScratchLocal1, ElementBytes);
+      if (ElementBytes == sizeof(float)) {
+        Function.F32Lt();
+      } else {
+        Function.F64Lt();
+      }
+      Function.Select();
     }
-    Function.I32WrapI64();
     Function.LocalSet(WasmNZCVLocal);
-  }
-
-  void EmitPackedFlagBit(CodeEmitter::FunctionEmitter& Function, uint32_t SourceLocal, uint32_t Bit) {
-    Function.LocalGet(SourceLocal);
-    Function.I64Const(Bit);
-    Function.I64ShrU();
-    Function.I64Const(1);
-    Function.I64And();
   }
 
   void EmitAXFlag(LoweringContext& Context) {
     auto& Function = Context.Function;
-    Function.LocalGet(WasmNZCVLocal);
-    Function.I64ExtendI32U();
-    Function.LocalSet(WasmScratchLocal0);
+    auto EmitPackedFlagBitI32 = [&](uint32_t Bit) {
+      Function.LocalGet(WasmNZCVLocal);
+      Function.I32Const(static_cast<int32_t>(Bit));
+      Function.I32ShrU();
+      Function.I32Const(1);
+      Function.I32And();
+    };
 
     // AXFlag converts the FCMP compatibility word while leaving raw x86 flag
     // locals untouched. The PF predicate is computed before this conversion.
-    // N'=0, Z'=Z|V, C'=C&~V, V'=0.
-    EmitPackedFlagBit(Function, WasmScratchLocal0, 30);
-    EmitPackedFlagBit(Function, WasmScratchLocal0, 28);
-    Function.I64Or();
-    Function.I64Const(30);
-    Function.I64Shl();
+    // N'=0, Z'=Z|V, C'=C&~V, V'=0. All reads precede LocalSet(WasmNZCVLocal).
+    EmitPackedFlagBitI32(30);
+    EmitPackedFlagBitI32(28);
+    Function.I32Or();
+    Function.I32Const(30);
+    Function.I32Shl();
 
-    EmitPackedFlagBit(Function, WasmScratchLocal0, 29);
-    EmitPackedFlagBit(Function, WasmScratchLocal0, 28);
-    Function.I64Eqz();
-    Function.I64ExtendI32U();
-    Function.I64And();
-    Function.I64Const(29);
-    Function.I64Shl();
-    Function.I64Or();
-    Function.I32WrapI64();
+    EmitPackedFlagBitI32(29);
+    EmitPackedFlagBitI32(28);
+    Function.I32Eqz();
+    Function.I32And();
+    Function.I32Const(29);
+    Function.I32Shl();
+    Function.I32Or();
     Function.LocalSet(WasmNZCVLocal);
   }
 } // namespace

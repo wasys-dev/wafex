@@ -279,8 +279,8 @@ namespace {
     // Keep the old remainder's carry on the Wasm operand stack while the
     // shifted remainder and quotient are stored into their scratch locals.
     Function.LocalGet(WasmScratchLocal0);
-    Function.I64Const(63);
-    Function.I64ShrU();
+    Function.I64Const(0);
+    Function.I64LtS();
     Function.LocalGet(WasmScratchLocal0);
     Function.I64Const(1);
     Function.I64Shl();
@@ -298,9 +298,7 @@ namespace {
     Function.LocalGet(WasmScratchLocal0);
     Function.LocalGet(WasmScratchLocal1);
     Function.I64GeU();
-    Function.I64ExtendI32U();
-    Function.I64Or();
-    Function.I32WrapI64();
+    Function.I32Or();
     Function.If();
     Function.LocalGet(WasmScratchLocal0);
     Function.LocalGet(WasmScratchLocal1);
