@@ -14716,7 +14716,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
         Groups.clear();
       };
-      for (auto [ScanNode, ScanOp] : IR.GetCode(Block.Node)) {
+      for (const auto [ScanNode, ScanOp] : BlockFullOps(BlockIndex)) {
         if (ScanOp->Op == IR::IROps::OP_GUESTOPCODE) {
           FlushGroups();
           continue;
@@ -14854,7 +14854,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         PendingLoadPairSafe = false;
       };
 
-      for (auto [ScanNode, ScanOp] : IR.GetCode(Block.Node)) {
+      for (const auto [ScanNode, ScanOp] : BlockFullOps(BlockIndex)) {
         if (ScanOp->Op == IR::IROps::OP_GUESTOPCODE) {
           ResetMaskedWindow();
           continue;
