@@ -687,6 +687,50 @@ bool EmitIndirectEntryTableDispatch(LoweringContext& Context,
 
   auto& Function = Context.Function;
   Function.Block(); // $Miss
+  // Z2 W624: Delta-encode GuestRIP comparisons against optimal BaseRIP when
+  // wrapping-mod-2^64 SLEB128 encoding strictly saves bytes (matching IRCompiler.cpp).
+  // Compute WasmScratchLocal0 = GuestRIP - DispatchBaseRIP BEFORE BrTable so every
+  // target arm (t = 0..K-1) sees the initialized delta instead of skipping it.
+  auto Sleb64Len = [](int64_t V) noexcept -> size_t {
+    size_t N = 1;
+    for (;;) {
+      const uint8_t B = static_cast<uint8_t>(V & 0x7f);
+      V >>= 7;
+      if ((V == 0 && (B & 0x40) == 0) || (V == -1 && (B & 0x40) != 0)) {
+        return N;
+      }
+      ++N;
+    }
+  };
+  uint64_t DispatchBaseRIP = 0;
+  bool UseDeltaRIP = false;
+  size_t BestNetSaved = 0;
+  for (size_t c = 0; c < K; ++c) {
+    const uint64_t CandBase = Targets[c].GuestRIP;
+    const size_t SetupBytes = 6u + Sleb64Len(std::bit_cast<int64_t>(CandBase));
+    size_t FullBytes = 0;
+    size_t DeltaBytes = 0;
+    for (size_t i = 0; i < K; ++i) {
+      FullBytes += 2u + Sleb64Len(std::bit_cast<int64_t>(Targets[i].GuestRIP));
+      const int64_t DeltaV = std::bit_cast<int64_t>(Targets[i].GuestRIP - CandBase);
+      DeltaBytes += (DeltaV == 0) ? 2u : (2u + Sleb64Len(DeltaV));
+    }
+    if (FullBytes > DeltaBytes + SetupBytes) {
+      const size_t Net = FullBytes - DeltaBytes - SetupBytes;
+      if (Net > BestNetSaved) {
+        BestNetSaved = Net;
+        DispatchBaseRIP = CandBase;
+        UseDeltaRIP = true;
+      }
+    }
+  }
+  if (UseDeltaRIP) {
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(std::bit_cast<int64_t>(DispatchBaseRIP));
+    Function.I64Sub();
+    Function.LocalSet(WasmScratchLocal0);
+  }
+
   const uint32_t MissDepth = Function.CurrentControlDepth();
   for (size_t t = 0; t < K; ++t) {
     Function.Block();
@@ -716,9 +760,21 @@ bool EmitIndirectEntryTableDispatch(LoweringContext& Context,
 
   for (size_t t = 0; t < K; ++t) {
     Function.End();
-    Function.LocalGet(WasmScratchLocal1);
-    Function.I64Const(std::bit_cast<int64_t>(Targets[t].GuestRIP));
-    Function.I64Ne();
+    if (UseDeltaRIP) {
+      const int64_t Delta = std::bit_cast<int64_t>(Targets[t].GuestRIP - DispatchBaseRIP);
+      Function.LocalGet(WasmScratchLocal0);
+      if (Delta == 0) {
+        Function.I64Eqz();
+        Function.I32Eqz();
+      } else {
+        Function.I64Const(Delta);
+        Function.I64Ne();
+      }
+    } else {
+      Function.LocalGet(WasmScratchLocal1);
+      Function.I64Const(std::bit_cast<int64_t>(Targets[t].GuestRIP));
+      Function.I64Ne();
+    }
     const uint32_t CurDepth = Function.CurrentControlDepth();
     Require(CurDepth >= MissDepth, "Wasm64 indirect table dispatch depth underflow");
     Require(Function.BrIfUnlikely(CurDepth - MissDepth), "Wasm64 could not branch to indirect table miss");
