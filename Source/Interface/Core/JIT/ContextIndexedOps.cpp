@@ -3,6 +3,7 @@
 #include "VectorState.h"
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -114,8 +115,13 @@ namespace {
 
     Function.LocalGet(WasmScratchLocal0);
     if (Stride != 1) {
-      Function.I64Const(Stride);
-      Function.I64Mul();
+      if (std::has_single_bit(Stride)) {
+        Function.I64Const(static_cast<int64_t>(std::countr_zero(Stride)));
+        Function.I64Shl();
+      } else {
+        Function.I64Const(Stride);
+        Function.I64Mul();
+      }
     }
     if (BaseOffset != 0) {
       Function.I64Const(BaseOffset);

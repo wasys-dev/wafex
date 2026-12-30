@@ -63,15 +63,36 @@ void LoweringContext::Op_BitCount(IR::Ref CodeNode, const IR::IROp_Header* IROp)
   // FEX permits garbage above Size in a GPR. For FindLSB/FindTrailingZeroes at
   // Width < 64, setting bit Width via OR makes i64.ctz return Width on zero
   // without masking or a zero-check select.
+  // Z2 W628: Lower 8/16/32-bit bit-count operations directly in i32 (zero i64 ops).
   EmitValue(Function, IR, Src, GuestEntry);
-  if (Width == 32 && (IsFindLSB || IsFindTrailingZeroes || IsPopcount || IsCountLeadingZeroes)) {
+  if (Width <= 32) {
     Function.I32WrapI64();
     if (IsFindLSB || IsFindTrailingZeroes) {
+      if (Width < 32) {
+        Function.I32Const(static_cast<int32_t>(uint32_t {1} << Width));
+        Function.I32Or();
+      }
       Function.I32Ctz();
-    } else if (IsPopcount) {
-      Function.I32Popcnt();
     } else {
-      Function.I32Clz();
+      if (Width < 32) {
+        Function.I32Const(static_cast<int32_t>(InputMask));
+        Function.I32And();
+      }
+      if (IsPopcount) {
+        Function.I32Popcnt();
+      } else if (IsFindMSB) {
+        Function.I32Const(1);
+        Function.I32Or();
+        Function.I32Clz();
+        Function.I32Const(31);
+        Function.I32Xor();
+      } else if (IsCountLeadingZeroes) {
+        Function.I32Clz();
+        if (Width < 32) {
+          Function.I32Const(static_cast<int32_t>(32 - Width));
+          Function.I32Sub();
+        }
+      }
     }
     Function.I64ExtendI32U();
     Function.LocalSet(DestLocal);

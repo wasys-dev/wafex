@@ -43,9 +43,11 @@ void EmitShiftedScalarSource(CodeEmitter::FunctionEmitter& Function, const IR::I
 } // namespace
 
 void EmitScalarCompound(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
-  (void)RequireIntegerBitWidth(IROp->Size);
+  const uint32_t Width = RequireIntegerBitWidth(IROp->Size);
 
-  if (IROp->Size == IR::OpSize::i32Bit) {
+  // Z2 W628: Lower 8/16/32-bit scalar compound ops directly in i32 (drops double
+  // NormalizeIntegerTop and 64-bit sign-extend shifts for narrow widths).
+  if (Width <= 32) {
     switch (IROp->Op) {
     case IR::IROps::OP_ANDN: {
       const auto* Op = Context.IR.GetOp<IR::IROp_Andn>(CodeNode);
@@ -76,12 +78,22 @@ void EmitScalarCompound(LoweringContext& Context, IR::Ref CodeNode, const IR::IR
         Shift = Op->Shift;
         ShiftAmount = Op->ShiftAmount;
       }
-      Require(ShiftAmount < 32, "Wasm64 shifted arithmetic requires shift amount < {}", 32);
+      Require(ShiftAmount < Width, "Wasm64 shifted arithmetic requires shift amount < {}", Width);
       Require(Shift == IR::ShiftType::LSL || Shift == IR::ShiftType::LSR || Shift == IR::ShiftType::ASR,
               "Wasm64 shifted arithmetic does not support shift type {}", static_cast<uint32_t>(Shift));
       EmitI32Value(Context.Function, Context.IR, Src1, Context.GuestEntry);
       EmitI32Value(Context.Function, Context.IR, Src2, Context.GuestEntry);
       if (ShiftAmount != 0) {
+        if (Width < 32 && Shift == IR::ShiftType::LSR) {
+          Context.Function.I32Const(static_cast<int32_t>(LowBitsMask(Width)));
+          Context.Function.I32And();
+        } else if (Width < 32 && Shift == IR::ShiftType::ASR) {
+          const int32_t SignExtendShift = static_cast<int32_t>(32 - Width);
+          Context.Function.I32Const(SignExtendShift);
+          Context.Function.I32Shl();
+          Context.Function.I32Const(SignExtendShift);
+          Context.Function.I32ShrS();
+        }
         Context.Function.I32Const(ShiftAmount);
         switch (Shift) {
         case IR::ShiftType::LSL: Context.Function.I32Shl(); break;
@@ -100,6 +112,10 @@ void EmitScalarCompound(LoweringContext& Context, IR::Ref CodeNode, const IR::IR
     default:
       Require(false, "Wasm64 scalar compound lowering received unsupported IR opcode {}", IR::GetName(IROp->Op));
       return;
+    }
+    if (Width < 32) {
+      Context.Function.I32Const(static_cast<int32_t>(LowBitsMask(Width)));
+      Context.Function.I32And();
     }
     Context.Function.I64ExtendI32U();
     Context.Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
