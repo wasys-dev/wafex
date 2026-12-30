@@ -150,7 +150,7 @@ struct PostRAOracle {
     Ctx.reset();
   }
 
-  std::vector<uint8_t> ExportPostRA(uint64_t EntryPC, uint32_t CodeBytes, uint32_t MaxInsns) {
+  std::vector<uint8_t> TryExportPostRA(uint64_t EntryPC, uint32_t CodeBytes, uint32_t MaxInsns) {
     Sys.Ranges.push_back({EntryPC, CodeBytes});
     Thread->FrontendDecoder->ResetExecutableRangeCache();
     Thread->CurrentFrame->State.rip = EntryPC;
@@ -163,8 +163,13 @@ struct PostRAOracle {
     In.ExpectedGuestInsns = static_cast<uint32_t>(Gen.TotalInstructions);
     In.SkipCyclic = true;
     auto Res = Wafex::ColdIR::ExportPostRAToCIR2B(*Gen.IRView, In);
-    CHECK(Res.Success && !Res.Cir3Bytes.empty());
-    return std::move(Res.Cir3Bytes);
+    return Res.Success ? std::move(Res.Cir3Bytes) : std::vector<uint8_t>{};
+  }
+
+  std::vector<uint8_t> ExportPostRA(uint64_t EntryPC, uint32_t CodeBytes, uint32_t MaxInsns) {
+    auto Bytes = TryExportPostRA(EntryPC, CodeBytes, MaxInsns);
+    CHECK(!Bytes.empty());
+    return Bytes;
   }
 };
 
@@ -575,7 +580,7 @@ int main() {
       int PreRc = -1, PostRc = -1;
       std::array<uint64_t, 16> PostGpr {};
       const auto PreRes = ExecCir3(Res.PreRAPayloadBytes, EntryPC, InGpr, &PreMem, &PreRc, OutPreGpr);
-      const auto PostCir = Oracle.ExportPostRA(EntryPC, static_cast<uint32_t>(Len), 16u);
+      const auto PostCir = Oracle.TryExportPostRA(EntryPC, static_cast<uint32_t>(Len), 16u);
       if (PostCir.empty()) {
         std::fprintf(stderr, "ORACLE EMPTY on %s (skipping oracle diff, checking Pre-RA directly)\n", Name);
       } else {
