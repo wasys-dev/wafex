@@ -21510,11 +21510,16 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     SystemImports.HoistColdRetImport.has_value() &&
     SystemImports.TailBlockType.has_value() &&
     GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx;
-  if (!ColdRetRelocs.empty() && !UseHoistedColdRet) {
-    const uint32_t MemLoadImport = ImportTracker.Map(*SystemImports.MemoryLoad);
-    (void)FastMem.Register(WasmFastMemKind::Load64, MemLoadImport);
-    if (SystemImports.ResolveTailTarget.has_value() && SystemImports.TailBlockType.has_value()) {
-      (void)ImportTracker.Map(*SystemImports.ResolveTailTarget);
+  uint32_t HoistedColdRetImportIdx = 0;
+  if (!ColdRetRelocs.empty()) {
+    if (UseHoistedColdRet) {
+      HoistedColdRetImportIdx = ImportTracker.Map(*SystemImports.HoistColdRetImport);
+    } else {
+      const uint32_t MemLoadImport = ImportTracker.Map(*SystemImports.MemoryLoad);
+      (void)FastMem.Register(WasmFastMemKind::Load64, MemLoadImport);
+      if (SystemImports.ResolveTailTarget.has_value() && SystemImports.TailBlockType.has_value()) {
+        (void)ImportTracker.Map(*SystemImports.ResolveTailTarget);
+      }
     }
   }
   uint32_t TailResolveImport = 0;
@@ -21648,9 +21653,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   }
   if (!ColdRetRelocs.empty()) {
     if (UseHoistedColdRet) {
-      const uint32_t HoistedColdRetIdx = ImportTracker.Map(*SystemImports.HoistColdRetImport);
       for (size_t PatchOffset : ColdRetRelocs) {
-        Require(Function.PatchCall(PatchOffset, HoistedColdRetIdx),
+        Require(Function.PatchCall(PatchOffset, HoistedColdRetImportIdx),
                 "Wasm64 could not patch hoisted WafexColdRet return_call at offset {}", PatchOffset);
       }
     } else {
