@@ -727,7 +727,6 @@ int main(void) {
   const uint32_t stage3_modes[] = {32u, 64u};
   for (uint32_t stage3_mode_index = 0u; stage3_mode_index < 2u;
        ++stage3_mode_index) {
-  st.mode = stage3_modes[stage3_mode_index];
   memset(&mtrack, 0, sizeof(mtrack));
   mtrack.struct_size = sizeof(mtrack);
   mtrack.abi_version = WAFEX_EXTERNALMM_MTRACK_ABI_V1;
