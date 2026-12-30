@@ -28,15 +28,6 @@ static uint8_t frame[SnapshotFrameSize];
 static uint64_t gpr[16], xmm[16][2], st_words[8][2];
 static unsigned exec_calls;
 
-int WafexColdIR2BExecute(uint8_t *fr, size_t frame_size, const uint8_t *blob,
-                         size_t blob_len, uint32_t budget,
-                         const WafexColdIRMemOps *mem_ops,
-                         WafexColdIR2BResult *result) {
-    (void)fr; (void)frame_size; (void)blob; (void)blob_len;
-    (void)budget; (void)mem_ops; (void)result;
-    return 0;
-}
-
 static int sync_epoch(void *ctx, uint64_t *asid, uint64_t *gen, uint64_t *link) {
     struct TestState *s = (struct TestState *)ctx;
     *asid = s->asid;

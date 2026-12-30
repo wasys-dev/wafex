@@ -27,15 +27,6 @@ static uint8_t frame[SnapshotFrameSize];
 static uint64_t gpr[16], xmm[16][2], x87[8][2];
 static uint32_t exec_calls;
 
-int WafexColdIR2BExecute(uint8_t *fr, size_t frame_size, const uint8_t *blob,
-                         size_t blob_len, uint32_t budget,
-                         const WafexColdIRMemOps *mem_ops,
-                         WafexColdIR2BResult *result) {
-    (void)fr; (void)frame_size; (void)blob; (void)blob_len;
-    (void)budget; (void)mem_ops; (void)result;
-    return 0;
-}
-
 static uint32_t rd32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);

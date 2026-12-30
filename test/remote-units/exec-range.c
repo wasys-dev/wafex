@@ -23,15 +23,6 @@ static uint8_t frame[SnapshotFrameSize];
 static uint64_t gpr[16], xmm[16][2], x87[8][2];
 static uint32_t mock_completed;
 
-int WafexColdIR2BExecute(uint8_t *fr, size_t frame_size, const uint8_t *blob,
-                         size_t blob_len, uint32_t budget,
-                         const WafexColdIRMemOps *mem_ops,
-                         WafexColdIR2BResult *result) {
-    (void)fr; (void)frame_size; (void)blob; (void)blob_len;
-    (void)budget; (void)mem_ops; (void)result;
-    return 0;
-}
-
 static int sync_epoch(void *ctx, uint64_t *asid, uint64_t *gen, uint64_t *epoch) {
     const struct MockAuth *m = (const struct MockAuth *)ctx;
     *asid = m->asid; *gen = m->gen; *epoch = m->epoch;
