@@ -421,12 +421,20 @@ struct SMCIncomingIndex {
     IR::Ref FalseSource = nullptr;
   };
   IR::Ref FirstBlock = nullptr;
-  std::unordered_map<IR::Ref, Incoming> Edges;
+  IR::IRListView *View = nullptr;
+  static inline thread_local std::vector<Incoming> Edges;
 
-  explicit SMCIncomingIndex(IR::IRListView &CurrentIR) {
+  explicit SMCIncomingIndex(IR::IRListView &CurrentIR) : View(&CurrentIR) {
+    const uint32_t BlockCount = CurrentIR.GetHeader()->BlockCount;
+    if (Edges.capacity() > 16384U) {
+      std::vector<Incoming>().swap(Edges);
+    }
+    Edges.assign(BlockCount, Incoming{});
     const auto Add = [&](IR::OrderedNodeWrapper Target, IR::Ref Source, bool FalseEdge) {
       if (Target.IsInvalid()) return;
-      auto &Edge = Edges[CurrentIR.GetNode(Target)];
+      const uint32_t TargetID = View->GetOp<IR::IROp_CodeBlock>(Target)->ID;
+      if (TargetID >= Edges.size()) return;
+      auto &Edge = Edges[TargetID];
       if (Edge.Count == 0) {
         Edge.Count = 1;
         Edge.FalseSource = FalseEdge ? Source : nullptr;
@@ -455,12 +463,14 @@ struct SMCIncomingIndex {
   IR::Ref UniqueFalseSource(IR::Ref Target) const {
     // The first block also has an implicit entry edge.
     if (Target == FirstBlock) return nullptr;
-    const auto It = Edges.find(Target);
-    return It != Edges.end() && It->second.Count == 1 ? It->second.FalseSource : nullptr;
+    const uint32_t TargetID = View->GetOp<IR::IROp_CodeBlock>(Target)->ID;
+    if (TargetID >= Edges.size()) return nullptr;
+    const auto &Edge = Edges[TargetID];
+    return Edge.Count == 1 ? Edge.FalseSource : nullptr;
   }
 };
 
-bool IsSMCFlagResultBlock(IR::IRListView &CurrentIR, IR::Ref TargetBlockNode, IR::Ref CodeNode) {
+bool IsSMCFlagResultBlock(IR::IRListView &CurrentIR, IR::Ref FirstBlock, IR::Ref TargetBlockNode, IR::Ref CodeNode) {
   if (TargetBlockNode == nullptr ||
       CurrentIR.GetOp<IR::IROp_Header>(TargetBlockNode)->Op != IR::OP_CODEBLOCK) {
     return false;
@@ -468,11 +478,7 @@ bool IsSMCFlagResultBlock(IR::IRListView &CurrentIR, IR::Ref TargetBlockNode, IR
   // A separately callable entry has an implicit incoming edge even when it
   // is not the first block; predecessor SSA values do not dominate that entry.
   if (CurrentIR.GetOp<IR::IROp_CodeBlock>(TargetBlockNode)->EntryPoint) return false;
-  for (auto [FirstBlock, Header] : CurrentIR.GetBlocks()) {
-    (void)Header;
-    if (TargetBlockNode == FirstBlock) return false;
-    break;
-  }
+  if (TargetBlockNode == FirstBlock) return false;
   uint32_t CodeIndex = 0;
   for (auto [Node, Header] : CurrentIR.GetCode(TargetBlockNode)) {
     ++CodeIndex;
@@ -483,6 +489,16 @@ bool IsSMCFlagResultBlock(IR::IRListView &CurrentIR, IR::Ref TargetBlockNode, IR
     }
   }
   return CodeIndex == 3;
+}
+
+bool IsSMCFlagResultBlock(IR::IRListView &CurrentIR, IR::Ref TargetBlockNode, IR::Ref CodeNode) {
+  IR::Ref FirstBlock = nullptr;
+  for (auto [FB, Header] : CurrentIR.GetBlocks()) {
+    (void)Header;
+    FirstBlock = FB;
+    break;
+  }
+  return IsSMCFlagResultBlock(CurrentIR, FirstBlock, TargetBlockNode, CodeNode);
 }
 
 // This is deliberately limited to the full-SMC guard shape currently emitted
@@ -724,9 +740,16 @@ void NormalizeWasmSMCBranches(IR::IREmitter *IREmit) {
     IR::Ref Block;
     IR::Ref Exit;
   };
-  std::vector<Candidate> Candidates;
+  thread_local std::vector<Candidate> Candidates;
+  if (Candidates.capacity() > 4096U) {
+    std::vector<Candidate>().swap(Candidates);
+  } else {
+    Candidates.clear();
+  }
+  IR::Ref FirstBlock = nullptr;
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     (void)BlockHeader;
+    if (!FirstBlock) FirstBlock = BlockNode;
     IR::Ref ExitNode = nullptr;
     IR::IROp_Header *ExitHeader = nullptr;
     if (!GetBlockExit(CurrentIR, BlockNode, ExitNode, ExitHeader) ||
@@ -736,7 +759,7 @@ void NormalizeWasmSMCBranches(IR::IREmitter *IREmit) {
 
     auto *Branch = CurrentIR.GetOp<IR::IROp_CondJump>(ExitNode);
     if (!Branch->FromNZCV || !IsSMCCompareBranchCondition(Branch->Cond) ||
-        !IsSMCFlagResultBlock(CurrentIR, BlockNode, ExitNode)) {
+        !IsSMCFlagResultBlock(CurrentIR, FirstBlock, BlockNode, ExitNode)) {
       continue;
     }
 
@@ -1012,21 +1035,31 @@ bool IsUnconditionalNZCVWriterOp(IR::IROps Op) {
 
 void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
   auto CurrentIR = IREmit->ViewIR();
-  thread_local std::vector<IR::Ref> Nodes;
-  Nodes.clear();
   thread_local std::vector<IR::Ref> ToRemove;
   ToRemove.clear();
 
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
-    Nodes.clear();
+    bool BlockHasDeadCand = false;
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
-      Nodes.push_back(Node);
+      (void)Node;
+      if (Header->Op == IR::OP_ADDWITHFLAGS || Header->Op == IR::OP_SUBWITHFLAGS ||
+          Header->Op == IR::OP_ANDWITHFLAGS || Header->Op == IR::OP_SUBNZCV ||
+          Header->Op == IR::OP_ADDNZCV || Header->Op == IR::OP_TESTNZ ||
+          Header->Op == IR::OP_TESTZ || Header->Op == IR::OP_CARRYINVERT) {
+        BlockHasDeadCand = true;
+        break;
+      }
     }
+    if (!BlockHasDeadCand) {
+      continue;
+    }
+    const auto* BlockIROp = BlockHeader->C<IR::IROp_CodeBlock>();
+    auto CodeBegin = CurrentIR.at(BlockIROp->Begin);
+    auto CodeLast = CurrentIR.at(BlockIROp->Last);
     bool NZCVDeadAfter = false;
     bool SawStoreMemTSOInInsn = false;
-    for (size_t I = Nodes.size(); I-- > 0;) {
-      IR::Ref Node = Nodes[I];
-      auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
+    while (true) {
+      auto [Node, Header] = CodeLast();
       if (Header->Op == IR::OP_GUESTOPCODE) {
         if (SawStoreMemTSOInInsn) {
           // H2-w356: Standalone OP_STOREMEMTSO (not paired with an
@@ -1035,62 +1068,45 @@ void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
           SawStoreMemTSOInInsn = false;
           NZCVDeadAfter = false;
         }
-        continue;
-      }
-      if (Header->Op == IR::OP_STOREMEMTSO) {
+      } else if (Header->Op == IR::OP_STOREMEMTSO) {
         SawStoreMemTSOInInsn = true;
-        continue;
-      }
-      if (Header->Op == IR::OP_WASMLOADMEMTSO && SawStoreMemTSOInInsn) {
+      } else if (Header->Op == IR::OP_WASMLOADMEMTSO && SawStoreMemTSOInInsn) {
         SawStoreMemTSOInInsn = false;
         NZCVDeadAfter = false;
-        continue;
-      }
-      if (Header->Op == IR::OP_CONDJUMP) {
+      } else if (Header->Op == IR::OP_CONDJUMP) {
         const auto* CJ = CurrentIR.GetOp<IR::IROp_CondJump>(Node);
         if (CJ->FromNZCV) {
           NZCVDeadAfter = false;
         }
-        continue;
-      }
-      if (NZCVDeadAfter && Header->Op == IR::OP_CARRYINVERT && Node->GetUses() == 0) {
+      } else if (NZCVDeadAfter && Header->Op == IR::OP_CARRYINVERT && Node->GetUses() == 0) {
         ToRemove.push_back(Node);
-        continue;
-      }
-      if (IsNZCVReaderOp(CurrentIR, Header)) {
+      } else if (IsNZCVReaderOp(CurrentIR, Header)) {
         NZCVDeadAfter = false;
-        continue;
-      }
-      if (NZCVDeadAfter) {
-        if (Header->Op == IR::OP_ADDWITHFLAGS &&
-            (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) {
-          Header->Op = IR::OP_ADD;
-          continue;
-        }
-        if (Header->Op == IR::OP_SUBWITHFLAGS &&
-            (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) {
-          Header->Op = IR::OP_SUB;
-          continue;
-        }
-        if (Header->Op == IR::OP_ANDWITHFLAGS &&
-            (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) {
-          static_assert(sizeof(IR::IROp_AndWithFlags) == sizeof(IR::IROp_And));
-          static_assert(offsetof(IR::IROp_AndWithFlags, Src1) == offsetof(IR::IROp_And, Src1));
-          static_assert(offsetof(IR::IROp_AndWithFlags, Src2) == offsetof(IR::IROp_And, Src2));
-          Header->Op = IR::OP_AND;
-          continue;
-        }
-        if ((Header->Op == IR::OP_SUBNZCV || Header->Op == IR::OP_ADDNZCV ||
-             Header->Op == IR::OP_TESTNZ || Header->Op == IR::OP_TESTZ ||
-             Header->Op == IR::OP_CARRYINVERT) &&
-            Node->GetUses() == 0) {
-          ToRemove.push_back(Node);
-          continue;
-        }
-      }
-      if (IsUnconditionalNZCVWriterOp(Header->Op)) {
+      } else if (NZCVDeadAfter && Header->Op == IR::OP_ADDWITHFLAGS &&
+                 (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) {
+        Header->Op = IR::OP_ADD;
+      } else if (NZCVDeadAfter && Header->Op == IR::OP_SUBWITHFLAGS &&
+                 (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) {
+        Header->Op = IR::OP_SUB;
+      } else if (NZCVDeadAfter && Header->Op == IR::OP_ANDWITHFLAGS &&
+                 (Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit)) {
+        static_assert(sizeof(IR::IROp_AndWithFlags) == sizeof(IR::IROp_And));
+        static_assert(offsetof(IR::IROp_AndWithFlags, Src1) == offsetof(IR::IROp_And, Src1));
+        static_assert(offsetof(IR::IROp_AndWithFlags, Src2) == offsetof(IR::IROp_And, Src2));
+        Header->Op = IR::OP_AND;
+      } else if (NZCVDeadAfter &&
+                 (Header->Op == IR::OP_SUBNZCV || Header->Op == IR::OP_ADDNZCV ||
+                  Header->Op == IR::OP_TESTNZ || Header->Op == IR::OP_TESTZ ||
+                  Header->Op == IR::OP_CARRYINVERT) &&
+                 Node->GetUses() == 0) {
+        ToRemove.push_back(Node);
+      } else if (IsUnconditionalNZCVWriterOp(Header->Op)) {
         NZCVDeadAfter = true;
       }
+      if (CodeLast == CodeBegin) {
+        break;
+      }
+      --CodeLast;
     }
   }
 
@@ -1100,20 +1116,41 @@ void NormalizeWasmDeadFlagALU(IR::IREmitter* IREmit) {
 }
 
 void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
+  NormalizeWasmFlagSelectsWithHints(IREmit, ~0u);
+}
+
+void NormalizeWasmFlagSelectsWithHints(IR::IREmitter* IREmit, uint32_t CtxHints) {
   auto CurrentIR = IREmit->ViewIR();
+  if ((CtxHints & kCtxHintNZCVSelect) != 0u) {
   struct RewriteItem {
     IR::Ref SubNode;
     IR::Ref CarryInvertNode {nullptr};
-    std::vector<IR::Ref> SelNodes;
-    bool RemoveSub;
+    size_t SelBegin {0};
+    size_t SelEnd {0};
+    bool RemoveSub {false};
   };
-  std::vector<RewriteItem> Rewrites;
+  thread_local std::vector<RewriteItem> Rewrites;
+  thread_local std::vector<IR::Ref> SelBuf;
   thread_local std::vector<IR::Ref> Nodes;
+  if (Rewrites.capacity() > 4096U) std::vector<RewriteItem>().swap(Rewrites); else Rewrites.clear();
+  if (SelBuf.capacity() > 16384U) std::vector<IR::Ref>().swap(SelBuf); else SelBuf.clear();
   Nodes.clear();
 
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
+    bool BlockHasNZCVSel = false;
+    bool BlockHasSub = false;
+    for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
+      (void)Node;
+      if (Header->Op == IR::OP_NZCVSELECT) BlockHasNZCVSel = true;
+      else if (Header->Op == IR::OP_SUBNZCV || Header->Op == IR::OP_SUBWITHFLAGS) BlockHasSub = true;
+      if (BlockHasNZCVSel && BlockHasSub) break;
+    }
+    if (!BlockHasNZCVSel || !BlockHasSub) {
+      continue;
+    }
     Nodes.clear();
     for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
+      (void)Header;
       Nodes.push_back(Node);
     }
     for (size_t I = 0; I < Nodes.size(); ++I) {
@@ -1134,7 +1171,7 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
       if (Src1W.IsInvalid() || Src2W.IsInvalid() || !Src1W.IsPointer() || !Src2W.IsPointer()) {
         continue;
       }
-      std::vector<IR::Ref> SelNodes;
+      const size_t SelBegin = SelBuf.size();
       IR::Ref CarryInvertNode = nullptr;
       bool DeadAfter = false;
       for (size_t J = I + 1; J < Nodes.size(); ++J) {
@@ -1167,7 +1204,7 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
                  Sel->Cond == IR::CondClass::SGT || Sel->Cond == IR::CondClass::SGE)
               : IsIntegerCompareCondition(Sel->Cond);
           if (CondOk) {
-            SelNodes.push_back(Nodes[J]);
+            SelBuf.push_back(Nodes[J]);
             continue;
           }
           break;
@@ -1200,14 +1237,13 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
           break;
         }
       }
-      if (!SelNodes.empty()) {
-        Rewrites.push_back({SubNode, CarryInvertNode, std::move(SelNodes), DeadAfter});
+      if (SelBuf.size() > SelBegin) {
+        Rewrites.push_back({SubNode, CarryInvertNode, SelBegin, SelBuf.size(), DeadAfter});
       }
     }
   }
 
   for (const auto& Item : Rewrites) {
-    CurrentIR = IREmit->ViewIR();
     const auto* SubHeader = CurrentIR.GetOp<IR::IROp_Header>(Item.SubNode);
     const bool IsSubNZCV = (SubHeader->Op == IR::OP_SUBNZCV);
     const IR::OpSize CmpSize = SubHeader->Size;
@@ -1217,8 +1253,8 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
     const IR::Ref Src2 = CurrentIR.GetNode(
         IsSubNZCV ? CurrentIR.GetOp<IR::IROp_SubNZCV>(Item.SubNode)->Src2
                   : CurrentIR.GetOp<IR::IROp_SubWithFlags>(Item.SubNode)->Src2);
-    for (IR::Ref SelNode : Item.SelNodes) {
-      CurrentIR = IREmit->ViewIR();
+    for (size_t SI = Item.SelBegin; SI < Item.SelEnd; ++SI) {
+      const IR::Ref SelNode = SelBuf[SI];
       const auto* SelOp = CurrentIR.GetOp<IR::IROp_NZCVSelect>(SelNode);
       IREmit->SetWriteCursorBefore(SelNode);
       auto NewSel = IREmit->_Select(
@@ -1227,6 +1263,7 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
           CurrentIR.GetNode(SelOp->TrueVal), CurrentIR.GetNode(SelOp->FalseVal));
       IREmit->ReplaceUsesWithAfter(SelNode, NewSel.Node, SelNode);
       IREmit->Remove(SelNode);
+      CurrentIR = IREmit->ViewIR();
     }
     if (Item.RemoveSub) {
       if (Item.CarryInvertNode != nullptr) {
@@ -1235,17 +1272,17 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
       if (IsSubNZCV) {
         IREmit->Remove(Item.SubNode);
       } else {
-        CurrentIR = IREmit->ViewIR();
         CurrentIR.GetOp<IR::IROp_Header>(Item.SubNode)->Op = IR::OP_SUB;
       }
     }
   }
+  CurrentIR = IREmit->ViewIR();
+  } // if (CtxHints & kCtxHintNZCVSelect)
 
   // Fold OP_SELECT comparing two operands and selecting between those same two operands into OP_WASMMINMAX,
   // and fold OP_AND + OP_CONDJUMP(EQ/NEQ, 0) into TSTZ/TSTNZ.
-  CurrentIR = IREmit->ViewIR();
   thread_local std::vector<IR::Ref> FoldNodes;
-  FoldNodes.clear();
+  if (FoldNodes.capacity() > 16384U) std::vector<IR::Ref>().swap(FoldNodes); else FoldNodes.clear();
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     (void)BlockHeader;
     for (auto [CodeNode, OpHeader] : CurrentIR.GetCode(BlockNode)) {
@@ -1255,9 +1292,9 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
     }
   }
   thread_local std::vector<IR::Ref> DeadFoldOps;
-  DeadFoldOps.clear();
+  if (DeadFoldOps.capacity() > 4096U) std::vector<IR::Ref>().swap(DeadFoldOps); else DeadFoldOps.clear();
   for (IR::Ref Node : FoldNodes) {
-    CurrentIR = IREmit->ViewIR();
+    const size_t PrevDead = DeadFoldOps.size();
     const auto* H = CurrentIR.GetOp<IR::IROp_Header>(Node);
     if (H->Op == IR::OP_SELECT &&
         (H->Size == IR::OpSize::i32Bit || H->Size == IR::OpSize::i64Bit)) {
@@ -1626,6 +1663,9 @@ void NormalizeWasmFlagSelects(IR::IREmitter* IREmit) {
           }
         }
       }
+    }
+    if (DeadFoldOps.size() != PrevDead) {
+      CurrentIR = IREmit->ViewIR();
     }
   }
   for (IR::Ref Dead : DeadFoldOps) {
