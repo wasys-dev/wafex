@@ -283,6 +283,9 @@ struct WafexSnapshotDispatchInstance {
     void *active_opaque;
     void *active_bind_tail_fn;
     uint64_t *active_tail_miss_reasons;
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+    struct WafexCirSidecar *active_cir_sidecar;
+#endif
 };
 
 #ifdef __cplusplus

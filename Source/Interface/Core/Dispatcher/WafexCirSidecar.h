@@ -347,7 +347,15 @@ struct WafexCirSidecar {
     uint32_t chain_hint2[WAFEX_CIR_SIDECAR_CAP];
     /* H3 W547: epoch-stamped direct-mapped ready-JIT handoff hints (.bss, 0 B stack). */
     struct WafexCirJitHint jit_hints[WAFEX_CIR_JIT_HINT_CAP];
+    /* H3 W550: L1-resident direct-mapped CIR entry slot hint + MRU tail eviction hand. */
+    uint32_t entry_hint[WAFEX_CIR_JIT_HINT_CAP];
+    uint32_t mru_hand;
 };
+
+static inline uint32_t wafex_cir_jit_hint_idx_early(uint64_t pc) {
+    return (uint32_t)((pc * UINT64_C(0x9e3779b97f4a7c15)) >> 54u) &
+           WAFEX_CIR_JIT_HINT_MASK;
+}
 
 static inline void wafex_cir_record_trace(struct WafexCirSidecar *sc,
                                           uint32_t kind,
@@ -736,6 +744,12 @@ static inline void wafex_cir_detach_slot(struct WafexCirSidecar *sc,
     r->pad0 = 0u;
     sc->chain_hint[slot] = 0u;
     sc->chain_hint2[slot] = 0u;
+    {
+        const uint32_t eh_idx = wafex_cir_jit_hint_idx_early(old_pc);
+        if (sc->entry_hint[eh_idx] == slot + 1u) {
+            sc->entry_hint[eh_idx] = 0u;
+        }
+    }
     r->hits = 0u;
     r->guest_len = 0u;
     r->blob_len = 0u;
@@ -785,6 +799,8 @@ static inline void WafexCirSidecarFlush(struct WafexCirSidecar *sc) {
     if (sc->ghost_enabled) wafex_cir_ghost_clear(sc);
     __builtin_memset(sc->churn_seen, 0, sizeof(sc->churn_seen));
     __builtin_memset(sc->jit_hints, 0, sizeof(sc->jit_hints));
+    __builtin_memset(sc->entry_hint, 0, sizeof(sc->entry_hint));
+    sc->mru_hand = 0u;
     ++sc->stats.table_flushes;
 }
 
@@ -959,8 +975,26 @@ static inline int WafexCirSidecarSetExecRangeStats(
 static inline void WafexCirSidecarDiscardDraft(struct WafexCirSidecar *sc);
 
 /* Bounded second-chance clock eviction: scans at most 2 * CAP slots so hot
- * (recently hit or promoted) entries survive cold-block bursts. */
+ * (recently hit or promoted) entries survive cold-block bursts.
+ * H3 W550: in chain_mode>=3 on large caches (CAP>=4096), protects the first
+ * 31/32 of slots from cyclic 1.05x-cap domino eviction (e.g., py_r1 -> py_r2)
+ * by running second-chance CLOCK inside the tail 1/32 window first. */
 static inline uint32_t wafex_cir_pick_victim_slot(struct WafexCirSidecar *sc) {
+    if (sc->chain_enabled >= 3u && WAFEX_CIR_SIDECAR_CAP >= 4096u) {
+        const uint32_t win = WAFEX_CIR_SIDECAR_CAP >> 5u; /* 1024 for CAP=32768 */
+        const uint32_t base = WAFEX_CIR_SIDECAR_CAP - win;
+        for (uint32_t probe = 0u; probe < win * 2u; ++probe) {
+            const uint32_t idx = base + (sc->mru_hand & (win - 1u));
+            sc->mru_hand = (sc->mru_hand + 1u) & (win - 1u);
+            struct WafexCirSidecarRecord *r = &sc->records[idx];
+            if (!r->valid) return idx;
+            if (r->promoted || r->hits > 1u || r->clock_ref) {
+                r->clock_ref = 0u;
+                continue;
+            }
+            return idx;
+        }
+    }
     uint32_t victim = sc->clock & (WAFEX_CIR_SIDECAR_CAP - 1u);
     for (uint32_t probe = 0u; probe < (WAFEX_CIR_SIDECAR_CAP * 2u); ++probe) {
         const uint32_t idx = sc->clock & (WAFEX_CIR_SIDECAR_CAP - 1u);
@@ -1123,6 +1157,7 @@ static inline int wafex_cir_register_cir3_internal(
     }
     wafex_cir_pc_hash_insert(sc, slot);
     wafex_cir_pfn_link(sc, slot);
+    sc->entry_hint[wafex_cir_jit_hint_idx_early(pc)] = slot + 1u;
     ++sc->stats.records_registered;
     if (r->source_kind == WAFEX_CIR_SRC_REAL_FEX_IR) {
         ++sc->stats.real_fex_cir_exports;
@@ -1288,6 +1323,7 @@ static inline int WafexCirSidecarRegisterCir4Ex(
     __builtin_memcpy(r->blob, cir4_bytes, cir4_len);
     wafex_cir_pc_hash_insert(sc, slot);
     wafex_cir_pfn_link(sc, slot);
+    sc->entry_hint[wafex_cir_jit_hint_idx_early(pc)] = slot + 1u;
     ++sc->stats.records_registered;
     if (r->source_kind == WAFEX_CIR_SRC_REAL_FEX_IR) {
         ++sc->stats.real_fex_cir4_exports;
@@ -1848,11 +1884,9 @@ static inline uint32_t wafex_cir_try_cross_asid_pfn_rebind(
                      wafex_cir4_guest_insns_from_header(r->blob, nb) == r->guest_insns;
         }
         if (!hdr_ok) continue;
-        int bytes_ok = 1;
-        for (uint32_t i = 0u; i < r->guest_len; ++i) {
-            if (fetched_bytes[i] != r->guest_bytes[i]) { bytes_ok = 0; break; }
+        if (!wafex_cir_bytes_equal(fetched_bytes, r->guest_bytes, r->guest_len)) {
+            continue;
         }
-        if (!bytes_ok) continue;
         uint64_t asid_after = 0ULL, gen_after = 0ULL, epoch_after = 0ULL;
         if (sc->compile_window_open || sc->jit_busy ||
             !sc->auth.strict_rebind_allowed(sc->auth.ctx) ||
@@ -1870,6 +1904,7 @@ static inline uint32_t wafex_cir_try_cross_asid_pfn_rebind(
         r->code_gen = live_gen;
         r->link_epoch = live_epoch;
         wafex_cir_pc_hash_insert(sc, cur);
+        sc->entry_hint[wafex_cir_jit_hint_idx_early(pc)] = cur + 1u;
         ++sc->stats.strict_rebind_successes;
         return cur;
     }
@@ -1971,7 +2006,23 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExecFast(
         }
     }
 
-    uint32_t slot = wafex_cir_pc_hash_find(sc, live_asid, run->pc);
+    uint32_t slot = WAFEX_CIR_SIDECAR_SLOT_NONE;
+    {
+        const uint32_t eh = sc->entry_hint[wafex_cir_jit_hint_idx(run->pc)];
+        if (eh != 0u && eh <= WAFEX_CIR_SIDECAR_CAP) {
+            const uint32_t cand = eh - 1u;
+            const struct WafexCirSidecarRecord *cr = &sc->records[cand];
+            if (cr->valid && cr->asid == live_asid && cr->pc == run->pc) {
+                slot = cand;
+            }
+        }
+    }
+    if (slot == WAFEX_CIR_SIDECAR_SLOT_NONE) {
+        slot = wafex_cir_pc_hash_find(sc, live_asid, run->pc);
+        if (slot != WAFEX_CIR_SIDECAR_SLOT_NONE) {
+            sc->entry_hint[wafex_cir_jit_hint_idx(run->pc)] = slot + 1u;
+        }
+    }
     int rebound = 0;
     if (slot == WAFEX_CIR_SIDECAR_SLOT_NONE) {
         if (no_fetch_fast) return WAFEX_CIR_STEP_FALLBACK_JIT;
@@ -2377,6 +2428,7 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExecFast(
                                             if (next_page != cur_page) ++sc->stats.chain_cross_page_hits;
                                         }
                                         if (rebound_inchain) ++sc->stats.chain_rebind_hits;
+                                        sc->entry_hint[wafex_cir_jit_hint_idx(run->pc)] = next_slot + 1u;
                                         slot = next_slot;
                                         rec = next_rec;
                                         ++chain_steps;
