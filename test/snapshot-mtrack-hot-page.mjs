@@ -1209,9 +1209,9 @@ function runStage2MultiWriterFastPath(compilerModule) {
     setPageEntry(view, GUEST_PAGE0, DATA_BASE, 1);
     assert.equal((view.getBigUint64(slotForPage(GUEST_PAGE0) + ENTRY_PERMS, true) & 2n), 0n,
       `Stage 2 ${testCase.name}: guard transition must revoke the warmed write grant`);
-    instance.exports.run(FRAME);
+    const exitReason = instance.exports.run(FRAME);
     if (testCase.name === 'ADD CF0') {
-      console.log(`WAFEX_STAGE2_ADD_CF0_POST_RUN rax=0x${view.getBigUint64(Number(FRAME) + OFF_GPR, true).toString(16)} rdx=0x${view.getBigUint64(Number(FRAME) + OFF_GPR + 2 * 8, true).toString(16)} rip=0x${view.getBigUint64(Number(FRAME) + OFF_RIP, true).toString(16)} fault=${view.getUint8(Number(FRAME) + OFF_FAULT)} code=${view.getUint8(Number(FRAME) + OFF_FAULT + 3)} error=0x${view.getUint16(Number(FRAME) + OFF_FAULT + 4, true).toString(16)} begin=${stats.begin} commit=${stats.commit} redispatch=${stats.redispatch}`);
+      console.log(`WAFEX_STAGE2_ADD_CF0_POST_RUN reason=0x${BigInt(exitReason).toString(16)} rax=0x${view.getBigUint64(Number(FRAME) + OFF_GPR, true).toString(16)} rdx=0x${view.getBigUint64(Number(FRAME) + OFF_GPR + 2 * 8, true).toString(16)} rip=0x${view.getBigUint64(Number(FRAME) + OFF_RIP, true).toString(16)} fault=${view.getUint8(Number(FRAME) + OFF_FAULT)} code=${view.getUint8(Number(FRAME) + OFF_FAULT + 3)} error=0x${view.getUint16(Number(FRAME) + OFF_FAULT + 4, true).toString(16)} begin=${stats.begin} commit=${stats.commit} redispatch=${stats.redispatch}`);
     }
     const writerPC = casePC + BigInt(testCase.operation.length / 2);
     const writerNextPC = writerPC + 3n;
