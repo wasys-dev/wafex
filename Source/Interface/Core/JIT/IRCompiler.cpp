@@ -10929,7 +10929,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
       }
     };
-    for (auto [CodeNode, IROp] : IR.GetCode(Blocks[EntryBlockIndex].Node)) {
+    for (const auto [CodeNode, IROp] : BlockFullOps(EntryBlockIndex)) {
       // H2-w283 / H3-w206: Skip pure metadata markers that previously caused
       // this loop to break on iteration 0 (OP_GUESTOPCODE) of every guest block.
       if (IROp->Op == IR::IROps::OP_BEGINBLOCK ||
@@ -13302,7 +13302,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
               uint32_t InvWidth = 64;
               uint32_t InvCarryInvert = 0;
               if (CanColdReplay) {
-                fextl::vector<uint32_t> OwnSrcLocals;
+                thread_local fextl::vector<uint32_t> OwnSrcLocals;
+                OwnSrcLocals.clear();
                 CollectReplaySrcLocals(OwnSrcLocals, /*SkipCompareNode=*/true);
                 auto AddCmpArgLocal = [&](IR::OrderedNodeWrapper Arg) {
                   if (Arg.IsInvalid()) return;
@@ -13394,7 +13395,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                 if (!UseSubAssignInverse && BlockPredCount[SuccBi] == 2 && OtherSuccBi >= 0 &&
                     static_cast<size_t>(OtherSuccBi) < Blocks.size() &&
                     BlockPredCount[OtherSuccBi] == 1 && OtherSuccBi != SuccBi) {
-                  fextl::vector<uint32_t> SrcLocals;
+                  thread_local fextl::vector<uint32_t> DiamondSrcLocals;
+                  DiamondSrcLocals.clear();
+                  auto& SrcLocals = DiamondSrcLocals;
                   CollectReplaySrcLocals(SrcLocals);
                   const auto OOps = std::span<const std::pair<IR::Ref, const IR::IROp_Header*>>(Scratch.AllOps).subspan(Blocks[OtherSuccBi].OpStart, Blocks[OtherSuccBi].OpTermLen);
                   bool Ok = true;
@@ -13460,7 +13463,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                 if (!IsCleanDiamond) CanColdReplay = false;
               }
               if (CanColdReplay) {
-                fextl::vector<uint32_t> SrcLocals;
+                thread_local fextl::vector<uint32_t> EdgeSrcLocals;
+                EdgeSrcLocals.clear();
+                auto& SrcLocals = EdgeSrcLocals;
                 if (UseSubAssignInverse) {
                   SrcLocals.push_back(InvDstLocal);
                 } else {

@@ -180,11 +180,10 @@ public:
       // The IR allocator names the whole register file. Keep its numbering
       // outside the emitter, but allocate only referenced Wasm locals.
       IsFirstUseLayout = true;
-      if (LocalMap.capacity() < Locals.size()) {
-        LocalMap.reserve(Locals.size());
-      }
-      for (const auto Type : Locals) {
-        LocalMap.push_back({Type, UINT32_MAX});
+      LocalMap.resize(Locals.size());
+      LocalMapping* __restrict Out = LocalMap.data();
+      for (size_t I = 0; I < Locals.size(); ++I) {
+        Out[I] = LocalMapping {Locals[I], UINT32_MAX};
       }
       return;
     }
@@ -301,6 +300,7 @@ public:
   }
   void SetConsumeDeadLocal(uint32_t Local) {
     ConsumeDeadLocal = Local;
+    HasPeepholeState = true;
   }
   void ClearConsumeDeadLocal() {
     ConsumeDeadLocal = UINT32_MAX;
@@ -361,6 +361,7 @@ public:
     }
     ConsumeDeadLocal = UINT32_MAX;
     LastLocalSetOffset = SIZE_MAX;
+    HasPeepholeState = true;
     const bool PrevWasLocalGet = (LastPureLocalGetEnd == GetOff);
     const bool PrevZExt = PrevWasLocalGet && (LastZExt32ProducerEnd == GetOff);
     PrevSimpleValLocalGetOff = PrevWasLocalGet ? LastSimpleValOff : SIZE_MAX;
@@ -418,6 +419,7 @@ public:
       }
       InvalidateConstI64CacheLocal(TargetIdx);
       ResetPeepholeTrackers();
+      HasPeepholeState = true;
       LastLocalSetOffset = SetOff;
       LastLocalSetIndex = TargetIdx;
       LastLocalSetEnd = SetEnd;
@@ -435,9 +437,15 @@ public:
       ResetPeepholeTrackers();
       return;
     }
-    TryElideDeadLocalTeeBeforeSet(Index);
-    InvalidateAliasesTouching(Index);
-    InvalidateCachedI32Touching(Index);
+    if (__builtin_expect(LastDeadTeeOffset != SIZE_MAX, 0)) {
+      TryElideDeadLocalTeeBeforeSet(Index);
+    }
+    if (__builtin_expect(ActiveReadAliasMask != 0, 0)) {
+      InvalidateAliasesTouching(Index);
+    }
+    if (__builtin_expect(CachedI32Param != UINT32_MAX, 0)) {
+      InvalidateCachedI32Touching(Index);
+    }
     if (ZExt32Reachable && Index < MaxTrackedAliasLocal) {
       if (IsZExt) {
         ZExt32Locals |= (uint64_t {1} << Index);
@@ -463,6 +471,7 @@ public:
     ResetZExt32Peephole();
     LastLocalSetOffset = Body.Size();
     LastLocalSetIndex = Index;
+    HasPeepholeState = true;
     Body.EmitOpcodeAndULEB128U32(Wasm::LocalSet, LocalIndex(Index));
     LastLocalSetEnd = Body.Size();
   }
@@ -492,8 +501,12 @@ public:
     const uint64_t ConstVal = LastI64ConstVal;
     LastI64ConstOff = SIZE_MAX;
     LastI64ConstEnd = SIZE_MAX;
-    InvalidateAliasesTouching(Index);
-    InvalidateCachedI32Touching(Index);
+    if (__builtin_expect(ActiveReadAliasMask != 0, 0)) {
+      InvalidateAliasesTouching(Index);
+    }
+    if (__builtin_expect(CachedI32Param != UINT32_MAX, 0)) {
+      InvalidateCachedI32Touching(Index);
+    }
     if (FromI64Const) {
       LastConstI64Local = Index;
       LastConstI64LocalVal = ConstVal;
@@ -514,6 +527,7 @@ public:
     }
     ResetPeepholeTrackers();
     LastDeadTeeOffset = CurSize;
+    HasPeepholeState = true;
     Body.EmitOpcodeAndULEB128U32(Wasm::LocalTee, LocalIndex(Index));
     const size_t NewSize = Body.Size();
     LastDeadTeeEnd = NewSize;
@@ -527,6 +541,7 @@ public:
   }
   void I32Const(int32_t V) {
     LastLocalSetOffset = SIZE_MAX;
+    HasPeepholeState = true;
     const size_t ConstOff = Body.Size();
     const bool PrevWasLocalGet = (LastPureLocalGetEnd == ConstOff);
     PrevSimpleValLocalGetOff = PrevWasLocalGet ? LastSimpleValOff : SIZE_MAX;
@@ -562,6 +577,7 @@ public:
   }
   void I64Const(int64_t V) {
     LastLocalSetOffset = SIZE_MAX;
+    HasPeepholeState = true;
     const size_t ConstOff = Body.Size();
     const bool PrevWasLocalGet = (LastPureLocalGetEnd == ConstOff);
     const bool PrevZExt = PrevWasLocalGet && (LastZExt32ProducerEnd == ConstOff);
@@ -1736,6 +1752,7 @@ public:
     CachedI32InitSetOff = LastLocalSetOffset;
     CachedI32InitSetEnd = LastLocalSetEnd;
     CachedI32Param = ParamLogicalIndex;
+    HasPeepholeState = true;
   }
 
   // H2-w330: allocate a lazy ValType::I32 scratch local without ABI/struct changes.
@@ -2822,7 +2839,11 @@ private:
     ResetZExt32Peephole();
     ResetDeadTeeTracker();
   }
-  void ResetPeepholeTrackers() {
+  void ResetPeepholeTrackers() noexcept {
+    if (__builtin_expect(!HasPeepholeState && !HasZExt32Peephole, 1)) {
+      return;
+    }
+    HasPeepholeState = false;
     LastPureLocalGetEnd = SIZE_MAX;
     LastPureLocalGetIndex = UINT32_MAX;
     LastSimpleValOff = SIZE_MAX;
@@ -2988,6 +3009,7 @@ private:
   size_t LastPureLocalGetEnd = SIZE_MAX;
   uint32_t LastPureLocalGetIndex = UINT32_MAX;
   bool HasZExt32Peephole = false;
+  bool HasPeepholeState = false;
   size_t LastSimpleValOff = SIZE_MAX;
   size_t LastSimpleValEnd = SIZE_MAX;
   bool LastSimpleValPrevWasLocalGet = false;
