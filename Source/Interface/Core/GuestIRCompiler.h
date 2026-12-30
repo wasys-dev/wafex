@@ -94,6 +94,10 @@ struct GuestIRCompileResult {
   std::string PreRARejectReason;
   std::string PreRARejectOpName;
   IRPassTelemetry Telemetry {};
+#if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
+  // CI only: callable IR block entries, relative to EntryPC.
+  std::vector<uint32_t> RegionMemberOffsets;
+#endif
 };
 
 struct GuestRegionSpec {
