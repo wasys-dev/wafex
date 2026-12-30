@@ -1109,7 +1109,8 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   CodeEmitter::ModuleConfig Cfg {
       UseMem32 ? CodeEmitter::TableIndexWidth::I32 : CodeEmitter::TableIndexWidth::I64,
       UseMem32 ? CodeEmitter::MemoryAddressWidth::I32 : CodeEmitter::MemoryAddressWidth::I64};
-  CodeEmitter::ModuleBuilder Builder {Cfg};
+  thread_local CodeEmitter::ModuleBuilder Builder;
+  Builder.Reset(Cfg);
   uint64_t MinimumPages = MemoryPages;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
   if (memory_snapshot()) MinimumPages = 1;
@@ -1137,6 +1138,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   Imports.UseMem32Table32 = UseMem32;
   Imports.ElideStraightlineBudgetCheck = ElideStraightlineBudgetCheck && !EnableTailChaining;
   Imports.EnableMultiblock = EnableMultiblock;
+  Imports.AllowBorrowedBody = true;
 #if defined(WAFEX_SNAPSHOT_COMPILER)
   if (dispatch_snapshot()) Imports.DirectFlatGuestMemory = false;
   struct CachedSnapshotRuntime {
@@ -1522,8 +1524,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     Result.Error = "Failed to export run function";
     return Result;
   }
-  const CodeEmitter::WasmFunctionBody Body {
-      Compilation.FunctionBody.data(), Compilation.FunctionBody.size()};
+  const CodeEmitter::WasmFunctionBody Body = Compilation.FunctionBodyView();
   if (!Builder.SetCodeBodyRef(FuncIdx, Body)) {
     Result.Error = "Failed to set compiled Wasm64 body";
     return Result;
@@ -1857,6 +1858,8 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
   CodeEmitter::ModuleConfig Cfg {
       UseMem32 ? CodeEmitter::TableIndexWidth::I32 : CodeEmitter::TableIndexWidth::I64,
       UseMem32 ? CodeEmitter::MemoryAddressWidth::I32 : CodeEmitter::MemoryAddressWidth::I64};
+  // Static-linked multi-region mode does not use SnapshotCompiler's single-region
+  // BorrowedFunctionBody path; keep a local ModuleBuilder per call here.
   CodeEmitter::ModuleBuilder Builder {Cfg};
   const uint64_t MinimumPages = 1;
   if (UseMem32) {

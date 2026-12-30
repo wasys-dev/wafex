@@ -120,25 +120,72 @@ class FunctionEmitter {
 public:
   enum class LocalLayout { Declared, FirstUse };
 
+  FunctionEmitter() = default;
+
   FunctionEmitter(fextl::vector<ValType> Params, fextl::vector<ValType> Locals = {},
                   LocalLayout Layout = LocalLayout::Declared, uint32_t MaxRelocatedCallIndex = 127) {
+    Reset(Params.size(), Locals, Layout, MaxRelocatedCallIndex);
+  }
+
+  void Reset(size_t NumParamsIn, std::span<const ValType> Locals,
+             LocalLayout Layout = LocalLayout::Declared, uint32_t MaxRelocatedCallIndex = 127) {
+    LocalMap.clear();
+    UsedTypes.clear();
+    BranchHints.clear();
+    ZExtFrames.clear();
+    Body.Clear();
+    CallIndexBytes = 1;
     while (MaxRelocatedCallIndex >= 128) {
       ++CallIndexBytes;
       MaxRelocatedCallIndex >>= 7;
     }
-    NumParams = Params.size();
+    NumParams = static_cast<uint32_t>(NumParamsIn);
+    IsFirstUseLayout = false;
+    ControlDepth = 0;
+    ActiveReadAliasMask = 0;
+    Wrap32AliasNext = 0;
+    if constexpr (EnableEagerWrap32Alias) {
+      for (auto& E : Wrap32Aliases) E.Valid = false;
+    }
+    ZExt32Locals = 0;
+    ZExt32Reachable = true;
+    WrapMem32Addresses = false;
+    WrapTable32Indices = false;
+    ScratchI32A = UINT32_MAX;
+    ScratchI32B = UINT32_MAX;
+    ScratchI64A = UINT32_MAX;
+    ScratchI64B = UINT32_MAX;
+    ScratchF32 = UINT32_MAX;
+    ScratchF64 = UINT32_MAX;
+    ScratchV128 = UINT32_MAX;
+    CachedI32Param = UINT32_MAX;
+    CachedI32Local = UINT32_MAX;
+    CachedI32InitSetOff = SIZE_MAX;
+    CachedI32InitSetEnd = SIZE_MAX;
+    LastConstI64Local = UINT32_MAX;
+    LastConstI64LocalVal = 0;
+    LastConstI64LocalDepth = UINT32_MAX;
+    ConstI64CacheCount = 0;
+    ResetPeepholeTrackers();
+    LastI64ConstVal = 0;
+    LastI32ConstVal = 0;
+    FoldShrUShift = 0;
+    FoldBitwiseOp64 = 0;
+    LastLocalSetEnd = 0;
+    LastLocalSetIndex = 0;
+    LastZeroConstEnd = 0;
     if (Layout == LocalLayout::FirstUse) {
       // Reserve front headroom so Finish() prepends local declarations in place.
       Body.ReserveHead(128, Locals.size() * 2 + 2048);
       // The IR allocator names the whole register file. Keep its numbering
       // outside the emitter, but allocate only referenced Wasm locals.
       IsFirstUseLayout = true;
-      LocalMap.reserve(Locals.size());
+      if (LocalMap.capacity() < Locals.size()) {
+        LocalMap.reserve(Locals.size());
+      }
       for (const auto Type : Locals) {
         LocalMap.push_back({Type, UINT32_MAX});
       }
-      Locals.clear();
-      UsedTypes = std::move(Locals);
       return;
     }
     Body.Reserve(Locals.size() * 2 + 2048);
@@ -2319,6 +2366,11 @@ public:
     return Body.TakeData();
   }
 
+  // Zero-copy Finish: returned pointer remains valid until the next Reset() or destruction.
+  WasmFunctionBody FinishView() {
+    return Finish();
+  }
+
 private:
   void EmitSIMDOpcode(uint32_t Subopcode) {
     Body.Emit8(Wasm::SIMD::Prefix);
@@ -3015,6 +3067,50 @@ public:
     CodeBodyRefs.reserve(4);
     HasCodeBody.reserve(4);
     BranchHintsByDefined.reserve(4);
+    ScratchSec.Reserve(256);
+  }
+
+  void Reset(ModuleConfig NewConfig = ModuleConfig {}) {
+    Types.clear();
+    FunctionTypeIndices.clear();
+    FunctionImports.clear();
+    Exports.clear();
+    for (auto& B : CodeBodies) {
+      B.Clear();
+    }
+    CodeBodies.clear();
+    CodeBodyRefs.clear();
+    HasCodeBody.clear();
+    for (auto& H : BranchHintsByDefined) {
+      H.clear();
+    }
+    BranchHintsByDefined.clear();
+    ScratchSec.Clear();
+    NonEmptyBranchHintCount = 0;
+    Config = NewConfig;
+    NumImportedFunctions = 0;
+    TableDefined = false;
+    TableImported = false;
+    TableImportModule = WasmName {};
+    TableImportField = WasmName {};
+    TableMin = 0;
+    TableMax = 0;
+    TableHasMax = false;
+    MemoryDefined = false;
+    MemoryImported = false;
+    MemoryIs32Bit = false;
+    SecondMemoryImported = false;
+    MemoryMin = 0;
+    MemoryMax = 0;
+    MemoryImportModule = WasmName {};
+    MemoryImportField = WasmName {};
+    SecondMemoryMin = 0;
+    SecondMemoryMax = 0;
+    SecondMemoryImportModule = WasmName {};
+    SecondMemoryImportField = WasmName {};
+    Dylink = DylinkInfo {};
+    HasDylinkInfo = false;
+    HasTailDispatchV1 = false;
   }
 
   uint32_t NumFunctions() const {
@@ -3411,7 +3507,8 @@ private:
     Out.Emit32(0x6D736100);
     Out.Emit32(1);
 
-    CodeBuffer Sec;
+    CodeBuffer& Sec = ScratchSec;
+    Sec.Clear();
     Sec.Reserve(256);
 
     // The standardized dynamic-linking marker is required to be the first
@@ -3665,6 +3762,7 @@ private:
   fextl::vector<BodyRefEntry> CodeBodyRefs;
   fextl::vector<uint8_t> HasCodeBody;
   fextl::vector<fextl::vector<BranchHint>> BranchHintsByDefined;
+  CodeBuffer ScratchSec;
   uint32_t NonEmptyBranchHintCount = 0;
   ModuleConfig Config;
   uint32_t NumImportedFunctions = 0;
