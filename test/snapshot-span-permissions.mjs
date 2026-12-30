@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { canonicalImportName } from '../runtime/fastmem-helpers-wasm.mjs';
+import { canonicalImportName, createFastMemHelpers } from '../runtime/fastmem-helpers-wasm.mjs';
 
 const args = process.argv.slice(2);
 const getArg = (flag, dflt = null) => {
@@ -240,7 +240,7 @@ async function main() {
         () => { calls.push('VST'); },
         w32
       );
-      const env = {
+      const baseEnv = {
         memory: mem,
         WafexMemoryLoad: () => { calls.push('LD'); dv.setUint8(Number(FRAME) + OFF_FAULT, 1); return 0n; },
         WafexMemoryStore: () => { calls.push('ST'); return 0; },
@@ -250,6 +250,15 @@ async function main() {
         WafexFastMemProbeReadSpan: () => { calls.push('PR_R'); return 0n; },
         WafexFastMemProbeWriteSpan: () => { calls.push('PR_W'); return 0n; },
       };
+      const helpers = createFastMemHelpers({
+        memory: mem,
+        mem32Table32: w32,
+        sharedMemory: w32,
+        minPages: w32 ? 65536 : 128,
+        maxPages: w32 ? 65536 : 128,
+        fallbackImports: baseEnv,
+      });
+      const env = { ...helpers, ...baseEnv };
       const impObj = {};
       for (const imp of WebAssembly.Module.imports(bm)) {
         impObj[imp.module] ??= {};
@@ -378,7 +387,7 @@ async function main() {
         },
         w32
       );
-      const env = {
+      const baseEnv = {
         memory: mem,
         WafexMemoryLoad: () => { dv.setUint8(Number(FRAME) + OFF_FAULT, 1); return 0n; },
         WafexMemoryStore: () => 0,
@@ -388,6 +397,15 @@ async function main() {
         WafexFastMemProbeReadSpan: () => 0n,
         WafexFastMemProbeWriteSpan: () => 0n,
       };
+      const helpers = createFastMemHelpers({
+        memory: mem,
+        mem32Table32: w32,
+        sharedMemory: w32,
+        minPages: w32 ? 65536 : 128,
+        maxPages: w32 ? 65536 : 128,
+        fallbackImports: baseEnv,
+      });
+      const env = { ...helpers, ...baseEnv };
       const impObj = {};
       for (const imp of WebAssembly.Module.imports(bm)) {
         impObj[imp.module] ??= {};
