@@ -308,7 +308,7 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
             for src in trial_sources:
                 obj = str(Path(scratch) / src.with_suffix(".o").name)
                 subprocess.run([*compile_jobs[0][:-4], "-DWAFEX_ENABLE_COLD_IR3=1",
-                                "-DWAFEX_EXPERIMENTAL_CIR_EXPORT=1", "-c", str(src), "-o", obj],
+                                "-DWAFEX_EXPERIMENTAL_CIR_EXPORT=1", "-DWAFEX_H3_REGION_GROW=1", "-c", str(src), "-o", obj],
                                cwd=root, check=True)
                 trial_obj_sha256[Path(obj).name] = _sha256_file(Path(obj))
                 if src.name in replace_names:

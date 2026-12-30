@@ -58,6 +58,7 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 
 #include "Interface/IR/WasmPasses.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <optional>
@@ -93,6 +94,10 @@ unsigned snapshot_get_markers();
 void snapshot_begin_leaf_batch();
 void snapshot_end_leaf_batch();
 void snapshot_reset_batch_region(uint64_t entry_pc);
+#if defined(WAFEX_H3_REGION_GROW) && WAFEX_H3_REGION_GROW
+void* snapshot_h3_save_state();
+void snapshot_h3_restore_state(void* state);
+#endif
 #endif
 
 namespace Wafex::GuestIR {
@@ -352,6 +357,87 @@ bool IsDanglingExitMarker(const FEXCore::IR::IRListView& IR,
 }
 #endif
 
+#if defined(WAFEX_SNAPSHOT_COMPILER) && defined(WAFEX_H3_REGION_GROW) && WAFEX_H3_REGION_GROW
+// A batch compiles each region more than once. Keep only the final pass's
+// markers, and publish them only after the complete batch has been accepted.
+struct H3RegionMarker {
+  uint32_t Offset;
+  bool NormalizeCarry;
+  bool operator==(const H3RegionMarker&) const = default;
+};
+struct H3RegionCapture {
+  uint64_t PCs[3] {};
+  std::vector<H3RegionMarker> Markers[4]; // 0..2 batch regions; 3 original caller
+  bool Isolated[4] {};
+  size_t Current {3};
+  bool CaptureOriginal {false};
+};
+static thread_local H3RegionCapture* H3Capture = nullptr;
+
+struct H3CaptureGuard {
+  H3RegionCapture* Previous;
+  explicit H3CaptureGuard(H3RegionCapture* Capture) : Previous(H3Capture) { H3Capture = Capture; }
+  ~H3CaptureGuard() { H3Capture = Previous; }
+};
+
+static bool H3SamePageEligible(const GuestRegionSpec& Region) {
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  if (snapshot_cold_destination() || snapshot_cold_probe_active() || snapshot_cold_read_only()) return false;
+#endif
+  uint64_t Page2Base {};
+  size_t Page2Size {};
+  return memory_snapshot() && !snapshot_branch_page_allowed() && !snapshot_has_branch_page_request() &&
+         !snapshot_get_page2(&Page2Base, &Page2Size) && !report_snapshot_operations() &&
+         !Region.IsThumb && !Region.IsReturnTarget && Region.LiveSpecGPRs.empty() &&
+         Region.Code && Region.EntryPC == Region.BasePC && Region.EntryPC < (1ULL << 47) &&
+         Region.CodeSize && Region.CodeSize <= 4096ULL - (Region.EntryPC & 4095ULL) &&
+         Region.MaxInstructions >= 3u;
+}
+
+static void H3BeforeRegion(uint64_t PC) {
+  snapshot_reset_batch_region(PC);
+  if (!H3Capture) return;
+  for (size_t I = 0; I < 3; ++I) {
+    if (H3Capture->PCs[I] != PC) continue;
+    H3Capture->Current = I;
+    H3Capture->Markers[I].clear();
+    H3Capture->Isolated[I] = false;
+    return;
+  }
+  H3Capture->Current = 3;
+}
+
+static bool H3MarkersValid(const std::vector<H3RegionMarker>& Markers, uint32_t Count, uint32_t Bytes) {
+  if (!Count || Markers.size() != Count || !Bytes || Markers[0].Offset != 0) return false;
+  for (size_t I = 0; I < Markers.size(); ++I) {
+    if (Markers[I].Offset >= Bytes || (I && Markers[I - 1].Offset >= Markers[I].Offset)) return false;
+  }
+  return true;
+}
+
+struct H3SnapshotGuard {
+  void* State;
+  explicit H3SnapshotGuard(bool Save) : State(Save ? snapshot_h3_save_state() : nullptr) {}
+  ~H3SnapshotGuard() { Restore(); }
+  void Restore() {
+    if (State) {
+      snapshot_h3_restore_state(State);
+      State = nullptr;
+    }
+  }
+};
+
+// The caller's snapshot state has been restored. Its markers were already
+// reported, so publish only the additional instructions in address order.
+static void H3PublishMarkers(const H3RegionCapture& Capture, uint32_t Span) {
+  set_snapshot_decoded_end(Span);
+  for (size_t I : {size_t{2}, size_t{1}}) {
+    const auto Base = static_cast<uint32_t>(Capture.PCs[I] - Capture.PCs[0]);
+    for (const auto& M : Capture.Markers[I]) record_snapshot_marker(Base + M.Offset, M.NormalizeCarry);
+  }
+}
+#endif
+
 void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out, bool IsPost,
                         uint32_t ExpectedDecoded = 0, bool EmitSnapshotMarkers = false) {
   uint32_t SubNZCV = 0;
@@ -399,6 +485,13 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
               IsDanglingExitMarker(IR, BlockNode, CodeNode)) {
             break;
           }
+#if defined(WAFEX_H3_REGION_GROW) && WAFEX_H3_REGION_GROW
+          if (H3Capture && (H3Capture->Current != 3 || H3Capture->CaptureOriginal)) {
+            H3Capture->Markers[H3Capture->Current].push_back({
+                IR.GetOp<FEXCore::IR::IROp_GuestOpcode>(CodeNode)->GuestEntryOffset, NormalizeCarry});
+            H3Capture->Isolated[H3Capture->Current] |= isolated_rmw() || isolated_split_store();
+          }
+#endif
           record_snapshot_marker(IR.GetOp<FEXCore::IR::IROp_GuestOpcode>(CodeNode)->GuestEntryOffset, NormalizeCarry);
           ++EmittedMarkers;
           break;
@@ -1043,6 +1136,23 @@ struct GuestIRCompiler::Impl {
         }
       }
 #endif
+#if defined(WAFEX_H3_REGION_GROW) && WAFEX_H3_REGION_GROW
+      // Only capture the original caller when its decoded last instruction is
+      // a forward call within the already supplied page.
+      if (H3Capture && H3Capture->Current == 3 && CallSite && !Compat32 &&
+          EnableMultiblock && memory_snapshot()) {
+        FindDirectCall(Region, *Generated.IRView, *CallSite);
+        if (CallSite->Instructions &&
+            (CallSite->Target <= Region.EntryPC + CallSite->Bytes ||
+             CallSite->Target < Region.BasePC || CallSite->Target - Region.BasePC >= Region.CodeSize ||
+             (CallSite->Target & ~4095ULL) != (Region.EntryPC & ~4095ULL) ||
+             Region.MaxInstructions <= CallSite->Instructions ||
+             Region.MaxInstructions - CallSite->Instructions < 2u)) {
+          *CallSite = {};
+        }
+        H3Capture->CaptureOriginal = CallSite->Instructions != 0;
+      }
+#endif
       if (OutTelemetry) {
         CollectIRTelemetry(*Generated.IRView, *OutTelemetry, true, OutDecodedInsns,
                            Arch == FEXCore::GuestArch::X86_64);
@@ -1169,9 +1279,14 @@ struct GuestIRCompiler::Impl {
       }
 #endif
 #if defined(WAFEX_SNAPSHOT_COMPILER)
-      if (CallSite && !Compat32 && EnableMultiblock && memory_snapshot() && snapshot_branch_page_allowed()) {
-        FindDirectCall(Region, *Generated.IRView, *CallSite);
-        if (CallSite->Instructions) {
+      bool H3Grow = false;
+#if defined(WAFEX_H3_REGION_GROW) && WAFEX_H3_REGION_GROW
+      H3Grow = H3Capture && H3Capture->Current == 3;
+#endif
+      if (CallSite && !Compat32 && EnableMultiblock && memory_snapshot() &&
+          (snapshot_branch_page_allowed() || H3Grow)) {
+        if (!H3Grow) FindDirectCall(Region, *Generated.IRView, *CallSite);
+        if (CallSite->Instructions && snapshot_branch_page_allowed()) {
           // An unstaged cross-page target needs Linux permission. Avoid
           // lowering a caller module that would be discarded on status 5.
           if (snapshot_try_request_branch_page(CallSite->Target)) return false;
@@ -1770,6 +1885,17 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   }
   GuestRegionSpec Spec {Code, CodeSize, BasePC, EntryPC, MaxInstructions, IsThumb};
   Spec.LiveSpecGPRs.assign(LiveSpecGPRs.begin(), LiveSpecGPRs.end());
+#if defined(WAFEX_SNAPSHOT_COMPILER) && defined(WAFEX_H3_REGION_GROW) && WAFEX_H3_REGION_GROW
+  // The batch emitter produces an ordinary exact-PC module. Frame-bound
+  // requests are admitted below only if the original output cannot be bound.
+  const bool GrowSamePage = Arch == FEXCore::GuestArch::X86_64 && !Compat32 &&
+      EnableMultiblock && EnableTailChaining && !ElideStraightlineBudgetCheck &&
+      !EntryBinding && Impl_->PreRAProbe == nullptr && H3SamePageEligible(Spec);
+  H3RegionCapture Capture {};
+  H3CaptureGuard CaptureGuard {GrowSamePage ? &Capture : nullptr};
+#else
+  constexpr bool GrowSamePage = false;
+#endif
   FEXCore::CPU::Wasm64IRCompileResult Compilation;
   Impl::DirectCallSite CallSite {};
   std::vector<uint8_t> PreRAPayload;
@@ -1992,10 +2118,28 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   // return_call $Leaf and return_call $Cont while preserving literal `push fallthroughPC`
   // so any #PF inside the leaf sees exact RSP = RSP0 - 8 and [RSP] == fallthroughPC.
   if (memory_snapshot() && !Compat32 && EnableMultiblock && EnableTailChaining &&
-      Arch == FEXCore::GuestArch::X86_64 && snapshot_branch_page_allowed() &&
+      Arch == FEXCore::GuestArch::X86_64 && (snapshot_branch_page_allowed() || GrowSamePage) &&
       !snapshot_has_branch_page_request() &&
       Impl_->Thread && Impl_->Thread->FrontendDecoder) {
-    if (CallSite.Instructions) {
+    bool H3FixedPC = !FrameBinding;
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+    if (FrameBinding) {
+      // Match the original frame certificate's rejection conditions. Never
+      // replace a bindable result with an unbound batch.
+      H3FixedPC = Result.Telemetry.PostRA && Result.Telemetry.PostTotalOps &&
+          !Result.Telemetry.ShortCircuitedBeforeRA && !Compilation.FunctionBody.empty() &&
+          Result.DecodedBytes && Result.DecodedBytes <= CodeSize &&
+          (Compilation.PcRelocDecline != FEXCore::CPU::WasmPcRelocDecline::None ||
+           Compilation.PrivateGlobalCount != 0u || !Compilation.PcRelocs.empty());
+    }
+#endif
+    if (CallSite.Instructions && (!GrowSamePage || (H3FixedPC &&
+        Result.DecodedInstructions == CallSite.Instructions &&
+         snapshot_get_markers() == CallSite.Instructions
+#if defined(WAFEX_H3_REGION_GROW) && WAFEX_H3_REGION_GROW
+         && Capture.Markers[3].size() == CallSite.Instructions && !Capture.Isolated[3]
+#endif
+        ))) {
       const uint32_t CallerInsns = CallSite.Instructions;
       const uint32_t CallerBytes = CallSite.Bytes;
       const uint64_t FallthroughPC = EntryPC + CallerBytes;
@@ -2034,27 +2178,75 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
               const bool ContInP1 =
                   FallthroughPC >= BasePC && FallthroughPC - BasePC < CodeSize;
               if (RetEndOff > 0 && ContInP1) {
-                const uint32_t ContMax = (CallerInsns + 12u < 64u) ? (64u - CallerInsns - 12u) : 0u;
-                if (ContMax >= 1u) {
+                const uint32_t Budget = GrowSamePage ? std::min(64u, MaxInstructions) : 64u;
+                const uint32_t LeafMax = GrowSamePage ? std::min(12u, Budget - CallerInsns - 1u) : 12u;
+                const uint32_t ContMax = (CallerInsns + LeafMax < Budget) ? (Budget - CallerInsns - LeafMax) : 0u;
+#if defined(WAFEX_H3_REGION_GROW) && WAFEX_H3_REGION_GROW
+                H3SnapshotGuard H3State {GrowSamePage && ContMax >= 1u};
+                const bool H3StateReady = !GrowSamePage || H3State.State;
+#else
+                constexpr bool H3StateReady = true;
+#endif
+                if (ContMax >= 1u && H3StateReady) {
                   GuestRegionSpec LeafRegions[3] {};
                   LeafRegions[0] = {Code, CodeSize, BasePC, EntryPC, CallerInsns, false, false};
-                  LeafRegions[1] = {LeafBuf + LeafStart, RetEndOff, TargetPC, TargetPC, 12u, false, false};
+                  LeafRegions[1] = {LeafBuf + LeafStart, RetEndOff, TargetPC, TargetPC, LeafMax, false, false};
                   LeafRegions[1].AllowedReturnTargets.push_back(FallthroughPC);
                   LeafRegions[2] = {Code, CodeSize, BasePC, FallthroughPC, ContMax, false, true};
                   const bool PrevOmit = g_inline_leaf_omit_epoch;
                   g_inline_leaf_omit_epoch = true;
+#if defined(WAFEX_H3_REGION_GROW) && WAFEX_H3_REGION_GROW
+                  // Even the legacy branch-page path may select a same-page
+                  // leaf. Recheck the epoch on every such transfer.
+                  if (SamePage) g_inline_leaf_omit_epoch = false;
+#endif
                   snapshot_begin_leaf_batch();
+#if defined(WAFEX_H3_REGION_GROW) && WAFEX_H3_REGION_GROW
+                  if (GrowSamePage) {
+                    Capture.PCs[0] = EntryPC;
+                    Capture.PCs[1] = TargetPC;
+                    Capture.PCs[2] = FallthroughPC;
+                  }
+#endif
                   const auto LeafMod = CompileBatchRegionsExternalMM(
                       Arch, std::span<const GuestRegionSpec>(LeafRegions, 3), MemoryPages,
                       /*EnableTailChaining=*/true, /*EnableDirectModuleCalls=*/true,
                       AddressMode, HoistFastMemHelpers, /*ElideStraightlineBudgetCheck=*/false,
                       /*EnableMultiblock=*/true, InlineExternalTLB, Compat32,
+#if defined(WAFEX_H3_REGION_GROW) && WAFEX_H3_REGION_GROW
+                      GrowSamePage ? H3BeforeRegion : snapshot_reset_batch_region);
+#else
                       snapshot_reset_batch_region);
+#endif
                   snapshot_end_leaf_batch();
                   g_inline_leaf_omit_epoch = PrevOmit;
-                  if (LeafMod.Success && LeafMod.RegionCount == 3u &&
+#if defined(WAFEX_H3_REGION_GROW) && WAFEX_H3_REGION_GROW
+                  H3State.Restore(); // restore on success and on every failure
+#endif
+                  bool GrowValid = !GrowSamePage;
+#if defined(WAFEX_H3_REGION_GROW) && WAFEX_H3_REGION_GROW
+                  uint32_t GrowSpan = 0;
+                  if (GrowSamePage && SamePage && LeafMod.Success &&
+                      LeafMod.DecodedInstructions.size() == 3u && LeafMod.DecodedBytes.size() == 3u &&
+                      LeafMod.DecodedInstructions[0] == CallerInsns && LeafMod.DecodedBytes[0] == CallerBytes &&
+                      LeafMod.DecodedInstructions[1] <= LeafMax && LeafMod.DecodedBytes[1] == RetEndOff &&
+                      LeafMod.DecodedInstructions[2] <= ContMax && LeafMod.DecodedBytes[2] &&
+                      LeafMod.DecodedBytes[2] <= TargetPC - FallthroughPC &&
+                      RetEndOff <= CodeSize - LeafStart && !Capture.Isolated[0] &&
+                      !Capture.Isolated[1] && !Capture.Isolated[2] &&
+                      Capture.Markers[0] == Capture.Markers[3] &&
+                      H3MarkersValid(Capture.Markers[0], CallerInsns, CallerBytes) &&
+                      H3MarkersValid(Capture.Markers[1], LeafMod.DecodedInstructions[1], static_cast<uint32_t>(RetEndOff)) &&
+                      H3MarkersValid(Capture.Markers[2], LeafMod.DecodedInstructions[2], LeafMod.DecodedBytes[2]) &&
+                      Capture.Markers[1].back().Offset + 1u == RetEndOff &&
+                      LeafBuf[LeafStart + Capture.Markers[1].back().Offset] == 0xC3u) {
+                    GrowSpan = static_cast<uint32_t>(TargetPC - EntryPC + RetEndOff);
+                    GrowValid = GrowSpan <= CodeSize;
+                  }
+#endif
+                  if (GrowValid && LeafMod.Success && LeafMod.RegionCount == 3u &&
                       LeafMod.DecodedInstructions.size() == 3u &&
-                      LeafMod.DecodedInstructions[1] > 0u && LeafMod.DecodedInstructions[1] <= 12u &&
+                      LeafMod.DecodedInstructions[1] > 0u && LeafMod.DecodedInstructions[1] <= LeafMax &&
                       LeafMod.WasmModuleBytes.size() <= 50000u &&
                       LeafMod.DecodedBytes.size() == 3u &&
                       CallerInsns + LeafMod.DecodedInstructions[1] + LeafMod.DecodedInstructions[2] <= 64u) {
@@ -2114,6 +2306,15 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
                       pos = bEnd;
                     }
                     if (Renamed) {
+#if defined(WAFEX_H3_REGION_GROW) && WAFEX_H3_REGION_GROW
+                      if (GrowSamePage) {
+                        H3PublishMarkers(Capture, GrowSpan);
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+                        // No portable certificate or PC trailer is emitted.
+                        snapshot_note_binding_outcome(30u); // CI-only: exact-PC call region, never portable
+#endif
+                      }
+#endif
                       if (!SamePage) {
                         snapshot_record_used_page2(
                             P2Base, static_cast<uint32_t>(TargetPC - P2Base),
@@ -2124,7 +2325,11 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
                       Result.WasmModuleBytes = std::move(Bytes);
                       Result.DecodedInstructions =
                           CallerInsns + LeafMod.DecodedInstructions[1] + LeafMod.DecodedInstructions[2];
+#if defined(WAFEX_H3_REGION_GROW) && WAFEX_H3_REGION_GROW
+                      Result.DecodedBytes = GrowSamePage ? GrowSpan : CallerBytes + LeafMod.DecodedBytes[2];
+#else
                       Result.DecodedBytes = CallerBytes + LeafMod.DecodedBytes[2];
+#endif
                       return Result;
                     }
                   }
@@ -2136,6 +2341,9 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       }
     }
   }
+  // FindDirectCall is speculative in the H3 path. On any unsuccessful
+  // attempt, let the original compilation follow its normal binding path.
+  if (GrowSamePage) CallSite = {};
 #endif
 
 #if defined(WAFEX_SNAPSHOT_COMPILER)

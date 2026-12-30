@@ -10,6 +10,7 @@
 #include <FEXCore/Core/X86Enums.h>
 #include <cstdio>
 #include <cstring>
+#include <new>
 
 static uint64_t base;
 static const uint8_t* code;
@@ -411,6 +412,85 @@ void snapshot_mark_cold_declined(const char* RejectReason, const char* RejectOpN
       cold_decline_op_name, static_cast<uint32_t>(sizeof(cold_decline_op_name)),
       RejectOpName, false);
   cold_probe_declined = true;
+}
+#endif
+
+#if defined(WAFEX_H3_REGION_GROW) && WAFEX_H3_REGION_GROW
+// The speculative batch rebinds the decoder's snapshot and changes its marker
+// and pending-page state. Keep the caller's complete state on the heap (the
+// wasm compiler has a small stack). The saved code pointer remains owned
+// by the active request; no guest bytes are copied.
+struct SnapshotH3State {
+  uint64_t Base;
+  const uint8_t* Code;
+  size_t Size;
+  unsigned Reads;
+  bool NeedPage, NeedBranchPage, BranchPageAllowed, Page2Staged;
+  uint64_t RequestedBranchPage, Page2Base, UsedPage2Base, Page2Span;
+  size_t Page2Size;
+  bool Rmw, SplitStore;
+  unsigned Markers;
+  uint64_t MarkerBase;
+  uint32_t Offsets[256];
+  bool NormalizeCarry[256];
+  uint32_t DecodedEnd, LastDecodedBytes;
+  bool InBatch, ReportMarkers, SavedReportMarkers, SavedInBatch;
+  bool MarkerBatchActive, MarkerBatchRmw;
+  unsigned MarkerBatchCount;
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  bool PortableCandidate;
+  uint32_t BindingOutcome;
+#endif
+};
+
+void* snapshot_h3_save_state() {
+  // Never nest this transaction or consume a pending request from the caller.
+  if (in_batch_compile || !report_markers || need_page || need_branch_page ||
+      branch_page_allowed || page2_staged || report_operations) return nullptr;
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  if (portable_candidate) return nullptr;
+#endif
+  auto* S = new (std::nothrow) SnapshotH3State {};
+  if (!S) return nullptr;
+  S->Base = base; S->Code = code; S->Size = size; S->Reads = reads;
+  S->NeedPage = need_page; S->NeedBranchPage = need_branch_page;
+  S->BranchPageAllowed = branch_page_allowed; S->Page2Staged = page2_staged;
+  S->RequestedBranchPage = requested_branch_page; S->Page2Base = page2_base;
+  S->Page2Size = page2_size; S->UsedPage2Base = last_used_page2_base; S->Page2Span = last_page2_span;
+  S->Rmw = rmw; S->SplitStore = split_store; S->Markers = markers; S->MarkerBase = marker_base;
+  std::memcpy(S->Offsets, offsets, sizeof(offsets));
+  std::memcpy(S->NormalizeCarry, normalize_carry, sizeof(normalize_carry));
+  S->DecodedEnd = decoded_end_offset; S->LastDecodedBytes = last_decoded_bytes;
+  S->InBatch = in_batch_compile; S->ReportMarkers = report_markers;
+  S->SavedReportMarkers = saved_leaf_report_markers; S->SavedInBatch = saved_leaf_in_batch;
+  S->MarkerBatchActive = marker_batch_active; S->MarkerBatchRmw = marker_batch_rmw;
+  S->MarkerBatchCount = marker_batch_count;
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  S->PortableCandidate = portable_candidate; S->BindingOutcome = binding_outcome;
+#endif
+  return S;
+}
+
+void snapshot_h3_restore_state(void* State) {
+  auto* S = static_cast<SnapshotH3State*>(State);
+  if (!S) return;
+  base = S->Base; code = S->Code; size = S->Size; reads = S->Reads;
+  need_page = S->NeedPage; need_branch_page = S->NeedBranchPage;
+  branch_page_allowed = S->BranchPageAllowed; page2_staged = S->Page2Staged;
+  requested_branch_page = S->RequestedBranchPage; page2_base = S->Page2Base;
+  page2_size = S->Page2Size; last_used_page2_base = S->UsedPage2Base; last_page2_span = S->Page2Span;
+  rmw = S->Rmw; split_store = S->SplitStore; markers = S->Markers; marker_base = S->MarkerBase;
+  std::memcpy(offsets, S->Offsets, sizeof(offsets));
+  std::memcpy(normalize_carry, S->NormalizeCarry, sizeof(normalize_carry));
+  decoded_end_offset = S->DecodedEnd; last_decoded_bytes = S->LastDecodedBytes;
+  in_batch_compile = S->InBatch; report_markers = S->ReportMarkers;
+  saved_leaf_report_markers = S->SavedReportMarkers; saved_leaf_in_batch = S->SavedInBatch;
+  marker_batch_active = S->MarkerBatchActive; marker_batch_rmw = S->MarkerBatchRmw;
+  marker_batch_count = S->MarkerBatchCount;
+#if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
+  portable_candidate = S->PortableCandidate; binding_outcome = S->BindingOutcome;
+#endif
+  delete S;
 }
 #endif
 
