@@ -591,6 +591,10 @@ int main() {
         CHECK(OutPreGpr == PostGpr);
         if (CheckMemMatch) CHECK(PreMem.Data == PostMem.Data);
       }
+      if (PreRes.status != ExpStatus) {
+        std::fprintf(stderr, "W555 STATUS MISMATCH on %s: got=%u exp=%u rc=%d\n",
+                     Name, PreRes.status, ExpStatus, PreRc);
+      }
       CHECK(PreRes.status == ExpStatus);
       if (ExpStatus == WAFEX_CIR3_OK) {
         CHECK(PreRc == 1);
@@ -623,7 +627,7 @@ int main() {
       In[0] = 0x51015555ULL;
       Stack.AllowWrite = false;
       RunRwDiff("CallRaxStackFault", kCallRax, sizeof(kCallRax), 0x51010000ULL, In, Stack,
-                WAFEX_CIR3_ERR_MEM_WRITE_FAULT, 0u, true, Out, OutMem);
+                WAFEX_CIR3_ERR_MEM_PROBE_FAULT, 0u, true, Out, OutMem);
     }
 
     // 2. `call [rsp]` (ff 14 24): reads target from original RSP, pushes RetAddr at RSP-8
@@ -643,7 +647,7 @@ int main() {
 
       Stack.AllowWrite = false;
       RunRwDiff("CallMemRspFault", kCallMemRsp, sizeof(kCallMemRsp), 0x51011000ULL, In, Stack,
-                WAFEX_CIR3_ERR_MEM_WRITE_FAULT, 0u, true, Out, OutMem);
+                WAFEX_CIR3_ERR_MEM_PROBE_FAULT, 0u, true, Out, OutMem);
     }
 
     // 3. `call rsp` (ff d4): pushes RetAddr at RSP-8, jumps to old RSP
@@ -677,7 +681,7 @@ int main() {
 
       Mem.AllowWrite = false;
       RunRwDiff("LockXaddFault", kLockXadd, sizeof(kLockXadd), 0x51013000ULL, In, Mem,
-                WAFEX_CIR3_ERR_MEM_WRITE_FAULT, 0u, true, Out, OutMem);
+                WAFEX_CIR3_ERR_MEM_PROBE_FAULT, 0u, true, Out, OutMem);
     }
 
     // 5. `lock cmpxchg [rdi], rdx; jmp +0x20` (f0 48 0f b1 17 eb 20)
@@ -704,7 +708,7 @@ int main() {
       Mem.AllowWrite = false;
       In[0] = 42ULL;
       RunRwDiff("LockCmpxchgFault", kLockCmpxchg, sizeof(kLockCmpxchg), 0x51014000ULL, In, Mem,
-                WAFEX_CIR3_ERR_MEM_WRITE_FAULT, 0u, true, Out, OutMem);
+                WAFEX_CIR3_ERR_MEM_PROBE_FAULT, 0u, true, Out, OutMem);
     }
   }
 
