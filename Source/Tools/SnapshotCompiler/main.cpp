@@ -134,7 +134,11 @@ static bool aligned_region_candidate = false;
 // Trial-only, one-shot decode hints. No page authority, IR, or Wasm state is
 // imported. FEX fetches every selected block from the current snapshot.
 static uint64_t warm_pending, warm_active, warm_root;
-static unsigned warm_queried;
+static unsigned warm_queried, warm_added;
+extern "C" void WafexWarmGrew(uint64_t root, uint64_t target) {
+  if (root == warm_root && root == base && target > root && target - root < size && warm_queried)
+    warm_added = static_cast<unsigned>(target - root);
+}
 extern "C" unsigned WafexWarmTargets(uint64_t root, uint64_t *out, unsigned capacity) {
   if (!warm_active || !code || !out || !capacity || root != warm_root ||
       root != base || size > 4096u - (root & 4095u))
@@ -452,7 +456,7 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
 #if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
   const uint64_t warm_request = warm_pending;
   warm_pending = warm_active = 0;
-  warm_queried = 0;
+  warm_added = warm_queried = 0;
   last_region_members.clear();
 #endif
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
@@ -854,6 +858,7 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     warm_pending = arg;
     return warm_pending;
   case 42u: return warm_queried;
+  case 43u: return warm_added;
 #endif
   case 10u:
     return binding_outcome;
