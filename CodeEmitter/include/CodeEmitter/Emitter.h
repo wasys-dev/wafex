@@ -552,8 +552,7 @@ public:
     if (V == 0) {
       LastZeroConstKind = ZeroConstKind::I32;
       LastZeroConstOffset = Body.Size();
-      Body.Emit8(Wasm::I32Const);
-      Body.EmitSLEB128(0);
+      Body.EmitOpcodeAndSLEB128(Wasm::I32Const, 0);
       LastZeroConstEnd = Body.Size();
       LastI32ConstVal = 0;
       LastI32ConstEnd = Body.Size();
@@ -566,8 +565,7 @@ public:
     }
     LastZeroConstKind = ZeroConstKind::None;
     LastZeroConstOffset = SIZE_MAX;
-    Body.Emit8(Wasm::I32Const);
-    Body.EmitSLEB128(V);
+    Body.EmitOpcodeAndSLEB128(Wasm::I32Const, V);
     LastI32ConstVal = static_cast<uint32_t>(V);
     LastI32ConstEnd = Body.Size();
     LastI32ConstWrapOff = SavedWrapOff;
@@ -579,12 +577,10 @@ public:
   void F32Const(float V) {
     static_assert(sizeof(float) == sizeof(uint32_t) && std::numeric_limits<float>::is_iec559);
     static_assert(std::endian::native == std::endian::little);
-    Body.Emit8(Wasm::F32Const);
-    Body.Emit32(std::bit_cast<uint32_t>(V));
+    Body.EmitOpcodeAndU32(Wasm::F32Const, std::bit_cast<uint32_t>(V));
   }
   void V128Const(const std::array<uint8_t, 16>& Bytes) {
-    Body.Emit8(Wasm::SIMD::Prefix);
-    Body.EmitULEB128(Wasm::SIMD::V128Const);
+    Body.EmitOpcodeAndULEB128(Wasm::SIMD::Prefix, Wasm::SIMD::V128Const);
     Body.Append(Bytes.data(), Bytes.size());
   }
   void I64Const(int64_t V) {
@@ -600,8 +596,7 @@ public:
     if (V == 0) {
       LastZeroConstKind = ZeroConstKind::I64;
       LastZeroConstOffset = ConstOff;
-      Body.Emit8(Wasm::I64Const);
-      Body.EmitSLEB128(0);
+      Body.EmitOpcodeAndSLEB128(Wasm::I64Const, 0);
       LastZeroConstEnd = Body.Size();
       LastZExt32ProducerEnd = Body.Size();
       LastI64ConstVal = 0;
@@ -629,8 +624,7 @@ public:
       }
       return;
     }
-    Body.Emit8(Wasm::I64Const);
-    Body.EmitSLEB128(V);
+    Body.EmitOpcodeAndSLEB128(Wasm::I64Const, V);
     LastI64ConstVal = UV;
     LastI64ConstOff = ConstOff;
     LastI64ConstEnd = Body.Size();
@@ -645,8 +639,7 @@ public:
   void F64Const(double V) {
     static_assert(sizeof(double) == sizeof(uint64_t) && std::numeric_limits<double>::is_iec559);
     static_assert(std::endian::native == std::endian::little);
-    Body.Emit8(Wasm::F64Const);
-    Body.Emit64(std::bit_cast<uint64_t>(V));
+    Body.EmitOpcodeAndU64(Wasm::F64Const, std::bit_cast<uint64_t>(V));
   }
 
   // -- Arithmetic / comparison ----------------------------------------------
@@ -763,28 +756,22 @@ public:
     Body.Emit8(Wasm::F64Ge);
   }
   void V128Not() {
-    Body.Emit8(Wasm::SIMD::Prefix);
-    Body.EmitULEB128(Wasm::SIMD::V128Not);
+    Body.EmitOpcodeAndULEB128(Wasm::SIMD::Prefix, Wasm::SIMD::V128Not);
   }
   void V128And() {
-    Body.Emit8(Wasm::SIMD::Prefix);
-    Body.EmitULEB128(Wasm::SIMD::V128And);
+    Body.EmitOpcodeAndULEB128(Wasm::SIMD::Prefix, Wasm::SIMD::V128And);
   }
   void V128AndNot() {
-    Body.Emit8(Wasm::SIMD::Prefix);
-    Body.EmitULEB128(Wasm::SIMD::V128AndNot);
+    Body.EmitOpcodeAndULEB128(Wasm::SIMD::Prefix, Wasm::SIMD::V128AndNot);
   }
   void V128Or() {
-    Body.Emit8(Wasm::SIMD::Prefix);
-    Body.EmitULEB128(Wasm::SIMD::V128Or);
+    Body.EmitOpcodeAndULEB128(Wasm::SIMD::Prefix, Wasm::SIMD::V128Or);
   }
   void V128Xor() {
-    Body.Emit8(Wasm::SIMD::Prefix);
-    Body.EmitULEB128(Wasm::SIMD::V128Xor);
+    Body.EmitOpcodeAndULEB128(Wasm::SIMD::Prefix, Wasm::SIMD::V128Xor);
   }
   void V128Bitselect() {
-    Body.Emit8(Wasm::SIMD::Prefix);
-    Body.EmitULEB128(Wasm::SIMD::V128Bitselect);
+    Body.EmitOpcodeAndULEB128(Wasm::SIMD::Prefix, Wasm::SIMD::V128Bitselect);
   }
   bool I8x16Shuffle(const std::array<uint8_t, 16>& Lanes) {
     for (uint8_t Lane : Lanes) {
@@ -1641,8 +1628,7 @@ public:
       Body.Truncate(FoldShrUWrapOff);
       ResetZExt32Peephole();
       if (Shift != 0u) {
-        Body.Emit8(Wasm::I64Const);
-        Body.EmitSLEB128(static_cast<int64_t>(Shift));
+        Body.EmitOpcodeAndSLEB128(Wasm::I64Const, static_cast<int64_t>(Shift));
         Body.Emit8(Wasm::I64ShrU);
       }
       LastZExt32ProducerEnd = Body.Size();
@@ -1698,8 +1684,7 @@ public:
       LocalGet(LenLocal);
       I32WrapI64();
     }
-    Body.Emit8(0xFC);
-    Body.EmitULEB128(0x0A);
+    Body.EmitOpcodeAndULEB128(0xFC, 0x0A);
     Body.EmitULEB128(DstMemory);
     Body.EmitULEB128(SrcMemory);
   }
@@ -1715,8 +1700,7 @@ public:
       LocalGet(LenLocal);
       I32WrapI64();
     }
-    Body.Emit8(0xFC);
-    Body.EmitULEB128(0x0B);
+    Body.EmitOpcodeAndULEB128(0xFC, 0x0B);
     Body.EmitULEB128(DstMemory);
   }
 
@@ -1884,8 +1868,7 @@ public:
   // atomic.fence has no address or memarg. Its trailing zero byte is a
   // reserved immediate required by the binary encoding.
   void AtomicFence() {
-    Body.Emit8(Wasm::Atomic::Prefix);
-    Body.EmitULEB128(Wasm::Atomic::AtomicFence);
+    Body.EmitOpcodeAndULEB128(Wasm::Atomic::Prefix, Wasm::Atomic::AtomicFence);
     Body.Emit8(0);
   }
 
@@ -2045,8 +2028,7 @@ public:
     ResetPeepholeTrackers();
     PushZExtFrame(false, false);
     ++ControlDepth;
-    Body.Emit8(Wasm::Block);
-    Body.Emit8(Wasm::Empty);
+    Body.EmitPair(Wasm::Block, Wasm::Empty);
     return true;
   }
   bool Block(ValType Result) {
@@ -2056,8 +2038,7 @@ public:
     ResetPeepholeTrackers();
     PushZExtFrame(false, false);
     ++ControlDepth;
-    Body.Emit8(Wasm::Block);
-    Body.Emit8(static_cast<uint8_t>(Result));
+    Body.EmitPair(Wasm::Block, static_cast<uint8_t>(Result));
     return true;
   }
   uint32_t CurrentControlDepth() const {
@@ -2070,8 +2051,7 @@ public:
     ResetPeepholeTrackers();
     PushZExtFrame(false, true);
     ++ControlDepth;
-    Body.Emit8(Wasm::If);
-    Body.Emit8(Wasm::Empty);
+    Body.EmitPair(Wasm::If, Wasm::Empty);
     return true;
   }
   bool If(BranchHintKind Hint) {
@@ -2082,8 +2062,7 @@ public:
     PushZExtFrame(false, true);
     BranchHints.push_back(BranchHint{static_cast<uint32_t>(Body.Size()), static_cast<uint8_t>(Hint)});
     ++ControlDepth;
-    Body.Emit8(Wasm::If);
-    Body.Emit8(Wasm::Empty);
+    Body.EmitPair(Wasm::If, Wasm::Empty);
     return true;
   }
   bool IfLikely() {
@@ -2101,8 +2080,7 @@ public:
     PushZExtFrame(true, false);
     ZExt32Locals = 0;
     ++ControlDepth;
-    Body.Emit8(Wasm::Loop);
-    Body.Emit8(Wasm::Empty);
+    Body.EmitPair(Wasm::Loop, Wasm::Empty);
     return true;
   }
   // Branch depths 0..ControlDepth address an open block or the implicit
@@ -2116,8 +2094,7 @@ public:
     RecordZExtBranchExit(Depth);
     ZExt32Locals = 0;
     ZExt32Reachable = false;
-    Body.Emit8(Wasm::Br);
-    Body.EmitULEB128(Depth);
+    Body.EmitOpcodeAndULEB128(Wasm::Br, Depth);
     return true;
   }
   bool BrIf(uint32_t Depth) {
@@ -2127,8 +2104,7 @@ public:
     ResetConstI64Local();
     ResetPeepholeTrackers();
     RecordZExtBranchExit(Depth);
-    Body.Emit8(Wasm::BrIf);
-    Body.EmitULEB128(Depth);
+    Body.EmitOpcodeAndULEB128(Wasm::BrIf, Depth);
     return true;
   }
   bool BrIf(uint32_t Depth, BranchHintKind Hint) {
@@ -2139,8 +2115,7 @@ public:
     ResetPeepholeTrackers();
     RecordZExtBranchExit(Depth);
     BranchHints.push_back(BranchHint{static_cast<uint32_t>(Body.Size()), static_cast<uint8_t>(Hint)});
-    Body.Emit8(Wasm::BrIf);
-    Body.EmitULEB128(Depth);
+    Body.EmitOpcodeAndULEB128(Wasm::BrIf, Depth);
     return true;
   }
   bool BrIfLikely(uint32_t Depth) {
@@ -2173,8 +2148,7 @@ public:
     ZExt32Locals = 0;
     ZExt32Reachable = false;
     constexpr uint8_t BrTableOpcode = 0x0E;
-    Body.Emit8(BrTableOpcode);
-    Body.EmitULEB128(Depths.size());
+    Body.EmitOpcodeAndULEB128(BrTableOpcode, Depths.size());
     for (uint32_t Depth : Depths) {
       Body.EmitULEB128(Depth);
     }
@@ -2260,8 +2234,7 @@ public:
   void ReturnCall(uint32_t FuncIndex) {
     ResetConstI64Local();
     ResetPeepholeTrackers();
-    Body.Emit8(Wasm::ReturnCall);
-    Body.EmitULEB128(FuncIndex);
+    Body.EmitOpcodeAndULEB128(Wasm::ReturnCall, FuncIndex);
   }
   /**
    * Tail call through a LinkTable slot (cross-generation / dynamic).
@@ -2274,8 +2247,7 @@ public:
     if (WrapTable32Indices) {
       I32WrapI64();
     }
-    Body.Emit8(0x11); // call_indirect
-    Body.EmitULEB128(TypeIndex);
+    Body.EmitOpcodeAndULEB128(0x11 /* call_indirect */, TypeIndex);
     Body.EmitULEB128(TableIndex);
   }
   void ReturnCallIndirect(uint32_t TypeIndex, uint32_t TableIndex = 0) {
@@ -2284,28 +2256,22 @@ public:
     if (WrapTable32Indices) {
       I32WrapI64();
     }
-    Body.Emit8(Wasm::ReturnCallIndirect);
-    Body.EmitULEB128(TypeIndex);
+    Body.EmitOpcodeAndULEB128(Wasm::ReturnCallIndirect, TypeIndex);
     Body.EmitULEB128(TableIndex);
   }
   // `FuncIndex` is an absolute function index, including imported functions.
   void Call(uint32_t FuncIndex) {
     ResetConstI64Local();
     ResetPeepholeTrackers();
-    Body.Emit8(Wasm::Call);
-    Body.EmitULEB128(FuncIndex);
+    Body.EmitOpcodeAndULEB128(Wasm::Call, FuncIndex);
   }
   // Reserve a fixed-width u32 LEB so patching preserves all later call and
   // branch-hint offsets. Wasm permits zero padding up to five bytes.
   size_t CallPlaceholder(bool Tail = false) {
     ResetConstI64Local();
     ResetPeepholeTrackers();
-    Body.Emit8(Tail ? Wasm::ReturnCall : Wasm::Call);
-    const size_t Offset = Body.Size();
-    for (unsigned I = 1; I < CallIndexBytes; ++I) {
-      Body.Emit8(0x80);
-    }
-    Body.Emit8(0);
+    const size_t Offset = Body.Size() + 1;
+    Body.EmitCallPlaceholder(Tail ? Wasm::ReturnCall : Wasm::Call, CallIndexBytes);
     return Offset;
   }
   bool PatchCall(size_t Offset, uint32_t FuncIndex) {
@@ -2376,8 +2342,7 @@ public:
 
 private:
   void EmitSIMDOpcode(uint32_t Subopcode) {
-    Body.Emit8(Wasm::SIMD::Prefix);
-    Body.EmitULEB128(Subopcode);
+    Body.EmitOpcodeAndULEB128(Wasm::SIMD::Prefix, Subopcode);
   }
 
   bool EmitSIMDLaneOpcode(uint32_t Subopcode, uint8_t Lane, uint8_t LaneCount) {
@@ -2508,6 +2473,10 @@ private:
         break;
       }
     }
+    if (__builtin_expect(MemoryIndex == 0, 1)) {
+      Body.EmitMemOp(Opcode, AlignLog2, Offset);
+      return true;
+    }
     Body.Emit8(Opcode);
     EmitMemoryArgument(Offset, AlignLog2, MemoryIndex);
     return true;
@@ -2533,8 +2502,11 @@ private:
         WrapOneValueStoreAddr(ValType::I64, ScratchI64A);
       }
     }
-    Body.Emit8(Wasm::Atomic::Prefix);
-    Body.EmitULEB128(Subopcode);
+    if (__builtin_expect(MemoryIndex == 0, 1)) {
+      Body.EmitPrefixedMemOp(Wasm::Atomic::Prefix, Subopcode, NaturalAlignLog2, Offset);
+      return true;
+    }
+    Body.EmitOpcodeAndULEB128(Wasm::Atomic::Prefix, Subopcode);
     EmitMemoryArgument(Offset, NaturalAlignLog2, MemoryIndex);
     return true;
   }
@@ -2551,8 +2523,11 @@ private:
         I32WrapI64();
       }
     }
-    Body.Emit8(Wasm::SIMD::Prefix);
-    Body.EmitULEB128(Subopcode);
+    if (__builtin_expect(MemoryIndex == 0, 1)) {
+      Body.EmitPrefixedMemOp(Wasm::SIMD::Prefix, Subopcode, AlignLog2, Offset);
+      return true;
+    }
+    Body.EmitOpcodeAndULEB128(Wasm::SIMD::Prefix, Subopcode);
     EmitMemoryArgument(Offset, AlignLog2, MemoryIndex);
     return true;
   }
@@ -2566,8 +2541,11 @@ private:
     if (WrapMem32Addresses) {
       WrapOneValueStoreAddr(ValType::V128, ScratchV128);
     }
-    Body.Emit8(Wasm::SIMD::Prefix);
-    Body.EmitULEB128(Subopcode);
+    if (__builtin_expect(MemoryIndex == 0, 1)) {
+      Body.EmitPrefixedMemLaneOp(Wasm::SIMD::Prefix, Subopcode, AlignLog2, Offset, Lane);
+      return true;
+    }
+    Body.EmitOpcodeAndULEB128(Wasm::SIMD::Prefix, Subopcode);
     EmitMemoryArgument(Offset, AlignLog2, MemoryIndex);
     Body.Emit8(Lane);
     return true;

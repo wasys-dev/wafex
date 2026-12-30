@@ -84,7 +84,14 @@ struct CompileScratch {
   fextl::vector<OpPair> AllOps;
   fextl::vector<uint8_t> DeadFlagSkip;
   fextl::vector<uint8_t> SpanSkipSnapshot;
+  fextl::vector<uint8_t> SpanSlowAlignSkip;
+  fextl::vector<uint8_t> SpanFastAlignSkip;
   fextl::vector<uint8_t> DeadFlagDowngrade;
+  std::vector<std::optional<LoweringContext::ColdLoadFlagReplayState>> ColdLoadFlagReplays;
+  std::vector<uint8_t> ColdEdgeReplayMasks;
+  std::vector<uint8_t> IsColdReplayProducer;
+  fextl::vector<uint8_t> IsRmwPairedLoad;
+  fextl::vector<uint8_t> IsRmwPairedStore;
   fextl::vector<std::pair<uint32_t, uint64_t>> NodeConstVec;
   fextl::vector<uint32_t> DenseBlockMap;
   fextl::vector<uint32_t> PopulatedBlockIDs;
@@ -160,6 +167,13 @@ struct CompileScratch {
     }
     DeadFlagSkip.clear();
     DeadFlagDowngrade.clear();
+    ResetVec(SpanSlowAlignSkip);
+    ResetVec(SpanFastAlignSkip);
+    ResetVec(ColdLoadFlagReplays);
+    ResetVec(ColdEdgeReplayMasks);
+    ResetVec(IsColdReplayProducer);
+    ResetVec(IsRmwPairedLoad);
+    ResetVec(IsRmwPairedStore);
     NodeConstVec.clear();
     ResetVec(Blocks);
     ResetVec(ReorderedBlocks);
@@ -14636,13 +14650,17 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
     std::optional<size_t> DeferredSyscallRipStoreIdx;
     auto& DeadFlagSkip = Scratch.DeadFlagSkip;
-    std::vector<std::optional<Wasm64::LoweringContext::ColdLoadFlagReplayState>> ColdLoadFlagReplays;
-    std::vector<uint8_t> ColdEdgeReplayMasks;
+    auto& ColdLoadFlagReplays = Scratch.ColdLoadFlagReplays;
+    auto& ColdEdgeReplayMasks = Scratch.ColdEdgeReplayMasks;
     auto& DeadFlagDowngrade = Scratch.DeadFlagDowngrade;
     DeadFlagSkip.clear();
+    ColdLoadFlagReplays.clear();
+    ColdEdgeReplayMasks.clear();
     DeadFlagDowngrade.clear();
-    fextl::vector<uint8_t> IsRmwPairedLoad;
-    fextl::vector<uint8_t> IsRmwPairedStore;
+    auto& IsRmwPairedLoad = Scratch.IsRmwPairedLoad;
+    auto& IsRmwPairedStore = Scratch.IsRmwPairedStore;
+    IsRmwPairedLoad.clear();
+    IsRmwPairedStore.clear();
 #if defined(WAFEX_SNAPSHOT_COMPILER)
     // H1-w239b: Pre-scan each guest instruction in this block for split
     // multi-store sequences sharing a base address (256-bit VMOVDQU/VMOVUPS
@@ -15235,8 +15253,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 #endif
       DeadFlagSkip.assign(BlockOps.size(), 0);
       DeadFlagDowngrade.assign(BlockOps.size(), 0);
-      ColdLoadFlagReplays.assign(BlockOps.size(), std::nullopt);
-      ColdEdgeReplayMasks.assign(BlockOps.size(), 0);
+      ColdLoadFlagReplays.clear();
+      ColdEdgeReplayMasks.clear();
 #if defined(WAFEX_SNAPSHOT_COMPILER)
       if (memory_snapshot() && BlockIndex < BlockColdEdgeFlagReplays.size() &&
           BlockColdEdgeFlagReplays[BlockIndex].has_value()) {
@@ -15263,6 +15281,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           case IR::IROps::OP_VSTORENONTEMPORAL:
           case IR::IROps::OP_VSTORENONTEMPORALPAIR:
           case IR::IROps::OP_WASMCHECKALIGNMENT:
+            if (ColdEdgeReplayMasks.size() <= Fwd) {
+              ColdEdgeReplayMasks.resize(BlockOps.size(), 0);
+            }
             ColdEdgeReplayMasks[Fwd] = M;
             break;
           case IR::IROps::OP_SUBNZCV:
@@ -15288,7 +15309,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
       }
 #endif
-      std::vector<uint8_t> IsColdReplayProducer(BlockOps.size(), 0);
+      auto& IsColdReplayProducer = Scratch.IsColdReplayProducer;
+      IsColdReplayProducer.clear();
       auto TryMatchColdLoadFlagReplay = [&](size_t LoadIdx) -> std::optional<Wasm64::LoweringContext::ColdLoadFlagReplayState> {
 #if defined(WAFEX_SNAPSHOT_COMPILER)
         if (!memory_snapshot() || isolated_rmw()) {
@@ -15426,6 +15448,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             }
             if (St.Src1IsDest && !St.Src2IsImm && St.Src2Local == St.DestLocal) {
               return std::nullopt;
+            }
+            if (IsColdReplayProducer.size() <= Scan) {
+              IsColdReplayProducer.resize(BlockOps.size(), 0);
             }
             IsColdReplayProducer[Scan] = 1;
             return St;
@@ -15714,6 +15739,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             Live = FlagBit_All;
           } else if (Live != FlagBit_All) {
             if (auto R = TryMatchColdLoadFlagReplay(Rev)) {
+              if (ColdLoadFlagReplays.size() <= Rev) {
+                ColdLoadFlagReplays.resize(BlockOps.size(), std::nullopt);
+              }
               ColdLoadFlagReplays[Rev] = *R;
             } else {
               Live = FlagBit_All;
@@ -15764,6 +15792,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         case IR::IROps::OP_STOREMEMTSO:
           if (Live != FlagBit_All) {
             if (auto R = TryMatchColdLoadFlagReplay(Rev)) {
+              if (ColdLoadFlagReplays.size() <= Rev) {
+                ColdLoadFlagReplays.resize(BlockOps.size(), std::nullopt);
+              }
               ColdLoadFlagReplays[Rev] = *R;
             } else {
               Live = FlagBit_All;
@@ -15987,7 +16018,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                 }
               }
             }
-            if (CanSkip && !IsColdReplayProducer[Rev]) {
+            if (CanSkip && !(Rev < IsColdReplayProducer.size() && IsColdReplayProducer[Rev])) {
               DeadFlagSkip[Rev] = 1;
             } else {
               DeadFlagDowngrade[Rev] = 1;
@@ -20108,8 +20139,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                       "Wasm64 whole-span probe could not branch to fast arm");
               Function.End();
 
-              auto BuildSpanAlignSkipMask = [&](bool IsFastArm) -> fextl::vector<uint8_t> {
-                fextl::vector<uint8_t> SkipMask(BlockOps.size(), 0);
+              auto BuildSpanAlignSkipMask = [&](bool IsFastArm, fextl::vector<uint8_t>& SkipMask) {
+                SkipMask.assign(BlockOps.size(), 0);
                 auto IsXSaveTrigger = [&](IR::Ref Node) noexcept {
 #if defined(WAFEX_SNAPSHOT_COMPILER)
                   for (const auto& XProbe : XSaveEntryProbes) {
@@ -20374,10 +20405,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                     InvalidateReg(IR::PhysicalRegister(KNode));
                   }
                 }
-                return SkipMask;
               };
-              const auto SlowAlignSkip = BuildSpanAlignSkipMask(false);
-              const auto FastAlignSkip = BuildSpanAlignSkipMask(true);
+              auto& SlowAlignSkip = Scratch.SpanSlowAlignSkip;
+              auto& FastAlignSkip = Scratch.SpanFastAlignSkip;
+              BuildSpanAlignSkipMask(false, SlowAlignSkip);
+              BuildSpanAlignSkipMask(true, FastAlignSkip);
 
               Context.Span.Mode = EmitMode::Slow;
               Context.Span.Next = 0;

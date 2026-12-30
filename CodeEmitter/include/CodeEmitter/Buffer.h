@@ -156,6 +156,50 @@ public:
     Size_ += 8;
   }
 
+  void EmitPair(uint8_t A, uint8_t B) {
+    if (__builtin_expect(Cap_ - Size_ < 2, 0)) {
+      Grow(2);
+    }
+    uint8_t* P = Buf_ + Size_;
+    P[0] = A;
+    P[1] = B;
+    Size_ += 2;
+  }
+
+  void EmitOpcodeAndU32(uint8_t Op, uint32_t V) {
+    if (__builtin_expect(Cap_ - Size_ < 5, 0)) {
+      Grow(5);
+    }
+    uint8_t* P = Buf_ + Size_;
+    *P = Op;
+    std::memcpy(P + 1, &V, 4);
+    Size_ += 5;
+  }
+
+  void EmitOpcodeAndU64(uint8_t Op, uint64_t V) {
+    if (__builtin_expect(Cap_ - Size_ < 9, 0)) {
+      Grow(9);
+    }
+    uint8_t* P = Buf_ + Size_;
+    *P = Op;
+    std::memcpy(P + 1, &V, 8);
+    Size_ += 9;
+  }
+
+  void EmitCallPlaceholder(uint8_t Opcode, unsigned IndexBytes) {
+    const size_t Total = 1u + IndexBytes;
+    if (__builtin_expect(Cap_ - Size_ < Total, 0)) {
+      Grow(Total);
+    }
+    uint8_t* P = Buf_ + Size_;
+    *P++ = Opcode;
+    for (unsigned I = 1; I < IndexBytes; ++I) {
+      *P++ = 0x80;
+    }
+    *P = 0;
+    Size_ += Total;
+  }
+
   static size_t ULEB128Size(uint64_t V) noexcept {
     return (70u - static_cast<unsigned>(std::countl_zero(V | uint64_t {1}))) / 7u;
   }
@@ -168,16 +212,7 @@ public:
     if (__builtin_expect(Cap_ - Size_ < 10, 0)) {
       Grow(10);
     }
-    uint8_t* P = Buf_ + Size_;
-    do {
-      uint8_t Byte = static_cast<uint8_t>(V & 0x7F);
-      V >>= 7;
-      if (V != 0) {
-        Byte |= 0x80;
-      }
-      *P++ = Byte;
-    } while (V != 0);
-    Size_ = static_cast<size_t>(P - Buf_);
+    Size_ = static_cast<size_t>(WriteULEB128(Buf_ + Size_, V) - Buf_);
   }
 
   void EmitOpcodeAndULEB128(uint8_t Op, uint64_t V) {
@@ -196,14 +231,81 @@ public:
     }
     uint8_t* P = Buf_ + Size_;
     *P++ = Op;
-    do {
-      uint8_t Byte = static_cast<uint8_t>(V & 0x7F);
-      V >>= 7;
-      if (V != 0) {
-        Byte |= 0x80;
+    Size_ = static_cast<size_t>(WriteULEB128(P, V) - Buf_);
+  }
+
+  void EmitMemOp(uint8_t Opcode, uint32_t AlignLog2, uint64_t Offset) {
+    if (__builtin_expect(Offset < 0x80 && AlignLog2 < 0x80, 1)) {
+      if (__builtin_expect(Cap_ - Size_ < 3, 0)) {
+        Grow(3);
       }
-      *P++ = Byte;
-    } while (V != 0);
+      uint8_t* P = Buf_ + Size_;
+      P[0] = Opcode;
+      P[1] = static_cast<uint8_t>(AlignLog2);
+      P[2] = static_cast<uint8_t>(Offset);
+      Size_ += 3;
+      return;
+    }
+    // Max: 1 (opcode) + 5 (align u32) + 10 (offset u64) = 16 bytes.
+    if (__builtin_expect(Cap_ - Size_ < 16, 0)) {
+      Grow(16);
+    }
+    uint8_t* P = Buf_ + Size_;
+    *P++ = Opcode;
+    P = WriteULEB128(P, AlignLog2);
+    P = WriteULEB128(P, Offset);
+    Size_ = static_cast<size_t>(P - Buf_);
+  }
+
+  void EmitPrefixedMemOp(uint8_t Prefix, uint32_t Subopcode, uint32_t AlignLog2, uint64_t Offset) {
+    if (__builtin_expect(Subopcode < 0x80 && AlignLog2 < 0x80 && Offset < 0x80, 1)) {
+      if (__builtin_expect(Cap_ - Size_ < 4, 0)) {
+        Grow(4);
+      }
+      uint8_t* P = Buf_ + Size_;
+      P[0] = Prefix;
+      P[1] = static_cast<uint8_t>(Subopcode);
+      P[2] = static_cast<uint8_t>(AlignLog2);
+      P[3] = static_cast<uint8_t>(Offset);
+      Size_ += 4;
+      return;
+    }
+    // Max: 1 (prefix) + 5 (subop u32) + 5 (align u32) + 10 (offset u64) = 21 bytes.
+    if (__builtin_expect(Cap_ - Size_ < 21, 0)) {
+      Grow(21);
+    }
+    uint8_t* P = Buf_ + Size_;
+    *P++ = Prefix;
+    P = WriteULEB128(P, Subopcode);
+    P = WriteULEB128(P, AlignLog2);
+    P = WriteULEB128(P, Offset);
+    Size_ = static_cast<size_t>(P - Buf_);
+  }
+
+  void EmitPrefixedMemLaneOp(uint8_t Prefix, uint32_t Subopcode, uint32_t AlignLog2, uint64_t Offset, uint8_t Lane) {
+    if (__builtin_expect(Subopcode < 0x80 && AlignLog2 < 0x80 && Offset < 0x80, 1)) {
+      if (__builtin_expect(Cap_ - Size_ < 5, 0)) {
+        Grow(5);
+      }
+      uint8_t* P = Buf_ + Size_;
+      P[0] = Prefix;
+      P[1] = static_cast<uint8_t>(Subopcode);
+      P[2] = static_cast<uint8_t>(AlignLog2);
+      P[3] = static_cast<uint8_t>(Offset);
+      P[4] = Lane;
+      Size_ += 5;
+      return;
+    }
+    // Max: 1 (prefix) + 5 (subop u32) + 5 (align u32) + 10 (offset u64) + 1 (lane) = 22 bytes.
+    if (__builtin_expect(Cap_ - Size_ < 22, 0)) {
+      Grow(22);
+    }
+    uint8_t* P = Buf_ + Size_;
+    *P++ = Prefix;
+    P = WriteULEB128(P, Subopcode);
+    P = WriteULEB128(P, AlignLog2);
+    P = WriteULEB128(P, Offset);
+    *P++ = Lane;
     Size_ = static_cast<size_t>(P - Buf_);
   }
 
@@ -215,19 +317,26 @@ public:
     if (__builtin_expect(Cap_ - Size_ < 10, 0)) {
       Grow(10);
     }
-    uint8_t* P = Buf_ + Size_;
-    // Canonical signed LEB128 (fits in 64 bits, loop terminates on sign bits).
-    for (;;) {
-      uint8_t Byte = static_cast<uint8_t>(V & 0x7F);
-      V >>= 7; // Arithmetic shift; implementation-defined pre-C++20 but fine on our targets.
-      const bool SignBitSet = (Byte & 0x40) != 0;
-      if ((V == 0 && !SignBitSet) || (V == -1 && SignBitSet)) {
-        *P++ = Byte;
-        Size_ = static_cast<size_t>(P - Buf_);
-        return;
+    Size_ = static_cast<size_t>(WriteSLEB128(Buf_ + Size_, V) - Buf_);
+  }
+
+  void EmitOpcodeAndSLEB128(uint8_t Op, int64_t V) {
+    if (__builtin_expect(V >= -64 && V <= 63, 1)) {
+      if (__builtin_expect(Cap_ - Size_ < 2, 0)) {
+        Grow(2);
       }
-      *P++ = static_cast<uint8_t>(Byte | 0x80);
+      uint8_t* P = Buf_ + Size_;
+      P[0] = Op;
+      P[1] = static_cast<uint8_t>(V & 0x7F);
+      Size_ += 2;
+      return;
     }
+    if (__builtin_expect(Cap_ - Size_ < 11, 0)) {
+      Grow(11);
+    }
+    uint8_t* P = Buf_ + Size_;
+    *P++ = Op;
+    Size_ = static_cast<size_t>(WriteSLEB128(P, V) - Buf_);
   }
 
   void Append(void const* Ptr, size_t Size) {
@@ -285,6 +394,32 @@ public:
   }
 
 private:
+  static inline uint8_t* WriteULEB128(uint8_t* P, uint64_t V) noexcept {
+    do {
+      uint8_t Byte = static_cast<uint8_t>(V & 0x7F);
+      V >>= 7;
+      if (V != 0) {
+        Byte |= 0x80;
+      }
+      *P++ = Byte;
+    } while (V != 0);
+    return P;
+  }
+
+  static inline uint8_t* WriteSLEB128(uint8_t* P, int64_t V) noexcept {
+    // Canonical signed LEB128 (fits in 64 bits, loop terminates on sign bits).
+    for (;;) {
+      uint8_t Byte = static_cast<uint8_t>(V & 0x7F);
+      V >>= 7; // Arithmetic shift; implementation-defined pre-C++20 but fine on our targets.
+      const bool SignBitSet = (Byte & 0x40) != 0;
+      if ((V == 0 && !SignBitSet) || (V == -1 && SignBitSet)) {
+        *P++ = Byte;
+        return P;
+      }
+      *P++ = static_cast<uint8_t>(Byte | 0x80);
+    }
+  }
+
   __attribute__((noinline)) void Grow(size_t Need) {
     const size_t MaxSize = std::numeric_limits<size_t>::max();
     if (Need > MaxSize - Size_) {
