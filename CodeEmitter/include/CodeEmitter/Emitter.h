@@ -464,8 +464,7 @@ public:
     if (V == 0) {
       LastZeroConstKind = ZeroConstKind::I32;
       LastZeroConstOffset = Body.Size();
-      Body.Emit8(Wasm::I32Const);
-      Body.EmitSLEB128(0);
+      Body.EmitOpcodeAndSLEB128(Wasm::I32Const, 0);
       LastZeroConstEnd = Body.Size();
       LastI32ConstVal = 0;
       LastI32ConstEnd = Body.Size();
@@ -514,8 +513,7 @@ public:
     if (V == 0) {
       LastZeroConstKind = ZeroConstKind::I64;
       LastZeroConstOffset = ConstOff;
-      Body.Emit8(Wasm::I64Const);
-      Body.EmitSLEB128(0);
+      Body.EmitOpcodeAndSLEB128(Wasm::I64Const, 0);
       LastZeroConstEnd = Body.Size();
       LastZExt32ProducerEnd = Body.Size();
       LastI64ConstVal = 0;
@@ -2246,15 +2244,17 @@ public:
     Body.Emit8(Wasm::End);
     if (IsFirstUseLayout || !LocalMap.empty()) {
       // All call placeholders are patched before prepending the local runs.
-      CodeBuffer Complete;
-      Complete.Reserve(Body.Size() + 5 + 2 * UsedTypes.size());
-      EmitLocalDeclarations(Complete, UsedTypes);
-      const uint32_t PrefixSize = static_cast<uint32_t>(Complete.Size());
+      // Reuse a thread_local prefix buffer and prepend in-place inside Body
+      // to avoid allocating and copying a second full-function CodeBuffer.
+      thread_local CodeBuffer LocalPrefix;
+      LocalPrefix.Clear();
+      LocalPrefix.Reserve(5 + 2 * UsedTypes.size());
+      EmitLocalDeclarations(LocalPrefix, UsedTypes);
+      const uint32_t PrefixSize = static_cast<uint32_t>(LocalPrefix.Size());
       for (auto& Hint : BranchHints) {
         Hint.Offset += PrefixSize;
       }
-      Complete.Append(Body);
-      Body = std::move(Complete);
+      Body.Prepend(LocalPrefix.Ptr(), PrefixSize);
     }
     return WasmFunctionBody {Body.Ptr(), Body.Size()};
   }
@@ -2943,13 +2943,14 @@ public:
   explicit ModuleBuilder(ModuleConfig NewConfig = ModuleConfig {})
     : Config {NewConfig} {
     // Pre-reserve typical single-block snapshot capacities to avoid per-block realloc churn.
+    // CodeBodies is grown lazily only by the copying SetCodeBody() path.
     Types.reserve(8);
-    FunctionTypeIndices.reserve(4);
+    FunctionTypeIndices.reserve(8);
     FunctionImports.reserve(8);
     Exports.reserve(2);
-    CodeBodies.reserve(4);
-    HasCodeBody.reserve(4);
-    BranchHintsByDefined.reserve(4);
+    CodeBodyViews.reserve(8);
+    HasCodeBody.reserve(8);
+    BranchHintsByDefined.reserve(8);
   }
 
   uint32_t NumFunctions() const {
@@ -2972,7 +2973,7 @@ public:
 
   uint32_t AddFunction(uint32_t TypeIndex) {
     FunctionTypeIndices.push_back(TypeIndex);
-    CodeBodies.emplace_back();
+    CodeBodyViews.emplace_back();
     HasCodeBody.push_back(0);
     BranchHintsByDefined.emplace_back();
     return NumImportedFunctions + static_cast<uint32_t>(FunctionTypeIndices.size()) - 1;
@@ -3210,10 +3211,31 @@ public:
       return false;
     }
     const uint32_t DefinedIdx = FuncIndex - NumImportedFunctions;
+    if (CodeBodies.size() <= DefinedIdx) {
+      CodeBodies.resize(DefinedIdx + 1);
+    }
     CodeBuffer& Slot = CodeBodies[DefinedIdx];
     Slot.Clear();
     Slot.Append(BodyBytes.Data, BodyBytes.Size);
     HasCodeBody[DefinedIdx] = 1;
+    return true;
+  }
+
+  /**
+   * @brief Inserts a non-owning bare body view for a previously AddFunction'ed index.
+   * Caller guarantees BodyBytes.Data outlives Finalize()/FinalizeWithGlobals().
+   * Eliminates per-function CodeBuffer heap allocation and memcpy in ModuleBuilder.
+   */
+  bool SetCodeBodyRef(uint32_t FuncIndex, WasmFunctionBody BodyBytes) {
+    if (FuncIndex < NumImportedFunctions || FuncIndex >= NumFunctions()) {
+      return false;
+    }
+    if (BodyBytes.Size != 0 && BodyBytes.Data == nullptr) {
+      return false;
+    }
+    const uint32_t DefinedIdx = FuncIndex - NumImportedFunctions;
+    CodeBodyViews[DefinedIdx] = BodyBytes;
+    HasCodeBody[DefinedIdx] = 2;
     return true;
   }
 
@@ -3258,7 +3280,8 @@ public:
       FunctionSecSize = CodeBuffer::ULEB128Size(FunctionTypeIndices.size());
       for (uint32_t i = 0; i < FunctionTypeIndices.size(); ++i) {
         FunctionSecSize += CodeBuffer::ULEB128Size(FunctionTypeIndices[i]);
-        const size_t EntrySize = HasCodeBody[i] ? CodeBodies[i].Size() : 3;
+        const size_t EntrySize = HasCodeBody[i] == 2 ? CodeBodyViews[i].Size
+                               : HasCodeBody[i] == 1 ? CodeBodies[i].Size() : 3;
         CodeSecSize += CodeBuffer::ULEB128Size(EntrySize) + EntrySize;
       }
     }
@@ -3272,8 +3295,15 @@ public:
     Out.Emit32(0x6D736100);
     Out.Emit32(1);
 
-    CodeBuffer Sec;
-    Sec.Reserve(256);
+    thread_local CodeBuffer Sec;
+    if (Sec.Capacity() > 65536u) {
+      CodeBuffer Fresh;
+      Sec = std::move(Fresh);
+    }
+    Sec.Clear();
+    if (Sec.Capacity() < 256u) {
+      Sec.Reserve(256);
+    }
 
     // The standardized dynamic-linking marker is required to be the first
     // section, so emit it before the ordinary type/import/... sections.
@@ -3308,53 +3338,175 @@ public:
       Out.Append(Sec);
     }
 
-    // Type section (1).
+    // Type section (1). Cache encoded bytes across compiles with identical Type pool.
     if (!Types.empty()) {
-      Sec.Clear();
-      Sec.EmitULEB128(Types.size());
-      for (const auto& Type : Types) {
-        Sec.Emit8(0x60);
-        Sec.EmitULEB128(Type.Params.size());
-        for (auto P : Type.Params) {
-          Sec.Emit8(static_cast<uint8_t>(P));
-        }
-        Sec.EmitULEB128(Type.Results.size());
-        for (auto R : Type.Results) {
-          Sec.Emit8(static_cast<uint8_t>(R));
+      struct CachedTypeSecEntry {
+        fextl::vector<FunctionType> Key;
+        fextl::vector<uint8_t> Encoded;
+      };
+      thread_local fextl::vector<CachedTypeSecEntry> TypeSecCache;
+      const fextl::vector<uint8_t>* Hit = nullptr;
+      for (const auto& E : TypeSecCache) {
+        if (E.Key == Types) {
+          Hit = &E.Encoded;
+          break;
         }
       }
-      Out.Emit8(1);
-      Out.EmitULEB128(Sec.Size());
-      Out.Append(Sec);
+      if (Hit != nullptr) {
+        Out.Append(Hit->data(), Hit->size());
+      } else {
+        Sec.Clear();
+        Sec.EmitULEB128(Types.size());
+        for (const auto& Type : Types) {
+          Sec.Emit8(0x60);
+          Sec.EmitULEB128(Type.Params.size());
+          for (auto P : Type.Params) {
+            Sec.Emit8(static_cast<uint8_t>(P));
+          }
+          Sec.EmitULEB128(Type.Results.size());
+          for (auto R : Type.Results) {
+            Sec.Emit8(static_cast<uint8_t>(R));
+          }
+        }
+        const size_t Before = Out.Size();
+        Out.Emit8(1);
+        Out.EmitULEB128(Sec.Size());
+        Out.Append(Sec);
+        if (Types.size() <= 16u && (Out.Size() - Before) <= 1024u) {
+          if (TypeSecCache.size() >= 8u) {
+            TypeSecCache.clear();
+          }
+          fextl::vector<uint8_t> Enc(Out.Ptr() + Before, Out.Ptr() + Out.Size());
+          TypeSecCache.push_back({Types, std::move(Enc)});
+        }
+      }
     }
 
-    // Import section (2).
+    // Import section (2). Cache encoded bytes across compiles with identical import tables.
     if (!FunctionImports.empty() || TableImported || MemoryImported || SecondMemoryImported) {
-      Sec.Clear();
-      Sec.EmitULEB128(FunctionImports.size() + static_cast<uint32_t>(TableImported) + static_cast<uint32_t>(MemoryImported) +
-                      static_cast<uint32_t>(SecondMemoryImported));
-      for (const auto& Import : FunctionImports) {
-        EmitName(Sec, Import.Module);
-        EmitName(Sec, Import.Field);
-        Sec.Emit8(0x00); // kind: function
-        Sec.EmitULEB128(Import.TypeIndex);
+      auto SameName = [](const WasmName& A, const WasmName& B) noexcept {
+        return A.Len == B.Len && (A.Len == 0 || memcmp(A.Buf, B.Buf, A.Len) == 0);
+      };
+      struct CachedImportSecEntry {
+        fextl::vector<FunctionImport> Funcs;
+        TableIndexWidth TableWidth {};
+        bool TableImported {false};
+        bool TableHasMax {false};
+        uint64_t TableMin {0};
+        uint64_t TableMax {0};
+        WasmName TableMod {};
+        WasmName TableField {};
+        bool MemoryImported {false};
+        bool MemoryIs32Bit {false};
+        uint64_t MemoryMin {0};
+        uint64_t MemoryMax {0};
+        WasmName MemMod {};
+        WasmName MemField {};
+        bool SecondMemoryImported {false};
+        uint64_t SecondMemoryMin {0};
+        uint64_t SecondMemoryMax {0};
+        WasmName SecMemMod {};
+        WasmName SecMemField {};
+        fextl::vector<uint8_t> Encoded {};
+      };
+      thread_local fextl::vector<CachedImportSecEntry> ImportSecCache;
+      const fextl::vector<uint8_t>* Hit = nullptr;
+      for (const auto& E : ImportSecCache) {
+        if (E.Funcs.size() != FunctionImports.size() ||
+            E.TableWidth != Config.TableWidth ||
+            E.TableImported != TableImported ||
+            E.TableHasMax != TableHasMax ||
+            E.TableMin != TableMin ||
+            E.TableMax != TableMax ||
+            E.MemoryImported != MemoryImported ||
+            E.MemoryIs32Bit != MemoryIs32Bit ||
+            E.MemoryMin != MemoryMin ||
+            E.MemoryMax != MemoryMax ||
+            E.SecondMemoryImported != SecondMemoryImported ||
+            E.SecondMemoryMin != SecondMemoryMin ||
+            E.SecondMemoryMax != SecondMemoryMax) {
+          continue;
+        }
+        if (TableImported && (!SameName(E.TableMod, TableImportModule) || !SameName(E.TableField, TableImportField))) {
+          continue;
+        }
+        if (MemoryImported && (!SameName(E.MemMod, MemoryImportModule) || !SameName(E.MemField, MemoryImportField))) {
+          continue;
+        }
+        if (SecondMemoryImported && (!SameName(E.SecMemMod, SecondMemoryImportModule) || !SameName(E.SecMemField, SecondMemoryImportField))) {
+          continue;
+        }
+        bool FuncsMatch = true;
+        for (size_t I = 0; I < FunctionImports.size(); ++I) {
+          const auto& A = E.Funcs[I];
+          const auto& B = FunctionImports[I];
+          if (A.TypeIndex != B.TypeIndex || !SameName(A.Module, B.Module) || !SameName(A.Field, B.Field)) {
+            FuncsMatch = false;
+            break;
+          }
+        }
+        if (FuncsMatch) {
+          Hit = &E.Encoded;
+          break;
+        }
       }
-      if (TableImported) {
-        EmitName(Sec, TableImportModule);
-        EmitName(Sec, TableImportField);
-        Sec.Emit8(0x01); // kind: table
-        Sec.Emit8(static_cast<uint8_t>(ValType::FuncRef));
-        EmitTableLimits(Sec);
+      if (Hit != nullptr) {
+        Out.Append(Hit->data(), Hit->size());
+      } else {
+        Sec.Clear();
+        Sec.EmitULEB128(FunctionImports.size() + static_cast<uint32_t>(TableImported) + static_cast<uint32_t>(MemoryImported) +
+                        static_cast<uint32_t>(SecondMemoryImported));
+        for (const auto& Import : FunctionImports) {
+          EmitName(Sec, Import.Module);
+          EmitName(Sec, Import.Field);
+          Sec.Emit8(0x00); // kind: function
+          Sec.EmitULEB128(Import.TypeIndex);
+        }
+        if (TableImported) {
+          EmitName(Sec, TableImportModule);
+          EmitName(Sec, TableImportField);
+          Sec.Emit8(0x01); // kind: table
+          Sec.Emit8(static_cast<uint8_t>(ValType::FuncRef));
+          EmitTableLimits(Sec);
+        }
+        if (MemoryImported) {
+          EmitSharedMemoryImport(Sec, MemoryImportModule, MemoryImportField, MemoryMin, MemoryMax, MemoryIs32Bit);
+        }
+        if (SecondMemoryImported) {
+          EmitSharedMemoryImport(Sec, SecondMemoryImportModule, SecondMemoryImportField, SecondMemoryMin, SecondMemoryMax, false);
+        }
+        const size_t Before = Out.Size();
+        Out.Emit8(2);
+        Out.EmitULEB128(Sec.Size());
+        Out.Append(Sec);
+        if (FunctionImports.size() <= 32u && (Out.Size() - Before) <= 2048u) {
+          if (ImportSecCache.size() >= 8u) {
+            ImportSecCache.clear();
+          }
+          CachedImportSecEntry Entry;
+          Entry.Funcs = FunctionImports;
+          Entry.TableWidth = Config.TableWidth;
+          Entry.TableImported = TableImported;
+          Entry.TableHasMax = TableHasMax;
+          Entry.TableMin = TableMin;
+          Entry.TableMax = TableMax;
+          Entry.TableMod = TableImportModule;
+          Entry.TableField = TableImportField;
+          Entry.MemoryImported = MemoryImported;
+          Entry.MemoryIs32Bit = MemoryIs32Bit;
+          Entry.MemoryMin = MemoryMin;
+          Entry.MemoryMax = MemoryMax;
+          Entry.MemMod = MemoryImportModule;
+          Entry.MemField = MemoryImportField;
+          Entry.SecondMemoryImported = SecondMemoryImported;
+          Entry.SecondMemoryMin = SecondMemoryMin;
+          Entry.SecondMemoryMax = SecondMemoryMax;
+          Entry.SecMemMod = SecondMemoryImportModule;
+          Entry.SecMemField = SecondMemoryImportField;
+          Entry.Encoded.assign(Out.Ptr() + Before, Out.Ptr() + Out.Size());
+          ImportSecCache.push_back(std::move(Entry));
+        }
       }
-      if (MemoryImported) {
-        EmitSharedMemoryImport(Sec, MemoryImportModule, MemoryImportField, MemoryMin, MemoryMax, MemoryIs32Bit);
-      }
-      if (SecondMemoryImported) {
-        EmitSharedMemoryImport(Sec, SecondMemoryImportModule, SecondMemoryImportField, SecondMemoryMin, SecondMemoryMax, false);
-      }
-      Out.Emit8(2);
-      Out.EmitULEB128(Sec.Size());
-      Out.Append(Sec);
     }
 
     // Function section (3).
@@ -3465,7 +3617,10 @@ public:
       Out.EmitULEB128(FunctionTypeIndices.size());
       static constexpr uint8_t EmptyBody[3] = {0x00, Wasm::Unreachable, Wasm::End};
       for (uint32_t i = 0; i < FunctionTypeIndices.size(); ++i) {
-        if (HasCodeBody[i]) {
+        if (HasCodeBody[i] == 2) {
+          Out.EmitULEB128(CodeBodyViews[i].Size);
+          Out.Append(CodeBodyViews[i].Data, CodeBodyViews[i].Size);
+        } else if (HasCodeBody[i] == 1) {
           Out.EmitULEB128(CodeBodies[i].Size());
           Out.Append(CodeBodies[i]);
         } else {
@@ -3521,6 +3676,7 @@ private:
   fextl::vector<FunctionImport> FunctionImports;
   fextl::vector<std::pair<WasmName, uint32_t>> Exports;
   fextl::vector<CodeBuffer> CodeBodies;
+  fextl::vector<WasmFunctionBody> CodeBodyViews;
   fextl::vector<uint8_t> HasCodeBody;
   fextl::vector<fextl::vector<BranchHint>> BranchHintsByDefined;
   uint32_t NonEmptyBranchHintCount = 0;
