@@ -1136,14 +1136,14 @@ function runStage2MultiWriterFastPath(compilerModule) {
     {name: 'INC CF1', operation: 'f9ffc0', instructions: 2, rax: 0x7fffffffn, rdx: 0n, rbx: 0n, flags: 0x895n},
     {name: 'DEC CF0', operation: 'f8ffc8', instructions: 2, rax: 0x80000000n, rdx: 0n, rbx: 0n, flags: 0x814n},
     {name: 'DEC CF1', operation: 'f9ffc8', instructions: 2, rax: 0x80000000n, rdx: 0n, rbx: 0n, flags: 0x815n},
-    {name: 'CMPXCHG CF0', operation: '0fb1da', instructions: 1, rax: 0x7fffffffn, rdx: 0x7fffffffn, rbx: 0x42n, flags: 0x44n},
-    {name: 'CMPXCHG CF1', operation: '0fb1da', instructions: 1, rax: 0n, rdx: 1n, rbx: 0x42n, flags: 0x95n},
+    {name: 'CMPXCHG CF0', operation: '0fb1da', instructions: 1, rax: 0x7fffffffn, rdx: 0x7fffffffn, rbx: 0x42n, expectedRdx: 0x42n, flags: 0x44n},
+    {name: 'CMPXCHG CF1', operation: '0fb1da', instructions: 1, rax: 0n, rdx: 2n, rbx: 0x42n, expectedRdx: 2n, flags: 0x91n},
   ];
   const flagTarget = GUEST_PAGE0 + 0x600n;
   for (const [index, testCase] of earlyExitFlagCases.entries()) {
     const casePC = pc + 0x1000n + BigInt(index * 0x20);
     const flagCapturePC = casePC + 0x18n;
-    const code = testCase.operation + '48890741b801000000';
+    const code = testCase.operation + '488907ba01000000';
     const instructionCount = testCase.instructions + 2;
     const compiled = compileModeResult(compilerModule, code, 'stage2', instructionCount, casePC);
     assert.equal(compiled.telemetry.decoded, instructionCount,
@@ -1181,7 +1181,7 @@ function runStage2MultiWriterFastPath(compilerModule) {
     instance.exports.run(FRAME);
     assert.equal(view.getBigUint64(Number(FRAME) + OFF_RIP, true), casePC + BigInt(code.length / 2),
       `Stage 2 ${testCase.name}: writable control must complete the full block`);
-    assert.equal(view.getUint32(Number(FRAME) + OFF_GPR + 8 * 8, true), 1,
+    assert.equal(view.getUint32(Number(FRAME) + OFF_GPR + 2 * 8, true), 1,
       `Stage 2 ${testCase.name}: writable control must execute its trailing marker`);
     assert.equal(stats.storeHelpers, 0,
       `Stage 2 ${testCase.name}: writable control must keep its store inline`);
@@ -1205,7 +1205,8 @@ function runStage2MultiWriterFastPath(compilerModule) {
       `Stage 2 ${testCase.name}: guarded store must redispatch at its committed boundary`);
     assert.equal(view.getBigUint64(Number(FRAME) + OFF_RIP, true), writerNextPC,
       `Stage 2 ${testCase.name}: committed exit must publish the exact next RIP`);
-    assert.equal(view.getUint32(Number(FRAME) + OFF_GPR + 8 * 8, true), 0,
+    assert.equal(view.getBigUint64(Number(FRAME) + OFF_GPR + 2 * 8, true),
+      testCase.expectedRdx ?? testCase.rdx,
       `Stage 2 ${testCase.name}: trailing marker must not execute after commit`);
     const committedValue = view.getBigUint64(Number(FRAME) + OFF_GPR, true);
     assert.deepEqual(Array.from(span(flagTarget, 8)), Array.from(toBytes(committedValue, 8)),
@@ -1237,7 +1238,8 @@ function runStage2MultiWriterFastPath(compilerModule) {
       `Stage 2 ${testCase.name}: rejected store must preserve the exact fault trap`);
     assert.equal(view.getUint16(Number(FRAME) + OFF_FAULT + 4, true), 2,
       `Stage 2 ${testCase.name}: rejected store must preserve the exact page-fault error bits`);
-    assert.equal(view.getUint32(Number(FRAME) + OFF_GPR + 8 * 8, true), 0,
+    assert.equal(view.getBigUint64(Number(FRAME) + OFF_GPR + 2 * 8, true),
+      testCase.expectedRdx ?? testCase.rdx,
       `Stage 2 ${testCase.name}: trailing marker must not execute after reject`);
     assert.deepEqual(Array.from(span(flagTarget, 8)),
       Array.from(guardedBaseline.subarray(Number(flagTarget - GUEST_PAGE0), Number(flagTarget - GUEST_PAGE0) + 8)),
