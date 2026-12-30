@@ -9256,45 +9256,59 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   struct PreScanConstTracker {
     const IR::IRListView& IR;
     uint64_t Entry;
-    std::array<std::optional<uint64_t>, Wasm64AllocatedGPRCount> KnownGPR {};
-    std::array<std::optional<uint64_t>, Wasm64FixedGPRCount> KnownFixed {};
+    std::array<uint64_t, Wasm64AllocatedGPRCount> KnownGPR {};
+    std::array<uint64_t, Wasm64FixedGPRCount> KnownFixed {};
+    uint32_t KnownGPRMask = 0;
+    uint32_t KnownFixedMask = 0;
     std::optional<uint64_t> LastConstantRIP;
 
-    void Reset() {
-      KnownGPR.fill(std::nullopt);
-      KnownFixed.fill(std::nullopt);
+    void Reset() noexcept {
+      KnownGPRMask = 0;
+      KnownFixedMask = 0;
       LastConstantRIP.reset();
+    }
+
+    std::optional<uint64_t> GetKnownFixed(uint32_t Reg) const noexcept {
+      if (Reg < Wasm64FixedGPRCount && (KnownFixedMask & (uint32_t {1} << Reg)) != 0) {
+        return KnownFixed[Reg];
+      }
+      return std::nullopt;
     }
 
     bool Resolve(IR::OrderedNodeWrapper Value, uint64_t& Out) const {
       if (TryGetRIPConstant(IR, Value, Entry, Out)) {
         return true;
       }
-      if (Value.IsInvalid()) {
+      if (Value.IsInvalid() || (KnownGPRMask == 0 && KnownFixedMask == 0)) {
         return false;
       }
       const IR::PhysicalRegister Reg = Value.IsImmediate() ? IR::PhysicalRegister(Value) : IR::PhysicalRegister(IR.GetNode(Value));
-      if (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < Wasm64AllocatedGPRCount && KnownGPR[Reg.Reg].has_value()) {
-        Out = *KnownGPR[Reg.Reg];
+      if (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < Wasm64AllocatedGPRCount &&
+          (KnownGPRMask & (uint32_t {1} << Reg.Reg)) != 0) {
+        Out = KnownGPR[Reg.Reg];
         return true;
       }
-      if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < Wasm64FixedGPRCount && KnownFixed[Reg.Reg].has_value()) {
-        Out = *KnownFixed[Reg.Reg];
+      if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < Wasm64FixedGPRCount &&
+          (KnownFixedMask & (uint32_t {1} << Reg.Reg)) != 0) {
+        Out = KnownFixed[Reg.Reg];
         return true;
       }
       return false;
     }
 
-    void ClearReg(IR::PhysicalRegister Reg) {
+    void ClearReg(IR::PhysicalRegister Reg) noexcept {
+      if (KnownGPRMask == 0 && KnownFixedMask == 0) {
+        return;
+      }
       if (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < Wasm64AllocatedGPRCount) {
-        KnownGPR[Reg.Reg].reset();
+        KnownGPRMask &= ~(uint32_t {1} << Reg.Reg);
       } else if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < Wasm64FixedGPRCount) {
-        KnownFixed[Reg.Reg].reset();
+        KnownFixedMask &= ~(uint32_t {1} << Reg.Reg);
       }
     }
 
     void ClearWrapper(IR::OrderedNodeWrapper Wrapper) {
-      if (Wrapper.IsInvalid()) {
+      if (Wrapper.IsInvalid() || (KnownGPRMask == 0 && KnownFixedMask == 0)) {
         return;
       }
       if (Wrapper.IsImmediate()) {
@@ -9307,12 +9321,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
     }
 
-    void SetDest(IR::Ref CodeNode, uint64_t Value) {
+    void SetDest(IR::Ref CodeNode, uint64_t Value) noexcept {
       const IR::PhysicalRegister Reg(CodeNode);
       if (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < Wasm64AllocatedGPRCount) {
         KnownGPR[Reg.Reg] = Value;
+        KnownGPRMask |= (uint32_t {1} << Reg.Reg);
       } else if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < Wasm64FixedGPRCount) {
         KnownFixed[Reg.Reg] = Value;
+        KnownFixedMask |= (uint32_t {1} << Reg.Reg);
       }
     }
 
@@ -9378,24 +9394,24 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         const auto* Op = IR.GetOp<IR::IROp_MemCpy>(CodeNode);
         ClearWrapper(Op->OutDstAddress);
         ClearWrapper(Op->OutSrcAddress);
-        KnownFixed[FEXCore::X86State::REG_RCX].reset();
-        KnownFixed[FEXCore::X86State::REG_RSI].reset();
-        KnownFixed[FEXCore::X86State::REG_RDI].reset();
+        KnownFixedMask &= ~(uint32_t {1} << FEXCore::X86State::REG_RCX);
+        KnownFixedMask &= ~(uint32_t {1} << FEXCore::X86State::REG_RSI);
+        KnownFixedMask &= ~(uint32_t {1} << FEXCore::X86State::REG_RDI);
         break;
       }
       case IR::IROps::OP_WASMREPMEMCPY32: {
         const auto* Op = IR.GetOp<IR::IROp_WasmRepMemCpy32>(CodeNode);
         ClearWrapper(Op->OutDstAddress);
         ClearWrapper(Op->OutSrcAddress);
-        KnownFixed[FEXCore::X86State::REG_RCX].reset();
-        KnownFixed[FEXCore::X86State::REG_RSI].reset();
-        KnownFixed[FEXCore::X86State::REG_RDI].reset();
+        KnownFixedMask &= ~(uint32_t {1} << FEXCore::X86State::REG_RCX);
+        KnownFixedMask &= ~(uint32_t {1} << FEXCore::X86State::REG_RSI);
+        KnownFixedMask &= ~(uint32_t {1} << FEXCore::X86State::REG_RDI);
         break;
       }
       case IR::IROps::OP_MEMSET:
       case IR::IROps::OP_WASMREPMEMSET32:
-        KnownFixed[FEXCore::X86State::REG_RCX].reset();
-        KnownFixed[FEXCore::X86State::REG_RDI].reset();
+        KnownFixedMask &= ~(uint32_t {1} << FEXCore::X86State::REG_RCX);
+        KnownFixedMask &= ~(uint32_t {1} << FEXCore::X86State::REG_RDI);
         break;
       case IR::IROps::OP_LOADCONTEXTPAIR: {
         const auto* Op = IR.GetOp<IR::IROp_LoadContextPair>(CodeNode);
@@ -9406,8 +9422,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_LOADCONTEXTINDEXED:
       case IR::IROps::OP_CONTEXTCLEAR:
       case IR::IROps::OP_THUNK:
-        KnownGPR.fill(std::nullopt);
-        KnownFixed.fill(std::nullopt);
+        KnownGPRMask = 0;
+        KnownFixedMask = 0;
         LastConstantRIP.reset();
         break;
       case IR::IROps::OP_CONSTANT:
@@ -9458,7 +9474,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   bool EntryBlockHasStackPageOp = false;
   uint32_t Arm64StackPageOpCount = 0;
   bool EntryBlockHasArm64StackPageOp = false;
-  std::array<bool, 64> BlockArm64Sp {};
+  uint64_t BlockArm64SpMask = 0;
   constexpr uint32_t Flags8Offset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[8]);
   constexpr uint32_t MXCSRStateOffset = offsetof(FEXCore::Core::CPUState, mxcsr);
   auto& NeedsLoopBudgetCheck = Scratch.NeedsLoopBudgetCheck;
@@ -9516,7 +9532,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Block.TermOp = IR::IROps::OP_DUMMY;
     ConstTracker.Reset();
     DirtyRegisters = GuestRegisterMask {};
-    BlockArm64Sp.fill(false);
+    BlockArm64SpMask = 0;
     bool HasComplexExitOrString = false;
     bool BlockWroteR11 = false;
     BlockOwnerRIP[BlockIdx] = RunningMarkerRIP;
@@ -9557,12 +9573,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                (Reg.Reg == FEXCore::X86State::REG_RSP || Reg.Reg == FEXCore::X86State::REG_RBP);
       };
       auto IsArm64SpBase = [&](IR::OrderedNodeWrapper Addr) {
-        if (Addr.IsInvalid()) {
+        if (__builtin_expect(BlockArm64SpMask == 0 || Addr.IsInvalid(), 1)) {
           return false;
         }
         const IR::PhysicalRegister Reg = Addr.IsImmediate() ? IR::PhysicalRegister(Addr) : IR::PhysicalRegister(IR.GetNode(Addr));
         if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(Reg)) {
-          return BlockArm64Sp[*Slot];
+          return (BlockArm64SpMask & (uint64_t {1} << *Slot)) != 0;
         }
         return false;
       };
@@ -9647,32 +9663,51 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
       if (IROp->Op == IR::IROps::OP_LOADCONTEXT) {
         const auto* Load = IR.GetOp<IR::IROp_LoadContext>(CodeNode);
-        if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(IR::PhysicalRegister(CodeNode))) {
-          bool IsSp = false;
-          if (Load->Class == IR::RegClass::GPR) {
-            if (const auto ExtIdx = TryGetExtGPRIndex(Load->Offset, IROp->Size)) {
-              IsSp = (*ExtIdx == 15);
+        bool IsSp = false;
+        if (Load->Class == IR::RegClass::GPR) {
+          if (const auto ExtIdx = TryGetExtGPRIndex(Load->Offset, IROp->Size)) {
+            IsSp = (*ExtIdx == 15);
+          }
+        }
+        if (IsSp || BlockArm64SpMask != 0) {
+          if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(IR::PhysicalRegister(CodeNode))) {
+            const uint64_t Bit = uint64_t {1} << *Slot;
+            if (IsSp) {
+              BlockArm64SpMask |= Bit;
+            } else {
+              BlockArm64SpMask &= ~Bit;
             }
           }
-          BlockArm64Sp[*Slot] = IsSp;
         }
-      } else if (IROp->Op == IR::IROps::OP_ADD || IROp->Op == IR::IROps::OP_SUB) {
-        if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(IR::PhysicalRegister(CodeNode))) {
-          const IR::OrderedNodeWrapper Src1 =
-            IROp->Op == IR::IROps::OP_ADD ? IR.GetOp<IR::IROp_Add>(CodeNode)->Src1
-                                          : IR.GetOp<IR::IROp_Sub>(CodeNode)->Src1;
-          BlockArm64Sp[*Slot] = (IROp->Size == IR::OpSize::i64Bit) && IsArm64SpBase(Src1);
-        }
-      } else if (IROp->Op == IR::IROps::OP_STOREREGISTER || IROp->Op == IR::IROps::OP_COPY) {
-        if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(IR::PhysicalRegister(CodeNode))) {
-          const IR::OrderedNodeWrapper Src =
-            IROp->Op == IR::IROps::OP_STOREREGISTER ? IR.GetOp<IR::IROp_StoreRegister>(CodeNode)->Value
-                                                    : IR.GetOp<IR::IROp_Copy>(CodeNode)->Source;
-          BlockArm64Sp[*Slot] = IsArm64SpBase(Src);
-        }
-      } else if (IR::GetHasDest(IROp->Op)) {
-        if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(IR::PhysicalRegister(CodeNode))) {
-          BlockArm64Sp[*Slot] = false;
+      } else if (__builtin_expect(BlockArm64SpMask != 0, 0)) {
+        if (IROp->Op == IR::IROps::OP_ADD || IROp->Op == IR::IROps::OP_SUB) {
+          if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(IR::PhysicalRegister(CodeNode))) {
+            const IR::OrderedNodeWrapper Src1 =
+              IROp->Op == IR::IROps::OP_ADD ? IR.GetOp<IR::IROp_Add>(CodeNode)->Src1
+                                            : IR.GetOp<IR::IROp_Sub>(CodeNode)->Src1;
+            const uint64_t Bit = uint64_t {1} << *Slot;
+            if ((IROp->Size == IR::OpSize::i64Bit) && IsArm64SpBase(Src1)) {
+              BlockArm64SpMask |= Bit;
+            } else {
+              BlockArm64SpMask &= ~Bit;
+            }
+          }
+        } else if (IROp->Op == IR::IROps::OP_STOREREGISTER || IROp->Op == IR::IROps::OP_COPY) {
+          if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(IR::PhysicalRegister(CodeNode))) {
+            const IR::OrderedNodeWrapper Src =
+              IROp->Op == IR::IROps::OP_STOREREGISTER ? IR.GetOp<IR::IROp_StoreRegister>(CodeNode)->Value
+                                                      : IR.GetOp<IR::IROp_Copy>(CodeNode)->Source;
+            const uint64_t Bit = uint64_t {1} << *Slot;
+            if (IsArm64SpBase(Src)) {
+              BlockArm64SpMask |= Bit;
+            } else {
+              BlockArm64SpMask &= ~Bit;
+            }
+          }
+        } else if (IR::GetHasDest(IROp->Op)) {
+          if (const auto Slot = Wasm64::LoweringContext::SlotIndexForReg(IR::PhysicalRegister(CodeNode))) {
+            BlockArm64SpMask &= ~(uint64_t {1} << *Slot);
+          }
         }
       }
       if (IsStackPageOp) {
@@ -9690,7 +9725,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       if (IROp->Op == IR::IROps::OP_WASMSYSCALL) {
         if (IR.GetOp<IR::IROp_WasmSyscall>(CodeNode)->IsSyscallInst) {
           HasDecodedSyscall = true;
-          const auto KnownRAX = ConstTracker.KnownFixed[FEXCore::X86State::REG_RAX];
+          const auto KnownRAX = ConstTracker.GetKnownFixed(FEXCore::X86State::REG_RAX);
           const bool CanInlineX86Syscall =
             SystemImports.ResolveTailTarget && SystemImports.TailBlockType &&
             (SystemImports.FastSyscall || SystemImports.InlineArm64GetpidOffset);
