@@ -377,6 +377,16 @@ void CollectIRTelemetry(const FEXCore::IR::IRListView& IR, IRPassTelemetry& Out,
         } else {
           const auto Name = FEXCore::IR::GetName(Op->Op);
           record_snapshot_op(Name.data(), Name.size());
+          if (EmitSnapshotMarkers && Op->Op == FEXCore::IR::OP_STOREREGISTER) {
+            const auto Dest = FEXCore::IR::PhysicalRegister(CodeNode);
+            char DestName[48] {};
+            const int DestLength = std::snprintf(
+              DestName, sizeof(DestName), "StoreRegisterDest=%u:%u",
+              static_cast<unsigned>(Dest.AsRegClass()), static_cast<unsigned>(Dest.Reg));
+            if (DestLength > 0 && static_cast<size_t>(DestLength) < sizeof(DestName)) {
+              record_snapshot_op(DestName, static_cast<size_t>(DestLength));
+            }
+          }
         }
       }
 #endif
