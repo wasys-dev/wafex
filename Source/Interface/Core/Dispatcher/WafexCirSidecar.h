@@ -62,6 +62,20 @@ enum WafexCirStepResult {
     WAFEX_CIR_STEP_FALLBACK_JIT = 0,
     WAFEX_CIR_STEP_EXECUTED = 1,
     WAFEX_CIR_STEP_FATAL = 2,
+    WAFEX_CIR_STEP_HANDOFF_JIT = 3,
+};
+
+#define WAFEX_CIR_JIT_HINT_CAP 1024u
+#define WAFEX_CIR_JIT_HINT_MASK (WAFEX_CIR_JIT_HINT_CAP - 1u)
+struct WafexCirJitHint {
+    uint64_t asid;
+    uint64_t epoch;
+    uint64_t pc;
+    uint64_t handle;
+    uint64_t table_slot;
+    uint32_t count;
+    uint32_t mode;
+    void *fn;
 };
 
 /* Authoritative ABI types live in ColdIR2BExecute.h; aliases keep legacy
@@ -222,6 +236,11 @@ struct WafexCirSidecarStats {
     uint64_t chain_exit_budget;
     uint64_t chain_exit_max_steps;
     uint64_t chain_exit_other;
+    /* H3 W547: promoted & declined-JIT direct handoff telemetry (appended). */
+    uint64_t promoted_handoff_hits;
+    uint64_t miss_jit_handoff_hits;
+    uint64_t miss_cold;
+    uint64_t miss_handoff_fallback;
 };
 
 /* Experimental per-guest-PC committed CIR3 measurement. Kept separate from
@@ -323,6 +342,8 @@ struct WafexCirSidecar {
     /* H3 W536/W540: speculative 2-way chain target hints (stored as slot + 1, 0 = empty). */
     uint32_t chain_hint[WAFEX_CIR_SIDECAR_CAP];
     uint32_t chain_hint2[WAFEX_CIR_SIDECAR_CAP];
+    /* H3 W547: epoch-stamped direct-mapped ready-JIT handoff hints (.bss, 0 B stack). */
+    struct WafexCirJitHint jit_hints[WAFEX_CIR_JIT_HINT_CAP];
 };
 
 static inline void wafex_cir_record_trace(struct WafexCirSidecar *sc,
@@ -760,6 +781,7 @@ static inline void WafexCirSidecarFlush(struct WafexCirSidecar *sc) {
     wafex_cir_reset_indices(sc);
     if (sc->ghost_enabled) wafex_cir_ghost_clear(sc);
     __builtin_memset(sc->churn_seen, 0, sizeof(sc->churn_seen));
+    __builtin_memset(sc->jit_hints, 0, sizeof(sc->jit_hints));
     ++sc->stats.table_flushes;
 }
 
@@ -1851,17 +1873,65 @@ static inline uint32_t wafex_cir_try_cross_asid_pfn_rebind(
     return WAFEX_CIR_SIDECAR_SLOT_NONE;
 }
 
+static inline uint32_t wafex_cir_jit_hint_idx(uint64_t pc) {
+    const unsigned shift = 64u - 10u; /* WAFEX_CIR_JIT_HINT_CAP == 1024 */
+    return (uint32_t)((pc * UINT64_C(0x9e3779b97f4a7c15)) >> shift) &
+           WAFEX_CIR_JIT_HINT_MASK;
+}
+
+/* Records a validated, non-writable persistent JIT block for fast CIR->JIT
+ * handoff under matching (live_asid, snap_epoch, pc, mode). SnapshotDispatch
+ * still verifies inline_epoch_is_clean() and bind_tail_source() before entry. */
+static inline void WafexCirSidecarNoteJitHint(struct WafexCirSidecar *sc,
+                                              uint64_t pc,
+                                              uint64_t snap_epoch,
+                                              uint64_t handle,
+                                              uint64_t table_slot,
+                                              uint32_t count,
+                                              uint32_t mode,
+                                              void *fn) {
+    if (!sc || !sc->enabled || sc->chain_enabled < 2u ||
+        snap_epoch == 0ULL || snap_epoch == UINT64_MAX ||
+        handle == 0ULL || table_slot == 0ULL || table_slot > 0xffffffffULL ||
+        count == 0u || !fn) {
+        return;
+    }
+    uint64_t live_asid = 0ULL, live_gen = 0ULL, live_epoch = 0ULL;
+    if (!sc->auth.sync_and_get_epoch ||
+        !sc->auth.sync_and_get_epoch(sc->auth.ctx, &live_asid, &live_gen, &live_epoch) ||
+        live_asid == 0ULL) {
+        return;
+    }
+    sc->last_live_asid = live_asid;
+    struct WafexCirJitHint *h = &sc->jit_hints[wafex_cir_jit_hint_idx(pc)];
+    h->asid = live_asid;
+    h->epoch = snap_epoch;
+    h->pc = pc;
+    h->handle = handle;
+    h->table_slot = table_slot;
+    h->count = count;
+    h->mode = mode;
+    h->fn = fn;
+}
+
 /* Called directly by SnapshotDispatch.c on every real block entry after a
- * persistent JIT cache miss (covers ordinary CALL/JMP/loop transitions!). */
-static inline enum WafexCirStepResult WafexCirSidecarTryExec(
+ * persistent JIT cache miss (covers ordinary CALL/JMP/loop transitions!).
+ * When out_handoff is non-NULL (SnapshotDispatch internal fast path), skips
+ * dead run->gpr/xmm copies on intra-loop exits and returns
+ * WAFEX_CIR_STEP_HANDOFF_JIT on matching promoted/declined-JIT hints. */
+static inline enum WafexCirStepResult WafexCirSidecarTryExecFast(
     struct WafexCirSidecar *sc,
     uint8_t *frame,
     size_t frame_size,
     struct WafexRun *run,
     const uint8_t *fetched_bytes,
     unsigned fetched_len,
-    enum WafexStop *out_stop) {
+    uint64_t snap_epoch,
+    uint32_t chaining_mode,
+    enum WafexStop *out_stop,
+    struct WafexCirJitHint *out_handoff) {
     *out_stop = WafexSlice;
+    if (out_handoff) out_handoff->fn = 0;
     if (!sc || !sc->enabled || !frame || frame_size < SnapshotFrameSize ||
         !run || run->budget == 0u) {
         return WAFEX_CIR_STEP_FALLBACK_JIT;
@@ -1968,7 +2038,8 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
         auth_pages_pfn[aidx0] = chain_pfn0;
     }
     uint32_t chain_steps = 0u;
-    const int defer_run_sync = (chain_mode >= 3u);
+    const int skip_run_gpr_sync = (out_handoff != 0 && chain_mode >= 2u && !sc->auth.exec_fn);
+    const int defer_run_sync = (chain_mode >= 3u) || skip_run_gpr_sync;
 
     for (;;) {
         const uint32_t step_budget = run->budget > WAFEX_CIR_SIDECAR_MAX_STEP
@@ -2139,14 +2210,48 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
                         if (next_slot == WAFEX_CIR_SIDECAR_SLOT_NONE) {
                             next_slot = wafex_cir_pc_hash_find(sc, live_asid, run->pc);
                         }
-                        if (next_slot == WAFEX_CIR_SIDECAR_SLOT_NONE) {
+                        if (next_slot == WAFEX_CIR_SIDECAR_SLOT_NONE ||
+                            !sc->records[next_slot].valid ||
+                            sc->records[next_slot].asid != live_asid) {
                             ++sc->stats.chain_exit_miss;
+                            if (skip_run_gpr_sync && snap_epoch != 0ULL &&
+                                run->budget > 0u && !(run->irq && *run->irq) &&
+                                (run->flags & 0x100ULL) == 0ULL &&
+                                frame[SnapshotFlags + 8u] == 0u) {
+                                const struct WafexCirJitHint *jh =
+                                    &sc->jit_hints[wafex_cir_jit_hint_idx(run->pc)];
+                                if (jh->asid == live_asid && jh->epoch == snap_epoch &&
+                                    jh->pc == run->pc && jh->mode == chaining_mode &&
+                                    jh->fn && jh->handle && jh->table_slot &&
+                                    jh->count > 0u && jh->count <= run->budget) {
+                                    *out_handoff = *jh;
+                                    ++sc->stats.miss_jit_handoff_hits;
+                                    *out_stop = WafexSlice;
+                                    return WAFEX_CIR_STEP_HANDOFF_JIT;
+                                }
+                            }
+                            ++sc->stats.miss_cold;
                         } else {
                             struct WafexCirSidecarRecord *next_rec = &sc->records[next_slot];
-                            if (!next_rec->valid || next_rec->asid != live_asid) {
-                                ++sc->stats.chain_exit_miss;
-                            } else if (next_rec->promoted || next_rec->hits >= sc->promote_threshold) {
+                            if (next_rec->promoted || next_rec->hits >= sc->promote_threshold) {
                                 ++sc->stats.chain_exit_promoted;
+                                if (next_rec->promoted && skip_run_gpr_sync &&
+                                    snap_epoch != 0ULL && run->budget > 0u &&
+                                    !(run->irq && *run->irq) &&
+                                    (run->flags & 0x100ULL) == 0ULL &&
+                                    frame[SnapshotFlags + 8u] == 0u) {
+                                    const struct WafexCirJitHint *jh =
+                                        &sc->jit_hints[wafex_cir_jit_hint_idx(run->pc)];
+                                    if (jh->asid == live_asid && jh->epoch == snap_epoch &&
+                                        jh->pc == run->pc && jh->mode == chaining_mode &&
+                                        jh->fn && jh->handle && jh->table_slot &&
+                                        jh->count > 0u && jh->count <= run->budget) {
+                                        *out_handoff = *jh;
+                                        ++sc->stats.promoted_handoff_hits;
+                                        *out_stop = WafexSlice;
+                                        return WAFEX_CIR_STEP_HANDOFF_JIT;
+                                    }
+                                }
                             } else if (next_rec->has_pfn1 || next_rec->pfn0 == 0ULL) {
                                 ++sc->stats.chain_exit_other;
                             } else {
@@ -2233,20 +2338,22 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
                     }
                 }
             }
-            if (defer_run_sync) wafex_cir_sync_run_from_frame(frame, run);
+            if (defer_run_sync && !skip_run_gpr_sync) wafex_cir_sync_run_from_frame(frame, run);
             *out_stop = WafexSlice;
             return WAFEX_CIR_STEP_EXECUTED;
         }
         if (cres.status == WAFEX_CIR_SIDECAR_STATUS_ROLLBACK_FAILED ||
             cres.committed_store != 0u) {
-            if (defer_run_sync && chain_steps > 0u) wafex_cir_sync_run_from_frame(frame, run);
+            if (defer_run_sync && !skip_run_gpr_sync && chain_steps > 0u) {
+                wafex_cir_sync_run_from_frame(frame, run);
+            }
             ++sc->stats.rollback_failed;
             *out_stop = WafexUnsupported;
             return WAFEX_CIR_STEP_FATAL;
         }
         if (chain_steps > 0u) {
             /* Earlier blocks already committed; leave next PC for outer dispatch. */
-            if (defer_run_sync) wafex_cir_sync_run_from_frame(frame, run);
+            if (defer_run_sync && !skip_run_gpr_sync) wafex_cir_sync_run_from_frame(frame, run);
             *out_stop = (run->irq && *run->irq) ? WafexInterrupted : WafexSlice;
             return WAFEX_CIR_STEP_EXECUTED;
         }
@@ -2258,6 +2365,19 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExec(
     sc->force_jit_retry_pc = run->pc;
     ++sc->stats.fallback_jit;
     return WAFEX_CIR_STEP_FALLBACK_JIT;
+}
+
+static inline enum WafexCirStepResult WafexCirSidecarTryExec(
+    struct WafexCirSidecar *sc,
+    uint8_t *frame,
+    size_t frame_size,
+    struct WafexRun *run,
+    const uint8_t *fetched_bytes,
+    unsigned fetched_len,
+    enum WafexStop *out_stop) {
+    return WafexCirSidecarTryExecFast(
+        sc, frame, frame_size, run, fetched_bytes, fetched_len,
+        0ULL, 0u, out_stop, 0);
 }
 
 /* Called by SnapshotDispatch.c ONLY after hooks->install_block succeeds and

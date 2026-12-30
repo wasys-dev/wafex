@@ -1070,11 +1070,47 @@ static enum WafexStop dispatch(
                         inst->state[SnapshotFlags + 8u] == 0u &&
                         run->budget > 0u) {
                         enum WafexStop cir_stop = WafexSlice;
-                        const enum WafexCirStepResult cir_rc = WafexCirSidecarTryExec(
+                        struct WafexCirJitHint cir_handoff = {0};
+                        const enum WafexCirStepResult cir_rc = WafexCirSidecarTryExecFast(
                             snapshot_hooks->cir_sidecar,
                             inst->state, sizeof inst->state,
                             run, inst->snapshot, n,
-                            &cir_stop);
+                            epoch, chaining_mode,
+                            &cir_stop, &cir_handoff);
+                        if (cir_rc == WAFEX_CIR_STEP_HANDOFF_JIT) {
+                            const unsigned handoff_limit =
+                                (direct && !direct_multiblock) ? 1u :
+                                (run->budget < max_limit ? (unsigned)run->budget : max_limit);
+                            if (direct && !writable && !need_flush && !force_bypass_next &&
+                                !budget_tail_single_steps && !(run->irq && *run->irq) &&
+                                run->budget > 0u && cir_handoff.fn &&
+                                cir_handoff.epoch == epoch && cir_handoff.pc == run->pc &&
+                                cir_handoff.mode == chaining_mode &&
+                                cir_handoff.table_slot != 0u &&
+                                cir_handoff.table_slot <= 0xffffffffULL &&
+                                cir_handoff.handle != 0u &&
+                                valid_block((WafexSnapshotBlock)cir_handoff.fn,
+                                            cir_handoff.count, handoff_limit) &&
+                                inline_epoch_is_clean(inst, run, epoch)) {
+                                pc = run->pc;
+                                handle = cir_handoff.handle;
+                                table_slot = cir_handoff.table_slot;
+                                block = (WafexSnapshotBlock)cir_handoff.fn;
+                                count = cir_handoff.count;
+                                writable = 0u;
+                                persistent_hit = 1u;
+                                block_persistent = 1u;
+                                if (hooks->stats) ++hooks->stats->cache_hits;
+                                epoch_before = epoch;
+                                goto cir_handoff_dispatch;
+                            }
+                            ++snapshot_hooks->cir_sidecar->stats.miss_handoff_fallback;
+                            snapshot_hooks->cir_sidecar->jit_hints[
+                                wafex_cir_jit_hint_idx(run->pc)].fn = 0;
+                            if (cir_stop != WafexSlice) { stop = cir_stop; break; }
+                            if (run->budget == 0u) { stop = WafexSlice; break; }
+                            continue;
+                        }
                         if (cir_rc == WAFEX_CIR_STEP_EXECUTED) {
                             if (cir_stop != WafexSlice) { stop = cir_stop; break; }
                             if (run->budget == 0u) { stop = WafexSlice; break; }
@@ -1452,7 +1488,22 @@ static enum WafexStop dispatch(
             if (direct && block_persistent && !writable && table_slot)
                 hooks->cache_direct_target(hooks->opaque, run->pc, handle,
                                            table_slot, epoch_before, after_install);
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+            if (block_persistent && !writable && !need_flush && !force_bypass_next &&
+                !budget_tail_single_steps && handle && table_slot && block &&
+                snapshot_hooks &&
+                snapshot_hooks->hooks_size >= WAFEX_SNAPSHOT_DISPATCH_CIR_SIDECAR_SIZE &&
+                snapshot_hooks->cir_sidecar &&
+                snapshot_hooks->cir_sidecar->chain_enabled >= 2u) {
+                WafexCirSidecarNoteJitHint(snapshot_hooks->cir_sidecar, pc, epoch,
+                                           handle, table_slot, count, chaining_mode,
+                                           (void *)block);
+            }
+#endif
         }
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+    cir_handoff_dispatch:
+#endif
         if (count > run->budget) {
             // install() is required to honor limit. Treat a violation as a
             // rejected block instead of returning an unchanged slice.
