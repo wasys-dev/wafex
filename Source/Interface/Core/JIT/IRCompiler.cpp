@@ -5517,6 +5517,56 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
       return;
     }
 
+    // Z2 W622 / W623: Route Pure64Bit ConstNewRIP L1 MIC miss through the
+    // already-hoisted WafexTailProbe (env.tp) + WafexLoadMicRefillEpoch (env.me)
+    // helpers on mem64 (!UseMem32Table32), where env.tp shares (i64,i64)->i64
+    // with FastMem/SMC helpers (w64: wall -194.5ms*, wcm -163.2ms*, f0 -647KB*
+    // -> 99.63 MB). Keep off mem32/table32 where env.tp's (i64,i64)->i32 adds a
+    // distinct type/import entry (+33.5KB nonCode, +87.3ms compile).
+    if (TailProbeRelocs != nullptr && Pure64Bit && ConstNewRIP &&
+        !SystemImports->UseMem32Table32 &&
+        SystemImports->HoistTailProbeImport.has_value() &&
+        !DirectModuleTarget.has_value() &&
+        !(*ConstNewRIP == GuestEntry && SelfReturnCallRelocs != nullptr)) {
+      const std::optional<uint32_t> ConstMicBase =
+        PrivateGlobalMIC != nullptr ? PrivateGlobalMIC->Allocate(2u) : std::nullopt;
+      if (ConstMicBase.has_value()) {
+        Require(Function.Block(), "Wasm64 could not open hoisted const MIC miss block");
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load(GlobalTailEpochPtrOffset), "Wasm64 could not load epoch ptr for hoisted const MIC");
+        Function.LocalTee(CurEpLocal);
+        Function.I64Eqz();
+        Require(Function.BrIfUnlikely(0), "Wasm64 could not branch on null epoch ptr for hoisted const MIC");
+        Function.LocalGet(CurEpLocal);
+        Require(Function.I64Load(0), "Wasm64 could not load epoch for hoisted const MIC");
+        Function.GlobalGet(*ConstMicBase + 1u);
+        Function.I64Eq();
+        Require(Function.IfLikely(), "Wasm64 could not open hoisted const MIC hit branch");
+        Function.LocalGet(WasmStateParameter);
+        Function.GlobalGet(*ConstMicBase);
+        Function.ReturnCallIndirect(*SystemImports->TailBlockType);
+        Function.End();
+        Function.End();
+      }
+      Function.LocalGet(WasmStateParameter);
+      Function.LocalGet(WasmScratchLocal1);
+      TailProbeRelocs->push_back(Function.CallPlaceholder());
+      Function.LocalTee(WasmScratchLocal0);
+      Function.I64Eqz();
+      Function.I32Eqz();
+      Function.If();
+      if (ConstMicBase.has_value()) {
+        EmitMicGuardAndRefillOnResolverHit(*ConstMicBase, /*IsConst=*/true, /*SlotIsI32=*/false);
+      }
+      Function.LocalGet(WasmStateParameter);
+      Function.LocalGet(WasmScratchLocal0);
+      Function.ReturnCallIndirect(*SystemImports->TailBlockType);
+      Function.End();
+      Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
+      Function.Return();
+      return;
+    }
+
     // Inline WasmTailCache probe (WasmScratchLocal1 already holds NewRIP from Op_ExitFunction):
     //   WasmScratchLocal0 = TailCachePtr (Pointers.L2Pointer), then Slot on hit
     //   WasmScratchLocal1 = NewRIP -> CacheKey
