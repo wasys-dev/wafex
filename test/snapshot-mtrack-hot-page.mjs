@@ -1202,6 +1202,10 @@ function runStage2MultiWriterFastPath(compilerModule) {
       `Stage 2 ${testCase.name}: writable control must execute its trailing marker`);
     assert.equal(stats.storeHelpers, 0,
       `Stage 2 ${testCase.name}: writable control must keep its store inline`);
+    if (testCase.name === 'SBB CF0') {
+      const writableFlags = captureFlags();
+      console.log(`WAFEX_STAGE2_SBB_CF0_WRITABLE_TRACE rax=0x${view.getBigUint64(Number(FRAME) + OFF_GPR, true).toString(16)} nzcv=0x${view.getUint32(Number(FRAME) + OFF_NZCV, true).toString(16)} captured=0x${writableFlags.toString(16)}`);
+    }
 
     const guardedBaseline = new Uint8Array(memory.buffer, DATA_BASE, 0x2000).slice();
     guardState.active = true;
@@ -1239,7 +1243,7 @@ function runStage2MultiWriterFastPath(compilerModule) {
     guardState.active = false;
     const committedFlags = captureFlags();
     if (testCase.name === 'SBB CF0') {
-      console.log(`WAFEX_STAGE2_SBB_CF0_COMMIT_TRACE nzcv=0x${view.getUint32(Number(FRAME) + OFF_NZCV, true).toString(16)} captured=0x${committedFlags.toString(16)} expected=0x${((initialFlags & ~0x8d5n) | testCase.flags).toString(16)}`);
+      console.log(`WAFEX_STAGE2_SBB_CF0_COMMIT_TRACE rax=0x${view.getBigUint64(Number(FRAME) + OFF_GPR, true).toString(16)} nzcv=0x${view.getUint32(Number(FRAME) + OFF_NZCV, true).toString(16)} captured=0x${committedFlags.toString(16)} expected=0x${((initialFlags & ~0x8d5n) | testCase.flags).toString(16)}`);
     }
     assert.equal(committedFlags, (initialFlags & ~0x8d5n) | testCase.flags,
       `Stage 2 ${testCase.name}: committed early exit must preserve exact CF/PF/AF/ZF/SF/OF`);
