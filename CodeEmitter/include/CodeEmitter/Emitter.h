@@ -1563,7 +1563,7 @@ public:
     if (LastExtendU32Offset != SIZE_MAX && CurSize == LastExtendU32End &&
         (BranchHints.empty() || BranchHints.back().Offset < LastExtendU32Offset)) {
       Body.Truncate(LastExtendU32Offset);
-      ResetZExt32Peephole();
+      ResetPeepholeTrackers();
       return;
     }
     const bool FromZExt = (LastZExt32ProducerEnd != SIZE_MAX && CurSize == LastZExt32ProducerEnd);
@@ -1626,7 +1626,7 @@ public:
         (BranchHints.empty() || BranchHints.back().Offset < FoldShrUWrapOff)) {
       const uint32_t Shift = FoldShrUShift;
       Body.Truncate(FoldShrUWrapOff);
-      ResetZExt32Peephole();
+      ResetPeepholeTrackers();
       if (Shift != 0u) {
         Body.EmitOpcodeAndSLEB128(Wasm::I64Const, static_cast<int64_t>(Shift));
         Body.Emit8(Wasm::I64ShrU);
@@ -1645,7 +1645,7 @@ public:
         Body.Truncate(FoldBitwiseWrapA);
         Body.Append(SavedB, BLen);
         Body.Emit8(Op64);
-        ResetZExt32Peephole();
+        ResetPeepholeTrackers();
         LastZExt32ProducerEnd = Body.Size();
         HasZExt32Peephole = true;
         return;
@@ -1654,7 +1654,7 @@ public:
     if (LastWrapFromZExt32Offset != SIZE_MAX && Body.Size() == LastWrapFromZExt32End &&
         (BranchHints.empty() || BranchHints.back().Offset < LastWrapFromZExt32Offset)) {
       Body.Truncate(LastWrapFromZExt32Offset);
-      ResetZExt32Peephole();
+      ResetPeepholeTrackers();
       LastZExt32ProducerEnd = Body.Size();
       HasZExt32Peephole = true;
       return;
