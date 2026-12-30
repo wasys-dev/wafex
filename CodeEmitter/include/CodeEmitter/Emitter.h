@@ -310,6 +310,7 @@ public:
   }
   void MarkTopZExt32() noexcept {
     LastZExt32ProducerEnd = Body.Size();
+    HasZExt32Peephole = true;
   }
   bool TryRetargetLastLocalSet(uint32_t ExpectedFromLocal, uint32_t NewTargetLocal) {
     if (LastLocalSetOffset == SIZE_MAX || Body.Size() != LastLocalSetEnd ||
@@ -354,6 +355,7 @@ public:
       LastLocalSetOffset = SIZE_MAX;
       if (ZExt32Locals != 0 && Index < MaxTrackedAliasLocal && (ZExt32Locals & (uint64_t {1} << Index)) != 0) {
         LastZExt32ProducerEnd = GetOff;
+        HasZExt32Peephole = true;
       }
       return;
     }
@@ -362,17 +364,23 @@ public:
     const bool PrevWasLocalGet = (LastPureLocalGetEnd == GetOff);
     const bool PrevZExt = PrevWasLocalGet && (LastZExt32ProducerEnd == GetOff);
     PrevSimpleValLocalGetOff = PrevWasLocalGet ? LastSimpleValOff : SIZE_MAX;
-    Body.EmitOpcodeAndULEB128U32(Wasm::LocalGet, LocalIndex(Index));
+    const uint32_t PhysIndex = LocalIndex(Index);
+    Body.EmitOpcodeAndULEB128U32(Wasm::LocalGet, PhysIndex);
     const size_t NewSize = Body.Size();
     LastSimpleValPrevWasLocalGet = PrevWasLocalGet;
     LastSimpleValOff = GetOff;
     LastSimpleValEnd = NewSize;
     LastPureLocalGetEnd = NewSize;
+    LastPureLocalGetIndex = PhysIndex;
     PrevOperandWasZExt32Local = PrevZExt;
     PrevOperandZExt32End = PrevZExt ? NewSize : SIZE_MAX;
+    if (PrevZExt) {
+      HasZExt32Peephole = true;
+    }
     if (ZExt32Locals != 0 && Index < MaxTrackedAliasLocal && (ZExt32Locals & (uint64_t {1} << Index)) != 0) {
       LastZExt32ProducerEnd = NewSize;
       LastZExtLocalGetOffset = GetOff;
+      HasZExt32Peephole = true;
     }
   }
   void LocalSet(uint32_t Index) {
@@ -380,30 +388,13 @@ public:
     // Elide literal no-op `local.get X; local.set X` (e.g. left behind when ZExt32
     // strips wrap+extend on an i32Bit self-move). Zero new FunctionEmitter members.
     if (LastPureLocalGetEnd == CurSize && LastSimpleValOff != SIZE_MAX &&
-        LastSimpleValEnd == CurSize &&
-        (BranchHints.empty() || BranchHints.back().Offset < LastSimpleValOff)) {
-      const uint8_t* Data = Body.Ptr();
-      if (Data[LastSimpleValOff] == Wasm::LocalGet) {
-        uint64_t GotIdx = 0;
-        unsigned Shift = 0;
-        size_t Pos = LastSimpleValOff + 1;
-        bool Ok = false;
-        while (Pos < CurSize && Shift < 64) {
-          const uint8_t B = Data[Pos++];
-          GotIdx |= static_cast<uint64_t>(B & 0x7Fu) << Shift;
-          Shift += 7;
-          if ((B & 0x80u) == 0) {
-            Ok = (Pos == CurSize);
-            break;
-          }
-        }
-        if (Ok && GotIdx == static_cast<uint64_t>(LocalIndex(Index))) {
-          Body.Truncate(LastSimpleValOff);
-          InvalidateAliasesTouching(Index);
-          ResetPeepholeTrackers();
-          return;
-        }
-      }
+        LastSimpleValEnd == CurSize && LastPureLocalGetIndex != UINT32_MAX &&
+        (BranchHints.empty() || BranchHints.back().Offset < LastSimpleValOff) &&
+        LastPureLocalGetIndex == LocalIndex(Index)) {
+      Body.Truncate(LastSimpleValOff);
+      InvalidateAliasesTouching(Index);
+      ResetPeepholeTrackers();
+      return;
     }
     const bool IsZExt = (LastZExt32ProducerEnd != SIZE_MAX && CurSize == LastZExt32ProducerEnd);
     // H1-w291: Rewrite masked self-copy `local.get X; local.tee Y; local.set X`
@@ -488,26 +479,10 @@ public:
     uint32_t SavedTeeFromLocal = UINT32_MAX;
     size_t SavedTeePrevGetOff = SIZE_MAX;
     if (LastPureLocalGetEnd == CurSize && LastSimpleValOff != SIZE_MAX &&
-        LastSimpleValEnd == CurSize &&
+        LastSimpleValEnd == CurSize && LastPureLocalGetIndex != UINT32_MAX &&
         (BranchHints.empty() || BranchHints.back().Offset < LastSimpleValOff)) {
-      const uint8_t* Data = Body.Ptr();
-      if (Data[LastSimpleValOff] == Wasm::LocalGet) {
-        uint64_t GotIdx = 0;
-        unsigned Shift = 0;
-        size_t Pos = LastSimpleValOff + 1;
-        while (Pos < CurSize && Shift < 64) {
-          const uint8_t B = Data[Pos++];
-          GotIdx |= static_cast<uint64_t>(B & 0x7Fu) << Shift;
-          Shift += 7;
-          if ((B & 0x80u) == 0) {
-            if (Pos == CurSize && GotIdx <= UINT32_MAX) {
-              SavedTeeFromLocal = static_cast<uint32_t>(GotIdx);
-              SavedTeePrevGetOff = LastSimpleValOff;
-            }
-            break;
-          }
-        }
-      }
+      SavedTeeFromLocal = LastPureLocalGetIndex;
+      SavedTeePrevGetOff = LastSimpleValOff;
     }
     const bool IsZExt = (LastZExt32ProducerEnd != SIZE_MAX && CurSize == LastZExt32ProducerEnd);
     // H3-w309: Preserve i64.const value in ConstI64Cache across local.tee so subsequent
@@ -547,6 +522,7 @@ public:
     LastTeePrevGetOff = SavedTeePrevGetOff;
     if (IsZExt) {
       LastZExt32ProducerEnd = NewSize;
+      HasZExt32Peephole = true;
     }
   }
   void I32Const(int32_t V) {
@@ -569,6 +545,7 @@ public:
     LastI32ConstVal = static_cast<uint32_t>(V);
     LastI32ConstEnd = NewSize;
     LastI32ConstWrapOff = SavedWrapOff;
+    HasZExt32Peephole = true;
     LastI32ConstOff = ConstOff;
     LastSimpleValPrevWasLocalGet = PrevWasLocalGet;
     LastSimpleValOff = ConstOff;
@@ -607,23 +584,29 @@ public:
       LastSimpleValOff = ConstOff;
       LastSimpleValEnd = NewSize;
       PrevOperandZExt32End = PrevZExt ? NewSize : SIZE_MAX;
+      HasZExt32Peephole = true;
       return;
     }
     LastZeroConstKind = ZeroConstKind::None;
     LastZeroConstOffset = SIZE_MAX;
     if (__builtin_expect(ConstI64CacheCount != 0, 0)) {
       if (const uint32_t CachedLocal = FindShorterConstI64CacheLocal(V); CachedLocal != UINT32_MAX) {
-        Body.EmitOpcodeAndULEB128U32(Wasm::LocalGet, LocalIndex(CachedLocal));
+        const uint32_t CachedPhys = LocalIndex(CachedLocal);
+        Body.EmitOpcodeAndULEB128U32(Wasm::LocalGet, CachedPhys);
         const size_t NewSize = Body.Size();
         LastI64ConstOff = SIZE_MAX;
         LastI64ConstEnd = SIZE_MAX;
         LastPureLocalGetEnd = NewSize;
+        LastPureLocalGetIndex = CachedPhys;
         LastSimpleValPrevWasLocalGet = PrevWasLocalGet;
         LastSimpleValOff = ConstOff;
         LastSimpleValEnd = NewSize;
         PrevOperandZExt32End = PrevZExt ? NewSize : SIZE_MAX;
         if (IsU32) {
           LastZExt32ProducerEnd = NewSize;
+        }
+        if (PrevZExt || IsU32) {
+          HasZExt32Peephole = true;
         }
         return;
       }
@@ -640,6 +623,7 @@ public:
     if (IsU32) {
       LastZExt32ProducerEnd = NewSize;
     }
+    HasZExt32Peephole = true;
   }
   void F64Const(double V) {
     static_assert(sizeof(double) == sizeof(uint64_t) && std::numeric_limits<double>::is_iec559);
@@ -1350,6 +1334,7 @@ public:
       FoldShrUWrapOff = SavedWrapOff;
       FoldShrUShift = Shift;
       FoldShrUEnd = Body.Size();
+      HasZExt32Peephole = true;
     }
   }
   void I32ShrS() {
@@ -1374,16 +1359,19 @@ public:
     ResetZExt32Peephole();
     Body.Emit8(Wasm::I64Clz);
     LastZExt32ProducerEnd = Body.Size();
+    HasZExt32Peephole = true;
   }
   void I64Ctz() {
     ResetZExt32Peephole();
     Body.Emit8(Wasm::I64Ctz);
     LastZExt32ProducerEnd = Body.Size();
+    HasZExt32Peephole = true;
   }
   void I64Popcnt() {
     ResetZExt32Peephole();
     Body.Emit8(Wasm::I64Popcnt);
     LastZExt32ProducerEnd = Body.Size();
+    HasZExt32Peephole = true;
   }
   void I64Add() {
     EmitBinaryOrElideZero(ZeroConstKind::I64, Wasm::I64Add);
@@ -1519,6 +1507,7 @@ public:
     Body.Emit8(Wasm::I64And);
     if (MaskU32 || RhsZExt || LhsZExt) {
       LastZExt32ProducerEnd = Body.Size();
+      HasZExt32Peephole = true;
     }
   }
   void I64Or() {
@@ -1527,6 +1516,7 @@ public:
     EmitBinaryOrElideZero(ZeroConstKind::I64, Wasm::I64Or);
     if (BothZExt) {
       LastZExt32ProducerEnd = Body.Size();
+      HasZExt32Peephole = true;
     }
   }
   void I64Xor() {
@@ -1535,6 +1525,7 @@ public:
     EmitBinaryOrElideZero(ZeroConstKind::I64, Wasm::I64Xor);
     if (BothZExt) {
       LastZExt32ProducerEnd = Body.Size();
+      HasZExt32Peephole = true;
     }
   }
   void I64Shl() {
@@ -1548,6 +1539,7 @@ public:
     Body.Emit8(Wasm::I64ShrU);
     if (ShiftGe32) {
       LastZExt32ProducerEnd = Body.Size();
+      HasZExt32Peephole = true;
     }
   }
   void I64ShrS() {
@@ -1563,14 +1555,15 @@ public:
     const size_t CurSize = Body.Size();
     if (CachedI32Local != UINT32_MAX && CachedI32Param != UINT32_MAX &&
         LastPureLocalGetEnd == CurSize && LastSimpleValOff != SIZE_MAX &&
-        LastSimpleValEnd == CurSize &&
+        LastSimpleValEnd == CurSize && LastPureLocalGetIndex != UINT32_MAX &&
+        LastPureLocalGetIndex == LocalIndex(CachedI32Param) &&
         TryRewriteLocalGetToCachedI32(LastSimpleValOff)) {
       return;
     }
     if (LastExtendU32Offset != SIZE_MAX && CurSize == LastExtendU32End &&
         (BranchHints.empty() || BranchHints.back().Offset < LastExtendU32Offset)) {
       Body.Truncate(LastExtendU32Offset);
-      ResetZExt32Peephole();
+      ResetPeepholeTrackers();
       return;
     }
     const bool FromZExt = (LastZExt32ProducerEnd != SIZE_MAX && CurSize == LastZExt32ProducerEnd);
@@ -1616,6 +1609,7 @@ public:
     if (FromZExt) {
       LastWrapFromZExt32Offset = Off;
       LastWrapFromZExt32End = Body.Size();
+      HasZExt32Peephole = true;
       if (SavedGetOff != SIZE_MAX && PrevWrapEnd == SavedGetOff) {
         PrevZExtWrapOffset = PrevWrapOff;
         PrevZExtWrapEnd = PrevWrapEnd;
@@ -1632,12 +1626,13 @@ public:
         (BranchHints.empty() || BranchHints.back().Offset < FoldShrUWrapOff)) {
       const uint32_t Shift = FoldShrUShift;
       Body.Truncate(FoldShrUWrapOff);
-      ResetZExt32Peephole();
+      ResetPeepholeTrackers();
       if (Shift != 0u) {
         Body.EmitOpcodeAndSLEB128(Wasm::I64Const, static_cast<int64_t>(Shift));
         Body.Emit8(Wasm::I64ShrU);
       }
       LastZExt32ProducerEnd = Body.Size();
+      HasZExt32Peephole = true;
       return;
     }
     if (FoldBitwiseEnd != SIZE_MAX && Body.Size() == FoldBitwiseEnd &&
@@ -1650,16 +1645,18 @@ public:
         Body.Truncate(FoldBitwiseWrapA);
         Body.Append(SavedB, BLen);
         Body.Emit8(Op64);
-        ResetZExt32Peephole();
+        ResetPeepholeTrackers();
         LastZExt32ProducerEnd = Body.Size();
+        HasZExt32Peephole = true;
         return;
       }
     }
     if (LastWrapFromZExt32Offset != SIZE_MAX && Body.Size() == LastWrapFromZExt32End &&
         (BranchHints.empty() || BranchHints.back().Offset < LastWrapFromZExt32Offset)) {
       Body.Truncate(LastWrapFromZExt32Offset);
-      ResetZExt32Peephole();
+      ResetPeepholeTrackers();
       LastZExt32ProducerEnd = Body.Size();
+      HasZExt32Peephole = true;
       return;
     }
     ResetZExt32Peephole();
@@ -1668,6 +1665,7 @@ public:
     LastExtendU32Offset = Off;
     LastExtendU32End = Body.Size();
     LastZExt32ProducerEnd = Body.Size();
+    HasZExt32Peephole = true;
   }
   void Drop() {
     Body.Emit8(Wasm::Drop);
@@ -1785,6 +1783,7 @@ public:
     const bool Ok = EmitMemoryAccess(Wasm::I64Load8U, Offset, AlignLog2, 0, MemoryIndex);
     if (Ok) {
       LastZExt32ProducerEnd = Body.Size();
+      HasZExt32Peephole = true;
     }
     return Ok;
   }
@@ -1795,6 +1794,7 @@ public:
     const bool Ok = EmitMemoryAccess(Wasm::I64Load16U, Offset, AlignLog2, 1, MemoryIndex);
     if (Ok) {
       LastZExt32ProducerEnd = Body.Size();
+      HasZExt32Peephole = true;
     }
     return Ok;
   }
@@ -1805,6 +1805,7 @@ public:
     const bool Ok = EmitMemoryAccess(Wasm::I64Load32U, Offset, AlignLog2, 2, MemoryIndex);
     if (Ok) {
       LastZExt32ProducerEnd = Body.Size();
+      HasZExt32Peephole = true;
     }
     return Ok;
   }
@@ -1900,17 +1901,17 @@ public:
   }
   bool I64AtomicLoad8U(uint64_t Offset, uint32_t MemoryIndex = 0) {
     const bool Ok = EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicLoad8U, Offset, 0, MemoryIndex);
-    if (Ok) LastZExt32ProducerEnd = Body.Size();
+    if (Ok) { LastZExt32ProducerEnd = Body.Size(); HasZExt32Peephole = true; }
     return Ok;
   }
   bool I64AtomicLoad16U(uint64_t Offset, uint32_t MemoryIndex = 0) {
     const bool Ok = EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicLoad16U, Offset, 1, MemoryIndex);
-    if (Ok) LastZExt32ProducerEnd = Body.Size();
+    if (Ok) { LastZExt32ProducerEnd = Body.Size(); HasZExt32Peephole = true; }
     return Ok;
   }
   bool I64AtomicLoad32U(uint64_t Offset, uint32_t MemoryIndex = 0) {
     const bool Ok = EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicLoad32U, Offset, 2, MemoryIndex);
-    if (Ok) LastZExt32ProducerEnd = Body.Size();
+    if (Ok) { LastZExt32ProducerEnd = Body.Size(); HasZExt32Peephole = true; }
     return Ok;
   }
   bool I64AtomicLoad(uint64_t Offset, uint32_t MemoryIndex = 0) {
@@ -2604,6 +2605,7 @@ private:
       FoldBitwiseWrapB = LastWrapFromZExt32Offset;
       FoldBitwiseOp64 = Op64;
       FoldBitwiseEnd = Body.Size() + 1;
+      HasZExt32Peephole = true;
       LastWrapFromZExt32Offset = SIZE_MAX;
       LastWrapFromZExt32End = SIZE_MAX;
       PrevZExtWrapOffset = SIZE_MAX;
@@ -2615,7 +2617,11 @@ private:
     }
     ResetZExt32Peephole();
   }
-  void ResetZExt32Peephole() {
+  void ResetZExt32Peephole() noexcept {
+    if (__builtin_expect(!HasZExt32Peephole, 1)) {
+      return;
+    }
+    HasZExt32Peephole = false;
     LastZExt32ProducerEnd = SIZE_MAX;
     LastZExtLocalGetOffset = SIZE_MAX;
     PrevOperandWasZExt32Local = false;
@@ -2818,6 +2824,7 @@ private:
   }
   void ResetPeepholeTrackers() {
     LastPureLocalGetEnd = SIZE_MAX;
+    LastPureLocalGetIndex = UINT32_MAX;
     LastSimpleValOff = SIZE_MAX;
     LastSimpleValEnd = SIZE_MAX;
     PrevSimpleValLocalGetOff = SIZE_MAX;
@@ -2979,6 +2986,8 @@ private:
   uint64_t LastI64ConstVal = 0;
   size_t LastI64ConstEnd = SIZE_MAX;
   size_t LastPureLocalGetEnd = SIZE_MAX;
+  uint32_t LastPureLocalGetIndex = UINT32_MAX;
+  bool HasZExt32Peephole = false;
   size_t LastSimpleValOff = SIZE_MAX;
   size_t LastSimpleValEnd = SIZE_MAX;
   bool LastSimpleValPrevWasLocalGet = false;
