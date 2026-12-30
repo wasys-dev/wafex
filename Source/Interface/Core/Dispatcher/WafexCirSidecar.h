@@ -347,6 +347,8 @@ struct WafexCirSidecar {
     uint32_t chain_hint2[WAFEX_CIR_SIDECAR_CAP];
     /* H3 W547: epoch-stamped direct-mapped ready-JIT handoff hints (.bss, 0 B stack). */
     struct WafexCirJitHint jit_hints[WAFEX_CIR_JIT_HINT_CAP];
+    /* H3 W549: L1-resident direct-mapped CIR entry slot hint (slot + 1, 0 = empty). */
+    uint32_t entry_hint[WAFEX_CIR_JIT_HINT_CAP];
 };
 
 static inline void wafex_cir_record_trace(struct WafexCirSidecar *sc,
@@ -736,6 +738,12 @@ static inline void wafex_cir_detach_slot(struct WafexCirSidecar *sc,
     r->pad0 = 0u;
     sc->chain_hint[slot] = 0u;
     sc->chain_hint2[slot] = 0u;
+    {
+        const uint32_t eh_idx =
+            (uint32_t)((old_pc * UINT64_C(0x9e3779b97f4a7c15)) >> 54u) &
+            WAFEX_CIR_JIT_HINT_MASK;
+        if (sc->entry_hint[eh_idx] == slot + 1u) sc->entry_hint[eh_idx] = 0u;
+    }
     r->hits = 0u;
     r->guest_len = 0u;
     r->blob_len = 0u;
@@ -785,6 +793,7 @@ static inline void WafexCirSidecarFlush(struct WafexCirSidecar *sc) {
     if (sc->ghost_enabled) wafex_cir_ghost_clear(sc);
     __builtin_memset(sc->churn_seen, 0, sizeof(sc->churn_seen));
     __builtin_memset(sc->jit_hints, 0, sizeof(sc->jit_hints));
+    __builtin_memset(sc->entry_hint, 0, sizeof(sc->entry_hint));
     ++sc->stats.table_flushes;
 }
 
@@ -1971,7 +1980,24 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExecFast(
         }
     }
 
-    uint32_t slot = wafex_cir_pc_hash_find(sc, live_asid, run->pc);
+    const uint32_t eh_idx = wafex_cir_jit_hint_idx(run->pc);
+    uint32_t slot = WAFEX_CIR_SIDECAR_SLOT_NONE;
+    {
+        const uint32_t eh = sc->entry_hint[eh_idx];
+        if (eh != 0u && eh <= WAFEX_CIR_SIDECAR_CAP) {
+            const uint32_t es = eh - 1u;
+            const struct WafexCirSidecarRecord *er = &sc->records[es];
+            if (er->valid && er->asid == live_asid && er->pc == run->pc) {
+                slot = es;
+            }
+        }
+    }
+    if (slot == WAFEX_CIR_SIDECAR_SLOT_NONE) {
+        slot = wafex_cir_pc_hash_find(sc, live_asid, run->pc);
+        if (slot != WAFEX_CIR_SIDECAR_SLOT_NONE) {
+            sc->entry_hint[eh_idx] = slot + 1u;
+        }
+    }
     int rebound = 0;
     if (slot == WAFEX_CIR_SIDECAR_SLOT_NONE) {
         if (no_fetch_fast) return WAFEX_CIR_STEP_FALLBACK_JIT;
@@ -2089,7 +2115,10 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExecFast(
         auth_pages_pfn[aidx0] = chain_pfn0;
     }
     uint32_t chain_steps = 0u;
-    const int skip_run_gpr_sync = (out_handoff != 0 && chain_mode >= 2u && !sc->auth.exec_fn);
+    const int is_exec_fn = (sc->auth.exec_fn != 0);
+    const int is_preval = (sc->preval_enabled != 0u);
+    const int can_skip_epoch_base = (chain_mode >= 3u && !is_exec_fn);
+    const int skip_run_gpr_sync = (out_handoff != 0 && chain_mode >= 2u && !is_exec_fn);
     const int defer_run_sync = (chain_mode >= 3u) || skip_run_gpr_sync;
 
     for (;;) {
@@ -2109,17 +2138,18 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExecFast(
             return WAFEX_CIR_STEP_FALLBACK_JIT;
         }
 
-        if (sc->auth.exec_fn) {
-            wafex_cir_wr32(frame + SnapshotBudget, step_budget);
-        }
-        struct WafexCirExecResultMirror cres = {0};
+        struct WafexCirExecResultMirror cres;
         int ok = 0;
-        if (sc->auth.exec_fn) {
+        if (is_exec_fn) {
+            __builtin_memset(&cres, 0, sizeof(cres));
+            wafex_cir_wr32(frame + SnapshotBudget, step_budget);
             ok = sc->auth.exec_fn(frame, frame_size, rec->blob, rec->blob_len,
                                   step_budget, &sc->auth.mem_ops, &cres);
         } else {
+            cres.status = 0u;
+            cres.committed_store = 0u;
 #if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
-            if (sc->preval_enabled && rec->format == WAFEX_CIR_FMT_CIR3) {
+            if (is_preval && rec->format == WAFEX_CIR_FMT_CIR3) {
                 if ((rec->pad0 & 0x80u) == 0u) {
                     uint32_t vflags = 0u;
                     if (WafexColdIR2BValidateCir3(rec->blob, rec->blob_len, &vflags) == 0u) {
@@ -2149,7 +2179,7 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExecFast(
             const uint64_t tr_b_pc = run->pc;
             const uint64_t tr_b_budget = run->budget;
             const uint64_t tr_b_retired = run->retired;
-            if (sc->auth.exec_fn) {
+            if (is_exec_fn) {
                 wafex_cir_wr64(frame + SnapshotRip, cres.next_rip);
             }
             if (defer_run_sync) {
@@ -2187,7 +2217,7 @@ static inline enum WafexCirStepResult WafexCirSidecarTryExecFast(
              * (pad0 & 0x82 == 0x80, no exec_fn override), no guest store/SMC/PT
              * mutation occurred on this single vCPU, so skip redundant epoch poll. */
             int epoch_ok = 1;
-            if (!(chain_mode >= 3u && !sc->auth.exec_fn &&
+            if (!(can_skip_epoch_base &&
                   rec->format == WAFEX_CIR_FMT_CIR3 &&
                   (rec->pad0 & 0x82u) == 0x80u)) {
                 uint64_t a2 = 0ULL, g2 = 0ULL, e2 = 0ULL;
