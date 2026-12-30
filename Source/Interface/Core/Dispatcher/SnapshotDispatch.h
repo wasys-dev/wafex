@@ -202,6 +202,11 @@ struct WafexSnapshotDispatchHooks {
     // Mutually exclusive: sum(reasons[0..3]) == tail_resolve_calls in Mode 1/3.
     // Size-gated by WAFEX_SNAPSHOT_DISPATCH_TAIL_MISS_REASONS_SIZE.
     uint64_t *tail_miss_reasons;
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+    // Opt-in wafex-owned CIR3/JIT block-entry selection & promotion sidecar.
+    // Size-gated by WAFEX_SNAPSHOT_DISPATCH_CIR_SIDECAR_SIZE.
+    struct WafexCirSidecar *cir_sidecar;
+#endif
 };
 
 #define WAFEX_SNAPSHOT_DISPATCH_LOOKUP_HOOKS_SIZE \
@@ -231,6 +236,11 @@ struct WafexSnapshotDispatchHooks {
 #define WAFEX_SNAPSHOT_DISPATCH_TAIL_MISS_REASONS_SIZE \
     (offsetof(struct WafexSnapshotDispatchHooks, tail_miss_reasons) + \
      sizeof(uint64_t *))
+#if defined(WAFEX_EXPERIMENTAL_CIR_SIDECAR) && WAFEX_EXPERIMENTAL_CIR_SIDECAR
+#define WAFEX_SNAPSHOT_DISPATCH_CIR_SIDECAR_SIZE \
+    (offsetof(struct WafexSnapshotDispatchHooks, cir_sidecar) + \
+     sizeof(struct WafexCirSidecar *))
+#endif
 enum WafexTailMissReason {
     WafexTailMissBudgetZeroOrGate = 0u,
     WafexTailMissLookupLimitExceeded = 1u,
