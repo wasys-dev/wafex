@@ -243,6 +243,9 @@ struct WasmSystemImports {
   // (WasmFastMemKind::Load8..ProbeWriteSpan). Disjoint from Runtime.FunctionImports
   // and ResolveTailTarget so ImportTracker assigns compact indices 1:1 with Builder.
   std::optional<uint32_t> HoistFastMemImportBase;
+  // Z2-W616: Disjoint sentinel import ID for hoisted WafexTailProbe helper
+  // ((frame: i64, newRip: i64) -> slot: i32 on mem32 / i64 on mem64).
+  std::optional<uint32_t> HoistTailProbeImport;
   // Static AOT mode: skip SMC TailCache epoch checks on cross-region direct calls/returns.
   bool OmitDirectModuleEpochCheck = false;
   // When set, CompileWasm64IR keeps global function indices unremapped and

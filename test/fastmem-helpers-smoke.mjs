@@ -4,9 +4,13 @@
 import assert from 'node:assert/strict';
 import {
   buildFastMemHelpersWasm,
+  buildTailProbeWasm,
   createFastMemHelpers,
+  createTailProbeHelper,
   FASTMEM_ABI,
   FASTMEM_HELPER_EXPORTS,
+  TAIL_PROBE_ABI,
+  TAIL_PROBE_EXPORT,
 } from '../runtime/fastmem-helpers-wasm.mjs';
 import { instantiateMemoryBlock } from '../runtime/snapshot-block.mjs';
 
@@ -311,8 +315,62 @@ function testInstantiateMemoryBlockHoist(mem32) {
   return { mode: mem32 ? 'mem32' : 'mem64', boundExports: 12, runResult: '42' };
 }
 
+function testTailProbeHelper(mem32) {
+  const bytes = buildTailProbeWasm({ mem32Table32: mem32, minPages: 32, maxPages: 64 });
+  assert(WebAssembly.validate(bytes), `tail probe module failed validate for mem32=${mem32}`);
+  const memory = mem32
+    ? new WebAssembly.Memory({ initial: 32, maximum: 64, shared: true })
+    : new WebAssembly.Memory({ address: 'i64', shared: true, initial: 32n, maximum: 64n });
+  const dv = new DataView(memory.buffer);
+  const framePtr = 0x1000n;
+  const cachePtr = 0x4000n; // 1 MiB + 64 B fits inside 32 pages (2 MiB)
+  const epochPtr = 0x2000n;
+  const epoch = 0x12n;
+  const rip0 = 0x401000n;
+  const rip1 = 0x402000n;
+  const mul = 0x9e3779b97f4a7c15n;
+  const byteOff0 = Number((BigInt.asUintN(64, rip0 * mul) >> 44n) & BigInt(TAIL_PROBE_ABI.TAIL_CACHE_SET_BYTE_MASK));
+  const byteOff1 = Number((BigInt.asUintN(64, rip1 * mul) >> 44n) & BigInt(TAIL_PROBE_ABI.TAIL_CACHE_SET_BYTE_MASK));
+  dv.setBigUint64(Number(epochPtr), epoch, true);
+  dv.setBigUint64(Number(framePtr) + TAIL_PROBE_ABI.TAIL_CACHE_PTR_OFFSET, cachePtr, true);
+  dv.setBigUint64(Number(framePtr) + TAIL_PROBE_ABI.TAIL_EPOCH_PTR_OFFSET, epochPtr, true);
+  // Populate Way 0 for rip0 (slot=77) and Way 1 for rip1 (slot=88).
+  const e0 = Number(cachePtr) + TAIL_PROBE_ABI.TAIL_CACHE_ENTRIES + byteOff0;
+  dv.setBigUint64(e0, rip0, true);
+  dv.setUint32(e0 + 8, 77, true);
+  dv.setUint32(e0 + 12, Number(epoch), true);
+  const e1 = Number(cachePtr) + TAIL_PROBE_ABI.TAIL_CACHE_ENTRIES + byteOff1 + TAIL_PROBE_ABI.TAIL_ENTRY_STRIDE;
+  dv.setBigUint64(e1, rip1, true);
+  dv.setUint32(e1 + 8, 88, true);
+  dv.setUint32(e1 + 12, Number(epoch), true);
+
+  let resolves = 0;
+  const mod = createTailProbeHelper({
+    memory,
+    mem32Table32: mem32,
+    minPages: 32,
+    maxPages: 64,
+    resolveTailTarget: () => { resolves += 1; return 999n; },
+  });
+  const fn = mod[TAIL_PROBE_EXPORT];
+  assert.equal(fn(framePtr, rip0), mem32 ? 77 : 77n, 'tail probe way0 hit');
+  assert.equal(fn(framePtr, rip1), mem32 ? 88 : 88n, 'tail probe way1 hit');
+  assert.equal(resolves, 0, 'tail probe hits must not invoke resolver');
+  // Stale epoch forces fallback.
+  dv.setBigUint64(Number(epochPtr), epoch + 1n, true);
+  assert.equal(fn(framePtr, rip0), mem32 ? 999 : 999n, 'stale epoch must fall back');
+  assert.equal(resolves, 1);
+  // Null cache ptr forces fallback.
+  dv.setBigUint64(Number(framePtr) + TAIL_PROBE_ABI.TAIL_CACHE_PTR_OFFSET, 0n, true);
+  assert.equal(fn(framePtr, rip0), mem32 ? 999 : 999n, 'null cache must fall back');
+  assert.equal(resolves, 2);
+  return { mode: mem32 ? 'mem32' : 'mem64', wasmBytes: bytes.length, resolves };
+}
+
 const r64 = runSuite(false);
 const r32 = runSuite(true);
 const b64 = testInstantiateMemoryBlockHoist(false);
 const b32 = testInstantiateMemoryBlockHoist(true);
-console.log(JSON.stringify({ status: 'FASTMEM_HELPERS_SMOKE_PASS', results: [r64, r32], hoistBinding: [b64, b32] }, null, 2));
+const t64 = testTailProbeHelper(false);
+const t32 = testTailProbeHelper(true);
+console.log(JSON.stringify({ status: 'FASTMEM_HELPERS_SMOKE_PASS', results: [r64, r32], hoistBinding: [b64, b32], tailProbe: [t64, t32] }, null, 2));

@@ -300,3 +300,143 @@ export const FASTMEM_ABI = {
   PAGE_SIZE,
   INDEX_MASK,
 };
+
+// Z2-W616: Hoisted 2-way WasmTailCache probe helper matching
+// Source/Interface/Core/JIT/IRCompiler.cpp BuildTailProbeHelper
+// (CheckCsIdx=false, Pure64Bit=true).
+const TAIL_CACHE_PTR_OFFSET = 3344; // CpuStateFrame::Pointers.L2Pointer
+const TAIL_EPOCH_PTR_OFFSET = 1920; // CpuStateFrame::Pointers.MonoBackpatcherWrite
+const TAIL_CACHE_ENTRIES = 64;      // offsetof(WafexInlineWasmTailCache, entries)
+const TAIL_CACHE_HASH_MUL = BigInt.asIntN(64, 0x9e3779b97f4a7c15n);
+const TAIL_CACHE_BYTE_OFFSET_SHIFT = 44;
+const TAIL_CACHE_SET_BYTE_MASK = (32768 - 1) * 32; // 1048544
+const TAIL_ENTRY_STRIDE = 16;
+const TAIL_ENTRY_SLOT = 8;
+
+export const TAIL_PROBE_EXPORT = 'WafexTailProbe';
+
+export const TAIL_PROBE_ABI = {
+  TAIL_CACHE_PTR_OFFSET,
+  TAIL_EPOCH_PTR_OFFSET,
+  TAIL_CACHE_ENTRIES,
+  TAIL_CACHE_BYTE_OFFSET_SHIFT,
+  TAIL_CACHE_SET_BYTE_MASK,
+  TAIL_ENTRY_STRIDE,
+  TAIL_ENTRY_SLOT,
+};
+
+function buildTailProbeBody(mem32) {
+  // Params: (0: frame i64, 1: newRip i64) -> (mem32 ? i32 : i64)
+  // Locals: 2=cachePtr(i64), 3=slot(i64), 4=ep64(i64),
+  //   mem64: 5=entryPtr(i64)
+  //   mem32: 5=frame32(i32), 6=entry32(i32)
+  const body = mem32
+    ? [0x02, 0x03, VT_I64, 0x02, VT_I32]
+    : [0x01, 0x04, VT_I64];
+  const frameAddr = mem32 ? 5 : 0;
+  const entryLocal = mem32 ? 6 : 5;
+  const wrap = () => { if (mem32) body.push(0xa7); };
+  if (mem32) {
+    body.push(0x20, 0x00, 0xa7, 0x21, 5); // frame32 = i32.wrap_i64(frame)
+  }
+  body.push(0x02, 0x40); // block $miss
+  // cachePtr = *(u64*)(frame + 3344); if (!cachePtr) br $miss
+  body.push(0x20, frameAddr, 0x29, ...memArg(3, TAIL_CACHE_PTR_OFFSET), 0x22, 2, 0x50, 0x0d, 0x00);
+  // entry = cachePtr + (((newRip * HASH_MUL) >> 44) & SET_BYTE_MASK)
+  body.push(
+    0x20, 1,
+    0x42, ...sleb(TAIL_CACHE_HASH_MUL), 0x7e, // i64.mul
+    0x42, ...sleb(TAIL_CACHE_BYTE_OFFSET_SHIFT), 0x88, // i64.shr_u
+    0x42, ...sleb(TAIL_CACHE_SET_BYTE_MASK), 0x83, // i64.and
+    0x20, 2, 0x7c, // i64.add
+  );
+  if (mem32) body.push(0xa7);
+  body.push(0x21, entryLocal);
+  // epPtr = *(u64*)(frame + 1920); if (!epPtr) br $miss
+  body.push(0x20, frameAddr, 0x29, ...memArg(3, TAIL_EPOCH_PTR_OFFSET), 0x22, 4, 0x50, 0x0d, 0x00);
+  // ep64 = *(u64*)(epPtr); if (!ep64) br $miss
+  body.push(0x20, 4);
+  wrap();
+  body.push(0x29, ...memArg(3, 0), 0x22, 4, 0x50, 0x0d, 0x00);
+  // Helper: compare packed upper 32-bit epoch against (u32)ep64, miss or return slot
+  const emitEpochAndReturn = (slotOff, missDepth) => {
+    body.push(0x20, entryLocal, 0x29, ...memArg(3, slotOff), 0x22, 3);
+    body.push(0x42, ...sleb(32), 0x88); // i64.shr_u
+    body.push(0x20, 4, 0xa7, 0xad); // i32.wrap_i64; i64.extend_i32_u
+    body.push(0x52, 0x0d, missDepth); // i64.ne; br_if $miss
+    body.push(0x20, 3, 0xa7); // i32.wrap_i64(slot)
+    if (!mem32) body.push(0xad); // i64.extend_i32_u
+    body.push(0x0f); // return
+  };
+  // Way 0 (MRU)
+  body.push(0x20, entryLocal, 0x29, ...memArg(3, TAIL_CACHE_ENTRIES), 0x20, 1, 0x51); // i64.eq
+  body.push(0x04, 0x40); // if
+  emitEpochAndReturn(TAIL_CACHE_ENTRIES + TAIL_ENTRY_SLOT, 1);
+  body.push(0x0b); // end if
+  // Way 1 (LRU)
+  body.push(0x20, entryLocal, 0x29, ...memArg(3, TAIL_CACHE_ENTRIES + TAIL_ENTRY_STRIDE), 0x20, 1, 0x52, 0x0d, 0x00); // i64.ne; br_if $miss
+  emitEpochAndReturn(TAIL_CACHE_ENTRIES + TAIL_ENTRY_STRIDE + TAIL_ENTRY_SLOT, 0);
+  body.push(0x0b); // end block $miss
+  // Fallback: call WafexResolveTailTarget(frame)
+  body.push(0x20, 0, 0x10, 0x00);
+  if (mem32) body.push(0xa7);
+  body.push(0x0b); // end func
+  return [...uleb(body.length), ...body];
+}
+
+export function buildTailProbeWasm({ mem32Table32 = false, sharedMemory = true, minPages = 16, maxPages = 64 } = {}) {
+  const retType = mem32Table32 ? VT_I32 : VT_I64;
+  const types = [
+    // 0: WafexResolveTailTarget(i64) -> i64
+    [0x60, 1, VT_I64, 1, VT_I64],
+    // 1: WafexTailProbe(i64, i64) -> (i32 on mem32, i64 on mem64)
+    [0x60, 2, VT_I64, VT_I64, 1, retType],
+  ];
+  const typeSec = section(1, [...uleb(types.length), ...types.flat()]);
+  const memFlags = (mem32Table32 ? 0x01 : 0x05) | (sharedMemory ? 0x02 : 0x00);
+  const effMax = mem32Table32 && (maxPages === 0 || maxPages > 65536) ? 65536 : maxPages;
+  const effMin = minPages > effMax ? effMax : minPages;
+  const importItems = [
+    [...encodeName('env'), ...encodeName('memory'), 0x02, memFlags, ...uleb(effMin), ...uleb(effMax)],
+    [...encodeName('env'), ...encodeName('WafexResolveTailTarget'), 0x00, 0],
+  ];
+  const importSec = section(2, [...uleb(importItems.length), ...importItems.flat()]);
+  const funcSec = section(3, [1, 1]);
+  const exportSec = section(7, [1, ...encodeName(TAIL_PROBE_EXPORT), 0x00, 1]);
+  const body = buildTailProbeBody(mem32Table32);
+  const codeSec = section(10, [1, ...body]);
+  return new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    ...typeSec,
+    ...importSec,
+    ...funcSec,
+    ...exportSec,
+    ...codeSec,
+  ]);
+}
+
+const tailProbeModuleCache = new Map();
+
+export function createTailProbeHelper({
+  memory,
+  mem32Table32 = false,
+  sharedMemory = memory.buffer instanceof SharedArrayBuffer,
+  minPages = 16,
+  maxPages = 64,
+  resolveTailTarget,
+}) {
+  const key = `${mem32Table32 ? 32 : 64}:${sharedMemory ? 's' : 'u'}:${minPages}:${maxPages}`;
+  let mod = tailProbeModuleCache.get(key);
+  if (!mod) {
+    const bytes = buildTailProbeWasm({ mem32Table32, sharedMemory, minPages, maxPages });
+    mod = new WebAssembly.Module(bytes);
+    tailProbeModuleCache.set(key, mod);
+  }
+  const inst = new WebAssembly.Instance(mod, {
+    env: {
+      memory,
+      WafexResolveTailTarget: resolveTailTarget,
+    },
+  });
+  return inst.exports;
+}

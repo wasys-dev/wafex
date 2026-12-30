@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { createFastMemHelpers, FASTMEM_HELPER_EXPORTS } from './fastmem-helpers-wasm.mjs';
+import { createFastMemHelpers, createTailProbeHelper, FASTMEM_HELPER_EXPORTS, TAIL_PROBE_EXPORT } from './fastmem-helpers-wasm.mjs';
 // GuestIRCompiler emits a single run(i64)->i64, using a shared
 // memory64 import. This experiment targets unkernel's single-CPU memory64.
 // Match the complete ABI prefix and leave every byte of the code section alone.
@@ -51,6 +51,35 @@ const GENERAL_EXTERNAL_IMPORTS = new Set([
 
 const FASTMEM_HELPER_SET = new Set(FASTMEM_HELPER_EXPORTS);
 const fastMemHelperCache = new WeakMap();
+const tailProbeHelperCache = new WeakMap();
+
+function getCachedTailProbeHelper(memory, mem32Table32, runtime) {
+  let byRuntime = tailProbeHelperCache.get(memory);
+  if (!byRuntime) {
+    byRuntime = new WeakMap();
+    tailProbeHelperCache.set(memory, byRuntime);
+  }
+  let byMode = byRuntime.get(runtime);
+  if (!byMode) {
+    byMode = new Map();
+    byRuntime.set(runtime, byMode);
+  }
+  const key = mem32Table32 ? 'mem32' : 'mem64';
+  let helper = byMode.get(key);
+  if (!helper) {
+    const pages = Math.max(1, Math.floor(memory.buffer.byteLength / 65536));
+    const maxPages = mem32Table32 ? 65536 : Math.max(pages, 4096);
+    helper = createTailProbeHelper({
+      memory,
+      mem32Table32,
+      minPages: pages,
+      maxPages,
+      resolveTailTarget: runtime.WafexResolveTailTarget,
+    });
+    byMode.set(key, helper);
+  }
+  return helper;
+}
 
 function getCachedFastMemHelpers(memory, mem32Table32, fallbackImports) {
   let byRuntime = fastMemHelperCache.get(memory);
@@ -91,6 +120,7 @@ function memoryImports(compiled, {general = false, tailChaining = false, hoistFa
         if (allowTail && kind === 'table' && name === '__indirect_function_table') return false;
         if (allowTail && kind === 'function' && name === 'WafexResolveTailTarget') return false;
         if (hoistFastMem && kind === 'function' && FASTMEM_HELPER_SET.has(name)) return false;
+        if (allowTail && hoistFastMem && kind === 'function' && name === TAIL_PROBE_EXPORT) return false;
         return kind !== 'function' || !allowed.has(name);
       }))
     throw Error('unexpected memory runtime imports');
@@ -119,6 +149,10 @@ export function createMemoryBlockInstantiator(memory, runtime, {general = false,
   if (hoisted) {
     for (const name of FASTMEM_HELPER_EXPORTS) env[name] = hoisted[name];
   }
+  if (general && tailChaining && hoistFastMem && typeof runtime.WafexResolveTailTarget === 'function') {
+    const tailProbe = getCachedTailProbeHelper(memory, mem32Table32, runtime);
+    env[TAIL_PROBE_EXPORT] = tailProbe[TAIL_PROBE_EXPORT];
+  }
   const importObject = { env };
   return (compiled) => new WebAssembly.Instance(compiled, importObject);
 }
@@ -141,8 +175,15 @@ export function instantiateMemoryBlock(compiled, memory, runtime, {general = fal
   }
   const env={memory};
   const hoisted = hoistFastMem ? getCachedFastMemHelpers(memory, mem32Table32, runtime) : null;
+  const tailProbe = (general && tailChaining && hoistFastMem && typeof runtime.WafexResolveTailTarget === 'function')
+    ? getCachedTailProbeHelper(memory, mem32Table32, runtime)
+    : null;
   for (const {name} of memoryImports(compiled, {general, tailChaining, hoistFastMem})) {
-    env[name] = (hoisted && FASTMEM_HELPER_SET.has(name)) ? hoisted[name] : runtime[name];
+    env[name] = (hoisted && FASTMEM_HELPER_SET.has(name))
+      ? hoisted[name]
+      : (tailProbe && name === TAIL_PROBE_EXPORT)
+        ? tailProbe[TAIL_PROBE_EXPORT]
+        : runtime[name];
   }
   return new WebAssembly.Instance(compiled,{env});
 }
