@@ -1201,7 +1201,10 @@ void RemoveWasmStage2GprLiveness(IR::IREmitter* IREmit) {
     return;
   }
   for (IR::Ref Node : Stage2BoundaryGprLivenessNodes) {
-    IREmit->Remove(Node);
+    // These nodes deliberately remain through register allocation. Their
+    // operands have post-RA physical encodings, so only unlink the temporary
+    // side-effect sinks; Remove() would interpret those encodings as SSA refs.
+    IREmit->RemovePostRA(Node);
   }
   Stage2BoundaryGprLivenessNodes.clear();
   Stage2BoundaryLivenessEmitter = nullptr;
