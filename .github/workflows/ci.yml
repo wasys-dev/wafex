@@ -207,6 +207,7 @@ jobs:
       - name: Run TestGuestIR, V8 multi-arch IR/ELF E2E & ELF reference check
         run: |
           set -euo pipefail
+          awk '/^model name/ { print "TestGuestIR host CPU: " substr($0, index($0, ":") + 2); next } /^flags/ { printf "TestGuestIR host vector state flags:"; for (i = 1; i <= NF; ++i) if ($i ~ /^avx/ || $i ~ /^xsave/) printf " %s", $i; print ""; exit }' /proc/cpuinfo
           mkdir -p /tmp/wafex-guest-ir-test
           build-fex-ir/TestGuestIR /tmp/wafex-guest-ir-test
           WAFEX_GUEST_IR_TEST_DIR=/tmp/wafex-guest-ir-test \
