@@ -11,6 +11,16 @@
 
 namespace FEXCore::CPU::Wasm64 {
 
+#if defined(WAFEX_H3_AFFINE_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
+static thread_local uint64_t H3AffineAttempts = 0, H3AffineAccepted = 0;
+uint64_t GetH3AffineReadCount(bool Accepted, bool Reset) {
+  auto& Count = Accepted ? H3AffineAccepted : H3AffineAttempts;
+  const uint64_t Result = Count;
+  if (Reset) Count = 0;
+  return Result;
+}
+#endif
+
 #if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
 // CI trace: 42 u64 words per pair. Header: stop, last op, steps, memory
 // count, outcome, stream0 base/index/shift/low/high/count, stream1 count,
@@ -919,8 +929,121 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     return true;
   };
 
+#if defined(WAFEX_H3_AFFINE_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
+  bool AffineSecondUsed = false;
+  // Recover only a second scalar read from a stable fixed GPR. Replay a
+  // bounded pure-register suffix into symbolic values at span entry. No
+  // loaded value is a base, and no guest-register or memory write is crossed.
+  auto ResolveAffineSecond = [&](IR::Ref At, IR::OrderedNodeWrapper Addr,
+                                 IR::OrderedNodeWrapper Offset, IR::MemOffsetType Type,
+                                 uint8_t Scale) -> std::optional<AddrExpr> {
+    if (Count != 1 || Stream0.Count != 1 || Stream1.Count != 0 || !Stream0.HasRead ||
+        Stream0.HasWrite || WriteMask || VectorMask || Stream0.IndexLocal != UINT32_MAX ||
+        Stream0.Shift != 0 || Stream0.BaseLocal < WasmFixedRegisterLocalBase ||
+        Stream0.BaseLocal - WasmFixedRegisterLocalBase >= FixedSlots || !Addr.IsImmediate())
+      return std::nullopt;
+
+    const int Root = static_cast<int>(Stream0.BaseLocal - WasmFixedRegisterLocalBase);
+    if (SlotForReg(IR::PhysicalRegister {First}) == Root) return std::nullopt;
+    ++H3AffineAttempts; // eligible bounded replay, not an accepted span
+
+    enum class Kind : uint8_t { Unknown, Base, Constant };
+    struct Value { Kind K {Kind::Unknown}; int32_t Disp {0}; };
+    std::array<Value, TotalSlots> Values {};
+    Values[Root] = {Kind::Base, 0};
+    auto Read = [&](IR::OrderedNodeWrapper W) -> Value {
+      if (const auto D = ReadSpanDisplacement(IR, W)) return {Kind::Constant, *D};
+      if (W.IsInvalid()) return {};
+      int Slot = -1;
+      if (W.IsImmediate()) Slot = SlotForReg(IR::PhysicalRegister {W});
+      else {
+        const auto* H = IR.GetOp<IR::IROp_Header>(W);
+        if (!IR::GetHasDest(H->Op) || H->Op == IR::OP_INLINECONSTANT ||
+            H->Op == IR::OP_INLINEENTRYPOINTOFFSET) return {};
+        Slot = SlotForReg(IR::PhysicalRegister {IR.GetNode(W)});
+      }
+      return Slot >= 0 ? Values[Slot] : Value {};
+    };
+    auto PureTemp = [&](IR::Ref N, const IR::IROp_Header* H) -> bool {
+      if (H->Op == IR::OP_GUESTOPCODE || H->Op == IR::OP_INLINECONSTANT) return true;
+      if (H->Size != IR::OpSize::i64Bit ||
+          (H->Op != IR::OP_CONSTANT && H->Op != IR::OP_COPY && H->Op != IR::OP_ADD &&
+           H->Op != IR::OP_SUB && H->Op != IR::OP_LOADREGISTER)) return false;
+      const int Slot = SlotForReg(IR::PhysicalRegister {N});
+      return Slot >= static_cast<int>(FixedSlots) && Slot < static_cast<int>(ExtSlotStart);
+    };
+    // Constants can be materialized just before First. Only include a pure
+    // suffix with temporary destinations; the fixed root cannot change there.
+    auto Start = IR.at(First);
+    for (unsigned N = 0; Start != IR.begin() && N < 8; ++N) {
+      auto Prev = Start;
+      --Prev;
+      const auto [Node, Header] = *Prev;
+      if (!PureTemp(Node, Header)) break;
+      Start = Prev;
+    }
+    auto It = Start;
+    for (unsigned Steps = 0; It != IR.end() && Steps < 104; ++Steps, ++It) {
+      const auto [Node, H] = *It;
+      if (Node == At) {
+        const Value Base = Read(Addr);
+        if (Base.K != Kind::Base) return std::nullopt;
+        int64_t Disp = Base.Disp;
+        if (!Offset.IsInvalid()) {
+          if (Type != IR::MemOffsetType::SXTX || Scale != 1) return std::nullopt;
+          const Value Off = Read(Offset);
+          if (Off.K != Kind::Constant) return std::nullopt;
+          Disp += Off.Disp;
+        }
+        if (Disp < -16384 || Disp > 16384) return std::nullopt;
+        return AddrExpr {Stream0.BaseLocal, UINT32_MAX, 0, static_cast<int32_t>(Disp)};
+      }
+      if (Node == First) {
+        // The first load's result is unknown, even when assigned a GPR.
+        const int Dest = SlotForReg(IR::PhysicalRegister {Node});
+        if (Dest == Root) return std::nullopt;
+        if (Dest >= 0) Values[Dest] = {};
+        continue;
+      }
+      if (!PureTemp(Node, H)) return std::nullopt;
+      if (H->Op == IR::OP_GUESTOPCODE || H->Op == IR::OP_INLINECONSTANT) continue;
+      const int Dest = SlotForReg(IR::PhysicalRegister {Node});
+      Value Result {};
+      if (H->Op == IR::OP_CONSTANT) {
+        const int64_t C = std::bit_cast<int64_t>(IR.GetOp<IR::IROp_Constant>(Node)->Constant);
+        if (C < -static_cast<int64_t>(WasmMemoryPageSize) || C > static_cast<int64_t>(WasmMemoryPageSize))
+          return std::nullopt;
+        Result = {Kind::Constant, static_cast<int32_t>(C)};
+      } else if (H->Op == IR::OP_COPY) {
+        Result = Read(IR.GetOp<IR::IROp_Copy>(Node)->Source);
+      } else if (H->Op == IR::OP_LOADREGISTER) {
+        const auto* Load = IR.GetOp<IR::IROp_LoadRegister>(Node);
+        if (Load->Class != IR::RegClass::GPR || Load->Reg >= FixedSlots) return std::nullopt;
+        Result = Values[Load->Reg];
+      } else if (H->Op == IR::OP_ADD || H->Op == IR::OP_SUB) {
+        const bool Sub = H->Op == IR::OP_SUB;
+        const auto A = Sub ? IR.GetOp<IR::IROp_Sub>(Node)->Src1 : IR.GetOp<IR::IROp_Add>(Node)->Src1;
+        const auto B = Sub ? IR.GetOp<IR::IROp_Sub>(Node)->Src2 : IR.GetOp<IR::IROp_Add>(Node)->Src2;
+        Value L = Read(A), R = Read(B);
+        if (!Sub && L.K == Kind::Constant && R.K == Kind::Base) std::swap(L, R);
+        if ((L.K != Kind::Base && L.K != Kind::Constant) || R.K != Kind::Constant)
+          return std::nullopt;
+        const int64_t D = static_cast<int64_t>(L.Disp) + (Sub ? -static_cast<int64_t>(R.Disp) : R.Disp);
+        if (D < -16384 || D > 16384) return std::nullopt;
+        Result = {L.K, static_cast<int32_t>(D)};
+      }
+      if (Result.K == Kind::Unknown) return std::nullopt;
+      Values[Dest] = Result;
+    }
+    return std::nullopt;
+  };
+#endif
+
   auto It = IR.at(First);
   for (unsigned Steps = 0; Steps < 96 && It != IR.end() && Count < Span.Offsets.size(); ++Steps, ++It) {
+#if defined(WAFEX_H3_AFFINE_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
+    if (AffineSecondUsed && Count >= 2) break;
+#endif
     const auto [Node, Op] = *It;
 #if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
     if (H3Trace.Words) {
@@ -1000,7 +1123,14 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
 #endif
         return false;
       }
-      const auto Expr = ResolveMemExpr(Load->Addr, Load->Offset, Load->OffsetType, Load->OffsetScale);
+      auto Expr = ResolveMemExpr(Load->Addr, Load->Offset, Load->OffsetType, Load->OffsetScale);
+#if defined(WAFEX_H3_AFFINE_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
+      if (!Expr && !IsVector && Node != First)
+      {
+        Expr = ResolveAffineSecond(Node, Load->Addr, Load->Offset, Load->OffsetType, Load->OffsetScale);
+        AffineSecondUsed = Expr.has_value();
+      }
+#endif
       if (!Expr) {
 #if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
         TraceLoad(3);
@@ -1353,6 +1483,12 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
   }
 #if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
   H3Finish(3); // plan accepted
+#endif
+#if defined(WAFEX_H3_AFFINE_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
+  // Count only a completed plan after the normal stream, range and
+  // alignment checks, not an address candidate returned by the replay.
+  if (AffineSecondUsed && Count == 2 && Stream0.Count == 2 && Stream1.Count == 0 &&
+      WriteMask == 0 && VectorMask == 0) ++H3AffineAccepted;
 #endif
   return Planned64BitSpan {Stream0, Stream1};
 }

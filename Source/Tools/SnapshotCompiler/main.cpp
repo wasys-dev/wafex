@@ -741,8 +741,18 @@ namespace FEXCore::CPU::Wasm64 {
 uint64_t GetH3NearbyPairCount(bool WholeSpan, bool Reset);
 }
 #endif
+#if defined(WAFEX_H3_AFFINE_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
+namespace FEXCore::CPU::Wasm64 {
+uint64_t GetH3AffineReadCount(bool Accepted, bool Reset);
+}
+#endif
 extern "C" __attribute__((export_name("WafexPreRAColdControl")))
 uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
+#if defined(WAFEX_H3_AFFINE_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
+  if (op == 28 && arg == 2u) return 0x48414601ULL; // HAF1 capability
+  if (op == 28 || op == 29)
+    return FEXCore::CPU::Wasm64::GetH3AffineReadCount(op == 29, arg == 1u);
+#endif
 #if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
   if (op >= 22 && op <= 27) return FEXCore::CPU::Wasm64::H3SpanTraceControl(op, arg);
 #endif
@@ -763,6 +773,10 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
     }
     return pre_ra_flags;
   case 2u:
+#if defined(WAFEX_H3_AFFINE_READ) && defined(WAFEX_SNAPSHOT_COMPILER)
+    (void)FEXCore::CPU::Wasm64::GetH3AffineReadCount(false, true);
+    (void)FEXCore::CPU::Wasm64::GetH3AffineReadCount(true, true);
+#endif
 #if defined(WAFEX_H3_NEARBY_PAIR) && defined(WAFEX_SNAPSHOT_COMPILER)
     (void)FEXCore::CPU::Wasm64::GetH3NearbyPairCount(false, true);
     (void)FEXCore::CPU::Wasm64::GetH3NearbyPairCount(true, true);

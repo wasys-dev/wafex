@@ -296,6 +296,8 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
         with tempfile.TemporaryDirectory(dir=dest.parent) as scratch:
             trial_objects = list(objects)
             candidate_units = {"IRCompiler.cpp", "MemoryOps.cpp"}
+            # Only the separately linked trial gets the affine read experiment.
+            affine_read = os.environ.get("WAFEX_H3_AFFINE_READ", "1") == "1"
             trial_sources = (
                 core / "JIT/IRCompiler.cpp",
                 core / "JIT/MemoryOps.cpp",
@@ -322,6 +324,8 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
                            ["-DWAFEX_ENABLE_COLD_IR3=1", "-DWAFEX_EXPERIMENTAL_CIR_EXPORT=1"])
                 if src == tool / "main.cpp":
                     options.append("-DWAFEX_H3_NEARBY_PAIR=1")
+                if affine_read and (src == core / "JIT/MemoryOps.cpp" or src == tool / "main.cpp"):
+                    options.append("-DWAFEX_H3_AFFINE_READ=1")
                 subprocess.run([*compile_jobs[0][:-4], *options, "-c", str(src), "-o", obj],
                                cwd=root, check=True)
                 trial_obj_sha256[Path(obj).name] = _sha256_file(Path(obj))
@@ -337,6 +341,7 @@ def build(root, output, link, memory_provider, software_probe, compiler_allocato
                 "cir_compiler_wasm_bytes": dest.stat().st_size if dest.is_file() else 0,
                 "trial_objects_sha256": trial_obj_sha256,
                 "trial_exports": trial_explicit_exports,
+                "h3_affine_read": affine_read,
                 "default_off_flags": 0,
                 "built_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             }
