@@ -458,11 +458,17 @@ void EmitSnapshotFault(LoweringContext& Context, GuestMemoryFaultEmitter EmitPro
       F.I64Const(static_cast<int64_t>(NextRIP));
       F.LocalSet(WasmActiveGuestRIPLocal);
       if (Context.SystemImports != nullptr && Context.SystemImports->ExternalMMMTrackStage2) {
-        // The committed Stage 2 exit must publish the live NZCV value that
-        // the uninterrupted lowering produced. Re-normalizing it against
-        // marker metadata can invert CF for carry-chain instructions such as
-        // SBB even though the live value already matches the next dispatch's
-        // frame convention.
+        // The generic prefix normalization above applies the marker's carry
+        // polarity. A committed Stage 2 exit must then apply the live
+        // post-instruction polarity as well. Using marker != pending here
+        // cancels the marker adjustment and loses one side of the transition
+        // (notably for SBB followed by a non-flag-writing store).
+        if (Context.PendingCarryInvert) {
+          F.LocalGet(WasmNZCVLocal);
+          F.I32Const(1 << 29);
+          F.I32Xor();
+          F.LocalSet(WasmNZCVLocal);
+        }
         // The shared cold-exit mask is derived from the uninterrupted CFG.
         // A Stage 2 write may exit at this guest boundary before a later flag
         // writer, so publish the completed instruction's full flag state here.
