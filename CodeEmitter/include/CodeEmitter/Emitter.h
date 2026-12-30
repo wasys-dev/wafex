@@ -566,15 +566,31 @@ public:
     PcFrame = Out != nullptr && EnablePcFrame && !PcGlobal;
     PcFrameEntry = Entry;
     PcFrameLocal = UINT32_MAX;
+    PcFrameIncomingLocal = UINT32_MAX;
   }
   // Emit once, before the function body. This local is never written again:
   // guest RIP may change later in the same block.
-  bool InitializePcFrameBase(uint32_t FrameParam, uint32_t RipOffset) {
-    if (!PcFrame) return true;
+  bool InitializePcFrameBase(uint32_t FrameParam, uint32_t RipOffset, bool AlignedOrigin = false) {
+    if (!PcFrame) return !AlignedOrigin;
     PcFrameLocal = GetOrAddScratchLocal(ValType::I64, PcFrameLocal);
     LocalGet(FrameParam);
     if (!I64Load(RipOffset, 3)) return false;
+    if (AlignedOrigin) {
+      // Preserve the actual entry RIP for dispatch. The host promises that
+      // each installed binding preserves the original root's page offset.
+      PcFrameIncomingLocal = GetOrAddScratchLocal(ValType::I64, PcFrameIncomingLocal);
+      LocalTee(PcFrameIncomingLocal);
+      I64Const(-4096);
+      I64And();
+      I64Const(static_cast<int64_t>(PcFrameEntry & 4095ULL));
+      I64Or();
+    }
     LocalSet(PcFrameLocal);
+    return true;
+  }
+  bool LoadPcFrameIncoming() {
+    if (!PcFrame || PcFrameIncomingLocal == UINT32_MAX) return false;
+    LocalGet(PcFrameIncomingLocal);
     return true;
   }
   bool IsPcRelActive() const noexcept {
@@ -3019,6 +3035,7 @@ private:
   bool PcFrame = false;
   uint64_t PcFrameEntry = 0;
   uint32_t PcFrameLocal = UINT32_MAX;
+  uint32_t PcFrameIncomingLocal = UINT32_MAX;
 };
 
 /**

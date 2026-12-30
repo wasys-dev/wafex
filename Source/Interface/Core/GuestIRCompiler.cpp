@@ -17,6 +17,8 @@ void snapshot_certify_entry_binding();
 void snapshot_note_binding_outcome(uint32_t outcome);
 #if defined(WAFEX_H3_REGION_MEMBERS)
 bool snapshot_pin_fixed_regions();
+bool snapshot_aligned_region_origin();
+void snapshot_certify_aligned_region_binding();
 #endif
 void snapshot_mark_cold_declined(const char* RejectReason, const char* RejectOpName);
 #endif
@@ -127,12 +129,15 @@ void CollectRegionMembers(const FEXCore::IR::IRListView& IR, uint64_t EntryPC,
   Out.swap(Members);
 }
 
-// A frame-bound template takes State.rip as its immutable module base.
-// Entering at an interior RIP would therefore shift every PC-relative value.
-// Emit the ordinary fixed-PC form instead; never certify that form as portable.
-void PinMultiEntryFrameToOriginalPC(const std::vector<uint32_t>& Members,
-                                    FEXCore::CPU::WasmSystemImports& Imports) {
-  if (Imports.EnablePcFrame && Members.size() > 1u && snapshot_pin_fixed_regions()) {
+// The collected entry set proves a single source page. The aligned mode
+// additionally requires the host's explicit same-page-offset binding contract.
+void ConfigureMultiEntryFrame(const std::vector<uint32_t>& Members,
+                              FEXCore::CPU::WasmSystemImports& Imports) {
+  if (!Imports.EnablePcFrame || Members.size() <= 1u) return;
+  if (Imports.EnablePcRelocCapture && !Imports.EnablePcGlobal && snapshot_aligned_region_origin()) {
+    Imports.EnablePcAlignedRegionFrame = true;
+  } else if (snapshot_pin_fixed_regions()) {
+    // Legacy fixed-PC mode cannot be certified as portable.
     Imports.EnablePcFrame = false;
     Imports.EnablePcRelocCapture = false;
   }
@@ -1254,7 +1259,7 @@ struct GuestIRCompiler::Impl {
         CollectRegionMembers(*Generated.IRView, Region.EntryPC, ProvenSpan, *OutRegionMembers);
       }
       if (OutRegionMembers) {
-        PinMultiEntryFrameToOriginalPC(*OutRegionMembers, BlockImports);
+        ConfigureMultiEntryFrame(*OutRegionMembers, BlockImports);
       }
 #endif
       OutCompilation = FEXCore::CPU::CompileWasm64IR(
@@ -2005,7 +2010,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
           BlockImports.NamedVectorConstants = Impl_->Thread->CurrentFrame->Pointers.NamedVectorConstants;
         }
 #if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
-        PinMultiEntryFrameToOriginalPC(Result.RegionMemberOffsets, BlockImports);
+        ConfigureMultiEntryFrame(Result.RegionMemberOffsets, BlockImports);
 #endif
         Compilation = FEXCore::CPU::CompileWasm64IR(
             RestoredView, EntryPC, false, std::nullopt, BlockImports,
@@ -2366,8 +2371,12 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   const bool ExactBoundary = !BoundaryRetry ||
       (Result.DecodedInstructions == 1 && Result.DecodedBytes > BytesLeft);
 #if defined(WAFEX_H3_REGION_MEMBERS)
-  const bool FixedRegionFrame = FrameBinding && Result.RegionMemberOffsets.size() > 1u && snapshot_pin_fixed_regions();
+  const bool AlignedRegionFrame = FrameBinding && Result.RegionMemberOffsets.size() > 1u &&
+                                  snapshot_aligned_region_origin();
+  const bool FixedRegionFrame = FrameBinding && Result.RegionMemberOffsets.size() > 1u &&
+                                snapshot_pin_fixed_regions() && !AlignedRegionFrame;
 #else
+  constexpr bool AlignedRegionFrame = false;
   constexpr bool FixedRegionFrame = false;
 #endif
   snapshot_note_binding_outcome(!FrameBinding ? 1u : FixedRegionFrame ? 9u : !ExactBoundary ? 8u :
@@ -2384,12 +2393,21 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       Compilation.PcRelocDecline == FEXCore::CPU::WasmPcRelocDecline::None &&
       Compilation.PrivateGlobalCount == 0u && Compilation.PcRelocs.empty() &&
       Result.DecodedBytes && Result.DecodedBytes <= CodeSize) {
-    // Distinct from wafex.pc: no imported global. The trailing PC is
-    // installation metadata, stripped only by a frame-aware host.
+    // Distinct trailers prevent a legacy frame consumer from mistaking
+    // aligned-origin binding for unrestricted frame binding.
     auto& Bytes = Result.WasmModuleBytes;
-    Bytes.insert(Bytes.end(), {0, 17, 8, 'w','a','f','e','x','.','f','p'});
+    if (AlignedRegionFrame) {
+      Bytes.insert(Bytes.end(), {0, 17, 8, 'w','a','f','e','x','.','a','p'});
+    } else {
+      Bytes.insert(Bytes.end(), {0, 17, 8, 'w','a','f','e','x','.','f','p'});
+    }
     for (unsigned I = 0; I < 8; ++I) Bytes.push_back(static_cast<uint8_t>(EntryPC >> (I * 8)));
+#if defined(WAFEX_H3_REGION_MEMBERS)
+    if (AlignedRegionFrame) snapshot_certify_aligned_region_binding();
+    else snapshot_certify_entry_binding();
+#else
     snapshot_certify_entry_binding();
+#endif
   }
 #endif
   if (CacheActive) {

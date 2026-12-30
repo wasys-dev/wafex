@@ -10793,9 +10793,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         CodeEmitter::MemoryAddressWidth::I32});
     Function.EnableCachedI32Param(WasmStateParameter);
   }
+  Require(!SystemImports.EnablePcAlignedRegionFrame ||
+              (SystemImports.EnablePcFrame && SystemImports.EnablePcRelocCapture &&
+               !SystemImports.EnablePcGlobal && GuestEntries.size() > 1u),
+          "Wasm aligned frame requires multiple entries and frame capture");
   if (SystemImports.EnablePcFrame) {
     constexpr uint32_t RipOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
-    Require(Function.InitializePcFrameBase(WasmStateParameter, RipOffset), "Wasm frame-entry RIP load");
+    Require(Function.InitializePcFrameBase(WasmStateParameter, RipOffset, SystemImports.EnablePcAlignedRegionFrame),
+            "Wasm frame-entry RIP load");
   }
 
   // These operations have no exit edge and cannot observe the active RIP.
@@ -11998,8 +12003,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Require(std::adjacent_find(GuestEntries.begin(), GuestEntries.end()) == GuestEntries.end(),
             "Wasm64 IR contains duplicate guest entry addresses");
 
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load(offsetof(FEXCore::Core::CpuStateFrame, State.rip), 3), "Wasm64 could not load the saved guest RIP");
+    if (SystemImports.EnablePcAlignedRegionFrame) {
+      Require(Function.LoadPcFrameIncoming(), "Wasm64 could not load the original frame RIP");
+    } else {
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load(offsetof(FEXCore::Core::CpuStateFrame, State.rip), 3), "Wasm64 could not load the saved guest RIP");
+    }
     Function.LocalSet(WasmActiveGuestRIPLocal);
 
     bool EmittedPrologueTable = false;

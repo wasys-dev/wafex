@@ -127,6 +127,12 @@ static uint32_t last_decoded_bytes = 0u;
 static std::vector<uint32_t> last_region_members;
 static bool pin_fixed_regions = false;
 bool snapshot_pin_fixed_regions() { return pin_fixed_regions; }
+// Enabled only when the host promises same-page-offset bindings on every
+// lookup, install, and rebind. A legacy frame consumer must not accept it.
+static bool aligned_region_origin = false;
+static bool aligned_region_candidate = false;
+bool snapshot_aligned_region_origin() { return aligned_region_origin; }
+void snapshot_certify_aligned_region_binding() { aligned_region_candidate = true; }
 #endif
 static uint64_t marker_base;
 static bool in_batch_compile = false;
@@ -457,6 +463,9 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   Request r {};
 #if defined(WAFEX_EXPERIMENTAL_CIR_EXPORT)
   portable_candidate = false;
+#if defined(WAFEX_H3_REGION_MEMBERS) && defined(WAFEX_SNAPSHOT_COMPILER)
+  aligned_region_candidate = false;
+#endif
   binding_outcome = 0;
 #endif
   receive(&r);
@@ -794,6 +803,15 @@ uint64_t pre_ra_cold_control(uint32_t op, uint64_t arg) {
   case 15u:
     pin_fixed_regions = arg == 1u;
     return pin_fixed_regions;
+  // 16: host asserts all bindings preserve the root's page offset.
+  // 17: last compile produced the separately certified wafex.ap form.
+  case 16u:
+    aligned_region_origin = arg == 1u;
+    portable_candidate = false;
+    aligned_region_candidate = false;
+    return aligned_region_origin;
+  case 17u:
+    return aligned_region_candidate;
 #endif
   case 10u:
     return binding_outcome;

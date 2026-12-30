@@ -276,6 +276,9 @@ struct WasmSystemImports {
   // Opt-in: freeze the entry RIP from the run(frame) argument in a local.
   // Requires capture without a PC global. Every caller must publish RIP.
   bool EnablePcFrame = false;
+  // Opt-in for a certified multi-entry, single-page region. Every host
+  // binding must preserve the original root's offset within its code page.
+  bool EnablePcAlignedRegionFrame = false;
   // When set, CompileWasm64IR keeps global function indices unremapped and
   // places the block function at *DirectFunctionBaseIndex (with InternalHelpers
   // at *DirectFunctionBaseIndex + 1 + i).
