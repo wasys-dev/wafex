@@ -1032,6 +1032,7 @@ static constexpr const char* CompactSnapshotImportName(std::string_view Name) no
   if (Name == "WafexTailProbe") return "tp";
   if (Name == "WafexLoadMicRefillEpoch") return "me";
   if (Name == "WafexResolveSmcExit") return "se";
+  if (Name == "WafexColdRet") return "cr";
   if (Name == "WafexResolveTailTarget") return "rt";
   if (Name == "WafexMemoryLoad") return "ml";
   if (Name == "WafexMemoryStore") return "ms";
@@ -1252,6 +1253,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
         Imports.HoistTailProbeImport = *Imports.HoistFastMemImportBase + 12u;
         Imports.HoistMicRefillEpochImport = *Imports.HoistFastMemImportBase + 13u;
         Imports.HoistSmcExitImport = *Imports.HoistFastMemImportBase + 14u;
+        Imports.HoistColdRetImport = *Imports.HoistFastMemImportBase + 15u;
       }
     }
     const auto& T = CachedRuntime.TemplateImports;
@@ -1550,6 +1552,15 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
         const uint32_t TypeIdx = Builder.GetOrAddType({{VT::I64, VT::I64}, {VT::I64}});
         if (!Builder.TryImportFunction("env", "se", TypeIdx)) {
           Result.Error = "Failed to import hoisted WafexResolveSmcExit";
+          return Result;
+        }
+        continue;
+      }
+      if (EnableTailChaining && Imports.HoistColdRetImport && i == *Imports.HoistColdRetImport) {
+        using VT = CodeEmitter::ValType;
+        const uint32_t TypeIdx = Builder.GetOrAddType({{VT::I64, VT::I64, VT::I64}, {VT::I64}});
+        if (!Builder.TryImportFunction("env", "cr", TypeIdx)) {
+          Result.Error = "Failed to import hoisted WafexColdRet";
           return Result;
         }
         continue;
@@ -1946,6 +1957,7 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
   const uint32_t HoistTailProbeSentinel = HoistSentinel + 12u;
   const uint32_t HoistMicEpochSentinel = HoistSentinel + 13u;
   const uint32_t HoistSmcExitSentinel = HoistSentinel + 14u;
+  const uint32_t HoistColdRetSentinel = HoistSentinel + 15u;
 
   FEXCore::CPU::WasmSystemImports Pass1Imports = TemplateImports;
   Pass1Imports.DirectFlatGuestMemory = false;
@@ -1965,6 +1977,7 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
       Pass1Imports.HoistTailProbeImport = HoistTailProbeSentinel;
       Pass1Imports.HoistMicRefillEpochImport = HoistMicEpochSentinel;
       Pass1Imports.HoistSmcExitImport = HoistSmcExitSentinel;
+      Pass1Imports.HoistColdRetImport = HoistColdRetSentinel;
     }
   }
   if (EnableTailChaining) {
@@ -1984,6 +1997,7 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
   bool NeedHoistTailProbe = false;
   bool NeedHoistMicEpoch = false;
   bool NeedHoistSmcExit = false;
+  bool NeedHoistColdRet = false;
 
   auto RecordImport = [&](uint32_t Id) {
     if (EnableTailChaining && Id == ResolveSentinel) {
@@ -2000,6 +2014,10 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
     }
     if (EnableTailChaining && HoistFastMemHelpers && !Compat32 && Id == HoistSmcExitSentinel) {
       NeedHoistSmcExit = true;
+      return;
+    }
+    if (EnableTailChaining && HoistFastMemHelpers && !Compat32 && Id == HoistColdRetSentinel) {
+      NeedHoistColdRet = true;
       return;
     }
     if (HoistFastMemHelpers && Id >= HoistSentinel && Id < HoistSentinel + 12u) {
@@ -2171,6 +2189,17 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
       return Result;
     }
     Pass2Imports.HoistSmcExitImport = NextImport++;
+  }
+  if (EnableTailChaining && HoistFastMemHelpers && !Compat32 && NeedHoistColdRet) {
+    using VT = CodeEmitter::ValType;
+    const uint32_t TypeIdx = Builder.GetOrAddType({{VT::I64, VT::I64, VT::I64}, {VT::I64}});
+    const auto Added = Builder.TryImportFunction("env", "cr", TypeIdx);
+    if (!Added || *Added != NextImport) {
+      Result.Error = "Failed to import batch hoisted WafexColdRet";
+      return Result;
+    }
+    Pass2Imports.TailBlockType = BlockTypeIdx;
+    Pass2Imports.HoistColdRetImport = NextImport++;
   }
 
   const uint32_t NumImports = NextImport;

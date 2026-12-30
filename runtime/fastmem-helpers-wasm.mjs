@@ -92,6 +92,7 @@ export const COMPACT_IMPORT_TO_CANONICAL = Object.freeze({
   tp: 'WafexTailProbe',
   me: 'WafexLoadMicRefillEpoch',
   se: 'WafexResolveSmcExit',
+  cr: 'WafexColdRet',
   rt: 'WafexResolveTailTarget',
   ml: 'WafexMemoryLoad',
   ms: 'WafexMemoryStore',
@@ -566,6 +567,144 @@ export function createTailProbeHelper({
     env: {
       memory,
       WafexResolveTailTarget: resolveTailTarget,
+    },
+  });
+  return inst.exports;
+}
+
+// Z2-W619: Hoisted WafexColdRet helper matching IRCompiler.cpp BuildColdRetHelper
+// (SinkSnapshotLocation=true, SnapshotMode=true, ExactInsnBudgetMode checked dynamically).
+const COLD_RET_RIP_OFFSET = 24;
+const COLD_RET_RSP_OFFSET = 64;     // State.gregs[REG_RSP] (32 + 4 * 8)
+const COLD_RET_NZCV_OFFSET = 1008;  // State.flags[RFLAG_NZCV_LOC]
+const COLD_RET_PCACHE_OFFSET = 3256; // Pointers.DispatcherLoopTopEnterEC
+const COLD_RET_SEQTAG_OFFSET = 3264; // Pointers.DispatcherLoopTopEnterECFillSRA
+const COLD_RET_BUDGET_OFFSET = 4112; // CooperativeDispatchBudget
+const SNAPSHOT_TRANSLATION_MISS = 0x57465801;
+
+export const COLD_RET_EXPORT = 'WafexColdRet';
+
+function buildColdRetBody(mem32) {
+  // Params: (0: frame i64, 1: faultRip i64, 2: flagsAndBudget i64) -> i64
+  // Locals: 3=rsp(i64), 4=poppedRip(i64), 5=fault(i32), 6=cachePtr/slot(i64), 7=seqTag(i64)
+  //   mem32 adds 8=frame32(i32)
+  const body = mem32
+    ? [0x04, 0x02, VT_I64, 0x01, VT_I32, 0x02, VT_I64, 0x01, VT_I32]
+    : [0x03, 0x02, VT_I64, 0x01, VT_I32, 0x02, VT_I64];
+  const frameAddr = mem32 ? 8 : 0;
+  if (mem32) body.push(0x20, 0x00, 0xa7, 0x21, 8);
+  // rsp = *(u64*)(frame + 64); cachePtr = *(u64*)(frame + 3256); seqTag = *(u64*)(frame + 3264)
+  body.push(0x20, frameAddr, 0x29, ...memArg(3, COLD_RET_RSP_OFFSET), 0x21, 3);
+  body.push(0x20, frameAddr, 0x29, ...memArg(3, COLD_RET_PCACHE_OFFSET), 0x21, 6);
+  body.push(0x20, frameAddr, 0x29, ...memArg(3, COLD_RET_SEQTAG_OFFSET), 0x21, 7);
+  // (poppedRip, fault) = WafexFastMemLoad64(rsp, frame, cachePtr, seqTag, faultRip, flagsAndBudget >> 33)
+  body.push(
+    0x20, 3, 0x20, 0, 0x20, 6, 0x20, 7, 0x20, 1,
+    0x20, 2, 0x42, ...sleb(33), 0x88,
+    0x10, 0x00,
+    0x21, 5, 0x21, 4,
+  );
+  // if (fault != 0)
+  body.push(0x20, 5, 0x04, 0x40);
+  // if ((flagsAndBudget >> 32) & 1) frame[1008] ^= (1 << 29)
+  body.push(
+    0x20, 2, 0x42, ...sleb(32), 0x88, 0x42, 0x01, 0x83, 0xa7,
+    0x04, 0x40,
+    0x20, frameAddr, 0x20, frameAddr,
+    0x28, ...memArg(2, COLD_RET_NZCV_OFFSET),
+    0x41, ...sleb(1 << 29), 0x73,
+    0x36, ...memArg(2, COLD_RET_NZCV_OFFSET),
+    0x0b,
+  );
+  // frame[24] = faultRip; return SnapshotTranslationMiss
+  body.push(0x20, frameAddr, 0x20, 1, 0x37, ...memArg(3, COLD_RET_RIP_OFFSET));
+  body.push(0x42, ...sleb(SNAPSHOT_TRANSLATION_MISS), 0x0f, 0x0b);
+  // frame[64] = rsp + 8
+  body.push(0x20, frameAddr, 0x20, 3, 0x42, 0x08, 0x7c, 0x37, ...memArg(3, COLD_RET_RSP_OFFSET));
+  // if ((i32)flagsAndBudget != 0) frame[4112] -= (i32)flagsAndBudget
+  body.push(
+    0x20, 2, 0xa7, 0x04, 0x40,
+    0x20, frameAddr, 0x20, frameAddr,
+    0x28, ...memArg(2, COLD_RET_BUDGET_OFFSET),
+    0x20, 2, 0xa7, 0x6b,
+    0x36, ...memArg(2, COLD_RET_BUDGET_OFFSET),
+    0x0b,
+  );
+  // frame[24] = poppedRip
+  body.push(0x20, frameAddr, 0x20, 4, 0x37, ...memArg(3, COLD_RET_RIP_OFFSET));
+  // slot = WafexTailProbe(frame, poppedRip); if (slot != 0) return_call_indirect(frame, slot)
+  body.push(0x20, 0, 0x20, 4, 0x10, 0x01);
+  if (mem32) {
+    body.push(0x22, 5, 0x04, 0x40, 0x20, 0, 0x20, 5, 0x13, 0x00, 0x00, 0x0b);
+  } else {
+    body.push(0x22, 6, 0x50, 0x45, 0x04, 0x40, 0x20, 0, 0x20, 6, 0x13, 0x00, 0x00, 0x0b);
+  }
+  // return WasmExitReason::Continue (0)
+  body.push(0x42, 0x00, 0x0f, 0x0b);
+  return [...uleb(body.length), ...body];
+}
+
+export function buildColdRetWasm({ mem32Table32 = false, sharedMemory = true, minPages = 16, maxPages = 64 } = {}) {
+  const slotType = mem32Table32 ? VT_I32 : VT_I64;
+  const types = [
+    // 0: tail block ABI (i64) -> i64
+    [0x60, 1, VT_I64, 1, VT_I64],
+    // 1: f3 WafexFastMemLoad64 (i64x6) -> (i64, i32)
+    [0x60, 6, VT_I64, VT_I64, VT_I64, VT_I64, VT_I64, VT_I64, 2, VT_I64, VT_I32],
+    // 2: tp WafexTailProbe (i64, i64) -> slot
+    [0x60, 2, VT_I64, VT_I64, 1, slotType],
+    // 3: cr WafexColdRet (i64, i64, i64) -> i64
+    [0x60, 3, VT_I64, VT_I64, VT_I64, 1, VT_I64],
+  ];
+  const typeSec = section(1, [...uleb(types.length), ...types.flat()]);
+  const memFlags = (mem32Table32 ? 0x01 : 0x05) | (sharedMemory ? 0x02 : 0x00);
+  const effMax = mem32Table32 && (maxPages === 0 || maxPages > 65536) ? 65536 : maxPages;
+  const effMin = minPages > effMax ? effMax : minPages;
+  const importItems = [
+    [...encodeName('env'), ...encodeName('memory'), 0x02, memFlags, ...uleb(effMin), ...uleb(effMax)],
+    [...encodeName('env'), ...encodeName('__indirect_function_table'), 0x01, 0x70, mem32Table32 ? 0x00 : 0x04, 0x00],
+    [...encodeName('env'), ...encodeName('f3'), 0x00, 1],
+    [...encodeName('env'), ...encodeName('tp'), 0x00, 2],
+  ];
+  const importSec = section(2, [...uleb(importItems.length), ...importItems.flat()]);
+  const funcSec = section(3, [1, 3]);
+  const exportSec = section(7, [1, ...encodeName(COLD_RET_EXPORT), 0x00, 2]);
+  const codeSec = section(10, [1, ...buildColdRetBody(mem32Table32)]);
+  return new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    ...typeSec,
+    ...importSec,
+    ...funcSec,
+    ...exportSec,
+    ...codeSec,
+  ]);
+}
+
+const coldRetModuleCache = new Map();
+
+export function createColdRetHelper({
+  memory,
+  table,
+  fastMemLoad64,
+  tailProbe,
+  mem32Table32 = false,
+  sharedMemory = memory.buffer instanceof SharedArrayBuffer,
+  minPages = 16,
+  maxPages = 64,
+}) {
+  const key = `${mem32Table32 ? 32 : 64}:${sharedMemory ? 's' : 'u'}:${minPages}:${maxPages}`;
+  let mod = coldRetModuleCache.get(key);
+  if (!mod) {
+    const bytes = buildColdRetWasm({ mem32Table32, sharedMemory, minPages, maxPages });
+    mod = new WebAssembly.Module(bytes);
+    coldRetModuleCache.set(key, mod);
+  }
+  const inst = new WebAssembly.Instance(mod, {
+    env: {
+      memory,
+      __indirect_function_table: table,
+      f3: fastMemLoad64,
+      tp: tailProbe,
     },
   });
   return inst.exports;

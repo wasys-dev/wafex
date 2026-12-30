@@ -2,8 +2,10 @@
 import {
   createFastMemHelpers,
   createTailProbeHelper,
+  createColdRetHelper,
   canonicalImportName,
   COMPACT_IMPORT_TO_CANONICAL,
+  COLD_RET_EXPORT,
   FASTMEM_HELPER_EXPORTS,
   TAIL_HELPER_EXPORTS,
 } from './fastmem-helpers-wasm.mjs';
@@ -60,6 +62,43 @@ const FASTMEM_HELPER_SET = new Set(FASTMEM_HELPER_EXPORTS);
 const TAIL_HELPER_SET = new Set(TAIL_HELPER_EXPORTS);
 const fastMemHelperCache = new WeakMap();
 const tailProbeHelperCache = new WeakMap();
+const coldRetHelperCache = new WeakMap();
+
+function getCachedColdRetHelper(memory, mem32Table32, runtime, hoisted, tailProbe) {
+  let byRuntime = coldRetHelperCache.get(memory);
+  if (!byRuntime) {
+    byRuntime = new WeakMap();
+    coldRetHelperCache.set(memory, byRuntime);
+  }
+  let byTable = byRuntime.get(runtime);
+  if (!byTable) {
+    byTable = new WeakMap();
+    byRuntime.set(runtime, byTable);
+  }
+  const table = runtime.__indirect_function_table;
+  let byMode = byTable.get(table);
+  if (!byMode) {
+    byMode = new Map();
+    byTable.set(table, byMode);
+  }
+  const key = mem32Table32 ? 'mem32' : 'mem64';
+  let helper = byMode.get(key);
+  if (!helper) {
+    const pages = Math.max(1, Math.floor(memory.buffer.byteLength / 65536));
+    const maxPages = mem32Table32 ? 65536 : Math.max(pages, 4096);
+    helper = createColdRetHelper({
+      memory,
+      table,
+      fastMemLoad64: hoisted.WafexFastMemLoad64,
+      tailProbe: tailProbe.WafexTailProbe,
+      mem32Table32,
+      minPages: pages,
+      maxPages,
+    });
+    byMode.set(key, helper);
+  }
+  return helper;
+}
 
 function getCachedTailProbeHelper(memory, mem32Table32, runtime) {
   let byRuntime = tailProbeHelperCache.get(memory);
@@ -129,7 +168,7 @@ function memoryImports(compiled, {general = false, tailChaining = false, hoistFa
         if (allowTail && kind === 'table' && name === '__indirect_function_table') return false;
         if (allowTail && kind === 'function' && canonical === 'WafexResolveTailTarget') return false;
         if (hoistFastMem && kind === 'function' && FASTMEM_HELPER_SET.has(canonical)) return false;
-        if (allowTail && hoistFastMem && kind === 'function' && TAIL_HELPER_SET.has(canonical)) return false;
+        if (allowTail && hoistFastMem && kind === 'function' && (TAIL_HELPER_SET.has(canonical) || canonical === COLD_RET_EXPORT)) return false;
         return kind !== 'function' || !allowed.has(canonical);
       }))
     throw Error('unexpected memory runtime imports');
@@ -161,6 +200,10 @@ export function createMemoryBlockInstantiator(memory, runtime, {general = false,
   if (general && tailChaining && hoistFastMem && typeof runtime.WafexResolveTailTarget === 'function') {
     const tailProbe = getCachedTailProbeHelper(memory, mem32Table32, runtime);
     for (const name of TAIL_HELPER_EXPORTS) env[name] = tailProbe[name];
+    if (hoisted && runtime.__indirect_function_table) {
+      const coldRet = getCachedColdRetHelper(memory, mem32Table32, runtime, hoisted, tailProbe);
+      env[COLD_RET_EXPORT] = coldRet[COLD_RET_EXPORT];
+    }
   }
   for (const [shortName, canonical] of Object.entries(COMPACT_IMPORT_TO_CANONICAL)) {
     if (canonical in env) env[shortName] = env[canonical];
@@ -190,13 +233,18 @@ export function instantiateMemoryBlock(compiled, memory, runtime, {general = fal
   const tailProbe = (general && tailChaining && hoistFastMem && typeof runtime.WafexResolveTailTarget === 'function')
     ? getCachedTailProbeHelper(memory, mem32Table32, runtime)
     : null;
+  const coldRet = (tailProbe && hoisted && runtime.__indirect_function_table)
+    ? getCachedColdRetHelper(memory, mem32Table32, runtime, hoisted, tailProbe)
+    : null;
   for (const {name} of memoryImports(compiled, {general, tailChaining, hoistFastMem})) {
     const canonical = canonicalImportName(name);
     env[name] = (hoisted && FASTMEM_HELPER_SET.has(canonical))
       ? hoisted[canonical]
       : (tailProbe && TAIL_HELPER_SET.has(canonical))
         ? tailProbe[canonical]
-        : runtime[canonical];
+        : (coldRet && canonical === COLD_RET_EXPORT)
+          ? coldRet[COLD_RET_EXPORT]
+          : runtime[canonical];
   }
   return new WebAssembly.Instance(compiled,{env});
 }
