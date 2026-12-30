@@ -149,6 +149,8 @@ function compileModeResult(compilerModule, bytes, mode, limit, address) {
   const stage2 = mode === 'stage2';
   const traceStage2Xadd8 = stage2 && typeof bytes === 'string' &&
     bytes.toLowerCase() === 'f00fc00fffc0';
+  const traceStage2AddGuardExit = stage2 && typeof bytes === 'string' &&
+    bytes.toLowerCase() === '0501000000488907ba01000000';
   const compiler = createSnapshotCompiler(compilerModule, {
     dispatch: true,
     memoryProvider: 'external',
@@ -159,12 +161,15 @@ function compileModeResult(compilerModule, bytes, mode, limit, address) {
     externalMMMTrackCodegen: mode !== 'off',
     externalMMMTrackStage2: stage2,
     multiblock: stage2,
-    collectOperations: traceStage2Xadd8,
+    collectOperations: traceStage2Xadd8 || traceStage2AddGuardExit,
   });
   try {
     const result = compiler.compile(address, Buffer.from(bytes, 'hex'), limit, 128);
     if (traceStage2Xadd8) {
       console.log(`WAFEX_STAGE2_XADD8_POSTRA_OPS=${result.telemetry.operations.join(',')}`);
+    }
+    if (traceStage2AddGuardExit) {
+      console.log(`WAFEX_STAGE2_ADD_GUARD_EXIT_POSTRA_OPS=${result.telemetry.operations.join(',')}`);
     }
     return result;
   } finally {
@@ -1191,10 +1196,16 @@ function runStage2MultiWriterFastPath(compilerModule) {
     guardState.codeGuard = true;
     guardState.baseline = guardedBaseline;
     initCaseFrame();
+    if (testCase.name === 'ADD CF0') {
+      console.log(`WAFEX_STAGE2_ADD_CF0_PRE_RUN rdx=0x${view.getBigUint64(Number(FRAME) + OFF_GPR + 2 * 8, true).toString(16)} rip=0x${view.getBigUint64(Number(FRAME) + OFF_RIP, true).toString(16)}`);
+    }
     setPageEntry(view, GUEST_PAGE0, DATA_BASE, 1);
     assert.equal((view.getBigUint64(slotForPage(GUEST_PAGE0) + ENTRY_PERMS, true) & 2n), 0n,
       `Stage 2 ${testCase.name}: guard transition must revoke the warmed write grant`);
     instance.exports.run(FRAME);
+    if (testCase.name === 'ADD CF0') {
+      console.log(`WAFEX_STAGE2_ADD_CF0_POST_RUN rdx=0x${view.getBigUint64(Number(FRAME) + OFF_GPR + 2 * 8, true).toString(16)} rip=0x${view.getBigUint64(Number(FRAME) + OFF_RIP, true).toString(16)} fault=${view.getUint8(Number(FRAME) + OFF_FAULT)} code=${view.getUint8(Number(FRAME) + OFF_FAULT + 3)} error=0x${view.getUint16(Number(FRAME) + OFF_FAULT + 4, true).toString(16)} begin=${stats.begin} commit=${stats.commit} redispatch=${stats.redispatch}`);
+    }
     const writerPC = casePC + BigInt(testCase.operation.length / 2);
     const writerNextPC = writerPC + 3n;
     assert.equal(stats.begin, 1,
