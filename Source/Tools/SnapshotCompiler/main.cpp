@@ -7,6 +7,37 @@
 #include <FEXCore/Core/X86Enums.h>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
+
+namespace Z3W516Prof {
+inline uint64_t NowNs() noexcept {
+  struct timespec ts {};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return uint64_t(ts.tv_sec) * 1000000000ULL + uint64_t(ts.tv_nsec);
+}
+uint64_t t_total = 0, t_send = 0;
+uint64_t t_gen = 0, t_snaplim = 0, t_telem = 0, t_compile_ir = 0;
+uint64_t t_modbuild = 0, t_finalize = 0;
+uint64_t t_ir_setup = 0, t_ir_scan1 = 0, t_ir_pre1 = 0, t_ir_pre2 = 0, t_ir_pre3 = 0;
+uint64_t t_ir_emit_pre = 0, t_ir_emit_ops = 0, t_ir_emit_mru = 0, t_ir_emit_total = 0;
+uint64_t t_ir_helpers = 0, t_ir_finish = 0;
+uint64_t n_snap = 0, n_compile_ir = 0, n_blocks = 0, n_ops = 0, n_helpers = 0, n_snap_retry = 0;
+void Dump(const char* tag) {
+  auto ms = [](uint64_t ns) { return double(ns) / 1e6; };
+  std::fprintf(stderr,
+    "Z3_W516_PROF tag=%s snap=%llu cir=%llu blks=%llu ops=%llu hlps=%llu retry=%llu | "
+    "total=%.1f send=%.1f gen=%.1f snaplim=%.1f telem=%.1f cir=%.1f modb=%.1f fin=%.1f | "
+    "ir(setup=%.1f scan1=%.1f pre1=%.1f pre2=%.1f pre3=%.1f emit=%.1f[epre=%.1f eops=%.1f emru=%.1f] hlp=%.1f fnfin=%.1f)\n",
+    tag,
+    (unsigned long long)n_snap, (unsigned long long)n_compile_ir, (unsigned long long)n_blocks,
+    (unsigned long long)n_ops, (unsigned long long)n_helpers, (unsigned long long)n_snap_retry,
+    ms(t_total), ms(t_send), ms(t_gen), ms(t_snaplim), ms(t_telem), ms(t_compile_ir),
+    ms(t_modbuild), ms(t_finalize),
+    ms(t_ir_setup), ms(t_ir_scan1), ms(t_ir_pre1), ms(t_ir_pre2), ms(t_ir_pre3),
+    ms(t_ir_emit_total), ms(t_ir_emit_pre), ms(t_ir_emit_ops), ms(t_ir_emit_mru),
+    ms(t_ir_helpers), ms(t_ir_finish));
+}
+}
 
 static uint64_t base;
 static const uint8_t* code;
@@ -415,8 +446,11 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
   const auto addr_mode = mem32_table32
       ? Wafex::GuestIR::WasmAddressMode::Mem32Table32
       : Wafex::GuestIR::WasmAddressMode::Mem64Table64;
+  ++Z3W516Prof::n_snap;
+  const uint64_t _zt0 = Z3W516Prof::NowNs();
   const auto out = compiler->CompileRegion(guest_arch, r.bytes, r.length, r.pc,
                                           r.pc, r.count, false, r.pages, tail_chaining, {}, addr_mode, hoist_fastmem, elide_straightline_budget, multiblock, inline_tlb, compat32);
+  Z3W516Prof::t_total += (Z3W516Prof::NowNs() - _zt0);
   code = nullptr;
   size = 0;
   page2_staged = false;
@@ -462,8 +496,10 @@ extern "C" __attribute__((export_name("WafexCompileSnapshot"))) int compile_requ
     report_marker(marker_batch_count, marker_batch_rmw ? 1u : 0u);
   }
   marker_batch_active = false;
+  const uint64_t _zts = Z3W516Prof::NowNs();
   send_result(out.WasmModuleBytes.data(), out.WasmModuleBytes.size(), out.DecodedInstructions,
               t.PostBlockCount, t.PostTotalOps, reads);
+  Z3W516Prof::t_send += (Z3W516Prof::NowNs() - _zts);
   return 0;
 }
 
@@ -603,6 +639,7 @@ extern "C" __attribute__((export_name("WafexCompileRegionBatch"))) int compile_r
 }
 
 extern "C" __attribute__((export_name("WafexCloseCompiler"))) void close_compiler() {
+  Z3W516Prof::Dump("close");
   compiler.reset();
 }
 

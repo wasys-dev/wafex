@@ -3,6 +3,18 @@
 #if defined(WAFEX_SNAPSHOT_COMPILER)
 #include "Snapshot.h"
 #include "Runtime/SnapshotFrame.h"
+#include <ctime>
+namespace Z3W516Prof {
+inline uint64_t NowNs() noexcept {
+  struct timespec ts {};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return uint64_t(ts.tv_sec) * 1000000000ULL + uint64_t(ts.tv_nsec);
+}
+extern uint64_t t_ir_setup, t_ir_scan1, t_ir_pre1, t_ir_pre2, t_ir_pre3;
+extern uint64_t t_ir_emit_pre, t_ir_emit_ops, t_ir_emit_mru, t_ir_emit_total;
+extern uint64_t t_ir_helpers, t_ir_finish;
+extern uint64_t n_compile_ir, n_blocks, n_ops, n_helpers;
+}
 #endif
 #include "Interface/Core/Helpers/SoftFloatUnary.h"
 #include "ScalarLoopOps.h"
@@ -8480,6 +8492,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   Require(ExpectedBlockCount != 0, "Wasm64 JIT received no IR blocks");
 
   thread_local CompileScratch Scratch;
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  ++Z3W516Prof::n_compile_ir;
+  const uint64_t _z_t0 = Z3W516Prof::NowNs();
+#endif
   Scratch.BeginCompile();
   auto& Blocks = Scratch.Blocks;
   Blocks.reserve(ExpectedBlockCount);
@@ -9507,6 +9523,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   auto& BlockHasNZCVSelect = Scratch.BlockHasNZCVSelect;
   BlockHasNZCVSelect.assign(Blocks.size(), 0);
   bool HasWasmCheckAlign64 = false;
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  const uint64_t _z_t1 = Z3W516Prof::NowNs();
+  Z3W516Prof::t_ir_setup += (_z_t1 - _z_t0);
+  Z3W516Prof::n_blocks += Blocks.size();
+#endif
   for (uint32_t BlockIdx = 0; BlockIdx < Blocks.size(); ++BlockIdx) {
     auto& Block = Blocks[BlockIdx];
     Block.OpStart = static_cast<uint32_t>(Scratch.AllOps.size());
@@ -10801,6 +10822,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   constexpr uint32_t MaxHelpers = static_cast<uint32_t>(WasmFastMemKind::Count) + 4u;
   const uint32_t DirectBase = SystemImports.DirectFunctionBaseIndex.value_or(0);
   Require(DirectBase <= UINT32_MAX - MaxHelpers, "Wasm function index overflow");
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  const uint64_t _z_t2 = Z3W516Prof::NowNs();
+  Z3W516Prof::t_ir_scan1 += (_z_t2 - _z_t1);
+#endif
   CodeEmitter::FunctionEmitter LocalFunction;
   thread_local CodeEmitter::FunctionEmitter TLSFunction;
   CodeEmitter::FunctionEmitter& Function =
@@ -11963,6 +11988,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   for (const auto& Target : EntryPointTargets) {
     DispatchableBlock[Target.BlockIndex] = true;
   }
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  const uint64_t _z_t3 = Z3W516Prof::NowNs();
+  Z3W516Prof::t_ir_pre1 += (_z_t3 - _z_t2);
+#endif
   for (uint32_t Bi = 0; Bi < Blocks.size(); ++Bi) {
     for (const auto& Target : BlockReturnTargets[Bi]) {
       DispatchableBlock[Target.BlockIndex] = true;
@@ -12479,6 +12508,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       BlockPredCount[Target.BlockIndex] += 2;
     }
   }
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  const uint64_t _z_t4 = Z3W516Prof::NowNs();
+  Z3W516Prof::t_ir_pre2 += (_z_t4 - _z_t3);
+#endif
   for (uint32_t Bi = 0; Bi < Blocks.size(); ++Bi) {
     const auto& B = Blocks[Bi];
     switch (B.TermOp) {
@@ -14192,6 +14225,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       SharedSubAssignReplay.Width = SingleSubAssign->SubAssignWidth;
     }
   }
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  const uint64_t _z_t5 = Z3W516Prof::NowNs();
+  Z3W516Prof::t_ir_pre3 += (_z_t5 - _z_t4);
+  uint64_t _z_bp0 = 0, _z_bp1 = 0, _z_bp2 = 0;
+#endif
   for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
     const auto& Block = Blocks[BlockIndex];
     const bool IsMruHeaderStart = MruPlans[BlockIndex].has_value();
@@ -14966,6 +15004,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     FusedNZCVSelects.clear();
     if (!CheckTF) {
       const auto BlockOps = BlockTermOps(BlockIndex);
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+      _z_bp0 = Z3W516Prof::NowNs();
+      Z3W516Prof::n_ops += BlockOps.size();
+#endif
       if (HasHoistedFastSyscall && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit &&
           BlockOps.size() >= 2 && BlockOps.back().second->Op == IR::IROps::OP_WASMSYSCALL &&
           IR.GetOp<IR::IROp_WasmSyscall>(BlockOps.back().first)->IsSyscallInst) {
@@ -16409,6 +16451,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
     std::array<IR::Ref, 4> CoalescedNTConsumed {};
     uint32_t CoalescedNTCount = 0;
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+    _z_bp1 = Z3W516Prof::NowNs();
+    Z3W516Prof::t_ir_emit_pre += (_z_bp1 - _z_bp0);
+#endif
     auto EmitBlockOp = [&](size_t CurOpIndex, IR::Ref CodeNode, const IR::IROp_Header* IROp) -> bool {
       for (uint32_t I = 1; I < CoalescedNTCount; ++I) {
         if (CoalescedNTConsumed[I] == CodeNode) {
@@ -20804,6 +20850,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.Span.Stream0Ptr32Valid = false;
 
     Require(Context.SawTerminator, "Wasm64 IR block {} has no supported terminator", Block.Header->ID);
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+    _z_bp2 = Z3W516Prof::NowNs();
+    Z3W516Prof::t_ir_emit_ops += (_z_bp2 - _z_bp1);
+#endif
     if (ActiveMruPlan.has_value() && BlockIndex == ActiveMruPlan->HeaderBlock &&
         ActiveMruPlan->LastBlock > ActiveMruPlan->HeaderBlock &&
         ActiveMruPlan->LoadBlock == ActiveMruPlan->HeaderBlock) {
@@ -21080,10 +21130,17 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     if (!UseBlockLabels) {
       Function.End();
     }
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+    Z3W516Prof::t_ir_emit_mru += (Z3W516Prof::NowNs() - _z_bp2);
+#endif
   }
   if (UseDispatchTable || SingleLoopHeaderMultiEntry) {
     Function.End();
   }
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  const uint64_t _z_t6 = Z3W516Prof::NowNs();
+  Z3W516Prof::t_ir_emit_total += (_z_t6 - _z_t5);
+#endif
 
   // Every initial/branch index has been resolved from a real block node. If no
   // emitted block matches, the IR or dispatch state is invalid; trap instead
@@ -21390,6 +21447,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       ColdTailProbeIdx, ColdResolveImport, SystemImports.TailBlockType,
       SystemImports.UseMem32Table32));
   }
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  const uint64_t _z_t7 = Z3W516Prof::NowNs();
+  Z3W516Prof::t_ir_helpers += (_z_t7 - _z_t6);
+  Z3W516Prof::n_helpers += InternalHelpers.size();
+#endif
   fextl::vector<uint8_t> Body;
   fextl::vector<CodeEmitter::BranchHint> BranchHints;
   CodeEmitter::WasmFunctionBody BorrowedBody {};
@@ -21402,6 +21464,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     BranchHints = Function.TakeBranchHints();
     Require(!Body.empty(), "Wasm64 IR compilation produced an empty function body");
   }
+#if defined(WAFEX_SNAPSHOT_COMPILER)
+  Z3W516Prof::t_ir_finish += (Z3W516Prof::NowNs() - _z_t7);
+#endif
   return Wasm64IRCompileResult {
     .FunctionBody = std::move(Body),
     .BorrowedFunctionBody = BorrowedBody,
