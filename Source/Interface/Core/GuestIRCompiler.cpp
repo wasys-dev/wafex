@@ -1195,6 +1195,9 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       // Disjoint sentinel range strictly above Runtime.FunctionImports and
       // ResolveTailTarget sentinel (Runtime.FunctionImports.size()).
       Imports.HoistFastMemImportBase = static_cast<uint32_t>(Runtime.FunctionImports.size()) + 1u;
+      if (EnableTailChaining && !Compat32) {
+        Imports.HoistTailProbeImport = *Imports.HoistFastMemImportBase + 12u;
+      }
     }
     const auto& T = CachedRuntime.TemplateImports;
     Imports.MemoryLoad = T.MemoryLoad;
@@ -1479,6 +1482,15 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
       if (EnableTailChaining && Imports.ResolveTailTarget && i == *Imports.ResolveTailTarget) {
         if (!Builder.TryImportFunction("env", "WafexResolveTailTarget", BlockTypeIdx)) {
           Result.Error = "Failed to import WafexResolveTailTarget";
+          return Result;
+        }
+        continue;
+      }
+      if (EnableTailChaining && Imports.HoistTailProbeImport && i == *Imports.HoistTailProbeImport) {
+        using VT = CodeEmitter::ValType;
+        const uint32_t TypeIdx = Builder.GetOrAddType({{VT::I64, VT::I64}, {Imports.UseMem32Table32 ? VT::I32 : VT::I64}});
+        if (!Builder.TryImportFunction("env", "WafexTailProbe", TypeIdx)) {
+          Result.Error = "Failed to import hoisted WafexTailProbe";
           return Result;
         }
         continue;
@@ -1870,6 +1882,7 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
 
   const uint32_t ResolveSentinel = static_cast<uint32_t>(Runtime.FunctionImports.size());
   const uint32_t HoistSentinel = ResolveSentinel + 1u;
+  const uint32_t HoistTailProbeSentinel = HoistSentinel + 12u;
 
   FEXCore::CPU::WasmSystemImports Pass1Imports = TemplateImports;
   Pass1Imports.DirectFlatGuestMemory = false;
@@ -1885,6 +1898,9 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
     Pass1Imports.HoistFastMemHelpers = true;
     Pass1Imports.InlineExternalTLB = InlineExternalTLB;
     Pass1Imports.HoistFastMemImportBase = HoistSentinel;
+    if (EnableTailChaining && !Compat32) {
+      Pass1Imports.HoistTailProbeImport = HoistTailProbeSentinel;
+    }
   }
   if (EnableTailChaining) {
     Pass1Imports.TailBlockType = BlockTypeIdx;
@@ -1900,10 +1916,15 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
   std::vector<uint32_t> UsedRuntimeImports;
   bool NeedResolveTail = false;
   bool NeedHoistFastMem = false;
+  bool NeedHoistTailProbe = false;
 
   auto RecordImport = [&](uint32_t Id) {
     if (EnableTailChaining && Id == ResolveSentinel) {
       NeedResolveTail = true;
+      return;
+    }
+    if (EnableTailChaining && HoistFastMemHelpers && !Compat32 && Id == HoistTailProbeSentinel) {
+      NeedHoistTailProbe = true;
       return;
     }
     if (HoistFastMemHelpers && Id >= HoistSentinel && Id < HoistSentinel + 12u) {
@@ -2046,6 +2067,18 @@ GuestBatchCompileResult GuestIRCompiler::CompileBatchRegionsExternalMM(
     Pass2Imports.HoistFastMemHelpers = true;
     Pass2Imports.InlineExternalTLB = InlineExternalTLB;
     Pass2Imports.HoistFastMemImportBase = HoistBase;
+  }
+  if (EnableTailChaining && HoistFastMemHelpers && !Compat32 && NeedHoistTailProbe) {
+    using VT = CodeEmitter::ValType;
+    const uint32_t TypeIdx = Builder.GetOrAddType({{VT::I64, VT::I64}, {UseMem32 ? VT::I32 : VT::I64}});
+    const auto Added = Builder.TryImportFunction("env", "WafexTailProbe", TypeIdx);
+    if (!Added || *Added != NextImport) {
+      Result.Error = "Failed to import batch hoisted WafexTailProbe";
+      return Result;
+    }
+    Pass2Imports.TailBlockType = BlockTypeIdx;
+    Pass2Imports.HoistTailProbeImport = NextImport++;
+    Pass2Imports.EnablePrivateGlobalMIC = true;
   }
 
   const uint32_t NumImports = NextImport;

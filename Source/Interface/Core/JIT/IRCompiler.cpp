@@ -21465,11 +21465,19 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
   }
   uint32_t TailResolveImport = 0;
+  uint32_t HoistedTailProbeImportIdx = 0;
+  const bool UseHoistedTailProbe =
+    SystemImports.HoistTailProbeImport.has_value() &&
+    GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx;
   const bool NeedTailProbeHelper =
     (!TailProbeRelocs.empty() || (!ColdRetRelocs.empty() && SystemImports.TailBlockType.has_value())) &&
-    SystemImports.ResolveTailTarget.has_value();
+    (UseHoistedTailProbe || SystemImports.ResolveTailTarget.has_value());
   if (NeedTailProbeHelper) {
-    TailResolveImport = ImportTracker.Map(*SystemImports.ResolveTailTarget);
+    if (UseHoistedTailProbe) {
+      HoistedTailProbeImportIdx = ImportTracker.Map(*SystemImports.HoistTailProbeImport);
+    } else {
+      TailResolveImport = ImportTracker.Map(*SystemImports.ResolveTailTarget);
+    }
   }
   const uint32_t BlockFuncIdx = SystemImports.DirectFunctionBaseIndex.value_or(
     static_cast<uint32_t>(ImportTracker.UsedImports.size()));
@@ -21568,15 +21576,22 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 #endif
   }
   if (NeedTailProbeHelper) {
-    const uint32_t TailProbeFuncIdx = BlockFuncIdx + 1u + static_cast<uint32_t>(InternalHelpers.size());
-    for (size_t PatchOffset : TailProbeRelocs) {
-      Require(Function.PatchCall(PatchOffset, TailProbeFuncIdx),
-              "Wasm64 could not patch TailProbeHelper call at offset {}", PatchOffset);
+    if (UseHoistedTailProbe) {
+      for (size_t PatchOffset : TailProbeRelocs) {
+        Require(Function.PatchCall(PatchOffset, HoistedTailProbeImportIdx),
+                "Wasm64 could not patch hoisted WafexTailProbe call at offset {}", PatchOffset);
+      }
+    } else {
+      const uint32_t TailProbeFuncIdx = BlockFuncIdx + 1u + static_cast<uint32_t>(InternalHelpers.size());
+      for (size_t PatchOffset : TailProbeRelocs) {
+        Require(Function.PatchCall(PatchOffset, TailProbeFuncIdx),
+                "Wasm64 could not patch TailProbeHelper call at offset {}", PatchOffset);
+      }
+      const uint32_t ResolveImport = TailResolveImport;
+      InternalHelpers.push_back(GetCachedTailProbeHelper(
+        ResolveImport, WritesCsIdx, GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx,
+        SystemImports.UseMem32Table32));
     }
-    const uint32_t ResolveImport = TailResolveImport;
-    InternalHelpers.push_back(GetCachedTailProbeHelper(
-      ResolveImport, WritesCsIdx, GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx,
-      SystemImports.UseMem32Table32));
   }
   if (!ColdRetRelocs.empty()) {
     const uint8_t Load64Slot = static_cast<uint8_t>(FastMem.Slots[static_cast<size_t>(WasmFastMemKind::Load64)]);
@@ -21586,7 +21601,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       ColdResolveImport = ImportTracker.Map(*SystemImports.ResolveTailTarget);
       if (NeedTailProbeHelper) {
         // TailProbeHelper is appended immediately after FastMem + optional shared TLB helpers.
-        ColdTailProbeIdx = BlockFuncIdx + 1u + static_cast<uint32_t>(InternalHelpers.size()) - 1u;
+        ColdTailProbeIdx = UseHoistedTailProbe
+          ? HoistedTailProbeImportIdx
+          : (BlockFuncIdx + 1u + static_cast<uint32_t>(InternalHelpers.size()) - 1u);
       }
     }
     const uint32_t ColdRetFuncIdx = BlockFuncIdx + 1u + static_cast<uint32_t>(InternalHelpers.size());
