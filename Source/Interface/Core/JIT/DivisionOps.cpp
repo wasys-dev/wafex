@@ -267,46 +267,57 @@ namespace {
     Function.I64GeU();
     EmitGuestFaultIf(Context);
 
-    // Fixed-count, statically expanded unsigned 128-by-64 restoring divide.
+    // Z2 W604: Compact 64-iteration Wasm loop for unsigned 128-by-64 restoring
+    // divide (cuts ~3.4 KB / ~2,200 Wasm ops per 64-bit div/idiv vs static unroll).
     // Scratch0 is the running remainder/high half, Scratch1 the divisor, and
     // Scratch2 shifts from the low half into the quotient.
-    for (uint32_t Bit = 0; Bit < 64; ++Bit) {
-      // Keep the old remainder's carry on the Wasm operand stack while the
-      // shifted remainder and quotient are stored into their scratch locals.
-      Function.LocalGet(WasmScratchLocal0);
-      Function.I64Const(63);
-      Function.I64ShrU();
-      Function.LocalGet(WasmScratchLocal0);
-      Function.I64Const(1);
-      Function.I64Shl();
-      Function.LocalGet(WasmScratchLocal2);
-      Function.I64Const(63);
-      Function.I64ShrU();
-      Function.I64Or();
-      Function.LocalSet(WasmScratchLocal0);
+    uint32_t LoopCounterSlot = UINT32_MAX;
+    const uint32_t LoopCounterLocal = Function.AllocI32Scratch(LoopCounterSlot);
+    Function.I32Const(64);
+    Function.LocalSet(LoopCounterLocal);
+    Require(Function.Loop(), "Wasm64 128-by-64 divide loop");
+    // Keep the old remainder's carry on the Wasm operand stack while the
+    // shifted remainder and quotient are stored into their scratch locals.
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I64Const(63);
+    Function.I64ShrU();
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I64Const(1);
+    Function.I64Shl();
+    Function.LocalGet(WasmScratchLocal2);
+    Function.I64Const(63);
+    Function.I64ShrU();
+    Function.I64Or();
+    Function.LocalSet(WasmScratchLocal0);
 
-      Function.LocalGet(WasmScratchLocal2);
-      Function.I64Const(1);
-      Function.I64Shl();
-      Function.LocalSet(WasmScratchLocal2);
+    Function.LocalGet(WasmScratchLocal2);
+    Function.I64Const(1);
+    Function.I64Shl();
+    Function.LocalSet(WasmScratchLocal2);
 
-      Function.LocalGet(WasmScratchLocal0);
-      Function.LocalGet(WasmScratchLocal1);
-      Function.I64GeU();
-      Function.I64ExtendI32U();
-      Function.I64Or();
-      Function.I32WrapI64();
-      Function.If();
-      Function.LocalGet(WasmScratchLocal0);
-      Function.LocalGet(WasmScratchLocal1);
-      Function.I64Sub();
-      Function.LocalSet(WasmScratchLocal0);
-      Function.LocalGet(WasmScratchLocal2);
-      Function.I64Const(1);
-      Function.I64Or();
-      Function.LocalSet(WasmScratchLocal2);
-      Function.End();
-    }
+    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64GeU();
+    Function.I64ExtendI32U();
+    Function.I64Or();
+    Function.I32WrapI64();
+    Function.If();
+    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Sub();
+    Function.LocalSet(WasmScratchLocal0);
+    Function.LocalGet(WasmScratchLocal2);
+    Function.I64Const(1);
+    Function.I64Or();
+    Function.LocalSet(WasmScratchLocal2);
+    Function.End();
+
+    Function.LocalGet(LoopCounterLocal);
+    Function.I32Const(1);
+    Function.I32Sub();
+    Function.LocalTee(LoopCounterLocal);
+    Require(Function.BrIf(0), "Wasm64 128-by-64 divide loop backedge");
+    Function.End();
 
     if (Signed) {
       // Quotient sign is dividend XOR divisor; reject a magnitude that cannot

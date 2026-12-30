@@ -34,6 +34,7 @@ void BindSoftwareProbeThread(FEXCore::Core::InternalThreadState*);
 
 #include "Interface/IR/WasmPasses.h"
 
+#include <array>
 #include <cstddef>
 #include <cstring>
 #include <optional>
@@ -1523,7 +1524,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   }
   const CodeEmitter::WasmFunctionBody Body {
       Compilation.FunctionBody.data(), Compilation.FunctionBody.size()};
-  if (!Builder.SetCodeBody(FuncIdx, Body)) {
+  if (!Builder.SetCodeBodyRef(FuncIdx, Body)) {
     Result.Error = "Failed to set compiled Wasm64 body";
     return Result;
   }
@@ -1531,7 +1532,7 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
     const uint32_t HelperTypeIdx = Builder.GetOrAddType(Helper.Type);
     const uint32_t HelperIdx = Builder.AddFunction(HelperTypeIdx);
     const CodeEmitter::WasmFunctionBody HelperBody {Helper.Body.data(), Helper.Body.size()};
-    if (!Builder.SetCodeBody(HelperIdx, HelperBody)) {
+    if (!Builder.SetCodeBodyRef(HelperIdx, HelperBody)) {
       Result.Error = "Failed to set compiled Wasm64 internal helper body";
       return Result;
     }
@@ -1540,12 +1541,24 @@ GuestIRCompileResult GuestIRCompiler::CompileRegion(
   // C3-w114: Init private MIC globals to UINT64_C(0x100000000) (low-32 == 0),
   // a sentinel forbidden by SnapshotDispatch.c:307, ExternalCodeCacheFreestanding.c:293,
   // and TailCache.h, so hot MIC hit paths can drop the redundant `i64.eqz; br_if` epoch check.
-  std::vector<CodeEmitter::ModuleBuilder::GlobalDef> PrivateGlobals(
-      Compilation.PrivateGlobalCount, {CodeEmitter::ValType::I64, UINT64_C(0x100000000)});
-  const auto ModuleVec = PrivateGlobals.empty()
-      ? Builder.Finalize()
-      : Builder.FinalizeWithGlobals(PrivateGlobals);
-  Result.WasmModuleBytes.assign(ModuleVec.begin(), ModuleVec.end());
+  constexpr CodeEmitter::ModuleBuilder::GlobalDef kDefaultMicGlobal {
+      CodeEmitter::ValType::I64, UINT64_C(0x100000000)};
+  if (Compilation.PrivateGlobalCount == 0) {
+    Builder.FinalizeInto(Result.WasmModuleBytes);
+  } else if (Compilation.PrivateGlobalCount <= 8) {
+    std::array<CodeEmitter::ModuleBuilder::GlobalDef, 8> StackGlobals;
+    for (uint32_t i = 0; i < Compilation.PrivateGlobalCount; ++i) {
+      StackGlobals[i] = kDefaultMicGlobal;
+    }
+    Builder.FinalizeInto(
+        Result.WasmModuleBytes,
+        std::span<const CodeEmitter::ModuleBuilder::GlobalDef>(
+            StackGlobals.data(), Compilation.PrivateGlobalCount));
+  } else {
+    std::vector<CodeEmitter::ModuleBuilder::GlobalDef> PrivateGlobals(
+        Compilation.PrivateGlobalCount, kDefaultMicGlobal);
+    Builder.FinalizeInto(Result.WasmModuleBytes, PrivateGlobals);
+  }
   if (CacheActive) {
     (void)BlockCache.Store(CacheKeyHi, CacheKeyLo, static_cast<uint32_t>(Arch), Result.WasmModuleBytes);
   }
